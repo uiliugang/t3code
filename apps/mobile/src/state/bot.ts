@@ -4,11 +4,26 @@ import {
   DEFAULT_BOT_NAME,
   effectiveBotName,
   type BotIconId,
+  type EnvironmentId,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
+import { appAtomRegistry } from "./atom-registry";
 import { environmentServerConfigsAtom } from "./server";
 import { workspaceConnections } from "./workspace";
+
+/**
+ * The environment the Bot page and its header entry last targeted. Shared so opening the Bot from
+ * a thread lands on that thread's environment instead of whichever one happens to come first.
+ */
+export const preferredBotEnvironmentIdAtom = Atom.make<EnvironmentId | null>(null).pipe(
+  Atom.keepAlive,
+  Atom.withLabel("mobile:preferred-bot-environment-id"),
+);
+
+export function setPreferredBotEnvironmentId(environmentId: EnvironmentId | null): void {
+  appAtomRegistry.set(preferredBotEnvironmentIdAtom, environmentId);
+}
 
 export const activeBotEnabledAtom = Atom.make((get): boolean => {
   const environments = get(workspaceConnections.environmentsAtom);

@@ -233,16 +233,16 @@ export const make = Effect.gen(function* () {
     return row;
   });
   const read: NonNullable<Provider.SourceControlProvider["Service"]["issueBoard"]>["read"] =
-    Effect.fn("MepIssueBoard.read")(function* ({ cwd, source, id }) {
+    Effect.fn("MepIssueBoard.read")(function* ({ cwd, source, id, includeTransitions = true }) {
       const row = yield* readRow({ cwd, source, id });
-      const transitions = yield* options(
-        cwd,
-        source.scope,
-        "component_state",
-        "state",
-        String(row.type.value),
-        ["--workitem-id", id],
-      );
+      // Callers that only need the issue fields skip the extra workflow transition query.
+      const transitions =
+        includeTransitions === false
+          ? []
+          : yield* options(cwd, source.scope, "component_state", "state", String(row.type.value), [
+              "--workitem-id",
+              id,
+            ]);
       return {
         ...fromRow(row, source.scope),
         body: row.description?.displayValue ?? "",
@@ -267,7 +267,12 @@ export const make = Effect.gen(function* () {
       const id = /^#?([1-9]\d*)$/u.exec(input.query)?.[1];
       if (id) {
         if (input.page !== 1) return { issues: [], hasMore: false };
-        const issue = yield* read({ cwd: input.cwd, source: input.source, id });
+        const issue = yield* read({
+          cwd: input.cwd,
+          source: input.source,
+          id,
+          includeTransitions: false,
+        });
         const matches =
           assignee === "all" ||
           (assignee === "unassigned"
@@ -459,7 +464,12 @@ export const make = Effect.gen(function* () {
       const id = /^\s*工作项 ID[：:]\s+([1-9]\d*)\s*$/mu.exec(stdout)?.[1];
       if (!id)
         return yield* new RequirementIssueError({ operation: "create", reason: "outcome-unknown" });
-      return yield* read({ cwd: input.cwd, source: input.source, id }).pipe(
+      return yield* read({
+        cwd: input.cwd,
+        source: input.source,
+        id,
+        includeTransitions: false,
+      }).pipe(
         Effect.mapError(
           (cause) =>
             new RequirementIssueError({ operation: "create", reason: "outcome-unknown", cause }),

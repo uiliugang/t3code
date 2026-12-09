@@ -13,10 +13,13 @@ import {
   type ServerProvider,
   type ServerSettings as ServerSettingsValue,
   ThreadId,
+  WorkspaceRevisionId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import { acpPermissionDisposition } from "@t3tools/provider-acp/server/clientPolicy";
@@ -509,3 +512,173 @@ it.layer(
     }),
   );
 });
+
+it.effect("skips repository probes for a real non-Git directory in both resolution branches", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-runtime-policy-" });
+    yield* Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const thread = makeThread({ now, worktreePath: null });
+      const workspace = workspaceFixture({ projectId });
+      // A second workspace so the peer matches only by directory, not by bound resource.
+      const baseWorkspace = workspaceFixture({ projectId });
+      const otherWorkspace = {
+        ...baseWorkspace,
+        id: WorkspaceRevisionId.make("workspace:other"),
+        resources: baseWorkspace.resources.map((resource) => ({
+          ...resource,
+          id: ExecutionResourceId.make(`${resource.id}:other`),
+          checkoutRoot: resource.checkoutRoot.replace("/tasks/", "/elsewhere/"),
+        })),
+        bindings: baseWorkspace.bindings.map((binding) => ({
+          ...binding,
+          resourceId: ExecutionResourceId.make(`${binding.resourceId}:other`),
+          executionPath: binding.executionPath.replace("/tasks/", "/elsewhere/"),
+        })),
+      };
+      const busyThread = {
+        ...thread,
+        id: ThreadId.make("thread:busy"),
+        worktreePath: directory,
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread:busy"),
+        },
+      };
+      const peerWorkspaceThread = {
+        ...thread,
+        id: ThreadId.make("thread:workspace-peer"),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread:workspace-peer"),
+        },
+        workspace: otherWorkspace,
+      };
+      const shellOf = (payload: OrchestrationV2AppThread) =>
+        ProjectionStore.threadShellFromProjection(
+          ProjectionStore.emptyProjection({
+            type: "thread.created",
+            id: EventId.make("created"),
+            threadId: payload.id,
+            occurredAt: now,
+            payload,
+          }),
+        );
+      const sharedLayer = layerTest.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  schemaVersion: 2,
+                  snapshotSequence: 1,
+                  threads: [
+                    { ...shellOf(busyThread), status: "running" as const },
+                    shellOf(peerWorkspaceThread),
+                  ],
+                  archivedThreads: [],
+                }),
+            }),
+            Layer.mock(WorkspaceRepositoryResolver.WorkspaceRepositoryResolver)({
+              inspect: () => Effect.die("a non-Git directory must not be inspected"),
+              inspectIfRepository: () => Effect.die("a non-Git directory must not be inspected"),
+              verify: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      const resolveWith = (subject: OrchestrationV2AppThread) =>
+        RuntimePolicy.RuntimePolicyV2.use((policy) =>
+          policy.resolve({ thread: subject, modelSelection }),
+        ).pipe(Effect.provide(sharedLayer));
+
+      const bound = yield* resolveWith({ ...thread, workspace });
+      assert.equal(bound.cwd, "/tasks/frontend");
+      const legacy = yield* resolveWith({ ...thread, projectWorkspaceRoot: directory });
+      assert.equal(legacy.cwd, directory);
+    });
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const narrowedSnapshotCalls: Array<ProjectionStore.ShellSnapshotOptions | undefined> = [];
+const layerNarrowedSnapshot = layerTest.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        getShellSnapshot: (options) =>
+          Effect.sync(() => {
+            narrowedSnapshotCalls.push(options);
+            return { schemaVersion: 2, snapshotSequence: 1, threads: [], archivedThreads: [] };
+          }),
+      }),
+      Layer.mock(WorkspaceRepositoryResolver.WorkspaceRepositoryResolver)({
+        inspect: () => Effect.die("a narrowed snapshot must not need an inspect"),
+        verify: () => Effect.void,
+      }),
+    ),
+  ),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+);
+
+it.effect("narrows the shell snapshot to candidate threads when SQL is available", () =>
+  Effect.gen(function* () {
+    narrowedSnapshotCalls.length = 0;
+    const sql = yield* SqlClient.SqlClient;
+    const policy = yield* RuntimePolicy.RuntimePolicyV2;
+    const now = yield* DateTime.now;
+    const workspace = workspaceFixture({ projectId });
+    const busyThreadId = ThreadId.make("thread:busy");
+    const peerThreadId = ThreadId.make("thread:workspace-peer");
+    const insertThread = (threadId: ThreadId, payload: object) => sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+         created_at, updated_at, payload_json)
+      VALUES (${threadId}, ${projectId}, 'Peer', 'codex', 'full-access', 'default',
+        '2026-12-09T00:00:00.000Z', '2026-12-09T00:00:00.000Z', ${JSON.stringify(payload)})
+    `;
+    const resolveWorkspaceThread = () =>
+      policy.resolve({
+        thread: { ...makeThread({ now, worktreePath: null }), workspace },
+        modelSelection,
+      });
+    const resolveLegacyThread = () =>
+      policy.resolve({
+        thread: {
+          ...makeThread({ now, worktreePath: null }),
+          projectWorkspaceRoot: "/project-root",
+        },
+        modelSelection,
+      });
+
+    // No busy thread: the full 1,500-thread snapshot is never loaded.
+    yield* resolveWorkspaceThread();
+    assert.deepEqual(narrowedSnapshotCalls, []);
+
+    // An idle thread is not a candidate.
+    yield* insertThread(busyThreadId, {});
+    yield* resolveWorkspaceThread();
+    assert.deepEqual(narrowedSnapshotCalls, []);
+
+    // A running run makes exactly that thread the snapshot's only target.
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES ('run:busy', ${busyThreadId}, 1, 'codex', 'running',
+        '2026-12-09T00:00:00.000Z', '{}')
+    `;
+    yield* resolveWorkspaceThread();
+    assert.deepEqual(narrowedSnapshotCalls, [{ threadIds: [busyThreadId] }]);
+    narrowedSnapshotCalls.length = 0;
+
+    // A legacy thread with no workspace peers skips both the snapshot and the probe.
+    yield* resolveLegacyThread();
+    assert.deepEqual(narrowedSnapshotCalls, []);
+
+    yield* insertThread(peerThreadId, { workspace: { id: "workspace:peer" } });
+    yield* resolveLegacyThread();
+    assert.deepEqual(narrowedSnapshotCalls, [{ threadIds: [peerThreadId] }]);
+  }).pipe(Effect.provide(layerNarrowedSnapshot)),
+);

@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtom, useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -28,6 +28,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
+import { preferredBotEnvironmentIdAtom } from "../../state/bot";
 import { useEnvironmentQuery } from "../../state/query";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -78,7 +79,7 @@ export function BotRouteScreen() {
     }
   }
 
-  const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(null);
+  const [selectedEnvironmentId, setSelectedEnvironmentId] = useAtom(preferredBotEnvironmentIdAtom);
   const activeTarget =
     (selectedEnvironmentId !== null
       ? botTargets.find((target) => target.environmentId === selectedEnvironmentId)

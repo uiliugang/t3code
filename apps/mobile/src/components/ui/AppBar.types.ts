@@ -47,6 +47,10 @@ export type AppBarMenuItem =
 export interface AppBarMenu {
   readonly title: string;
   readonly icon: AppSymbolName;
+  /** Optional custom icon renderer for toolbar menu buttons. */
+  readonly customIcon?: (props: { readonly size: number; readonly color: string }) => ReactNode;
+  /** Optional status indicator dot rendered on the toolbar menu button. */
+  readonly statusDot?: "active" | "inactive";
   readonly status?: string;
   readonly separateBackground?: boolean;
   /** Keeps this menu directly visible and moves the other controls to More on compact Android. */

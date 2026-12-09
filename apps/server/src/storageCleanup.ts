@@ -140,6 +140,13 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<
 }
 
 const DAY_MS = 86_400_000;
+/** Total provider log bytes retained; older files are reclaimed above this. */
+const PROVIDER_LOGS_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+/** Recent logs stay even above the quota; above EventNdjsonLogger's idle sink window. */
+const PROVIDER_LOGS_RECENT_GRACE_MS = 60 * 60 * 1_000;
+/** A truncated merged-PR listing cannot prove absence for this long before re-querying. */
+const UNMERGED_BRANCH_PR_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
+const MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES = 2_048;
 const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} days`);
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
@@ -408,6 +415,10 @@ const make = Effect.gen(function* () {
     liveTerminals.set(terminal.threadId, threadTerminals);
   };
   const orphanSizes = new Map<string, number | null>();
+  // Pull request lookups shared by worktree and branch cleanup within one sweep.
+  const sweepPullRequests = new Map<string, GitManager.GitBranchPullRequest | null>();
+  // Branches a truncated merged-PR listing did not cover, kept across automatic sweeps.
+  const unmergedBranchPrCache = new Map<string, number>();
 
   const pathKey = (target: string) => path.resolve(target);
   const inside = (root: string, target: string) => {
@@ -1608,8 +1619,16 @@ const make = Effect.gen(function* () {
     const resolveBranchPullRequest = (repositoryCwd: string, branch: string) =>
       Effect.suspend(() => {
         const key = `${repositoryCwd}\0${branch}`;
+        // Branch cleanup may spell the same repository through a symlink; the shared map is
+        // keyed by the resolved path so both phases hit the same entry.
+        const sharedKey = `${pathKey(repositoryCwd)}\0${branch}`;
         const cached = branchPullRequestsByRepositoryBranch.get(key);
         if (cached !== undefined) return Effect.succeed(cached);
+        // Reuse a non-null lookup from branch cleanup earlier in this automatic sweep. A null
+        // there may have missed a fork's pull request, so it is queried again with the wider
+        // `includeHeadRepository` search.
+        const shared = trigger === "automatic" ? sweepPullRequests.get(sharedKey) : undefined;
+        if (shared != null) return Effect.succeed(shared);
         return Effect.tap(
           gitManager.branchPullRequest(
             { cwd: repositoryCwd, branch },
@@ -1620,7 +1639,11 @@ const make = Effect.gen(function* () {
             },
           ),
           (pullRequest) =>
-            Effect.sync(() => branchPullRequestsByRepositoryBranch.set(key, pullRequest)),
+            Effect.sync(() => {
+              branchPullRequestsByRepositoryBranch.set(key, pullRequest);
+              if (trigger === "automatic" && pullRequest !== null)
+                sweepPullRequests.set(sharedKey, pullRequest);
+            }),
         );
       });
     const integrationReason = Effect.fn("StorageCleanup.integrationReason")(function* (
@@ -1779,16 +1802,6 @@ const make = Effect.gen(function* () {
     });
     const handledWorkspaces = new Set<string>();
     let workspaceInventory: Effect.Success<ReturnType<typeof managedWorktrees.list>> | undefined;
-    // Only idle groups with automatic cleanup enabled need the expensive worktree inspection.
-    const automaticCleanupCandidates = snapshot.threads.filter(
-      (member) =>
-        member.workspace !== undefined &&
-        threadIdle(member, now, serverSettings) &&
-        worktreeCleanupEnabled({
-          ...resolveWorktreeCleanup(serverSettings, member.projectId),
-          worktreeOnDelete: false,
-        }),
-    );
     // A cwd in a deleted folder cannot be resolved, so stored spellings are compared too.
     const occupies = Effect.fnUntraced(function* (
       worktreePaths: ReadonlyArray<string>,
@@ -1811,6 +1824,73 @@ const make = Effect.gen(function* () {
       }
       return false;
     });
+    // Cheap per-thread checks that need no worktree inventory. Anything kept or skipped here
+    // never reaches `managedWorktrees.list`, which inspects every checkout with git.
+    const precheckWorkspaceThread = Effect.fnUntraced(function* (
+      member: OrchestrationV2ThreadShell,
+    ) {
+      const workspace = member.workspace!;
+      const present = yield* Effect.forEach(workspace.resources, (resource) =>
+        fs.exists(resource.checkoutRoot).pipe(Effect.orElseSucceed(() => false)),
+      );
+      if (!present.some(Boolean)) return { kind: "missing" as const };
+      if (workspace.resources.some((resource) => resource.ownership !== "managed"))
+        return { kind: "keep" as const, reason: "Borrowed repositories cannot be removed." };
+      const rules = resolveWorktreeCleanup(serverSettings, member.projectId);
+      const settlementChain = worktreeSettlementChain(member, threadsById, now, serverSettings);
+      if (
+        pendingSettleScripts.has(member.id) ||
+        settlementChain.some((ancestor) => pendingSettleScripts.has(ancestor.id))
+      )
+        return { kind: "keep" as const, reason: "settle script is queued" };
+      const settlement = settlementChain.at(-1);
+      const settledAt =
+        settlement?.settledAt == null ? null : DateTime.toEpochMillis(settlement.settledAt);
+      const activity = storageCleanupActivityAt(member);
+      if (
+        settledAt !== null &&
+        now - Math.max(DateTime.toEpochMillis(member.updatedAt), activity) < SETTLE_SCRIPT_GRACE_MS
+      )
+        return { kind: "keep" as const, reason: "settled moments ago" };
+      const old =
+        rules.worktreeAfterDays !== null && activity < now - rules.worktreeAfterDays * DAY_MS;
+      const settled =
+        settledAt !== null &&
+        rules.worktreeSettledAfterDays !== null &&
+        now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
+      if (
+        !old &&
+        !settled &&
+        !rules.worktreeOnMerge &&
+        !(rules.worktreeUnchanged && (settlement !== undefined || member.archivedAt !== null))
+      )
+        return { kind: "keep" as const, reason: "no cleanup rule is due" };
+      if (yield* hasTerminal(workspace.resources.map((resource) => resource.checkoutRoot))) {
+        waitingOnTerminal = true;
+        return { kind: "keep" as const, reason: "open terminal" };
+      }
+      return null;
+    });
+    // Only idle, eligible, managed, unoccupied groups need the expensive worktree inspection.
+    const automaticCandidates: OrchestrationV2ThreadShell[] = [];
+    const workspacePrechecks = new Map<
+      ThreadId,
+      { readonly kind: "missing" } | { readonly kind: "keep"; readonly reason: string }
+    >();
+    for (const member of snapshot.threads) {
+      if (
+        member.workspace === undefined ||
+        !threadIdle(member, now, serverSettings) ||
+        !worktreeCleanupEnabled({
+          ...resolveWorktreeCleanup(serverSettings, member.projectId),
+          worktreeOnDelete: false,
+        })
+      )
+        continue;
+      const precheck = yield* precheckWorkspaceThread(member);
+      if (precheck === null) automaticCandidates.push(member);
+      else workspacePrechecks.set(member.id, precheck);
+    }
     const liveThreads = snapshot.threads.filter((thread) => thread.worktreePath !== null);
     const liveKeys = yield* Effect.forEach(liveThreads, (thread) =>
       canonical(thread.worktreePath!),
@@ -1862,9 +1942,26 @@ const make = Effect.gen(function* () {
               });
             continue;
           }
+          const precheck = workspacePrechecks.get(thread.id);
+          if (precheck?.kind === "missing") continue;
+          if (precheck?.kind === "keep") {
+            entries.push({
+              kind: "worktree",
+              outcome: "kept",
+              reason: sentence(precheck.reason),
+              path: thread.worktreePath!,
+              projectPath: null,
+              threadId: thread.id,
+              threadTitle: thread.title,
+              bytes: null,
+              files: null,
+            });
+            continue;
+          }
           workspaceInventory ??= yield* managedWorktrees.list({
-            projectIds: [...new Set(automaticCleanupCandidates.map((member) => member.projectId))],
-            threadIds: new Set(automaticCleanupCandidates.map((member) => member.id)),
+            projectIds: [...new Set(automaticCandidates.map((member) => member.projectId))],
+            threadIds: new Set(automaticCandidates.map((member) => member.id)),
+            skipBlockedInspection: true,
           });
           const workspaceGroup = workspaceInventory.find((group) =>
             group.threads.some((member) => member.id === thread.id),
@@ -1872,6 +1969,31 @@ const make = Effect.gen(function* () {
           if (!workspaceGroup || handledWorkspaces.has(workspaceGroup.id)) continue;
           handledWorkspaces.add(workspaceGroup.id);
           if (workspaceGroup.resources.every((resource) => !resource.present)) continue;
+          // Every blocker except untracked-only changes is final: the later checks below can
+          // only confirm local changes, so skip re-running the git integration/local checks.
+          const blocker = workspaceGroup.reason;
+          if (
+            (workspaceGroup.status === "blocked" || workspaceGroup.status === "failed") &&
+            blocker !== null &&
+            blocker !== "This worktree has local changes or untracked files."
+          ) {
+            if (blocker === "Close this group's terminals before cleanup or recovery.")
+              waitingOnTerminal = true;
+            else if (blocker === "A provider session is still using this worktree.")
+              waitingOnSession = true;
+            entries.push({
+              kind: "worktree",
+              outcome: "kept",
+              reason: sentence(blocker),
+              path: thread.worktreePath!,
+              projectPath: null,
+              threadId: thread.id,
+              threadTitle: thread.title,
+              bytes: null,
+              files: null,
+            });
+            continue;
+          }
           const result = yield* Effect.gen(function* () {
             const members = workspaceGroup.threads.map((member) => threadsById.get(member.id));
             if (members.some((member) => member === undefined))
@@ -2832,6 +2954,72 @@ const make = Effect.gen(function* () {
       }
     });
     yield* visit(realRoot);
+    if (rotatedLogs) {
+      // Keep provider event logs bounded even when no file is old enough to expire by age.
+      const providerRoot = config.providerLogsDir;
+      const providerStat = yield* fs
+        .lstat(providerRoot)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+      const realProviderRoot =
+        providerStat !== null && providerStat.type === "Directory"
+          ? yield* fs
+              .realPath(providerRoot)
+              .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)))
+          : null;
+      if (realProviderRoot !== null && inside(realRoot, realProviderRoot)) {
+        const base = path.basename(config.providerEventLogPath);
+        const prefix = `${base.slice(0, base.length - path.extname(base).length)}.`;
+        const names = new Set(yield* fs.readDirectory(realProviderRoot));
+        const files: Array<{ path: string; bytes: number; mtime: number | null }> = [];
+        for (const name of names) {
+          if (!name.startsWith(prefix)) continue;
+          const rest = name.slice(prefix.length);
+          if (!rest.endsWith(".log") && !/\.log\.\d+$/.test(rest)) continue;
+          // A `.rotating` sidecar marks an in-flight rotation; leave that file group alone.
+          const baseLog = name.replace(/\.\d+$/, "");
+          if (names.has(`${baseLog}.rotating`) || names.has(`${baseLog}.rotating.json`)) continue;
+          const target = path.join(realProviderRoot, name);
+          // EventNdjsonLogger may rotate or delete a file between listing and stat.
+          const stat = yield* fs
+            .lstat(target)
+            .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+          if (stat === null || stat.type !== "File") continue;
+          const realTarget = yield* fs
+            .realPath(target)
+            .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+          if (realTarget !== target) continue;
+          const modified = Option.getOrNull(stat.mtime);
+          files.push({
+            path: target,
+            bytes: Number(stat.size),
+            // Unknown mtime must not sort as the epoch and become the first deletion.
+            mtime: modified === null ? null : modified.getTime(),
+          });
+        }
+        let totalBytes = files.reduce((sum, file) => sum + file.bytes, 0);
+        if (totalBytes > PROVIDER_LOGS_MAX_TOTAL_BYTES) {
+          files.sort(
+            (left, right) =>
+              (left.mtime ?? 0) - (right.mtime ?? 0) || left.path.localeCompare(right.path),
+          );
+          const recentCutoff = now - PROVIDER_LOGS_RECENT_GRACE_MS;
+          for (const file of files) {
+            if (totalBytes <= PROVIDER_LOGS_MAX_TOTAL_BYTES) break;
+            if (file.mtime === null || file.mtime >= recentCutoff) continue;
+            const current = (yield* settingsService.getSettings).storageCleanup;
+            if (current.logsAfterDays !== days) return removed;
+            const deleted = yield* fs.remove(file.path).pipe(
+              Effect.as(true),
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+            );
+            totalBytes -= file.bytes;
+            if (!deleted) continue;
+            removed.files++;
+            removed.bytes += file.bytes;
+          }
+        }
+      }
+    }
     return removed;
   });
 
@@ -2982,6 +3170,29 @@ const make = Effect.gen(function* () {
         const remote = yield* git
           .resolvePrimaryRemoteName(cwd)
           .pipe(Effect.orElseSucceed(() => null));
+        // Batch the repository's merged pull requests once so branches missing from the list
+        // need no per-branch lookup. A truncated list cannot prove absence across sweeps.
+        let mergedPrBranches: ReadonlySet<string> | null = null;
+        let mergedPrListTruncated = false;
+        let mergedPrListChecked = false;
+        const loadMergedPrBranches = Effect.fnUntraced(function* () {
+          if (mergedPrListChecked) return;
+          mergedPrListChecked = true;
+          if (typeof pullRequests.list !== "function") return;
+          const listed = yield* pullRequests
+            .list({ state: "merged", projectId: project.id, limit: 500 }, cwd)
+            .pipe(Effect.option);
+          if (Option.isNone(listed)) return;
+          const result = listed.value;
+          if (result.errors.length > 0 || !result.providers.some((provider) => provider.configured))
+            return;
+          mergedPrBranches = new Set(
+            result.entries
+              .filter((entry) => entry.state === "merged" && isMainOrMasterBranch(entry.baseBranch))
+              .map((entry) => entry.headBranch),
+          );
+          mergedPrListTruncated = result.truncated;
+        });
         const baseRefs = branches
           .filter((branch) => branch.name === "main" || branch.name === "master")
           .map((branch) => `refs/heads/${branch.name}`);
@@ -3076,16 +3287,74 @@ const make = Effect.gen(function* () {
                 if (ancestor.exitCode !== 1) return keep("merge inspection failed");
               }
             }
-            if (!merged) {
-              const pr = yield* gitManager.branchPullRequest(
-                { cwd, branch: branch.name },
-                trigger === "manual" ? { freshGitState: true } : undefined,
-              );
-              merged =
+            if (!merged && remote !== null) {
+              // A repo without remotes has no pull requests; skip the lookup entirely.
+              const mergedMatches = (pr: GitManager.GitBranchPullRequest | null) =>
                 pr?.state === "merged" &&
                 isMainOrMasterBranch(pr.baseRef) &&
                 pr.headRef === branch.name &&
                 pr.headSha === branch.sha;
+              yield* loadMergedPrBranches();
+              const branchKey = `${common}\0${branch.name}\0${branch.sha}`;
+              let queryBranch = true;
+              if (mergedPrBranches !== null) {
+                if (!mergedPrBranches.has(branch.name)) {
+                  if (!mergedPrListTruncated) queryBranch = false;
+                  else {
+                    const checkedAt = unmergedBranchPrCache.get(branchKey);
+                    if (
+                      checkedAt !== undefined &&
+                      now - checkedAt < UNMERGED_BRANCH_PR_CACHE_TTL_MS
+                    )
+                      queryBranch = false;
+                  }
+                }
+              }
+              if (queryBranch) {
+                if (trigger === "manual") {
+                  merged = mergedMatches(
+                    yield* gitManager.branchPullRequest(
+                      { cwd, branch: branch.name },
+                      { freshGitState: true },
+                    ),
+                  );
+                } else {
+                  const sharedKey = `${pathKey(cwd)}\0${branch.name}`;
+                  let pr = sweepPullRequests.get(sharedKey) ?? null;
+                  if (pr === null) {
+                    pr = yield* gitManager.branchPullRequest(
+                      { cwd, branch: branch.name },
+                      { confirmTerminal: false },
+                    );
+                    // Worktree cleanup reuses this map without confirming the terminal state,
+                    // so only an unmerged answer is safe to share.
+                    if (pr !== null && pr.state !== "merged") sweepPullRequests.set(sharedKey, pr);
+                  }
+                  // Only a merged answer needs a fresh git confirmation before deletion.
+                  if (mergedMatches(pr)) {
+                    const confirmed = yield* gitManager.branchPullRequest(
+                      { cwd, branch: branch.name },
+                      { freshGitState: true },
+                    );
+                    if (confirmed !== null) sweepPullRequests.set(sharedKey, confirmed);
+                    merged = mergedMatches(confirmed);
+                  }
+                }
+                if (
+                  !merged &&
+                  mergedPrBranches !== null &&
+                  mergedPrListTruncated &&
+                  !mergedPrBranches.has(branch.name)
+                ) {
+                  // Re-insert to keep the entry newest, and evict the oldest when full.
+                  unmergedBranchPrCache.delete(branchKey);
+                  if (unmergedBranchPrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
+                    const oldest = unmergedBranchPrCache.keys().next().value;
+                    if (oldest !== undefined) unmergedBranchPrCache.delete(oldest);
+                  }
+                  unmergedBranchPrCache.set(branchKey, now);
+                }
+              }
             }
             if (!merged) return keep("not merged into main or master");
             const protection = Effect.fn("StorageCleanup.mergedBranchProtection", {
@@ -3473,6 +3742,14 @@ const make = Effect.gen(function* () {
   ) {
     const deletionsAtStart = deletions;
     const now = yield* Clock.currentTimeMillis;
+    // Per-sweep PR lookups are stale by definition; a manual sweep also clears the
+    // cross-sweep negative cache so the user sees fresh answers.
+    sweepPullRequests.clear();
+    if (trigger === "manual") unmergedBranchPrCache.clear();
+    for (const [key, checkedAt] of unmergedBranchPrCache)
+      // A backwards wall-clock jump would otherwise keep the entry forever.
+      if (checkedAt > now || now - checkedAt >= UNMERGED_BRANCH_PR_CACHE_TTL_MS)
+        unmergedBranchPrCache.delete(key);
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
@@ -3802,6 +4079,7 @@ const make = Effect.gen(function* () {
   const worker: DrainableWorker<SweepRequest> = yield* makeDrainableWorker(
     ({ completion, merge }: SweepRequest) => {
       if (merge !== undefined) {
+        unmergedBranchPrCache.clear();
         return synchronizeMergedBase(merge).pipe(Effect.andThen(requestSweep));
       }
       if (completion !== undefined) {

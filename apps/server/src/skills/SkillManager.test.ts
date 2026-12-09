@@ -2487,6 +2487,58 @@ if (selected === "*" || !selected) {
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("gates storage GC on dirty state with an hourly fallback", () =>
+    Effect.gen(function* () {
+      const { fs, source, stateDir, manager, install } = yield* harness;
+      yield* install;
+      const skillId = (yield* manager.snapshot).skills[0]!.id;
+      const orphan = `${stateDir}/skills/working/${skillId}/w-orphan`;
+
+      // The first idle tick is dirty and collects crash leftovers.
+      yield* fs.makeDirectory(orphan, { recursive: true });
+      yield* manager.tick;
+      expect(yield* fs.exists(orphan)).toBe(false);
+
+      // A clean tick within the fallback window does not rescan the tree.
+      yield* fs.makeDirectory(orphan, { recursive: true });
+      yield* manager.tick;
+      expect(yield* fs.exists(orphan)).toBe(true);
+
+      // Any mutation re-marks the store dirty for the next tick.
+      yield* manager.mutate({
+        type: "source.save",
+        source: {
+          id: "local",
+          label: "Local import",
+          kind: "local",
+          enabled: true,
+          executable: "",
+          registry: "",
+        },
+      });
+      yield* manager.drain;
+      yield* manager.tick;
+      expect(yield* fs.exists(orphan)).toBe(false);
+
+      // GC persists trimmed versions without re-dirtying itself, so the next tick stays idle.
+      for (let iteration = 2; iteration <= 7; iteration += 1) {
+        yield* fs.writeFileString(`${source}/script.sh`, `version-${iteration}`);
+        yield* manager.mutate({ type: "update", id: skillId });
+        yield* manager.drain;
+      }
+      yield* manager.tick;
+      expect((yield* manager.snapshot).skills[0]?.versions).toHaveLength(5);
+      yield* fs.makeDirectory(orphan, { recursive: true });
+      yield* manager.tick;
+      expect(yield* fs.exists(orphan)).toBe(true);
+
+      // Without mutations the hourly fallback still collects.
+      yield* TestClock.adjust("1 hour");
+      yield* manager.tick;
+      expect(yield* fs.exists(orphan)).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect(
     "views full text of a single managed or discovered skill including large SKILL.md files and nested references",
     () =>

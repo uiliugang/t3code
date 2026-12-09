@@ -170,7 +170,11 @@ export class SourceControlProvider extends Context.Service<
         RequirementIssueError
       >;
       readonly read: (
-        input: IssueContext & { readonly id: string },
+        input: IssueContext & {
+          readonly id: string;
+          /** Defaults to true. Set false when the caller does not need workflow transitions. */
+          readonly includeTransitions?: boolean;
+        },
       ) => Effect.Effect<RequirementIssueDetail, RequirementIssueError>;
       readonly people: (
         input: IssueContext & { readonly query: string },

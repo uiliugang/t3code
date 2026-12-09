@@ -4,12 +4,19 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { chatGitStatusAtom } from "./vcs";
 
+const { revalidationConfigs } = vi.hoisted(() => ({
+  revalidationConfigs: [] as Array<Record<string, unknown>>,
+}));
+
 vi.mock("../hooks/useSettings", () => ({ getClientSettings: () => ({ uiLanguage: "en" }) }));
 vi.mock("../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("@t3tools/client-runtime/state/vcs", () => ({
   createVcsActionManager: () => ({}),
   createVcsEnvironmentAtoms: () => ({}),
-  createVcsStatusRevalidationAtomFamily: () => () => null,
+  createVcsStatusRevalidationAtomFamily: (options: Record<string, unknown>) => {
+    revalidationConfigs.push(options);
+    return () => null;
+  },
 }));
 
 const status = (changes: Partial<VcsStatusResult> = {}) =>
@@ -26,6 +33,20 @@ const status = (changes: Partial<VcsStatusResult> = {}) =>
     pr: null,
     ...changes,
   } satisfies VcsStatusResult);
+
+describe("vcs revalidation", () => {
+  it("coalesces and caps branch refreshes while leaving status refreshes immediate", () => {
+    const branch = revalidationConfigs.find((config) => "wakeCooldownMs" in config);
+    expect(branch).toMatchObject({
+      wakeDebounceMs: 250,
+      wakeCooldownMs: 15_000,
+      wakeMaxConcurrency: 3,
+    });
+    const statusConfig = revalidationConfigs.find((config) => !("wakeCooldownMs" in config));
+    expect(statusConfig).toBeDefined();
+    expect(statusConfig).not.toHaveProperty("wakeMaxConcurrency");
+  });
+});
 
 describe("chatGitStatusAtom", () => {
   it("notifies only when a field the chat view reads changes", () => {

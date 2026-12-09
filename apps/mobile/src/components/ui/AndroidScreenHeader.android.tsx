@@ -1,13 +1,20 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { AppActivityIndicator } from "./AppActivityIndicator";
-import { Column, Text as NativeText, RNHostView } from "@expo/ui/jetpack-compose";
+import {
+  Column,
+  IconButton as ComposeIconButton,
+  Text as NativeText,
+  RNHostView,
+} from "@expo/ui/jetpack-compose";
+import { semantics, size as composeSize } from "@expo/ui/jetpack-compose/modifiers";
 
 import { use, useState, type ReactNode } from "react";
 import { useWindowDimensions, View } from "react-native";
 
-import type { AppSymbolName } from "./AppSymbol";
+import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { AndroidSheetGrabber } from "./AndroidSheetGrabber.android";
 import { NativeAppBar } from "./NativeAppBar.android";
+import { NativeThemeHost } from "./NativeThemeHost.android";
 import { IconButton } from "./IconButton";
 import { AndroidAnchoredMenu } from "./AndroidAnchoredMenu.android";
 import { createAndroidHeaderOverflow, splitAndroidHeaderControls } from "./headerMenu.android";
@@ -41,6 +48,18 @@ export function AndroidHeaderIconButton(props: {
 }
 
 export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu }) {
+  const { themeAppearance } = useAppearancePreferences();
+  const { colors } = useControlTheme();
+  const { iconSize, buttonSize } = useAndroidControlSizing();
+  const hasCustomButton = menu.customIcon !== undefined || menu.statusDot !== undefined;
+  const dotColor =
+    menu.statusDot === "active"
+      ? themeAppearance === "dark"
+        ? "#34d399"
+        : "#059669"
+      : colors["--color-icon-muted"];
+  const accessibilityLabel = menu.status ? `${menu.title}, ${menu.status}` : menu.title;
+
   return (
     <AndroidAnchoredMenu
       actions={menuActionsFromAppBarItems(menu.items)}
@@ -50,9 +69,69 @@ export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu })
         if (item && !item.disabled) item.onPress();
       }}
     >
-      {(open) => (
-        <AndroidHeaderIconButton accessibilityLabel={menu.title} icon={menu.icon} onPress={open} />
-      )}
+      {(open) =>
+        hasCustomButton ? (
+          <View accessible={false} style={{ width: buttonSize, height: buttonSize }}>
+            <NativeThemeHost
+              ignoreSafeAreaKeyboardInsets
+              style={{ width: buttonSize, height: buttonSize }}
+            >
+              <ComposeIconButton
+                onClick={open}
+                modifiers={[
+                  composeSize(buttonSize, buttonSize),
+                  semantics({ contentDescription: accessibilityLabel }),
+                ]}
+              >
+                {null}
+              </ComposeIconButton>
+            </NativeThemeHost>
+            <View
+              pointerEvents="none"
+              accessible={false}
+              importantForAccessibility="no-hide-descendants"
+              className="absolute inset-0 items-center justify-center"
+            >
+              <View className="relative items-center justify-center">
+                {menu.customIcon ? (
+                  menu.customIcon({
+                    size: iconSize,
+                    color: colors["--color-header-foreground"],
+                  })
+                ) : (
+                  <SymbolView
+                    name={menu.icon}
+                    size={iconSize}
+                    tintColorClassName="accent-header-foreground"
+                    type="monochrome"
+                  />
+                )}
+                {menu.statusDot !== undefined ? (
+                  <View
+                    style={{
+                      position: "absolute",
+                      top: -2,
+                      right: -3,
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: dotColor,
+                      borderWidth: 1.5,
+                      borderColor: colors["--color-header"],
+                    }}
+                  />
+                ) : null}
+              </View>
+            </View>
+          </View>
+        ) : (
+          <AndroidHeaderIconButton
+            accessibilityLabel={menu.title}
+            icon={menu.icon}
+            onPress={open}
+          />
+        )
+      }
     </AndroidAnchoredMenu>
   );
 }

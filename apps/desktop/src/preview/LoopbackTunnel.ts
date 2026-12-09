@@ -13,8 +13,10 @@ import type {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import type { NonEmptyReadonlyArray } from "effect/Array";
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -38,6 +40,10 @@ const MAX_FORWARD_CONNECTIONS = 64;
 const CONNECT_TIMEOUT = "10 seconds";
 const OWNER_LOOKUP_TIMEOUT = "5 seconds";
 const EPHEMERAL_BIND_ATTEMPTS = 8;
+// Whether an environment shares this machine's loopback changes slowly, but a tunnel reconnect can
+// wobble; answer repeats from cache and probe again after the TTL.
+const SHARES_LOOPBACK_CACHE_TTL = Duration.minutes(5);
+const SHARES_LOOPBACK_CACHE_CAPACITY = 64;
 
 const REPLY_SUCCEEDED = 0;
 const REPLY_FAILURE = 1;
@@ -147,27 +153,53 @@ const isTunnelEndpoint = (tunnelUrl: string, port: number) => {
 /** Set by the environment's /api/preview/tunnel when it reached the port and nothing listens. */
 const PORT_REFUSED_HEADER = "x-t3-tunnel-port-refused";
 
+/** Bytes only: the tunnel carries opaque frames, and the direct endpoint sees this narrower type. */
+type DestinationWriter = {
+  readonly write: (chunk: Uint8Array) => Effect.Effect<void, Socket.SocketError>;
+  readonly writeAll: (
+    chunks: NonEmptyReadonlyArray<Uint8Array>,
+  ) => Effect.Effect<void, Socket.SocketError>;
+};
+
+type DialDestinationResult =
+  | {
+      readonly _tag: "connected";
+      readonly pull: Effect.Effect<NonEmptyReadonlyArray<Uint8Array>, Socket.SocketError>;
+      readonly writer: DestinationWriter;
+    }
+  // The environment reached the port and nothing listens there: an expected answer, not a failure.
+  | { readonly _tag: "portRefused" };
+
 const dialDestination = Effect.fn("LoopbackTunnel.dialDestination")(function* (
   tunnelUrl: string,
   port: number,
-  onPortRefused?: () => void,
-) {
+  options?: { readonly allowPortRefused?: boolean },
+): Effect.fn.Return<DialDestinationResult, Socket.SocketError, Scope.Scope> {
   if (isTunnelEndpoint(tunnelUrl, port)) {
     const endpoint = yield* NodeSocket.makeNet({
       ...tunnelEndpoint(tunnelUrl),
       openTimeout: CONNECT_TIMEOUT,
     });
-    return { pull: yield* Socket.readerBytes(endpoint), writer: yield* endpoint.writer };
+    const endpointWriter = yield* endpoint.writer;
+    return {
+      _tag: "connected" as const,
+      pull: yield* Socket.readerBytes(endpoint),
+      writer: {
+        write: (chunk) => endpointWriter.write(chunk),
+        writeAll: (chunks) => endpointWriter.writeAll(chunks),
+      },
+    };
   }
   const url = new URL(tunnelUrl);
   url.searchParams.set("port", String(port));
+  let portRefused = false;
   const tunnel = yield* Effect.acquireRelease(
     Effect.sync(() => {
       // Closing before the handshake finishes emits an error after Socket's listeners are gone.
       const tunnel = new NodeWS.WebSocket(url).on("error", () => undefined);
-      if (onPortRefused) {
+      if (options?.allowPortRefused === true) {
         tunnel.on("unexpected-response", (_request, response) => {
-          if (response.headers[PORT_REFUSED_HEADER] !== undefined) onPortRefused();
+          if (response.headers[PORT_REFUSED_HEADER] !== undefined) portRefused = true;
           // Handled here, so `ws` leaves aborting the handshake to us.
           tunnel.terminate();
         });
@@ -176,9 +208,22 @@ const dialDestination = Effect.fn("LoopbackTunnel.dialDestination")(function* (
     }),
     (tunnel) => Effect.sync(() => tunnel.close()),
   );
-  const socket = yield* Socket.fromWebSocket(Effect.succeed(tunnel), {
-    openTimeout: CONNECT_TIMEOUT,
-  });
+  // A refused port can surface either while the handshake is acquired or when the reader is.
+  const connection = yield* Effect.gen(function* () {
+    const socket = yield* Socket.fromWebSocket(Effect.succeed(tunnel), {
+      openTimeout: CONNECT_TIMEOUT,
+    });
+    return yield* Socket.readerBytes(socket);
+  }).pipe(Effect.result);
+  if (Result.isFailure(connection)) {
+    if (portRefused) {
+      // The dial failed exactly because the port was refused, so the span records an answer.
+      yield* Effect.annotateCurrentSpan({ "tunnel.portRefused": true });
+      return { _tag: "portRefused" as const };
+    }
+    return yield* connection.failure;
+  }
+  const pull = connection.success;
   // Effect's WebSocket writer never waits for the send buffer; `ws` calls back once it is written.
   const sendAll = (chunks: NonEmptyReadonlyArray<Uint8Array>) =>
     Effect.callback<void>((resume) => {
@@ -188,7 +233,8 @@ const dialDestination = Effect.fn("LoopbackTunnel.dialDestination")(function* (
       );
     });
   return {
-    pull: yield* Socket.readerBytes(socket),
+    _tag: "connected" as const,
+    pull,
     writer: { write: (chunk: Uint8Array) => sendAll([chunk]), writeAll: sendAll },
   };
 });
@@ -445,12 +491,16 @@ const make = Effect.gen(function* () {
         if ("refusal" in request) return yield* writer.write(socksReply(request.refusal));
         const tunnelUrl = yield* requestAccess(environmentId);
         if (tunnelUrl === null) return yield* writer.write(socksReply(REPLY_FAILURE));
-        const destination = yield* dialDestination(tunnelUrl, request.port).pipe(Effect.option);
-        if (Option.isNone(destination)) return yield* writer.write(socksReply(REPLY_FAILURE));
+        const dialed = yield* dialDestination(tunnelUrl, request.port).pipe(Effect.option);
+        if (Option.isNone(dialed)) return yield* writer.write(socksReply(REPLY_FAILURE));
+        const destination = dialed.value;
+        if (destination._tag !== "connected") {
+          return yield* writer.write(socksReply(REPLY_FAILURE));
+        }
         yield* writer.write(socksReply(REPLY_SUCCEEDED));
         return yield* Effect.raceFirst(
-          pump(pull, destination.value.writer.writeAll),
-          pump(destination.value.pull, writer.writeAll),
+          pump(pull, destination.writer.writeAll),
+          pump(destination.pull, writer.writeAll),
         );
       },
       Effect.scoped,
@@ -473,6 +523,7 @@ const make = Effect.gen(function* () {
         const tunnelUrl = yield* requestAccess(environmentId);
         if (tunnelUrl === null) return;
         const destination = yield* dialDestination(tunnelUrl, port);
+        if (destination._tag !== "connected") return;
         return yield* Effect.raceFirst(
           pump(pull, destination.writer.writeAll),
           pump(destination.pull, writer.writeAll),
@@ -486,14 +537,27 @@ const make = Effect.gen(function* () {
   /**
    * Whether the environment's loopback is this machine's, by tunnelling a nonce to a local probe.
    * A forward there would accept the environment's own dials and loop through the tunnel.
+   * Repeated asks join one probe and reuse its answer for the TTL; failures are never cached, so a
+   * tunnel that comes back is probed again at once.
    */
-  const sharesLoopback = Effect.fn("LoopbackTunnel.sharesLoopback")(function* (
-    environmentId: string,
-  ) {
-    const tunnelUrl = yield* requestAccess(environmentId);
-    // Without access the answer is unknown, not "another machine": a forward could loop later.
-    if (tunnelUrl === null) return yield* new LoopbackTunnelUnavailableError({ environmentId });
-    return yield* probeLoopback(environmentId, tunnelUrl);
+  const sharesLoopbackCache = yield* Cache.makeWith(
+    (environmentId: string) =>
+      Effect.gen(function* () {
+        const tunnelUrl = yield* requestAccess(environmentId);
+        // Without access the answer is unknown, not "another machine": a forward could loop later.
+        if (tunnelUrl === null) return yield* new LoopbackTunnelUnavailableError({ environmentId });
+        return yield* probeLoopback(environmentId, tunnelUrl);
+      }),
+    {
+      capacity: SHARES_LOOPBACK_CACHE_CAPACITY,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? SHARES_LOOPBACK_CACHE_TTL : Duration.zero),
+    },
+  );
+
+  const sharesLoopback: LoopbackTunnel["Service"]["sharesLoopback"] = Effect.fn(
+    "LoopbackTunnel.sharesLoopback",
+  )(function* (environmentId: EnvironmentId) {
+    return yield* Cache.get(sharesLoopbackCache, environmentId);
   });
 
   /**
@@ -524,23 +588,20 @@ const make = Effect.gen(function* () {
           ),
         )
         .pipe(Effect.forkScoped);
-      let portRefused = false;
-      const destination = yield* dialDestination(
+      const dialed = yield* dialDestination(
         tunnelUrl,
         (probe.address as NetAddress.InetAddress).port,
-        () => {
-          portRefused = true;
-        },
+        { allowPortRefused: true },
       ).pipe(Effect.option);
-      if (Option.isNone(destination)) {
-        if (portRefused) return false;
-        return yield* unavailable;
-      }
-      yield* destination.value.writer.write(nonce);
+      if (Option.isNone(dialed)) return yield* unavailable;
+      const destination = dialed.value;
+      // Reaching the environment but finding nothing on the probe port proves it is another machine.
+      if (destination._tag === "portRefused") return false;
+      yield* destination.writer.write(nonce);
       // An answer or a close means a service on another machine took the connection.
       const answer = yield* Effect.raceFirst(
         Deferred.await(arrived).pipe(Effect.as(true)),
-        destination.value.pull.pipe(Effect.as(false)),
+        destination.pull.pipe(Effect.as(false)),
       ).pipe(Effect.timeoutOption(PROBE_TIMEOUT));
       if (Option.isNone(answer)) return yield* unavailable;
       return answer.value;
