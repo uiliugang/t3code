@@ -2948,6 +2948,9 @@ it.live("a retried move resends the subagent branches stored on the bundle it al
       expect(departing.sentBundle?.subagentBranches).toHaveLength(1);
       expect(departing.sentBundle?.subagentBranches?.[0]?.branch).toBe(sentBranch);
       expect(departing.sentBundle?.subagentBranches?.[0]?.commit).toEqual(expect.any(String));
+      // The bundle always records all three keys, including the no-LFS case.
+      expect(departing.sentBundle?.lfs).toBe(false);
+      expect(departing.sentBundle?.subagentLfs).toBe(false);
 
       // The source checkout is gone before the retried import.
       yield* fileSystem.remove(laptopRepo, { recursive: true });
@@ -2962,145 +2965,7 @@ it.live("a retried move resends the subagent branches stored on the bundle it al
   ).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live(
-  "a retried move restores subagent branches from a sent bundle recorded before they existed",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const fetch = yield* FetchHttpClient.Fetch;
-        const { root, laptopRepo, boxRepo } = yield* makeRepos;
-        const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-        const destination = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-        // The first import attempt never reaches the box; the retry after the record was
-        // downgraded does. The first upload succeeds, the retried one fails.
-        const dropped = yield* Ref.make(2);
-        const uploads = { fail: false };
-        const source = yield* makeLaptop(
-          laptopRepo,
-          turns,
-          undefined,
-          undefined,
-          undefined,
-          false,
-          undefined,
-          undefined,
-          undefined,
-          false,
-          false,
-          dropped,
-        ).pipe(
-          Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
-            const url = new URL(String(input));
-            if (!uploads.fail || !url.pathname.startsWith("/api/attachments/upload/")) {
-              return fetch(input, init);
-            }
-            return Promise.resolve(
-              new Response("Upload exceeds the destination limit.", {
-                status: 413,
-                headers: { "content-type": "text/plain" },
-              }),
-            );
-          }),
-        );
-        yield* linkTo(source.links, destination, "full-access");
-        yield* seedThread(source, laptopRepo);
-
-        // A subagent worked in a checkout of its own.
-        const own = path.join(root, "laptop-subagent");
-        yield* git(laptopRepo, ["worktree", "add", "--quiet", "-b", "sub/bisect", own]);
-        yield* fileSystem.writeFileString(path.join(own, "bisect.md"), "# first bad commit\n");
-        yield* git(own, ["add", "bisect.md"]);
-        yield* git(own, ["commit", "--quiet", "-m", "Bisect the flake"]);
-        const childId = ThreadId.make("thread:laptop-subagent");
-        yield* source.orchestrator.dispatch({
-          type: "thread.create",
-          createdBy: "agent",
-          creationSource: "mcp",
-          commandId: CommandId.make("command:create:laptop-subagent"),
-          threadId: childId,
-          projectId: ProjectId.make("project:laptop"),
-          title: "Bisect the flake",
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: "sub/bisect",
-          worktreePath: own,
-        });
-        const now = yield* DateTime.now;
-        yield* source.sink.write({
-          events: [
-            {
-              type: "subagent.updated",
-              threadId,
-              id: EventId.make("event:handoff-subagent-branch"),
-              occurredAt: now,
-              payload: {
-                id: NodeId.make("native-task:handoff-subagent-branch"),
-                threadId,
-                runId: null,
-                parentNodeId: NodeId.make("node:handoff-root"),
-                origin: "app_owned",
-                createdBy: "agent",
-                driver: ProviderDriverKind.make("codex"),
-                providerInstanceId: modelSelection.instanceId,
-                providerThreadId: null,
-                childThreadId: childId,
-                nativeTaskRef: null,
-                prompt: "Bisect the flake in your own checkout.",
-                title: null,
-                model: null,
-                status: "completed",
-                result: "Found the first bad commit.",
-                startedAt: now,
-                completedAt: now,
-                updatedAt: now,
-              },
-            },
-          ],
-        });
-
-        const failed = yield* source.handoff
-          .start({ threadId, environmentId: box.environmentId })
-          .pipe(Effect.flip);
-        expect(failed.message).toContain("stopped answering");
-        const departing = (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff;
-        expect(departing).toMatchObject({ state: "departing", confirmingImport: true });
-        if (departing?.state !== "departing" || departing.sentBundle === undefined) return;
-        const sentBranch = `t3code/moved/${departing.handoffId.slice(0, 8)}/1-sub-bisect`;
-        expect(departing.sentBundle.subagentBranches).toHaveLength(1);
-
-        // A record written before `subagentBranches` existed: it has no key at all.
-        const oldBundle = {
-          attachmentId: departing.sentBundle.attachmentId,
-          branch: departing.sentBundle.branch,
-          tip: departing.sentBundle.tip,
-          snapshot: departing.sentBundle.snapshot,
-        };
-        yield* source.orchestrator.dispatch({
-          type: "thread.handoff.update",
-          commandId: CommandId.make("command:handoff:old-bundle"),
-          threadId,
-          expected: "departing",
-          handoff: { ...departing, sentBundle: oldBundle },
-        });
-
-        // The source checkout is still there, so the retry packs the branch again; the upload
-        // fails, so it reuses the old bundle and must carry that branch from the new pack.
-        uploads.fail = true;
-        yield* source.handoff.settle(threadId);
-
-        const moved = (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff;
-        expect(moved?.state).toBe("departed");
-        if (moved?.state !== "departed") return;
-        const there = yield* idle(destination.orchestrator, moved.threadId);
-        expect(there.thread.movedSubagentBranches).toEqual([sentBranch]);
-      }),
-    ).pipe(Effect.provide(layerTestHost)),
-);
-
-it.live("a retried move falls back when a legacy sent bundle lacks a subagent's newer commit", () =>
+it.live("a reused sent bundle without subagent metadata imports the thread alone", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -3110,10 +2975,9 @@ it.live("a retried move falls back when a legacy sent bundle lacks a subagent's 
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const destination = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
       // The first import attempt never reaches the box; the retry after the record was
-      // downgraded does. The first upload succeeds; the re-upload with the subagent's new
-      // commit is over the destination's limit, while the thread-only retry fits.
+      // downgraded does. The first upload succeeds, the retried one fails.
       const dropped = yield* Ref.make(2);
-      const uploads = { fail: 0 };
+      const uploads = { fail: false };
       const source = yield* makeLaptop(
         laptopRepo,
         turns,
@@ -3130,10 +2994,9 @@ it.live("a retried move falls back when a legacy sent bundle lacks a subagent's 
       ).pipe(
         Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
           const url = new URL(String(input));
-          if (uploads.fail <= 0 || !url.pathname.startsWith("/api/attachments/upload/")) {
+          if (!uploads.fail || !url.pathname.startsWith("/api/attachments/upload/")) {
             return fetch(input, init);
           }
-          uploads.fail--;
           return Promise.resolve(
             new Response("Upload exceeds the destination limit.", {
               status: 413,
@@ -3206,10 +3069,8 @@ it.live("a retried move falls back when a legacy sent bundle lacks a subagent's 
       const departing = (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff;
       expect(departing).toMatchObject({ state: "departing", confirmingImport: true });
       if (departing?.state !== "departing" || departing.sentBundle === undefined) return;
-      const sentBranch = `t3code/moved/${departing.handoffId.slice(0, 8)}/1-sub-bisect`;
-      expect(departing.sentBundle.subagentBranches).toHaveLength(1);
 
-      // A record written before `subagentBranches` existed: it has no key at all.
+      // A record made before the metadata keys existed: it has none of them.
       const oldBundle = {
         attachmentId: departing.sentBundle.attachmentId,
         branch: departing.sentBundle.branch,
@@ -3224,23 +3085,18 @@ it.live("a retried move falls back when a legacy sent bundle lacks a subagent's 
         handoff: { ...departing, sentBundle: oldBundle },
       });
 
-      // The subagent commits again after the bundle was sent, so the reused bundle cannot
-      // hold its newest work and the destination refuses the import that declares it.
-      yield* fileSystem.writeFileString(path.join(own, "bisect.md"), "# still bisecting\n");
-      yield* git(own, ["commit", "--quiet", "-am", "Note the flaky test"]);
-
-      uploads.fail = 1;
+      // The source checkout is still there, so the retry packs the branch again; the upload
+      // fails, so it reuses the old bundle, which never carried the branch. The thread still
+      // lands, but nothing claims the subagent's newer commit went with it.
+      uploads.fail = true;
       yield* source.handoff.settle(threadId);
 
       const moved = (yield* source.orchestrator.getThreadProjection(threadId)).thread.handoff;
       expect(moved?.state).toBe("departed");
       if (moved?.state !== "departed") return;
       const there = yield* idle(destination.orchestrator, moved.threadId);
-      // The thread moved with its checkout but without the branch the old bundle could not
-      // hold, so nothing claims that branch arrived.
       expect(there.thread.movedSubagentBranches).toBeUndefined();
       expect(there.thread.worktreePath).not.toBeNull();
-      expect((yield* git(boxRepo, ["branch", "--list", sentBranch])).trim()).toBe("");
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

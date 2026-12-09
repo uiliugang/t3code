@@ -182,9 +182,6 @@ const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
     ?.split(", ")
     .includes(`"${name}"`) === true;
 
-// The destination proved the re-sent bundle lacks work the import declared (HandoffGit.apply).
-const MISSING_SENT_SUBAGENT_WORK = "The bundle does not hold the subagent work it was sent with.";
-
 type ImportedAttachment = NonNullable<OrchestratorMcpImportedMessage["attachments"]>[number];
 
 const importedMessageBytes = (message: OrchestratorMcpImportedMessage) =>
@@ -1122,18 +1119,17 @@ const make = Effect.gen(function* () {
         });
       }
       const bundle = uploaded ?? handoff.sentBundle;
-      // A retry that could not upload its own bundle reuses the sent one's persisted metadata.
-      // An older record has no `subagentBranches` key at all (an explicit `[]` is authoritative):
-      // fall back to this pack's branches rather than lose them. The same goes for the LFS flags.
+      // A retry that could not upload its own bundle reuses whatever the sent one recorded.
+      // `sentBundle` and `subagentBranches` are introduced together here, so new records always
+      // write these keys; an external older record missing them simply carried no subagent work.
+      // Never mix this pack's commits into an old bundle that never reached the other machine.
       const sentBundle = handoff.sentBundle;
       const reusingSentBundle = uploaded == null && sentBundle !== undefined;
       const subagentBranches = reusingSentBundle
-        ? (sentBundle.subagentBranches ?? packedSubagentBranches)
+        ? (sentBundle.subagentBranches ?? [])
         : packedSubagentBranches;
-      const lfs = reusingSentBundle ? (sentBundle.lfs ?? packedLfs) : packedLfs;
-      const subagentLfs = reusingSentBundle
-        ? (sentBundle.subagentLfs ?? packedSubagentLfs)
-        : packedSubagentLfs;
+      const lfs = reusingSentBundle ? (sentBundle.lfs ?? false) : packedLfs;
+      const subagentLfs = reusingSentBundle ? (sentBundle.subagentLfs ?? false) : packedSubagentLfs;
       // The report must name the branches this import actually carries. A reusing retry may send
       // an older bundle whose branches differ from this pack's, and this pack never reached the
       // other machine.
@@ -1190,69 +1186,8 @@ const make = Effect.gen(function* () {
         }),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
       };
-      // A re-sent bundle recorded before `subagentBranches` existed can predate a subagent's
-      // newest commit, and the destination then refuses it as not holding that work. The
-      // rejected import also spends the re-sent bundle's upload, so the retry packs the thread
-      // alone and lands it without the branches, which stay on this machine.
-      const fallbackImportArgs =
-        reusingSentBundle &&
-        sentBundle?.subagentBranches === undefined &&
-        subagentBranches.length > 0
-          ? {
-              ...importBase,
-              messages: yield* conversation({
-                threadId,
-                scope,
-                resolved,
-                reports: subagentReports(subagents, []),
-              }),
-            }
-          : undefined;
       const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
         forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
-      const importWithoutSubagentWork = Effect.fn("ThreadHandoff.importWithoutSubagentWork")(
-        function* (
-          args: typeof importArgs & { readonly group?: ThreadGroup },
-          refusal: OrchestratorMcpFailure,
-        ) {
-          const mainOnly = yield* git
-            .pack({
-              cwd,
-              handoffId: handoff.handoffId,
-              outDir: tempDir,
-              trackedFolders,
-              extras: [],
-            })
-            .pipe(Effect.orElseSucceed(() => undefined));
-          const reuploaded =
-            mainOnly === undefined
-              ? null
-              : yield* uploadFile({
-                  scope,
-                  environmentId: handoff.environmentId,
-                  resolved,
-                  filePath: mainOnly.bundlePath,
-                  type: "file",
-                  name: `${mainOnly.snapshot.slice(0, 12)}.bundle`,
-                  mimeType: "application/x-git-bundle",
-                  sizeBytes: mainOnly.bundleBytes,
-                  noiseLimit: "error",
-                }).pipe(Effect.orElseSucceed(() => null));
-          if (mainOnly === undefined || reuploaded === null) return yield* refusal;
-          return yield* importWith({
-            ...args,
-            bundle: {
-              attachmentId: reuploaded.attachmentId,
-              branch: mainOnly.branch,
-              tip: mainOnly.tip,
-              snapshot: mainOnly.snapshot,
-              ...(mainOnly.projectSubpath === ""
-                ? {}
-                : { projectSubpath: mainOnly.projectSubpath }),
-            },
-          });
-        },
-      );
       const group = thread.group;
       const importThere = group
         ? importWith({ ...importArgs, group }).pipe(
@@ -1263,16 +1198,6 @@ const make = Effect.gen(function* () {
             ),
           )
         : importWith(importArgs);
-      const sendImport =
-        fallbackImportArgs === undefined
-          ? importThere
-          : importThere.pipe(
-              Effect.catchIf(
-                (error) =>
-                  error.code === "invalid_request" && error.message === MISSING_SENT_SUBAGENT_WORK,
-                (error) => importWithoutSubagentWork(fallbackImportArgs, error),
-              ),
-            );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* setHandoff(
@@ -1293,7 +1218,7 @@ const make = Effect.gen(function* () {
           Effect.uninterruptible,
         );
       }
-      const reply = yield* Effect.result(sendImport);
+      const reply = yield* Effect.result(importThere);
       if (reply._tag === "Success") return reply.success;
       if (reply.failure.code !== "orchestration_error") {
         // A retried import returns the thread an earlier one created, so a refusal means none landed.
@@ -1302,7 +1227,7 @@ const make = Effect.gen(function* () {
       }
       // The reply may have been lost after the import landed. Ask again; an `invalid_request`
       // proves the thread was never created there, so the move is definitely failed.
-      const retry = yield* Effect.result(sendImport);
+      const retry = yield* Effect.result(importThere);
       if (retry._tag === "Success") return retry.success;
       if (retry.failure.code === "invalid_request") {
         uncertain = false;
