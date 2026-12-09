@@ -18,7 +18,9 @@ vi.mock(import("../../hooks/useUiTranslation"), async () => {
 
 const setup = vi.hoisted(() => ({
   auth: null as ProviderAuthState | null,
+  authError: null as string | null,
   installation: null as ProviderInstallState | null,
+  installError: null as string | null,
   authState: vi.fn(() => "auth"),
   installState: vi.fn(() => "installation"),
   startAuth: vi.fn(),
@@ -64,11 +66,11 @@ vi.mock(import("../../state/query"), async (original) => {
   };
   return {
     ...(await original()),
-    useEnvironmentQuery: ((atom: string) => ({
+    useEnvironmentQuery: ((atom: string | null) => ({
       data: useSyncExternalStore(subscribe, () =>
-        atom === "auth" ? setup.auth : setup.installation,
+        atom === null ? null : atom === "auth" ? setup.auth : setup.installation,
       ),
-      error: null,
+      error: atom === null ? null : atom === "auth" ? setup.authError : setup.installError,
       isPending: false,
       refresh: vi.fn(),
     })) as never,
@@ -119,6 +121,8 @@ interface SectionOptions {
   provider?: ServerProvider;
   enabled?: boolean;
   binaryPath?: string;
+  displayName?: string;
+  managedRuntime?: boolean;
 }
 
 function section(options: SectionOptions = {}) {
@@ -132,8 +136,8 @@ function section(options: SectionOptions = {}) {
       enabled={options.enabled ?? true}
       readOnly={options.readOnly ?? false}
       onEnable={vi.fn()}
-      displayName="Antigravity"
-      managedRuntime
+      displayName={options.displayName ?? "Antigravity"}
+      managedRuntime={options.managedRuntime ?? true}
     />
   );
 }
@@ -162,6 +166,8 @@ async function renderSetup(options: SectionOptions = {}) {
 function resetSetup() {
   vi.clearAllMocks();
   setup.auth = authState();
+  setup.authError = null;
+  setup.installError = null;
   setup.installation = {
     driver: ProviderDriverKind.make("antigravity"),
     operationId: null,
@@ -212,5 +218,38 @@ describe("Antigravity setup", () => {
       }),
     );
     expect(screen.occurrences("Signed in.")).toBe(1);
+  });
+
+  it("skips auth when canAuthenticate is false, uses the provider name on runtime removal, and avoids duplicate auth errors", async () => {
+    resetSetup();
+    setup.installation = {
+      ...setup.installation!,
+      driver: ProviderDriverKind.make("codex"),
+      installedVersion: "0.156.1",
+      canRemove: true,
+    };
+    const codexProvider: ServerProvider = {
+      ...provider,
+      driver: ProviderDriverKind.make("codex"),
+      setup: { canAuthenticate: false, canInstall: true },
+    };
+
+    await using nonAuthScreen = await renderSetup({
+      provider: codexProvider,
+      displayName: "Codex",
+      managedRuntime: false,
+    });
+    expect(setup.authState).not.toHaveBeenCalled();
+    expect(nonAuthScreen.occurrences("Account")).toBe(0);
+    await nonAuthScreen.click("Remove downloaded runtime");
+    expect(setup.confirm).toHaveBeenCalledWith(
+      "Remove the downloaded Codex runtime from Remote Google device? Sign-in and thread history are kept.",
+    );
+
+    resetSetup();
+    setup.authError = "This provider does not support sign-in in T3 Code.";
+    await using authErrorScreen = await renderSetup();
+    expect(authErrorScreen.occurrences(setup.authError)).toBe(1);
+    expect(authErrorScreen.button("Retry setup status")).not.toBeNull();
   });
 });

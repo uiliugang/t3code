@@ -870,6 +870,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
         );
         identities.push(instance.continuationIdentity.continuationKey);
         expect(instance.auth).toBeUndefined();
+        expect((yield* instance.snapshot.getSnapshot).setup).toEqual({
+          canAuthenticate: false,
+          canInstall: false,
+        });
         expect(instance.consumeResetCredit).toBeUndefined();
         const native = yield* instance.resolveNativeCli!;
         expect(native.command).toBe("/selected/codex");
@@ -1246,7 +1250,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
       const watchedPath = yield* Deferred.make<string>();
       const homeEvents = yield* Queue.unbounded<FileSystem.WatchEvent>();
       const probes = yield* Queue.unbounded<void>();
-      yield* CodexDriver.create({
+      const instance = yield* CodexDriver.create({
         instanceId: ProviderInstanceId.make("codex-auth-watch"),
         displayName: "Codex auth watch",
         enabled: true,
@@ -1279,6 +1283,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
           ),
         ),
       );
+      expect(instance.auth).toBeDefined();
+      expect((yield* instance.snapshot.getSnapshot).setup).toEqual({
+        canAuthenticate: true,
+        canInstall: true,
+      });
       expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
       yield* Queue.take(probes);
 

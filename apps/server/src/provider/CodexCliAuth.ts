@@ -8,6 +8,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
@@ -45,6 +46,16 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
     readonly launchArgs?: string | undefined;
     readonly environment?: NodeJS.ProcessEnv | undefined;
   };
+  readonly resolveLaunch?: Effect.Effect<
+    {
+      readonly binaryPath: string;
+      readonly homePath?: string | undefined;
+      readonly launchArgs?: string | undefined;
+      readonly environment?: NodeJS.ProcessEnv | undefined;
+    },
+    ProviderSetupError,
+    Scope.Scope
+  >;
   /** Runs after Codex confirms a sign-in or sign-out, to refresh the provider snapshot. */
   readonly onChanged: Effect.Effect<void>;
 }) {
@@ -58,13 +69,17 @@ export const makeCodexCliAuth = Effect.fn("makeCodexCliAuth")(function* (options
     });
 
   const openClient = (operation: string) =>
-    withCodexAppServerClient({ ...options.launch, cwd: process.cwd() }).pipe(
-      Effect.map(({ client }) => client),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.mapError((cause) =>
-        isSpawnError(cause)
-          ? failure(operation, "Codex is not installed. Install Codex, then sign in.", cause)
-          : failure(operation, "Could not start Codex. Try again.", cause),
+    (options.resolveLaunch ?? Effect.succeed(options.launch)).pipe(
+      Effect.flatMap((launch) =>
+        withCodexAppServerClient({ ...launch, cwd: process.cwd() }).pipe(
+          Effect.map(({ client }) => client),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.mapError((cause) =>
+            isSpawnError(cause)
+              ? failure(operation, "Codex is not installed. Install Codex, then sign in.", cause)
+              : failure(operation, "Could not start Codex. Try again.", cause),
+          ),
+        ),
       ),
     );
 
