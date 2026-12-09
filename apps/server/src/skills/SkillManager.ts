@@ -153,11 +153,13 @@ const make = Effect.gen(function* () {
     next: SkillCatalog,
     options?: { readonly markGcDirty?: boolean },
   ) {
-    if (options?.markGcDirty !== false) yield* Ref.set(gcDirty, true);
     yield* writeLock.withPermits(1)(
       Effect.gen(function* () {
         yield* store.saveCatalog(next);
         yield* Ref.set(state, { ...next, jobs: (yield* Ref.get(state)).jobs ?? [] });
+        // Set inside the lock, after the write, so a GC that clears the flag while this save
+        // waits cannot swallow the dirty signal.
+        if (options?.markGcDirty !== false) yield* Ref.set(gcDirty, true);
         yield* SubscriptionRef.update(revision, (n) => n + 1);
       }),
     );
@@ -165,12 +167,14 @@ const make = Effect.gen(function* () {
   const saveJobs = Effect.fn("SkillManager.saveJobs")(function* (
     update: (jobs: ReadonlyArray<SkillJob>) => ReadonlyArray<SkillJob>,
   ) {
-    yield* Ref.set(gcDirty, true);
     yield* writeLock.withPermits(1)(
       Effect.gen(function* () {
         const current = yield* Ref.get(state);
         const { retained, pruned } = yield* store.saveJobs(update(current.jobs ?? []));
         yield* Ref.set(state, { ...current, jobs: retained });
+        // Set inside the lock, after the write, so a GC that clears the flag while this save
+        // waits cannot swallow the dirty signal.
+        yield* Ref.set(gcDirty, true);
         yield* SubscriptionRef.update(revision, (n) => n + 1);
         for (const job of pruned) {
           if (job.input.type === "copy")

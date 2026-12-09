@@ -141,11 +141,12 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<
 
 const DAY_MS = 86_400_000;
 /** Total provider log bytes retained; older files are reclaimed above this. */
-export const PROVIDER_LOGS_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+const PROVIDER_LOGS_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 /** Recent logs stay even above the quota; above EventNdjsonLogger's idle sink window. */
-export const PROVIDER_LOGS_RECENT_GRACE_MS = 60 * 60 * 1_000;
+const PROVIDER_LOGS_RECENT_GRACE_MS = 60 * 60 * 1_000;
 /** A truncated merged-PR listing cannot prove absence for this long before re-querying. */
 const UNMERGED_BRANCH_PR_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
+const MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES = 2_048;
 const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} days`);
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
@@ -1618,12 +1619,15 @@ const make = Effect.gen(function* () {
     const resolveBranchPullRequest = (repositoryCwd: string, branch: string) =>
       Effect.suspend(() => {
         const key = `${repositoryCwd}\0${branch}`;
+        // Branch cleanup may spell the same repository through a symlink; the shared map is
+        // keyed by the resolved path so both phases hit the same entry.
+        const sharedKey = `${pathKey(repositoryCwd)}\0${branch}`;
         const cached = branchPullRequestsByRepositoryBranch.get(key);
         if (cached !== undefined) return Effect.succeed(cached);
         // Reuse a non-null lookup from branch cleanup earlier in this automatic sweep. A null
         // there may have missed a fork's pull request, so it is queried again with the wider
         // `includeHeadRepository` search.
-        const shared = trigger === "automatic" ? sweepPullRequests.get(key) : undefined;
+        const shared = trigger === "automatic" ? sweepPullRequests.get(sharedKey) : undefined;
         if (shared != null) return Effect.succeed(shared);
         return Effect.tap(
           gitManager.branchPullRequest(
@@ -1638,7 +1642,7 @@ const make = Effect.gen(function* () {
             Effect.sync(() => {
               branchPullRequestsByRepositoryBranch.set(key, pullRequest);
               if (trigger === "automatic" && pullRequest !== null)
-                sweepPullRequests.set(key, pullRequest);
+                sweepPullRequests.set(sharedKey, pullRequest);
             }),
         );
       });
@@ -2966,7 +2970,7 @@ const make = Effect.gen(function* () {
         const base = path.basename(config.providerEventLogPath);
         const prefix = `${base.slice(0, base.length - path.extname(base).length)}.`;
         const names = new Set(yield* fs.readDirectory(realProviderRoot));
-        const files: Array<{ path: string; bytes: number; mtime: number }> = [];
+        const files: Array<{ path: string; bytes: number; mtime: number | null }> = [];
         for (const name of names) {
           if (!name.startsWith(prefix)) continue;
           const rest = name.slice(prefix.length);
@@ -2975,28 +2979,41 @@ const make = Effect.gen(function* () {
           const baseLog = name.replace(/\.\d+$/, "");
           if (names.has(`${baseLog}.rotating`) || names.has(`${baseLog}.rotating.json`)) continue;
           const target = path.join(realProviderRoot, name);
-          const stat = yield* fs.lstat(target);
-          if (stat.type !== "File") continue;
+          // EventNdjsonLogger may rotate or delete a file between listing and stat.
+          const stat = yield* fs
+            .lstat(target)
+            .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+          if (stat === null || stat.type !== "File") continue;
+          const realTarget = yield* fs
+            .realPath(target)
+            .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+          if (realTarget !== target) continue;
           const modified = Option.getOrNull(stat.mtime);
           files.push({
             path: target,
             bytes: Number(stat.size),
-            mtime: modified === null ? 0 : modified.getTime(),
+            // Unknown mtime must not sort as the epoch and become the first deletion.
+            mtime: modified === null ? null : modified.getTime(),
           });
         }
         let totalBytes = files.reduce((sum, file) => sum + file.bytes, 0);
         if (totalBytes > PROVIDER_LOGS_MAX_TOTAL_BYTES) {
           files.sort(
-            (left, right) => left.mtime - right.mtime || left.path.localeCompare(right.path),
+            (left, right) =>
+              (left.mtime ?? 0) - (right.mtime ?? 0) || left.path.localeCompare(right.path),
           );
           const recentCutoff = now - PROVIDER_LOGS_RECENT_GRACE_MS;
           for (const file of files) {
             if (totalBytes <= PROVIDER_LOGS_MAX_TOTAL_BYTES) break;
-            if (file.mtime >= recentCutoff) continue;
+            if (file.mtime === null || file.mtime >= recentCutoff) continue;
             const current = (yield* settingsService.getSettings).storageCleanup;
             if (current.logsAfterDays !== days) return removed;
-            yield* fs.remove(file.path);
+            const deleted = yield* fs.remove(file.path).pipe(
+              Effect.as(true),
+              Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+            );
             totalBytes -= file.bytes;
+            if (!deleted) continue;
             removed.files++;
             removed.bytes += file.bytes;
           }
@@ -3302,32 +3319,41 @@ const make = Effect.gen(function* () {
                     ),
                   );
                 } else {
-                  const sharedKey = `${cwd}\0${branch.name}`;
+                  const sharedKey = `${pathKey(cwd)}\0${branch.name}`;
                   let pr = sweepPullRequests.get(sharedKey) ?? null;
                   if (pr === null) {
                     pr = yield* gitManager.branchPullRequest(
                       { cwd, branch: branch.name },
                       { confirmTerminal: false },
                     );
-                    if (pr !== null) sweepPullRequests.set(sharedKey, pr);
+                    // Worktree cleanup reuses this map without confirming the terminal state,
+                    // so only an unmerged answer is safe to share.
+                    if (pr !== null && pr.state !== "merged") sweepPullRequests.set(sharedKey, pr);
                   }
                   // Only a merged answer needs a fresh git confirmation before deletion.
-                  merged =
-                    mergedMatches(pr) &&
-                    mergedMatches(
-                      yield* gitManager.branchPullRequest(
-                        { cwd, branch: branch.name },
-                        { freshGitState: true },
-                      ),
+                  if (mergedMatches(pr)) {
+                    const confirmed = yield* gitManager.branchPullRequest(
+                      { cwd, branch: branch.name },
+                      { freshGitState: true },
                     );
+                    if (confirmed !== null) sweepPullRequests.set(sharedKey, confirmed);
+                    merged = mergedMatches(confirmed);
+                  }
                 }
                 if (
                   !merged &&
                   mergedPrBranches !== null &&
                   mergedPrListTruncated &&
                   !mergedPrBranches.has(branch.name)
-                )
+                ) {
+                  // Re-insert to keep the entry newest, and evict the oldest when full.
+                  unmergedBranchPrCache.delete(branchKey);
+                  if (unmergedBranchPrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
+                    const oldest = unmergedBranchPrCache.keys().next().value;
+                    if (oldest !== undefined) unmergedBranchPrCache.delete(oldest);
+                  }
                   unmergedBranchPrCache.set(branchKey, now);
+                }
               }
             }
             if (!merged) return keep("not merged into main or master");
@@ -3721,7 +3747,9 @@ const make = Effect.gen(function* () {
     sweepPullRequests.clear();
     if (trigger === "manual") unmergedBranchPrCache.clear();
     for (const [key, checkedAt] of unmergedBranchPrCache)
-      if (now - checkedAt >= UNMERGED_BRANCH_PR_CACHE_TTL_MS) unmergedBranchPrCache.delete(key);
+      // A backwards wall-clock jump would otherwise keep the entry forever.
+      if (checkedAt > now || now - checkedAt >= UNMERGED_BRANCH_PR_CACHE_TTL_MS)
+        unmergedBranchPrCache.delete(key);
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];

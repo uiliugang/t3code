@@ -182,6 +182,14 @@ export const layerFromProjectStore: Layer.Layer<
     const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
     const fsOption = yield* Effect.serviceOption(FileSystem.FileSystem);
     const pathOption = yield* Effect.serviceOption(Path.Path);
+    // Resolved once per policy instance; each repository probe would otherwise rebuild it.
+    const hasGitDirectory =
+      Option.isSome(fsOption) && Option.isSome(pathOption)
+        ? yield* makeHasGitDirectory.pipe(
+            Effect.provideService(FileSystem.FileSystem, fsOption.value),
+            Effect.provideService(Path.Path, pathOption.value),
+          )
+        : undefined;
 
     const selectBusyCandidateThreadIds = (sql: SqlClient.SqlClient, excludedThreadId: ThreadId) =>
       sql<{ readonly thread_id: string }>`
@@ -189,8 +197,16 @@ export const layerFromProjectStore: Layer.Layer<
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
           AND t.thread_id != ${excludedThreadId}
-          AND COALESCE(json_extract(t.payload_json, '$.lineage.sideChat'), 0) != 1
-          AND COALESCE(json_extract(t.payload_json, '$.lineage.readOnlyWorkspace'), 0) != 1
+          AND COALESCE(
+            CASE WHEN json_valid(t.payload_json)
+              THEN json_extract(t.payload_json, '$.lineage.sideChat') END,
+            0
+          ) != 1
+          AND COALESCE(
+            CASE WHEN json_valid(t.payload_json)
+              THEN json_extract(t.payload_json, '$.lineage.readOnlyWorkspace') END,
+            0
+          ) != 1
           AND (
             t.thread_id IN (
               SELECT thread_id FROM orchestration_v2_projection_runs
@@ -224,8 +240,10 @@ export const layerFromProjectStore: Layer.Layer<
                 AND task.completion_delivery_state IN ('claimed', 'pending')
                 AND task.origin = 'app_owned'
                 AND i.status IN ('completed', 'interrupted', 'failed', 'cancelled')
-                AND json_extract(r.payload_json, '$.delegatedCompletion.disposition') = 'open'
-                AND json_extract(r.payload_json, '$.delegatedCompletion.delivery.messageId') IS NOT NULL
+                AND CASE WHEN json_valid(r.payload_json)
+                  THEN json_extract(r.payload_json, '$.delegatedCompletion.disposition') END = 'open'
+                AND CASE WHEN json_valid(r.payload_json)
+                  THEN json_extract(r.payload_json, '$.delegatedCompletion.delivery.messageId') END IS NOT NULL
             )
             OR (
               json_type(t.payload_json, '$.pullRequests') = 'array'
@@ -247,38 +265,39 @@ export const layerFromProjectStore: Layer.Layer<
         FROM orchestration_v2_projection_threads
         WHERE deleted_at IS NULL
           AND thread_id != ${excludedThreadId}
-          AND json_extract(payload_json, '$.workspace') IS NOT NULL
-          AND COALESCE(json_extract(payload_json, '$.lineage.sideChat'), 0) != 1
-          AND COALESCE(json_extract(payload_json, '$.lineage.readOnlyWorkspace'), 0) != 1
+          AND CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.workspace') END IS NOT NULL
+          AND COALESCE(
+            CASE WHEN json_valid(payload_json)
+              THEN json_extract(payload_json, '$.lineage.sideChat') END,
+            0
+          ) != 1
+          AND COALESCE(
+            CASE WHEN json_valid(payload_json)
+              THEN json_extract(payload_json, '$.lineage.readOnlyWorkspace') END,
+            0
+          ) != 1
       `;
 
     // A directory that exists but has no Git directory cannot be another task's checkout, so it
     // is skipped without a git subprocess or an inspect failure span.
-    const inspectRepositoryIfPresent = Effect.fn("RuntimePolicyV2.inspectRepositoryIfPresent")(
-      function* (cwd: string) {
-        if (!Option.isSome(repositoryResolver)) return Option.none<WorkspaceCheckoutIdentity>();
-        if (Option.isSome(fsOption) && Option.isSome(pathOption)) {
-          const exists = yield* fsOption.value.exists(cwd).pipe(Effect.orElseSucceed(() => false));
-          if (exists) {
-            const hasGitDirectory = yield* makeHasGitDirectory.pipe(
-              Effect.provideService(FileSystem.FileSystem, fsOption.value),
-              Effect.provideService(Path.Path, pathOption.value),
-            );
-            if (!(yield* hasGitDirectory(cwd).pipe(Effect.orElseSucceed(() => true)))) {
-              return Option.none<WorkspaceCheckoutIdentity>();
-            }
-          }
+    const inspectRepositoryIfPresent = Effect.fnUntraced(function* (cwd: string) {
+      if (!Option.isSome(repositoryResolver)) return Option.none<WorkspaceCheckoutIdentity>();
+      if (Option.isSome(fsOption) && hasGitDirectory !== undefined) {
+        const exists = yield* fsOption.value.exists(cwd).pipe(Effect.orElseSucceed(() => false));
+        if (exists && !(yield* hasGitDirectory(cwd).pipe(Effect.orElseSucceed(() => true)))) {
+          return Option.none<WorkspaceCheckoutIdentity>();
         }
-        const resolver = repositoryResolver.value;
-        // Layer.mock fills omitted members with a callable defect, so check the own keys.
-        return Object.hasOwn(resolver, "inspectIfRepository")
-          ? yield* resolver.inspectIfRepository(cwd).pipe(
-              Effect.map(Option.fromNullOr),
-              Effect.orElseSucceed(() => Option.none()),
-            )
-          : yield* resolver.inspect(cwd).pipe(Effect.option);
-      },
-    );
+      }
+      const resolver = repositoryResolver.value;
+      // Layer.mock fills omitted members with a callable defect, so check the own keys.
+      return Object.hasOwn(resolver, "inspectIfRepository")
+        ? yield* resolver.inspectIfRepository(cwd).pipe(
+            Effect.map(Option.fromNullOr),
+            Effect.orElseSucceed(() => Option.none()),
+          )
+        : yield* resolver.inspect(cwd).pipe(Effect.option);
+    });
 
     return RuntimePolicyV2.of({
       resolve: Effect.fn("RuntimePolicyV2.resolve")(function* (input) {

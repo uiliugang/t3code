@@ -353,8 +353,10 @@ const make = Effect.gen(function* () {
         AND task.completion_delivery_state IN ('claimed', 'pending')
         AND task.origin = 'app_owned'
         AND i.status IN ('completed', 'interrupted', 'failed', 'cancelled')
-        AND json_extract(r.payload_json, '$.delegatedCompletion.disposition') = 'open'
-        AND json_extract(r.payload_json, '$.delegatedCompletion.delivery.messageId') IS NOT NULL
+        AND CASE WHEN json_valid(r.payload_json)
+          THEN json_extract(r.payload_json, '$.delegatedCompletion.disposition') END = 'open'
+        AND CASE WHEN json_valid(r.payload_json)
+          THEN json_extract(r.payload_json, '$.delegatedCompletion.delivery.messageId') END IS NOT NULL
     `.pipe(NodeSqliteClient.readOnly);
     const threadsById = new Map<string, CleanupThread>(
       threads.map((thread): [string, CleanupThread] => [thread.id, thread]),
