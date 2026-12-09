@@ -1275,12 +1275,18 @@ it.effect(
   () => {
     const badReadsAt: number[] = [];
     let goodReads = 0;
+    let badFailing = true;
     const client = HttpClient.make((request, url) =>
       Effect.gen(function* () {
         const atMs = DateTime.toEpochMillis(yield* DateTime.now);
         if (url.host === "bad.test") {
           badReadsAt.push(atMs);
-          return HttpClientResponse.fromWeb(request, new Response("boom", { status: 500 }));
+          return HttpClientResponse.fromWeb(
+            request,
+            badFailing
+              ? new Response("boom", { status: 500 })
+              : Response.json({ version: 1, accounts: [] }),
+          );
         }
         goodReads += 1;
         return HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts: [] }));
@@ -1319,9 +1325,16 @@ it.effect(
         expect(goodReads).toBe(minute / 5 + 1);
       }
 
-      yield* TestClock.adjust(Duration.minutes(5)); // t=35m, the 20m backoff elapsed
+      // t=35m: the 20m backoff elapsed and the endpoint has recovered.
+      badFailing = false;
+      yield* TestClock.adjust(Duration.minutes(5));
       expect(badReadsAt).toEqual([0, 5 * 60_000, 15 * 60_000, 35 * 60_000]);
       expect(goodReads).toBe(8);
+
+      // The recovered read cleared the backoff, so the next background poll probes at once.
+      yield* TestClock.adjust(Duration.minutes(5)); // t=40m
+      expect(badReadsAt).toEqual([0, 5 * 60_000, 15 * 60_000, 35 * 60_000, 40 * 60_000]);
+      expect(goodReads).toBe(9);
     }).pipe(
       Effect.provide([
         passthroughSecrets,

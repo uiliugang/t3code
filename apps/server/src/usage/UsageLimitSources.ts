@@ -388,6 +388,11 @@ function missingManagementKey(config: UsageLimitSourceConfig): string {
     : "Could not read the management key from its secret provider.";
 }
 
+interface ReadSourceOptions {
+  readonly keepLastQuotaAccounts?: boolean;
+  readonly providerInstances?: ServerSettings["providerInstances"];
+}
+
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* makeCliproxyApi;
@@ -446,15 +451,43 @@ export const make = Effect.gen(function* () {
     PubSub.shutdown,
   );
 
-  const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
+  // Every read funnels through here, so an early return cannot miss the backoff update.
+  const recordFailureBackoff = Effect.fn("UsageLimitSources.recordFailureBackoff")(function* (
     id: UsageLimitSourceId,
     config: UsageLimitSourceConfig,
-    options?: {
-      readonly keepLastQuotaAccounts?: boolean;
-      readonly providerInstances?: ServerSettings["providerInstances"];
-    },
+    snapshot: UsageLimitSourceSnapshot,
   ) {
-    const snapshot = yield* Effect.gen(function* () {
+    if (snapshot.error === undefined) {
+      // A good read clears the backoff at once, whatever triggered it.
+      yield* Ref.update(failureBackoffs, (current) => {
+        if (!current.has(id)) return current;
+        const next = new Map(current);
+        next.delete(id);
+        return next;
+      });
+      return;
+    }
+    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+    yield* Ref.update(failureBackoffs, (current) => {
+      const previous = current.get(id);
+      const consecutiveFailures =
+        previous !== undefined && Equal.equals(previous.config, config)
+          ? previous.consecutiveFailures + 1
+          : 1;
+      return new Map(current).set(id, {
+        config,
+        consecutiveFailures,
+        nextRetryAtMs: nowMs + failureBackoffMs(consecutiveFailures),
+      });
+    });
+  });
+
+  const readSource = Effect.fn("UsageLimitSources.readSource")(
+    function* (
+      id: UsageLimitSourceId,
+      config: UsageLimitSourceConfig,
+      options?: ReadSourceOptions,
+    ) {
       const keepLastQuotaAccounts = options?.keepLastQuotaAccounts ?? false;
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
       const url = URL.parse(config.url);
@@ -642,34 +675,10 @@ export const make = Effect.gen(function* () {
         accounts: accounts.success.accounts,
         ...(unreadProviders.length > 0 ? { unreadProviders } : {}),
       };
-    });
-    // Every branch above funnels through here, so an early return cannot miss the backoff update.
-    const error = (snapshot as { readonly error?: string }).error;
-    if (error === undefined) {
-      // A good read clears the backoff at once, whatever triggered it.
-      yield* Ref.update(failureBackoffs, (current) => {
-        if (!current.has(id)) return current;
-        const next = new Map(current);
-        next.delete(id);
-        return next;
-      });
-    } else {
-      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-      yield* Ref.update(failureBackoffs, (current) => {
-        const previous = current.get(id);
-        const consecutiveFailures =
-          previous !== undefined && Equal.equals(previous.config, config)
-            ? previous.consecutiveFailures + 1
-            : 1;
-        return new Map(current).set(id, {
-          config,
-          consecutiveFailures,
-          nextRetryAtMs: nowMs + failureBackoffMs(consecutiveFailures),
-        });
-      });
-    }
-    return snapshot;
-  });
+    },
+    (effect, id, config, _options?: ReadSourceOptions) =>
+      Effect.tap(effect, (snapshot) => recordFailureBackoff(id, config, snapshot)),
+  );
 
   const publish = Effect.fn("UsageLimitSources.publish")(function* (
     next: ReadonlyArray<UsageLimitSourceSnapshot>,

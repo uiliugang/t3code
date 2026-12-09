@@ -208,20 +208,22 @@ const dialDestination = Effect.fn("LoopbackTunnel.dialDestination")(function* (
     }),
     (tunnel) => Effect.sync(() => tunnel.close()),
   );
-  const socket = yield* Socket.fromWebSocket(Effect.succeed(tunnel), {
-    openTimeout: CONNECT_TIMEOUT,
-  });
-  // The handshake itself never fails; a refused port surfaces when the reader is acquired.
-  const reader = yield* Effect.result(Socket.readerBytes(socket));
-  if (Result.isFailure(reader)) {
+  // A refused port can surface either while the handshake is acquired or when the reader is.
+  const connection = yield* Effect.gen(function* () {
+    const socket = yield* Socket.fromWebSocket(Effect.succeed(tunnel), {
+      openTimeout: CONNECT_TIMEOUT,
+    });
+    return yield* Socket.readerBytes(socket);
+  }).pipe(Effect.result);
+  if (Result.isFailure(connection)) {
     if (portRefused) {
       // The dial failed exactly because the port was refused, so the span records an answer.
       yield* Effect.annotateCurrentSpan({ "tunnel.portRefused": true });
       return { _tag: "portRefused" as const };
     }
-    return yield* reader.failure;
+    return yield* connection.failure;
   }
-  const pull = reader.success;
+  const pull = connection.success;
   // Effect's WebSocket writer never waits for the send buffer; `ws` calls back once it is written.
   const sendAll = (chunks: NonEmptyReadonlyArray<Uint8Array>) =>
     Effect.callback<void>((resume) => {
@@ -552,8 +554,11 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const sharesLoopback: LoopbackTunnel["Service"]["sharesLoopback"] = (environmentId) =>
-    Cache.get(sharesLoopbackCache, environmentId);
+  const sharesLoopback: LoopbackTunnel["Service"]["sharesLoopback"] = Effect.fn(
+    "LoopbackTunnel.sharesLoopback",
+  )(function* (environmentId: EnvironmentId) {
+    return yield* Cache.get(sharesLoopbackCache, environmentId);
+  });
 
   /**
    * True only when the nonce reaches this machine's probe; false only on proof the environment

@@ -238,7 +238,7 @@ interface TailscaleSpawnOptions {
 
 /**
  * A missing executable is an expected answer for a background probe, not a failure: the caller
- * decides whether to surface it. Kept private so knip does not treat it as an unused export.
+ * decides whether to surface it.
  */
 type TailscaleMissingExecutableResult = {
   readonly _tag: "missingExecutable";
@@ -292,6 +292,19 @@ const spawnTailscale = Effect.fnUntraced(function* (
       cached: true,
     };
   }
+  const handleSpawnFailure = (cause: unknown) => {
+    recordSpawnFailure(spawner, pathEnv, cause, now);
+    // A background probe treats a missing binary as an answer, so its span stays a success.
+    // An explicit command keeps failing: the user asked for it and must see why it did not run.
+    if (!bypassCache && isMissingExecutableCause(cause)) {
+      return Effect.succeed({
+        _tag: "missingExecutable" as const,
+        error: new TailscaleCommandSpawnError({ ...commandContext, cause }),
+        cached: false,
+      });
+    }
+    return Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause }));
+  };
   return yield* spawner
     .spawn(
       ChildProcess.make(commandContext.executable, [...args], {
@@ -301,33 +314,11 @@ const spawnTailscale = Effect.fnUntraced(function* (
     .pipe(
       Effect.tap(() => Effect.sync(() => forgetMissingExecutable(spawner))),
       Effect.map((child): TailscaleSpawnResult => ({ _tag: "spawned" as const, child })),
-      Effect.catch((cause) => {
-        recordSpawnFailure(spawner, pathEnv, cause, now);
-        // A background probe treats a missing binary as an answer, so its span stays a success.
-        // An explicit command keeps failing: the user asked for it and must see why it did not run.
-        if (!bypassCache && isMissingExecutableCause(cause)) {
-          return Effect.succeed({
-            _tag: "missingExecutable" as const,
-            error: new TailscaleCommandSpawnError({ ...commandContext, cause }),
-            cached: false,
-          });
-        }
-        return Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause }));
-      }),
+      Effect.catch(handleSpawnFailure),
       // Spawning can also fail as a defect rather than a typed error - a
       // non-directory entry on PATH makes node throw ENOTDIR synchronously.
       // `catch` never sees that, so it would escape as an uncaught error.
-      Effect.catchDefect((cause) => {
-        recordSpawnFailure(spawner, pathEnv, cause, now);
-        if (!bypassCache && isMissingExecutableCause(cause)) {
-          return Effect.succeed({
-            _tag: "missingExecutable" as const,
-            error: new TailscaleCommandSpawnError({ ...commandContext, cause }),
-            cached: false,
-          });
-        }
-        return Effect.fail(new TailscaleCommandSpawnError({ ...commandContext, cause }));
-      }),
+      Effect.catchDefect(handleSpawnFailure),
     );
 });
 
