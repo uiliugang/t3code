@@ -1,23 +1,41 @@
+import type { ReactNode } from "react";
 import { Platform } from "react-native";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useGT } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
-import { AuthOrchestrationOperateScope, EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  AuthOrchestrationOperateScope,
+  effectiveBotName,
+  EnvironmentId,
+  type BotIconId,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
+import * as Haptics from "expo-haptics";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { serverEnvironment } from "../../state/server";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
+import { BotPetIcon } from "../bot/BotPetIcon";
+import {
+  botNativeIosSfSymbol,
+  botSymbolName,
+  buildMobileBotSupervisionPatch,
+  isMobileBotSupervisionEligible,
+  isMobileThreadSupervisedByBot,
+} from "../bot/bot.logic";
 import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
+import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import {
@@ -26,9 +44,24 @@ import {
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
 
+const BOT_MENU_ICON_RENDERERS: Readonly<
+  Record<BotIconId, (props: { readonly size: number; readonly color: string }) => ReactNode>
+> = {
+  cat: ({ size, color }) => <BotPetIcon icon="cat" size={size} color={color} />,
+  paw: ({ size, color }) => <BotPetIcon icon="paw" size={size} color={color} />,
+  dog: ({ size, color }) => <BotPetIcon icon="dog" size={size} color={color} />,
+  rabbit: ({ size, color }) => <BotPetIcon icon="rabbit" size={size} color={color} />,
+  bird: ({ size, color }) => <BotPetIcon icon="bird" size={size} color={color} />,
+  squirrel: ({ size, color }) => <BotPetIcon icon="squirrel" size={size} color={color} />,
+  turtle: ({ size, color }) => <BotPetIcon icon="turtle" size={size} color={color} />,
+  fish: ({ size, color }) => <BotPetIcon icon="fish" size={size} color={color} />,
+  bot: ({ size, color }) => <BotPetIcon icon="bot" size={size} color={color} />,
+};
+
 export function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
+  readonly thread?: Pick<EnvironmentThreadShell, "id" | "archivedAt" | "lineage"> | null;
   readonly gitControls: ThreadGitControlsProps;
   readonly onReturnToThread?: () => void;
   readonly draft?: boolean;
@@ -42,12 +75,19 @@ export function ThreadHeader(props: {
   const goBack = useWorkspaceBackNavigation();
   const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
+  const selectWorkspaceTab = useSelectWorkspaceTab();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = useThreadTerminalMenu(props.gitControls);
   const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const canUpdateBotSettings = useAtomValue(
+    serverEnvironment.updateSettings.permissionAtom(environmentId),
+  );
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
+  const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
+    reportFailure: false,
+  });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = props.hasThreadCwd
     ? [
@@ -81,9 +121,81 @@ export function ThreadHeader(props: {
       },
     });
   }
+  const botThread = !props.draft ? (props.thread ?? null) : null;
+  const serverSettings = serverConfig?.settings ?? null;
+  const botSupervisionEligible =
+    botThread !== null &&
+    serverSettings !== null &&
+    isMobileBotSupervisionEligible(botThread, serverSettings);
+  let botMenu: AppBarMenu | null = null;
+  if (botSupervisionEligible && botThread !== null && serverSettings !== null) {
+    const isSupervised = isMobileThreadSupervisedByBot(botThread.id, serverSettings);
+    const botName = effectiveBotName(serverSettings.botName);
+    const botIcon = serverSettings.botIcon;
+    const botMenuItemIcon = botNativeIosSfSymbol(botIcon);
+    const toggleBotSupervision = async (action: "pause" | "resume") => {
+      const latestSettings = appAtomRegistry
+        .get(environmentServerConfigsAtom)
+        .get(environmentId)?.settings;
+      if (!latestSettings) return;
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      const result = await updateServerSettings({
+        environmentId,
+        input: {
+          patch: buildMobileBotSupervisionPatch(latestSettings, botThread.id, action),
+        },
+      });
+      if (AsyncResult.isFailure(result)) {
+        Dialog.alert(
+          gt`Failed to update ${{ name: botName }} supervision`,
+          String(Cause.squash(result.cause)),
+        );
+      }
+    };
+    botMenu = {
+      title: botName,
+      icon: botSymbolName(botIcon),
+      customIcon: BOT_MENU_ICON_RENDERERS[botIcon],
+      statusDot: isSupervised ? "active" : "inactive",
+      status: isSupervised
+        ? gt`${{ name: botName }} is supervising`
+        : gt`${{ name: botName }} supervision paused`,
+      primaryInCompactAndroid: isSupervised,
+      separateBackground: false,
+      items: [
+        isSupervised
+          ? {
+              id: "bot:pause",
+              title: gt`Pause ${{ name: botName }} supervision`,
+              icon: "eye.slash",
+              disabled: !canUpdateBotSettings,
+              onPress: () => {
+                void toggleBotSupervision("pause");
+              },
+            }
+          : {
+              id: "bot:resume",
+              title: gt`Resume ${{ name: botName }} supervision`,
+              icon: botMenuItemIcon,
+              disabled: !canUpdateBotSettings,
+              onPress: () => {
+                void toggleBotSupervision("resume");
+              },
+            },
+        {
+          id: "bot:open",
+          title: gt`Open ${{ name: botName }}`,
+          icon: botMenuItemIcon,
+          onPress: () => selectWorkspaceTab("bot"),
+        },
+      ],
+    };
+  }
   const primaryGitMenu =
     gitMenu && !props.draft ? { ...gitMenu, primaryInCompactAndroid: true } : gitMenu;
-  const menus = [primaryGitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+  const menus = [botMenu, primaryGitMenu, terminalMenu].filter(
+    (menu): menu is AppBarMenu => menu !== null,
+  );
 
   return (
     <AppBar

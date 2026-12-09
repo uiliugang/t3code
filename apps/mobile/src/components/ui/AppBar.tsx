@@ -27,7 +27,8 @@ import { useNativeMailSearchToolbar } from "../../native/use-native-mail-search-
 import { useControlTheme } from "./useControlTheme";
 
 function iosIcon(icon: AppSymbolName) {
-  return typeof icon === "string" ? icon : icon.ios;
+  const name = typeof icon === "string" ? icon : icon.ios;
+  return name === "robot" ? "cpu" : name;
 }
 
 type MailMenu = NonNullable<HeaderBarButtonMailSearchToolbarItem["filterMenu"]>;

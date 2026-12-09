@@ -72,6 +72,37 @@ it.each([
   });
 });
 
+it("keeps a supervised Bot menu visible alongside Git on compact Android and folds an unsupervised one into overflow", () => {
+  const layout = { windowWidth: 412, availableWidth: 348, titleFontSize: 18, buttonWidth: 48 };
+  const supervisedBot: AppBarMenu = {
+    title: "Qixi",
+    icon: "cat",
+    statusDot: "active",
+    primaryInCompactAndroid: true,
+    items: [],
+  };
+  const unsupervisedBot: AppBarMenu = {
+    title: "Qixi",
+    icon: "cat",
+    statusDot: "inactive",
+    primaryInCompactAndroid: false,
+    items: [],
+  };
+
+  expect(splitAndroidHeaderControls([file], [supervisedBot, git, terminal], layout)).toEqual({
+    visibleActions: [],
+    visibleMenus: [supervisedBot, git],
+    overflowActions: [file],
+    overflowMenus: [terminal],
+  });
+  expect(splitAndroidHeaderControls([file], [unsupervisedBot, git, terminal], layout)).toEqual({
+    visibleActions: [],
+    visibleMenus: [git],
+    overflowActions: [file],
+    overflowMenus: [unsupervisedBot, terminal],
+  });
+});
+
 it("keeps a single overflowOnly action inside the overflow menu", () => {
   const refresh = { ...file, accessibilityLabel: "Refresh", overflowOnly: true };
   expect(

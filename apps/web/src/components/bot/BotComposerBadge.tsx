@@ -10,6 +10,10 @@ import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { cn } from "../../lib/utils";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { BotPetIcon } from "./BotPetIcon";
+import {
+  botSupervisionDragSourceProps,
+  startBotSupervisionPointerDrag,
+} from "./botSupervisionDrag";
 
 export const BotComposerBadge = memo(function BotComposerBadge(props: {
   /** Whether the stash badge already claims the left side of the shoulder row. */
@@ -67,6 +71,7 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
       density="comfortable"
       width="content"
       data-composer-shoulder-tab
+      {...botSupervisionDragSourceProps()}
       className={cn(!props.hasLeadingShoulder && "ml-auto")}
     >
       <ComposerBanner.Row
@@ -78,7 +83,15 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
           "transition-colors duration-200",
           isOnBotPage ? "text-foreground" : "text-muted-foreground hover:text-foreground",
         )}
-        onPointerDown={(event) => event.preventDefault()}
+        onPointerDown={(event) => {
+          event.preventDefault();
+          if (isOnBotPage) return;
+          startBotSupervisionPointerDrag(event.nativeEvent, {
+            environmentId: target.environmentId,
+            botName: name,
+            botIcon: target.settings.botIcon,
+          });
+        }}
         onClick={() => {
           if (isOnBotPage) {
             void navigateToMainApp();

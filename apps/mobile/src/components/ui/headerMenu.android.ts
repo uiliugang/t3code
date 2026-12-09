@@ -42,16 +42,16 @@ export function splitAndroidHeaderControls(
     readonly windowWidth: number;
   },
 ) {
-  const primaryMenu =
+  const primaryMenus =
     layout.windowWidth < MEDIUM_LAYOUT_MIN_WIDTH
-      ? menus.find((menu) => menu.primaryInCompactAndroid)
-      : undefined;
-  if (primaryMenu) {
+      ? menus.filter((menu) => menu.primaryInCompactAndroid)
+      : [];
+  if (primaryMenus.length > 0) {
     return unwrapSingleOverflow({
       visibleActions: [],
-      visibleMenus: [primaryMenu],
+      visibleMenus: primaryMenus,
       overflowActions: actions,
-      overflowMenus: menus.filter((menu) => menu !== primaryMenu),
+      overflowMenus: menus.filter((menu) => !primaryMenus.includes(menu)),
     });
   }
 
