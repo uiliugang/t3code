@@ -18,6 +18,7 @@ import {
   type SimlockDeviceHostConfig,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
+import { virtualModelReference } from "@t3tools/shared/virtualModels";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1364,6 +1365,52 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(next.textGenerationModelSelection.instanceId, "claudeAgent");
       assert.equal(next.textGenerationModelSelection.model, "claude-haiku-5-5");
     }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "keeps a virtual text generation reference when only its fallback binding is usable",
+    () => {
+      const primary = ProviderInstanceId.make("primary-disabled");
+      const fallback = ProviderInstanceId.make("claudeAgent");
+      return Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+
+        const settings = yield* serverSettings.getSettings;
+        assert.deepEqual(
+          settings.textGenerationModelSelection,
+          virtualModelReference("textGenerationModelSelection"),
+        );
+        assert.deepEqual(settings.virtualModels?.textGenerationModelSelection?.fallbackBinding, {
+          instanceId: fallback,
+          model: "claude-haiku-5-5",
+        });
+      }).pipe(
+        Effect.provide(
+          ServerSettingsModule.ServerSettingsService.layerTest({
+            providerInstances: {
+              [primary]: {
+                driver: ProviderDriverKind.make("cursor"),
+                enabled: false,
+                config: {},
+              },
+              [fallback]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: {},
+              },
+            },
+            virtualModels: {
+              textGenerationModelSelection: {
+                binding: { instanceId: primary, model: "cursor-model" },
+                fallbackBinding: { instanceId: fallback, model: "claude-haiku-5-5" },
+                errorCooldownSeconds: 30,
+              },
+            },
+            textGenerationModelSelection: virtualModelReference("textGenerationModelSelection"),
+          }),
+        ),
+      );
+    },
   );
 
   it.effect(

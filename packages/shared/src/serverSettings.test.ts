@@ -24,6 +24,7 @@ import {
 import {
   applyServerSettingsPatch,
   fallbackTextGenerationModelSelection,
+  importVirtualBindings,
   modelFavoriteChanges,
   modelPreferencesMigrationPatch,
   resolveModelFavoriteSlug,
@@ -32,6 +33,8 @@ import {
   resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
   resolveSpeechPostProcessingModelSelection,
+  selectSourceControlWriterModelSelection,
+  selectSpeechPostProcessingModelSelection,
 } from "./serverSettings.ts";
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
@@ -931,4 +934,112 @@ it("replaces and removes native subagent policies without retaining cleared fiel
       nativeSubagentDefaults: { [ProviderInstanceId.make("codex")]: null },
     }).nativeSubagentDefaults,
   ).toEqual({ claudeAgent: { mode: "inherit" } });
+});
+
+describe("importVirtualBindings", () => {
+  const primary = createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.4-mini");
+  const fallback = createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-haiku-4-5");
+  const models = {
+    team: {
+      name: "Team",
+      binding: primary,
+      fallbackBinding: fallback,
+      errorCooldownSeconds: 30,
+    },
+  };
+  const provider = (
+    instanceId: ProviderInstanceId,
+    driver: ProviderDriverKind,
+    models: readonly string[],
+  ): ServerProvider => ({
+    instanceId,
+    driver,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-09T00:00:00.000Z",
+    models: models.map((slug) => ({
+      slug,
+      name: slug,
+      isCustom: false,
+      capabilities: null,
+    })),
+    slashCommands: [],
+    skills: [],
+  });
+  const providers: ServerProvider[] = [
+    provider(primary.instanceId, ProviderDriverKind.make("codex"), [primary.model]),
+    provider(fallback.instanceId, ProviderDriverKind.make("claudeAgent"), [fallback.model]),
+  ];
+  const target = { ...DEFAULT_SERVER_SETTINGS, virtualModels: {} };
+
+  it("keeps a fallback binding the target environment can run", () => {
+    expect(importVirtualBindings(models, target, () => true, providers)).toEqual({
+      importVirtualModels: { team: models.team },
+    });
+  });
+
+  it("strips a fallback binding the target environment cannot run", () => {
+    expect(importVirtualBindings(models, target, () => true, [providers[0]!])).toEqual({
+      importVirtualModels: {
+        team: { name: "Team", binding: primary, errorCooldownSeconds: 30 },
+      },
+    });
+  });
+});
+
+describe("virtual model role selections", () => {
+  const disabled = createModelSelection(
+    ProviderInstanceId.make("disabled-primary"),
+    "primary-model",
+  );
+  const fallback = createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-haiku-4-5");
+  const reference = virtualModelReference("team");
+  const settings: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    providerInstances: {
+      [disabled.instanceId]: {
+        driver: ProviderDriverKind.make("cursor"),
+        enabled: false,
+        config: {},
+      },
+      [fallback.instanceId]: {
+        driver: ProviderDriverKind.make("claudeAgent"),
+        enabled: true,
+        config: {},
+      },
+    },
+    virtualModels: {
+      ...DEFAULT_SERVER_SETTINGS.virtualModels,
+      team: { binding: disabled, fallbackBinding: fallback, errorCooldownSeconds: 30 },
+    },
+    sourceControlWriterModelSelection: reference,
+    speechPostProcessingModelSelection: reference,
+  };
+
+  it("keeps source control writer and speech references while a fallback binding is usable", () => {
+    expect(selectSourceControlWriterModelSelection(settings, undefined, null)).toEqual(reference);
+    expect(selectSpeechPostProcessingModelSelection(settings)).toEqual(reference);
+  });
+
+  it("falls back when neither binding of the virtual model is usable", () => {
+    const unusable: ServerSettings = {
+      ...settings,
+      providerInstances: {
+        ...settings.providerInstances,
+        [fallback.instanceId]: {
+          ...settings.providerInstances[fallback.instanceId]!,
+          enabled: false,
+        },
+      },
+    };
+    expect(selectSourceControlWriterModelSelection(unusable, undefined, null)).toBe(
+      settings.textGenerationModelSelection,
+    );
+    expect(selectSpeechPostProcessingModelSelection(unusable)).toBe(
+      settings.textGenerationModelSelection,
+    );
+  });
 });

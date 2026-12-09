@@ -286,7 +286,8 @@ function BindingEditor({
           contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
           keyExtractor={(item) => JSON.stringify([item.selection.instanceId, item.selection.model])}
           ListHeaderComponent={
-            picking === "fallback" && !needle ? (
+            picking === "fallback" &&
+            (!needle || t("Current session model").toLocaleLowerCase().includes(needle)) ? (
               <ListChoiceRow
                 label={t("Current session model")}
                 selected={fallbackSelected === null}

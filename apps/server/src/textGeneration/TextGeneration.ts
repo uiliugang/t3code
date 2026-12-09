@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -81,8 +82,61 @@ const resolveInstance = (
 // Review guides investigate the checkout read-only; the other drivers reject that request.
 const INVESTIGATING_DRIVERS = new Set(["codex", "claudeAgent"]);
 
+// A user or caller cancellation is not a primary model failure; it must not cool down or fall back.
+const CANCELLATION_DETAIL_PATTERN =
+  /\b(?:was cancelled|was canceled|was aborted|request aborted)\b/iu;
+const MAX_CANCELLATION_CAUSE_DEPTH = 5;
+
+const isCancellationCause = (value: unknown, depth = 0): boolean => {
+  if (value === null || value === undefined || depth > MAX_CANCELLATION_CAUSE_DEPTH) return false;
+  if (typeof value !== "object") return false;
+  const candidate = value as {
+    readonly name?: unknown;
+    readonly code?: unknown;
+    readonly _tag?: unknown;
+    readonly reason?: unknown;
+    readonly providerErrorName?: unknown;
+    readonly cause?: unknown;
+  };
+  if (candidate.name === "AbortError") return true;
+  if (candidate.code === "ABORT_ERR") return true;
+  if (candidate._tag === "RequestError" && candidate.reason === "Aborted") return true;
+  if (candidate.providerErrorName === "MessageAbortedError") return true;
+  if (candidate._tag === "Interrupt") return true;
+  if (Cause.isCause(value)) {
+    if (value.reasons.some(Cause.isInterruptReason)) return true;
+    if (isCancellationCause(Cause.squash(value), depth + 1)) return true;
+  }
+  return isCancellationCause(candidate.cause, depth + 1);
+};
+
+const isCancellationError = (error: TextGenerationError): boolean =>
+  CANCELLATION_DETAIL_PATTERN.test(error.detail) || isCancellationCause(error.cause);
+
+type PrimaryCooldown = {
+  failedAt: number | null;
+  succeededAt: number;
+};
+
+const canonicalOptions = (selection: ModelSelection): ReadonlyArray<unknown> => {
+  const options: unknown = selection.options;
+  if (options === undefined) return [];
+  const entries: Array<readonly [string, unknown]> = Array.isArray(options)
+    ? options.map(
+        (option: { readonly id: string; readonly value: unknown }) =>
+          [option.id, option.value] as const,
+      )
+    : Object.entries(options as Record<string, unknown>);
+  return entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+};
+
 const cooldownKey = (virtualModelId: string, selection: ModelSelection): string =>
-  JSON.stringify([virtualModelId, selection.instanceId, selection.model]);
+  JSON.stringify([
+    virtualModelId,
+    selection.instanceId,
+    selection.model,
+    canonicalOptions(selection),
+  ]);
 
 const isSameModel = (left: ModelSelection, right: ModelSelection): boolean =>
   left.instanceId === right.instanceId && left.model === right.model;
@@ -94,7 +148,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
-  const primaryCooldowns = new Map<string, number>();
+  const primaryCooldowns = new Map<string, PrimaryCooldown>();
 
   const isPrimaryCoolingDown = (
     virtualModelId: string,
@@ -104,10 +158,10 @@ export const make = Effect.gen(function* () {
   ): boolean => {
     if (cooldownSeconds <= 0) return false;
     const key = cooldownKey(virtualModelId, primary);
-    const failedAt = primaryCooldowns.get(key);
-    if (failedAt === undefined) return false;
-    if (now - failedAt < cooldownSeconds * 1_000) return true;
-    primaryCooldowns.delete(key);
+    const cooldown = primaryCooldowns.get(key);
+    if (cooldown === undefined || cooldown.failedAt === null) return false;
+    if (now - cooldown.failedAt < cooldownSeconds * 1_000) return true;
+    primaryCooldowns.set(key, { ...cooldown, failedAt: null });
     return false;
   };
 
@@ -115,14 +169,31 @@ export const make = Effect.gen(function* () {
     virtualModelId: string,
     primary: ModelSelection,
     cooldownSeconds: number,
-    now: number,
+    failedAt: number,
+    attemptStartedAt: number,
   ) => {
     if (cooldownSeconds <= 0) return;
-    primaryCooldowns.set(cooldownKey(virtualModelId, primary), now);
+    const key = cooldownKey(virtualModelId, primary);
+    const previous = primaryCooldowns.get(key);
+    // A request that began before the primary last succeeded must not cool it down again.
+    if (previous !== undefined && attemptStartedAt < previous.succeededAt) return;
+    primaryCooldowns.set(key, {
+      failedAt: Math.max(previous?.failedAt ?? 0, failedAt),
+      succeededAt: previous?.succeededAt ?? Number.NEGATIVE_INFINITY,
+    });
   };
 
-  const clearPrimaryFailed = (virtualModelId: string, primary: ModelSelection) => {
-    primaryCooldowns.delete(cooldownKey(virtualModelId, primary));
+  const markPrimarySucceeded = (
+    virtualModelId: string,
+    primary: ModelSelection,
+    succeededAt: number,
+  ) => {
+    const key = cooldownKey(virtualModelId, primary);
+    const previous = primaryCooldowns.get(key);
+    primaryCooldowns.set(key, {
+      failedAt: null,
+      succeededAt: Math.max(previous?.succeededAt ?? Number.NEGATIVE_INFINITY, succeededAt),
+    });
   };
 
   // Shares the enclosing TextGeneration.generate span across primary and fallback attempts.
@@ -132,6 +203,7 @@ export const make = Effect.gen(function* () {
     projectId: ProjectId | null | undefined,
     scopedSettings: ServerSettingsType | null,
     allowAutoFallback: boolean,
+    isPrimary: boolean,
     invoke: (
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
@@ -149,7 +221,9 @@ export const make = Effect.gen(function* () {
     ) {
       return yield* new TextGenerationError({
         operation,
-        detail: "The provider bound to the virtual model is disabled.",
+        detail: isPrimary
+          ? "The provider bound to the virtual model is disabled."
+          : `Provider '${selection.instanceId}' is disabled.`,
       });
     }
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
@@ -342,10 +416,15 @@ export const make = Effect.gen(function* () {
           projectId,
           scopedSettings,
           false,
+          false,
           invoke,
         ).pipe(Effect.result);
         if (Result.isSuccess(result)) {
           return result.success;
+        }
+        // A cancellation stops the chain instead of trying another provider.
+        if (isCancellationError(result.failure)) {
+          return yield* result.failure;
         }
         lastError = result.failure;
         const nextFallback = fallbacks[index + 1];
@@ -383,22 +462,32 @@ export const make = Effect.gen(function* () {
       return yield* runFallbacks(null);
     }
 
+    const attemptStartedAt = DateTime.toEpochMillis(yield* DateTime.now);
     const primaryResult = yield* runCandidate(
       operation,
       primary,
       projectId,
       scopedSettings,
       fallbacks.length === 0,
+      true,
       invoke,
     ).pipe(Effect.result);
     if (Result.isSuccess(primaryResult)) {
-      if (virtualModelId !== null) clearPrimaryFailed(virtualModelId, primary);
+      if (virtualModelId !== null) {
+        const succeededAt = DateTime.toEpochMillis(yield* DateTime.now);
+        markPrimarySucceeded(virtualModelId, primary, succeededAt);
+      }
       return primaryResult.success;
+    }
+
+    // Caller interruption is not an upstream failure: keep the primary warm and stop here.
+    if (isCancellationError(primaryResult.failure)) {
+      return yield* primaryResult.failure;
     }
 
     if (virtualModelId !== null) {
       const failedAt = DateTime.toEpochMillis(yield* DateTime.now);
-      markPrimaryFailed(virtualModelId, primary, cooldownSeconds, failedAt);
+      markPrimaryFailed(virtualModelId, primary, cooldownSeconds, failedAt, attemptStartedAt);
     }
     if (fallbacks.length === 0) {
       return yield* primaryResult.failure;

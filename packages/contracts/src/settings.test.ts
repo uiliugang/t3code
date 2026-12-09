@@ -411,6 +411,28 @@ describe("custom model settings", () => {
   });
 });
 
+describe("virtual model fallback settings", () => {
+  const binding = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4-mini" };
+  const decodeVirtualModel = (entry: Record<string, unknown>) =>
+    decodeServerSettings({
+      virtualModels: { textGenerationModelSelection: entry },
+    }).virtualModels?.textGenerationModelSelection;
+
+  it("decodes older virtual models without fallback settings", () => {
+    expect(decodeVirtualModel({ binding })).toEqual({ binding });
+  });
+
+  it("accepts cooldown bounds and rejects fractional or out-of-range seconds", () => {
+    expect(decodeVirtualModel({ binding, errorCooldownSeconds: 0 })?.errorCooldownSeconds).toBe(0);
+    expect(
+      decodeVirtualModel({ binding, errorCooldownSeconds: 86_400 })?.errorCooldownSeconds,
+    ).toBe(86_400);
+    for (const seconds of [-1, 86_401, 1.5]) {
+      expect(() => decodeVirtualModel({ binding, errorCooldownSeconds: seconds })).toThrow();
+    }
+  });
+});
+
 describe("resolveIdleCompaction", () => {
   it("lets a Claude instance override the global default", () => {
     const settings = decodeServerSettings({

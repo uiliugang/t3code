@@ -138,8 +138,7 @@ export function virtualModelEdit(
     fallback &&
     typeof fallback.errorCooldownSeconds === "number" &&
     (fallbackBinding !== undefined ||
-      fallback.errorCooldownSeconds !== DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS ||
-      initial?.errorCooldownSeconds !== undefined)
+      fallback.errorCooldownSeconds !== DEFAULT_VIRTUAL_MODEL_ERROR_COOLDOWN_SECONDS)
       ? fallback.errorCooldownSeconds
       : undefined;
   const save: VirtualModel = {

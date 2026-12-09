@@ -412,9 +412,7 @@ function BindingEditor({
                         step={10}
                         size="sm"
                         className="w-36"
-                        onValueChange={(next) =>
-                          setCooldownSeconds(next === null ? null : Math.trunc(next))
-                        }
+                        onValueChange={(next) => setCooldownSeconds(next)}
                       >
                         <NumberFieldGroup>
                           <NumberFieldDecrement aria-label={t("Decrease primary error cooldown")} />

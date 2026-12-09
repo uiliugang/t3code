@@ -120,9 +120,15 @@ it("edits fallback model and primary error cooldown on the text generation virtu
   await userEvent.click(page.getByRole("button", { name: /当前会话模型/ }));
   await userEvent.click(page.getByRole("option", { name: /GPT-5\.4 Mini/ }));
 
-  // Update cooldown seconds to 120.
+  // Clearing the cooldown surfaces the integer validation instead of silently truncating.
   const cooldownInput = page.getByLabelText("主模型出错停用时间（秒）");
   await userEvent.clear(cooldownInput);
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("请输入 0 到 86400 之间的整数秒数。");
+  await expect.element(page.getByRole("button", { name: "保存绑定" })).toBeDisabled();
+
+  // Update cooldown seconds to 120.
   await userEvent.type(cooldownInput, "120");
 
   await userEvent.click(page.getByRole("button", { name: "保存绑定" }));
@@ -141,4 +147,21 @@ it("edits fallback model and primary error cooldown on the text generation virtu
     },
     expect.any(Object),
   );
+});
+
+it("does not show fallback model and cooldown settings on an agent virtual model", async () => {
+  updateMock.mockClear();
+  await page.viewport(1024, 768);
+  await using _screen = await render(
+    <div className="p-6">
+      <VirtualModelsSettings environmentId={envId} providers={providers} readOnly={false} />
+    </div>,
+  );
+
+  await userEvent.click(page.getByRole("button", { name: /默认/ }));
+  await userEvent.click(page.getByRole("menuitem", { name: "编辑" }));
+
+  await expect.element(page.getByRole("heading", { name: "编辑绑定" })).toBeVisible();
+  await expect.element(page.getByText("备用模型", { exact: true })).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText("主模型出错停用时间（秒）")).not.toBeInTheDocument();
 });
