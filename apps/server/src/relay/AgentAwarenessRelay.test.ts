@@ -1621,6 +1621,61 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(publications.length, 2);
     }),
   );
+
+  it.effect("keeps the rate-limit pause when its timer wakes early, then publishes once", () =>
+    Effect.gen(function* () {
+      const baseClock = yield* Clock.Clock;
+      let wakeEarlyByMs = 0;
+      const wrappedClock: Clock.Clock = {
+        currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe(),
+        currentTimeMillis: baseClock.currentTimeMillis,
+        currentTimeNanosUnsafe: () => baseClock.currentTimeNanosUnsafe(),
+        currentTimeNanos: baseClock.currentTimeNanos,
+        monotonicTimeNanosUnsafe: () => baseClock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: baseClock.monotonicTimeNanos,
+        // The 60 s pause sleep wakes 1 ms before the retry-after deadline, like Node timers can.
+        sleep: (duration) => {
+          const ms = Duration.toMillis(duration);
+          const adjusted =
+            wakeEarlyByMs > 0 && ms >= 60_000
+              ? Duration.millis(Math.max(1, ms - wakeEarlyByMs))
+              : duration;
+          return baseClock.sleep(adjusted);
+        },
+      };
+
+      let rateLimited = true;
+      const { relay, publications } = yield* makeTestRelay({
+        respond: () =>
+          rateLimited
+            ? Response.json(
+                {
+                  _tag: "RelayAgentActivityPublishRateLimitedError",
+                  code: "agent_activity_publish_rate_limited",
+                  retryAfterSeconds: 60,
+                  traceId: "trace",
+                },
+                { status: 429 },
+              )
+            : Response.json({ ok: true, deliveries: [] }),
+      }).pipe(Effect.provideService(Clock.Clock, wrappedClock));
+
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+
+      // The timer wakes 1 ms before the deadline: the pause must hold and publish nothing yet.
+      rateLimited = false;
+      wakeEarlyByMs = 1;
+      yield* TestClock.adjust(Duration.millis(60_000 - 1));
+      yield* relay.drain;
+      assert.equal(publications.length, 1);
+
+      // The last millisecond passes: the guard sleeps again and publishes exactly once.
+      yield* TestClock.adjust(Duration.millis(1));
+      yield* relay.drain;
+      assert.equal(publications.length, 2);
+    }),
+  );
 });
 
 it.effect("catches up after startup without polling after success", () =>

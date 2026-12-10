@@ -540,8 +540,10 @@ const Injected = Context.Reference<DeviceError | undefined>(
   "@t3tools/evals/mcp-tool-use/devices/Injected",
   { defaultValue: () => undefined },
 );
-const failing = <A, R>(effect: Effect.Effect<A, DeviceError, R>) =>
-  Effect.flatMap(Injected, (failure) => (failure === undefined ? effect : Effect.fail(failure)));
+const failing = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | DeviceError, R> =>
+  Effect.flatMap(Injected, (failure): Effect.Effect<A, E | DeviceError, R> =>
+    failure === undefined ? effect : Effect.fail(failure),
+  );
 
 // The hosts' own output, which T3 passes on. Launcher scripts embed these paths, never shown.
 const NODE = "/usr/bin/node";

@@ -660,10 +660,6 @@ export const make = Effect.gen(function* () {
     publishedRelayConfig = undefined;
     cachedRelayClient = undefined;
     transportBlockedUntilNanos = null;
-    // The pause belonged to the replaced connection. A pending wake timer sees the cleared deadline
-    // and stands down, so it cannot resume threads for the new connection on the old schedule.
-    publishPausedUntilNanos = null;
-    pausedThreads.clear();
     yield* clearUnsupportedWake;
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
