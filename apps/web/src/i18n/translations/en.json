@@ -3324,6 +3324,10 @@
   "97041f24cb34b781": "Could not use the reset credit.",
   "581c0a331106a4b4": "Could not check this connection's access to diagnostics and usage.",
   "89e943b7b71b1bef": "This connection does not have access to diagnostics and usage.",
+  "9f57a1daf0a75a15": "Session history and sign-in",
+  "a8c1a1e41c6653b5": "Usage database and Go key",
+  "38d3b175ee996092": "Account usage from Cursor",
+  "991b6ef93df44316": "Session history",
   "ffe2543835965fb9": ["Updating ", ["provider"], "…"],
   "5bf4e4a7d3901fc7": ["Updating ", ["count"], " providers…"],
   "c0c720add533e30c": "Updating…",
@@ -5412,6 +5416,7 @@
   "f6a709a97ba510c4": "Sign in again to the quota provider, then refresh limits.",
   "b44af9ec1c794684": "Could not read limits.",
   "7f885e0e9626b3d2": "No limits reported.",
+  "bab82f0afb2e27af": "Allow usage access to show this agent's limits.",
   "8d4299c18369f2e4": "This account has no subscription limits.",
   "0c6e1cc420310b66": [
     ["source"],
@@ -9099,6 +9104,7 @@
   "552e139c0166cffe": "On pace",
   "e9a32d3bc6c4b17d": "Under pace",
   "0424f7ef1bbd30f8": "Limits",
+  "4dd4656ecbf1e048": "Set up",
   "95937b8d260b6a03": [["timeLeft"], "% of the window left"],
   "faee49a94a7f52f7": ["Resets in ", ["duration"], " · ", ["time"]],
   "8e3bdf76bd97ef90": "Signed-in accounts",
@@ -10692,6 +10698,7 @@
   "441292fac46ad155": "This connection cannot manage agents.",
   "179565d65b7426ab": "Add more agents",
   "df94c015517e1027": "Set up an agent",
+  "1f8486f9b5a75976": "Could not save usage access",
   "9af3044441db5f02": [
     [
       "count",
@@ -10784,6 +10791,17 @@
   ],
   "41c978af6006ea19": "More agents in the ACP Registry",
   "2e2db5059c528f47": "Browse",
+  "53d6f3510e1d2505": "Bring in your projects",
+  "01c6bbc1f4d6794d": [
+    "T3 Code can read your ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " session history to find the folders you worked in, and their git remotes."
+  ],
+  "f38cfff76578bff1": "Find my projects",
+  "1c90379ba4454864": "Also show my usage stats from these agents, which can read their sign-in to check limits",
   "2b05cda909713662": [
     "Looking for projects in your ",
     {
@@ -13522,6 +13540,8 @@
   "2029bda2eb50edc2": "Update now",
   "6b841ed86e53896b": "Driver",
   "502e1de56ce98af5": "Instance label",
+  "9cd256a649ccf009": "Usage access",
+  "8b47a54db7cec7b7": ["Usage access for ", ["provider"]],
   "35ec87449559ba42": "Setup",
   "efdd729d1ffcfa07": [
     "Authenticated as",
@@ -15999,6 +16019,15 @@
   "88520f583bd9918c": "Hide details",
   "69c48a5d233ba2e0": "Notifications",
   "d714369829c86fd6": "Dismiss notification",
+  "8d802467f2a7f93b": "Show agent usage?",
+  "7722abfa18e471c0": "T3 Code reads these from each agent, system-wide. Pick which agents to allow.",
+  "d0eb90f0a42166b7": "Don't allow",
+  "c23c1f8ee3808edb": "Allow",
+  "bdce0ad68690fdc1": "Reads its session history, and its sign-in to match limits to your account and ask Anthropic for your reset credits.",
+  "693a46777fff9c2c": "Reads its usage database, and its Go key to ask OpenCode for your Go limits.",
+  "642b2fc0473884a4": "Reads its conversation history, and its sign-in to ask Google for your limits.",
+  "c28218a21b0c1bc4": "Asks Grok Build for your account's usage, using the API key you gave T3 Code.",
+  "dd05e52097323d6a": "Reads its session history.",
   "7c9ec5cf59c9dbda": "Ahead of pace: spending faster than the window elapses",
   "5c8b7faca2aff2b3": "On pace with the window",
   "3ea87db0d6b77043": "Under pace: headroom left for the rest of the window",

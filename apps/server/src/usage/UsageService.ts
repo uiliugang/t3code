@@ -6,6 +6,7 @@ import {
   type ProviderInstanceConfig,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
+  type UsageAccessRequest,
   USAGE_CONTRACT_VERSION,
   type ServerSettings as ServerSettingsValue,
   type UsageProviderKind,
@@ -659,55 +660,70 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  // Read configured instances and the driver's default home unless explicitly denied.
+  // Only enabled instances, and only those the user allowed; the rest are never read.
   const usageInstances = Effect.fn("UsageService.usageInstances")(function* <Config>(
     driver: ProviderDriver<Config, unknown, unknown>,
     settings: ServerSettingsValue,
+    access: "allowed" | "unasked" = "allowed",
   ) {
-    const defaultId = defaultInstanceIdForDriver(driver.driverKind);
-    const configuredEntries = Object.entries(settings.providerInstances).filter(
+    const entries = Object.entries(settings.providerInstances).filter(
       ([, instance]) => instance.driver === driver.driverKind,
     );
-    // Remote account readers (Cursor) only read enabled configured instances (or the implicit
-    // default when unconfigured) so disabled accounts and unresolved secrets stay isolated.
-    const isRemoteAccountReader = driver.driverKind === "cursor";
-    const entries: Array<
-      readonly [ProviderInstanceId, Pick<ProviderInstanceConfig, "config" | "environment">, boolean]
-    > = configuredEntries
-      .filter(
-        ([, instance]) =>
-          instance.usageAccess !== "denied" &&
-          (!isRemoteAccountReader || resolveProviderInstanceEnabled(instance)),
-      )
-      .map(([id, instance]) => [ProviderInstanceId.make(id), instance, true] as const);
-    // History in local drivers' default homes stays counted after every instance moves elsewhere; readers dedupe shared directories.
-    const allConfiguredDenied =
-      configuredEntries.length > 0 &&
-      configuredEntries.every(([, instance]) => instance.usageAccess === "denied");
+    const defaultId = defaultInstanceIdForDriver(driver.driverKind);
     if (
-      isRemoteAccountReader
-        ? driver.metadata.hasDefaultInstance !== false &&
-          !Object.hasOwn(settings.providerInstances, defaultId)
-        : !allConfiguredDenied && settings.providerInstances[defaultId]?.usageAccess !== "denied"
+      driver.metadata.hasDefaultInstance !== false &&
+      !Object.hasOwn(settings.providerInstances, defaultId)
     ) {
-      entries.push([ProviderInstanceId.make(driver.driverKind), {}, false]);
+      entries.push([defaultId, { driver: driver.driverKind }]);
     }
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
     return yield* Effect.forEach(
-      entries,
-      Effect.fnUntraced(function* ([instanceId, instance, configured]) {
+      entries.filter(
+        ([, instance]) =>
+          resolveProviderInstanceEnabled(instance) &&
+          (access === "allowed"
+            ? instance.usageAccess === "allowed"
+            : instance.usageAccess === undefined),
+      ),
+      Effect.fnUntraced(function* ([id, instance]) {
         const instanceConfig: ProviderUsageInstance<Config> = {
-          instanceId,
+          instanceId: ProviderInstanceId.make(id),
           config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
           environment: yield* mergeProviderInstanceEnvironment(
             instance.environment,
             hostEnvironment,
           ),
-          configured,
+          configured: Object.hasOwn(settings.providerInstances, id),
         };
         return instanceConfig;
       }),
     );
+  });
+
+  // Enabled instances nobody has answered for yet. Finding a transcript folder only resolves paths.
+  const accessRequests = Effect.fn("UsageService.accessRequests")(function* (
+    settings: ServerSettingsValue,
+  ) {
+    const requests: Array<UsageAccessRequest> = [];
+    for (const driver of BUILT_IN_USAGE_DRIVERS) {
+      const reader = driver.usage;
+      if (reader === undefined) continue;
+      for (const instance of yield* usageInstances(driver, settings, "unasked")) {
+        const paths =
+          reader.kind === "transcripts"
+            ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
+                entry.refreshing ? [] : [entry.dir],
+              )
+            : [];
+        requests.push({
+          instanceId: instance.instanceId,
+          driver: driver.driverKind,
+          provider: reader.provider,
+          paths,
+        });
+      }
+    }
+    return requests;
   });
 
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
@@ -731,12 +747,12 @@ export const make = Effect.gen(function* () {
         };
       }),
     );
-    // The retired ACP driver still has transcripts on disk. Read unless explicitly denied.
+    // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
     const grokDirectories = yield* Effect.forEach(
       Object.values(settings.providerInstances).filter(
         (instance) =>
           instance.driver === "grok" &&
-          instance.usageAccess !== "denied" &&
+          instance.usageAccess === "allowed" &&
           grokInstanceEnabled(instance),
       ),
       (instance) =>
@@ -2217,6 +2233,9 @@ export const make = Effect.gen(function* () {
         ? DateTime.makeUnsafe(effectiveScannedAtMs)
         : yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
+    const pendingAccessRequests = yield* accessRequests(settings).pipe(
+      Effect.provideContext(readerContext),
+    );
     const revision = computeUsageSummaryRevision(input, aggregated.buckets);
 
     const summary = {
@@ -2230,7 +2249,7 @@ export const make = Effect.gen(function* () {
       pricing: summaryPricing,
       scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
-      accessRequests: [],
+      accessRequests: pendingAccessRequests,
       revision,
     } satisfies UsageSummary;
 
@@ -2238,6 +2257,7 @@ export const make = Effect.gen(function* () {
       !fromMemory &&
       !staleFileSnapshot &&
       scanFileCacheVersion === fileCacheVersion &&
+      pendingAccessRequests.length === 0 &&
       !sources.some(
         (source) =>
           source.refreshing === true || source.status === "partial" || source.status === "failed",

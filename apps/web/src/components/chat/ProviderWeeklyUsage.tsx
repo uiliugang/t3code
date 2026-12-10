@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
 import { usageWindowLabel } from "@t3tools/shared/usageLimits";
+import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { useMessages } from "gt-react";
 import { useUiLanguage, useUiTranslation } from "../../hooks/useUiTranslation";
 import { serverEnvironment } from "../../state/server";
 import { cn } from "../../lib/utils";
@@ -44,16 +46,18 @@ function ProviderWeeklyUsageBadge({
   remaining,
   showProviderName = false,
   quotaLabel,
+  unavailableLabel,
 }: {
   displayName: string;
   remaining: number | null;
   showProviderName?: boolean;
   quotaLabel?: string;
+  unavailableLabel?: string;
 }) {
   const t = useUiTranslation();
   const label =
     remaining === null
-      ? t("{provider}: weekly usage unavailable", { provider: displayName })
+      ? (unavailableLabel ?? t("{provider}: weekly usage unavailable", { provider: displayName }))
       : quotaLabel
         ? t("{provider}: {quota}, {percent}% remaining", {
             provider: displayName,
@@ -152,11 +156,15 @@ export function ProviderUsageBadge({
   limits: ServerProvider["usageLimits"];
 }) {
   const language = useUiLanguage();
+  const m = useMessages();
   const sources = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.usageLimitSources,
   );
   const summary = providerUsageSummary(instanceId, limits, sources ?? []);
+  const accessNotice = limits?.needsUsageAccess
+    ? (limitsNotice(limits, m) ?? undefined)
+    : undefined;
   return (
     <ProviderWeeklyUsageBadge
       displayName={displayName}
@@ -164,6 +172,7 @@ export function ProviderUsageBadge({
       {...(summary.quotaWindow
         ? { quotaLabel: usageWindowLabel(summary.quotaWindow, language) }
         : {})}
+      {...(accessNotice ? { unavailableLabel: `${displayName}: ${accessNotice}` } : {})}
     />
   );
 }

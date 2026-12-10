@@ -472,7 +472,9 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
             visible.tasks && props.taskList ? (
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
-          usage: visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null,
+          usage: visible.usage ? (
+            <ThreadDetailsUsage environmentId={props.environmentId} {...props.usage} />
+          ) : null,
           context:
             visible.context && props.usage.contextWindow ? (
               <ThreadDetailsContext usage={props.usage.contextWindow} />
