@@ -183,11 +183,5 @@ describe("T3 device instructions", () => {
       previousState: state,
     });
     assert.include(enabled, "## T3 Code browser");
-    // An older state without the flag keeps the always-on behavior.
-    const legacy = t3AcpPromptWithInstructions({
-      prompt: "Open the page.",
-      state: { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false },
-    });
-    assert.include(legacy, "## T3 Code browser");
   });
 });

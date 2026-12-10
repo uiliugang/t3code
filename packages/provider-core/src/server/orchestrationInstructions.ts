@@ -88,8 +88,7 @@ export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
-  /** Whether the MCP session may use preview tools; absent keeps the older, always-on behavior. */
-  readonly hasBrowserTools?: boolean | undefined;
+  readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly nativeSubagents?: boolean | undefined;
 }
@@ -106,9 +105,9 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
-    (input.previousState.hasBrowserTools ?? true) === (input.state.hasBrowserTools ?? true) &&
     input.previousState.toolExposure === input.state.toolExposure &&
-    (input.previousState.nativeSubagents ?? true) === (input.state.nativeSubagents ?? true)
+    (input.previousState.nativeSubagents ?? true) === (input.state.nativeSubagents ?? true) &&
+    input.previousState.hasBrowserTools === input.state.hasBrowserTools
   ) {
     return input.prompt;
   }
@@ -118,9 +117,7 @@ export function t3AcpPromptWithInstructions(input: {
       : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
     ...(input.state.hasT3Mcp
       ? [
-          ...(input.state.hasBrowserTools === false
-            ? []
-            : [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()]),
+          ...(input.state.hasBrowserTools ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           t3CodeOrchestrationInstructions(input.state.nativeSubagents ?? true).trim(),
           ...(input.state.toolExposure === "deferred-proxy"
