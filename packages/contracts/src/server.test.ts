@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentId, ProjectId } from "./baseSchemas.ts";
+import { BrowserProfileId } from "./browserProfile.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { ExecutionEnvironmentDescriptor } from "./environment.ts";
 import type { ProviderOptionDescriptor } from "./model.ts";
@@ -771,6 +772,31 @@ describe("sparse ServerSettings wire encoding", () => {
     const sparseDivergent = encodeSparseServerSettings(divergentLegacy);
     expect(sparseDivergent.projectAutoPullOverrides).toEqual({});
     expect(decodeSparseServerSettings(sparseDivergent)).toEqual(divergentLegacy);
+  });
+
+  it("round-trips sparse zenCookieAutoSync sub-fields", () => {
+    const enabledWithoutMappings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      zenCookieAutoSync: { enabled: true, mappings: [] },
+    };
+    const sparseEnabled = encodeSparseServerSettings(enabledWithoutMappings);
+    // `mappings: []` is the default, so it is stripped from the wire and must be restored on decode.
+    expect(sparseEnabled.zenCookieAutoSync).toEqual({ enabled: true });
+    expect(decodeSparseServerSettings(sparseEnabled)).toEqual(enabledWithoutMappings);
+
+    const mapping = {
+      sourceId: "zen" as const,
+      sourceProfileDirectory: "default-release",
+      sourceContainerId: 0,
+      targetProfileId: BrowserProfileId.make("profile:default"),
+    };
+    const disabledWithMapping = {
+      ...DEFAULT_SERVER_SETTINGS,
+      zenCookieAutoSync: { enabled: false, mappings: [mapping] },
+    };
+    const sparseMapping = encodeSparseServerSettings(disabledWithMapping);
+    expect(sparseMapping.zenCookieAutoSync).toEqual({ mappings: [mapping] });
+    expect(decodeSparseServerSettings(sparseMapping)).toEqual(disabledWithMapping);
   });
 
   it("diffs and applies single-field updates and resets back to defaults", () => {

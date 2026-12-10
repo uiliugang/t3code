@@ -187,3 +187,30 @@ export function splitForMiddleTruncate(
   }
   return { head: value.slice(0, boundary), tail: value.slice(boundary) };
 }
+
+/**
+ * Middle-truncates a string to at most `maxLength` code points using the same split
+ * strategy as `<MiddleTruncate>`, for plain-text surfaces such as native context menus.
+ */
+export function middleTruncateText(value: string, maxLength: number, tail?: number): string {
+  const chars = Array.from(value);
+  if (maxLength <= 0) return "";
+  if (chars.length <= maxLength) return value;
+  if (maxLength === 1) return "…";
+
+  const split = splitForMiddleTruncate(value, tail);
+  if (split !== null) {
+    const headChars = Array.from(split.head);
+    const tailChars = Array.from(split.tail);
+    const headBudget = maxLength - 1 - tailChars.length;
+    if (headBudget >= 1) {
+      return `${headChars.slice(0, headBudget).join("")}…${split.tail}`;
+    }
+  }
+
+  const available = maxLength - 1;
+  const tailBudget = Math.min(Math.floor(available / 2), tail ?? DEFAULT_TAIL);
+  const headBudget = available - tailBudget;
+  const suffix = tailBudget > 0 ? chars.slice(-tailBudget).join("") : "";
+  return `${chars.slice(0, headBudget).join("")}…${suffix}`;
+}

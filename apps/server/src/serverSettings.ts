@@ -1176,6 +1176,7 @@ function fallbackTextGenerationProvider(
 
 const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "backgroundActivity",
+  "zenCookieAutoSync",
   "automaticGitFetchInterval",
   "providerHealthRefreshInterval",
   "defaultModelSelection",

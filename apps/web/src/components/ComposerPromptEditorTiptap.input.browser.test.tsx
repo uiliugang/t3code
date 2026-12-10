@@ -236,6 +236,68 @@ it("accepts a prediction without submitting and protects in-progress input", asy
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
+it.each(["{Enter}", " "])("accepts a prediction from the keyboard with %s", async (key) => {
+  const onAccept = vi.fn();
+  await using screen = await render(
+    <ComposerPromptEditor
+      editorRef={createRef<ComposerPromptEditorHandle>()}
+      value=""
+      cursor={0}
+      contextRecords={new Map()}
+      skills={[]}
+      disabled={false}
+      placeholder="Write a message"
+      prediction={{
+        text: "Review the changes",
+        label: "Use prediction",
+        collapsed: false,
+        onAccept,
+      }}
+      onChange={() => {}}
+      onPaste={() => {}}
+    />,
+  );
+  const suggestion = screen.getByRole("button", { name: /Use prediction/ }).element();
+  await expect.element(screen.getByRole("button", { name: /Use prediction/ })).toBeVisible();
+  suggestion.focus();
+  await vi.waitFor(() => expect(document.activeElement).toBe(suggestion));
+  await userEvent.keyboard(key);
+  expect(onAccept).toHaveBeenCalledOnce();
+});
+
+it("caps a long multiline prediction at the editor's max height", async () => {
+  const onAccept = vi.fn();
+  const text = Array.from({ length: 30 }, (_, index) => `Prediction line ${index + 1}`)
+    .join("\n")
+    .slice(0, 500);
+  await using screen = await render(
+    <ComposerPromptEditor
+      editorRef={createRef<ComposerPromptEditorHandle>()}
+      value=""
+      cursor={0}
+      contextRecords={new Map()}
+      skills={[]}
+      disabled={false}
+      placeholder="Write a message"
+      prediction={{
+        text,
+        label: "Use prediction",
+        collapsed: false,
+        onAccept,
+      }}
+      onChange={() => {}}
+      onPaste={() => {}}
+    />,
+  );
+  const locator = screen.getByRole("button", { name: /Use prediction/ });
+  await expect.element(locator).toBeVisible();
+  const overlay = locator.element().parentElement;
+  if (!overlay) throw new Error("Prediction overlay is missing");
+  // `max-h-52` is 13rem (208px) at the default root font size.
+  expect(overlay.getBoundingClientRect().height).toBeLessThanOrEqual(208);
+  expect(overlay.scrollHeight).toBeGreaterThan(overlay.clientHeight);
+});
+
 it.each([
   { value: "clean _build and node", code: [] },
   { value: "clean `_build` and `node", code: ["_build"] },
@@ -1813,4 +1875,59 @@ it("lets a one-line placeholder's button take clicks and passes the rest to the 
   await vi.waitFor(() => expect(editor.view.hasFocus()).toBe(true));
   await userEvent.click(screen.getByRole("button", { name: "Tab" }));
   expect(onClick).toHaveBeenCalledOnce();
+});
+
+it("places the Tab hint inline right after the end of a wrapped multiline prediction", async () => {
+  const onAccept = vi.fn();
+  const onTabClick = vi.fn();
+  const text =
+    "大方向认可，先做减法。第一步交付卡点接进 Bot Router 收件箱可以先排；导航入口那个取舍等 Phase 3 落地再定，先别动页面。";
+  await using screen = await render(
+    <div style={{ width: 520 }}>
+      <ComposerPromptEditor
+        editorRef={createRef<ComposerPromptEditorHandle>()}
+        value=""
+        cursor={0}
+        contextRecords={new Map()}
+        skills={[]}
+        disabled={false}
+        placeholder="Write a message"
+        prediction={{
+          text,
+          label: "Use prediction",
+          collapsed: false,
+          onAccept,
+        }}
+        placeholderSuffix={
+          <button
+            type="button"
+            tabIndex={-1}
+            className="pointer-events-auto relative ms-2 inline-flex cursor-pointer rounded align-[1px]"
+            onClick={onTabClick}
+          >
+            ⇥ Tab
+          </button>
+        }
+        onChange={() => {}}
+        onPaste={() => {}}
+      />
+    </div>,
+  );
+  const suggestion = screen.getByRole("button", { name: /Use prediction/ }).element();
+  const tabButton = screen.getByRole("button", { name: "⇥ Tab" }).element();
+  const lineRects = Array.from(suggestion.getClientRects()).filter((rect) => rect.width > 0);
+  expect(lineRects.length).toBeGreaterThanOrEqual(2);
+
+  const lastLineRect = lineRects.at(-1)!;
+  const tabRect = tabButton.getBoundingClientRect();
+  // The Tab pill sits inline on the same line right after the end of the last line of text,
+  // not pinned to the far right edge or dropped onto a new line.
+  expect(
+    Math.abs(tabRect.top + tabRect.height / 2 - (lastLineRect.top + lastLineRect.height / 2)),
+  ).toBeLessThan(6);
+  expect(tabRect.left).toBeGreaterThanOrEqual(lastLineRect.right);
+  expect(tabRect.left - lastLineRect.right).toBeLessThan(20);
+
+  await userEvent.click(tabButton);
+  expect(onTabClick).toHaveBeenCalledOnce();
 });

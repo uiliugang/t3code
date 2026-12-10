@@ -27,7 +27,9 @@ import {
 } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useThreadPopout } from "../../threadPopoutStore";
 import ChatView from "../ChatView";
+import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { useOpenThreadFamily } from "../ThreadRouteView";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { Button } from "../ui/button";
@@ -180,6 +182,7 @@ function BotEnvironmentSession({
   const activeThreadRef =
     activeThreadId !== null ? scopeThreadRef(environmentId, activeThreadId) : null;
   const activeThreadShell = useQuietThreadShell(activeThreadRef);
+  const poppedOut = useThreadPopout(activeThreadRef) !== undefined;
   // A missing shell covers deleted threads, cold starts and a bounded shell window; once ensureBot
   // confirms the thread for this configured id, ChatView can hydrate from projection without a shell.
   const shellBlocked =
@@ -220,6 +223,21 @@ function BotEnvironmentSession({
   }, [attemptKey, canEnsureBot, configuredThreadId, ensureBot, environmentId, gt, needsEnsure]);
 
   const readyThreadId = !needsEnsure ? activeThreadId : null;
+
+  if (readyThreadId !== null && poppedOut && activeThreadRef !== null) {
+    return (
+      <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh">
+        <WorkspacePageHeader electron={isElectron}>
+          <div className="flex min-w-0 items-center gap-2">
+            <BotPetIcon icon={botIcon} />
+            <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{botName}</h2>
+            {environmentSelector}
+          </div>
+        </WorkspacePageHeader>
+        <PoppedOutThreadState threadRef={activeThreadRef} />
+      </SidebarInset>
+    );
+  }
 
   if (readyThreadId !== null) {
     return (

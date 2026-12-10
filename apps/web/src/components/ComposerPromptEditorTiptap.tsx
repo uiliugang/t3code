@@ -2468,39 +2468,63 @@ function ComposerPromptEditorTiptapInner(
               onCutCapture={(event) => handleCopyCut(event, true)}
             />
             {showPrediction && prediction ? (
-              <div
-                className={cn(
-                  "pointer-events-none absolute inset-x-0 top-0 flex items-center leading-relaxed",
-                  prediction.collapsed && "leading-8",
-                )}
-              >
-                <button
-                  id={predictionId}
-                  type="button"
+              prediction.collapsed ? (
+                <div className="pointer-events-none relative col-start-1 row-start-1 flex items-center leading-8">
+                  <button
+                    id={predictionId}
+                    type="button"
+                    dir="auto"
+                    tabIndex={-1}
+                    aria-label={`${prediction.label}: ${prediction.text}`}
+                    className="pointer-events-auto min-w-0 cursor-pointer text-start text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      if (editor?.isEditable && editor.isEmpty && !editor.view.composing) {
+                        prediction.onAccept();
+                      }
+                    }}
+                  >
+                    <span className="line-clamp-1 whitespace-nowrap">{prediction.text}</span>
+                  </button>
+                  {placeholderSuffix ? (
+                    <span className="inline-flex shrink-0">{placeholderSuffix}</span>
+                  ) : null}
+                </div>
+              ) : (
+                <div
                   dir="auto"
-                  tabIndex={-1}
-                  aria-label={`${prediction.label}: ${prediction.text}`}
-                  className="pointer-events-auto min-w-0 cursor-pointer text-start text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    if (editor?.isEditable && editor.isEmpty && !editor.view.composing) {
-                      prediction.onAccept();
-                    }
-                  }}
+                  className={cn(
+                    // Match the editor's own `max-h-52`: a long prediction scrolls instead of
+                    // growing the input past its height cap.
+                    "pointer-events-none relative col-start-1 row-start-1 max-h-52 overflow-y-auto text-start leading-relaxed text-muted-foreground",
+                    placeholderClassName,
+                  )}
                 >
                   <span
-                    className={cn(
-                      "line-clamp-2 whitespace-pre-wrap wrap-anywhere",
-                      prediction.collapsed && "line-clamp-1 whitespace-nowrap",
-                    )}
+                    id={predictionId}
+                    role="button"
+                    tabIndex={-1}
+                    aria-label={`${prediction.label}: ${prediction.text}`}
+                    className="pointer-events-auto inline cursor-pointer whitespace-pre-wrap wrap-anywhere text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      if (editor?.isEditable && editor.isEmpty && !editor.view.composing) {
+                        prediction.onAccept();
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" && event.key !== " ") return;
+                      event.preventDefault();
+                      if (editor?.isEditable && editor.isEmpty && !editor.view.composing) {
+                        prediction.onAccept();
+                      }
+                    }}
                   >
                     {prediction.text}
                   </span>
-                </button>
-                {placeholderSuffix ? (
-                  <span className="inline-flex shrink-0">{placeholderSuffix}</span>
-                ) : null}
-              </div>
+                  {placeholderSuffix}
+                </div>
+              )
             ) : isEmpty && contextRecords.size === 0 && placeholder ? (
               <div
                 dir="auto"

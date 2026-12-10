@@ -3,6 +3,7 @@ import { msg } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { effectiveBotName, type ContextMenuItem, type ThreadGroup } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
+import { middleTruncateText } from "./ui/middle-truncate";
 
 export type ThreadActionMenuId =
   | "find"
@@ -239,6 +240,8 @@ export function buildGroupMenuItems(
   ];
 }
 
+const MAX_BRANCH_MENU_LABEL_LENGTH = 23;
+
 export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   t: UiTranslator = translateUi.bind(null, "en"),
@@ -266,7 +269,9 @@ export function buildThreadActionMenuItems(
       ? [
           {
             id: "new-thread-on-branch" as const,
-            label: t("New thread on {branch}", { branch: state.branch }),
+            label: t("New thread on {branch}", {
+              branch: middleTruncateText(state.branch, MAX_BRANCH_MENU_LABEL_LENGTH),
+            }),
             icon: "message-square-plus",
           },
         ]

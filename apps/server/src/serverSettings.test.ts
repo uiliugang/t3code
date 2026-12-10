@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  BrowserProfileId,
   DEFAULT_SERVER_SETTINGS,
   type ManagedPolicyDocument,
   ModelSelection,
@@ -4077,5 +4078,54 @@ it.effect("publishes edits made before the restored settings watch is registered
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("persists zenCookieAutoSync atomically when either field matches its default", () =>
+  Effect.gen(function* () {
+    const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+    const serverConfig = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+
+    const enabled = yield* serverSettings.updateSettings({
+      zenCookieAutoSync: { enabled: true, mappings: [] },
+    });
+    assert.deepEqual(enabled.zenCookieAutoSync, { enabled: true, mappings: [] });
+    assert.deepEqual(
+      JSON.parse(yield* fileSystem.readFileString(serverConfig.settingsPath)).zenCookieAutoSync,
+      { enabled: true, mappings: [] },
+    );
+
+    const mapping = {
+      sourceId: "zen" as const,
+      sourceProfileDirectory: "default-release",
+      sourceContainerId: 0,
+      targetProfileId: BrowserProfileId.make("profile:default"),
+    };
+    const disabledWithMapping = yield* serverSettings.updateSettings({
+      zenCookieAutoSync: { enabled: false, mappings: [mapping] },
+    });
+    assert.deepEqual(disabledWithMapping.zenCookieAutoSync, {
+      enabled: false,
+      mappings: [mapping],
+    });
+    assert.deepEqual(
+      JSON.parse(yield* fileSystem.readFileString(serverConfig.settingsPath)).zenCookieAutoSync,
+      { enabled: false, mappings: [mapping] },
+    );
+
+    yield* serverSettings.updateSettings({
+      zenCookieAutoSync: { enabled: false, mappings: [] },
+    });
+    assert.equal(
+      JSON.parse(yield* fileSystem.readFileString(serverConfig.settingsPath)).zenCookieAutoSync,
+      undefined,
+    );
+  }).pipe(
+    Effect.provide(
+      layerServerSettings().pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
