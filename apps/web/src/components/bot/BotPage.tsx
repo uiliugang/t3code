@@ -34,6 +34,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadPopout } from "../../threadPopoutStore";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../../workspaceTitlebar";
 import ChatView from "../ChatView";
 import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { useOpenThreadFamily } from "../ThreadRouteView";
@@ -50,7 +51,9 @@ import { BotWatchdogPanel } from "./BotWatchdogPanel";
 import {
   countOpenCircuits,
   countWatchdogAttention,
+  rankInboxItems,
   watchdogTone,
+  withBotTarget,
   type WatchdogTone,
 } from "./botSuperAgent.logic";
 
@@ -212,12 +215,16 @@ function BotEnvironmentSession({
   const overview = overviewQuery.data;
   const watchdog = watchdogQuery.data;
   const watchdogTargets = watchdog?.targets ?? [];
+  const botTarget = watchdog?.botTarget ?? null;
   const watchdogByThread = new Map(
     watchdogTargets.map((target) => [String(target.threadId), target]),
   );
   const lanes = overview?.lanes ?? [];
-  const attentionCount = countWatchdogAttention(watchdogTargets);
-  const openCircuits = countOpenCircuits(watchdogTargets);
+  const attentionCount = countWatchdogAttention(withBotTarget(botTarget, watchdogTargets));
+  const openCircuits = countOpenCircuits(withBotTarget(botTarget, watchdogTargets));
+  const inboxCount = overview === null ? 0 : rankInboxItems(overview.inboxItems).length;
+  // `lane` may arrive already scoped (`bot:lane:<id>`) from a deep link; normalize before matching.
+  const normalizedLane = lane !== null ? (botLaneTargetThreadId(lane) ?? lane) : null;
 
   const go = (next: { view: BotView; lane?: ThreadId | null }) => {
     void navigate({
@@ -230,11 +237,17 @@ function BotEnvironmentSession({
     });
   };
 
-  const activeLane =
-    lane !== null
-      ? lanes.find((candidate) => String(candidate.targetThreadId) === String(lane))
-      : null;
-  const routeLaneTarget = lane ?? activeLane?.targetThreadId ?? lanes[0]?.targetThreadId ?? null;
+  const laneInList =
+    normalizedLane !== null &&
+    lanes.some((candidate) => String(candidate.targetThreadId) === String(normalizedLane));
+  // Keep a requested lane while the overview is still loading; afterward drop a lane that no longer
+  // exists (unsupervised or deleted) instead of rendering a lane that can only fail to start.
+  const routeLaneTarget =
+    overview === null
+      ? normalizedLane
+      : laneInList
+        ? normalizedLane
+        : (lanes[0]?.targetThreadId ?? null);
 
   if (view === "watchdog") {
     return (
@@ -244,14 +257,22 @@ function BotEnvironmentSession({
         botIcon={botIcon}
         environmentSelector={environmentSelector}
         view={view}
-        lane={lane}
+        lane={normalizedLane}
         lanes={lanes}
         watchdogByThread={watchdogByThread}
         attentionCount={attentionCount}
         openCircuits={openCircuits}
+        inboxCount={inboxCount}
         onGo={go}
       >
-        <BotWatchdogPanel environmentId={environmentId} onBack={() => go({ view: "router" })} />
+        <BotWatchdogPanel
+          environmentId={environmentId}
+          onBack={() => go({ view: "router" })}
+          onMutated={() => {
+            overviewQuery.refresh();
+            watchdogQuery.refresh();
+          }}
+        />
       </BotWorkspaceShell>
     );
   }
@@ -269,9 +290,11 @@ function BotEnvironmentSession({
         watchdogByThread={watchdogByThread}
         attentionCount={attentionCount}
         openCircuits={openCircuits}
+        inboxCount={inboxCount}
         onGo={go}
       >
         <BotLaneView
+          key={`${environmentId}:${routeLaneTarget}`}
           environmentId={environmentId}
           targetThreadId={routeLaneTarget}
           laneExists={
@@ -293,11 +316,12 @@ function BotEnvironmentSession({
         botIcon={botIcon}
         environmentSelector={environmentSelector}
         view={view}
-        lane={lane}
+        lane={normalizedLane}
         lanes={lanes}
         watchdogByThread={watchdogByThread}
         attentionCount={attentionCount}
         openCircuits={openCircuits}
+        inboxCount={inboxCount}
         onGo={go}
       >
         <BotLanesEmpty onGoRouter={() => go({ view: "router" })} />
@@ -317,6 +341,7 @@ function BotEnvironmentSession({
       watchdogByThread={watchdogByThread}
       attentionCount={attentionCount}
       openCircuits={openCircuits}
+      inboxCount={inboxCount}
       onGo={go}
     >
       <BotRouterView
@@ -354,11 +379,12 @@ function BotWorkspaceShell(props: {
   readonly watchdogByThread: ReadonlyMap<string, BotWatchdogTargetSnapshot>;
   readonly attentionCount: number;
   readonly openCircuits: number;
+  readonly inboxCount: number;
   readonly onGo: (next: { view: BotView; lane?: ThreadId | null }) => void;
   readonly children: React.ReactNode;
 }) {
   const gt = useGT();
-  const { view, lane, lanes, attentionCount, openCircuits } = props;
+  const { view, lane, lanes, attentionCount, openCircuits, inboxCount } = props;
 
   const laneButton = (candidate: BotSupervisionLaneSummary) => {
     const selected =
@@ -390,11 +416,18 @@ function BotWorkspaceShell(props: {
 
   const rail = (
     <div className="hidden w-60 shrink-0 flex-col border-r border-border/60 md:flex lg:w-64">
-      <div className="flex items-center gap-2 px-3 py-3">
+      <div
+        className={cn(
+          "flex h-[var(--workspace-topbar-height)] items-center gap-2 px-3",
+          COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+        )}
+      >
         <BotPetIcon icon={props.botIcon} iconClassName="size-4" />
         <span className="min-w-0 flex-1 truncate text-sm font-semibold">{props.botName}</span>
       </div>
-      <div className="px-2 pb-1">{props.environmentSelector}</div>
+      {props.environmentSelector !== null ? (
+        <div className="px-2 pb-1">{props.environmentSelector}</div>
+      ) : null}
       <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-2">
         <button
           type="button"
@@ -411,13 +444,15 @@ function BotWorkspaceShell(props: {
             aria-hidden
             className={cn(
               "size-1.5 shrink-0 rounded-full",
-              attentionCount > 0 ? TONE_DOT.attention : TONE_DOT.healthy,
+              inboxCount > 0 ? TONE_DOT.attention : TONE_DOT.healthy,
             )}
           />
           <span className="min-w-0 flex-1 truncate font-medium">{gt`Router`}</span>
-          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-            {attentionCount}
-          </span>
+          {inboxCount > 0 ? (
+            <span className="shrink-0 text-2xs tabular-nums text-warning-foreground">
+              {inboxCount}
+            </span>
+          ) : null}
         </button>
 
         <div className="mt-3 px-2 pb-1 text-2xs font-medium text-muted-foreground">
@@ -459,7 +494,12 @@ function BotWorkspaceShell(props: {
   );
 
   const narrowRail = (
-    <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/60 px-2 py-1.5 md:hidden">
+    <div
+      className={cn(
+        "flex min-h-[var(--workspace-topbar-height)] min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-border/60 px-2 py-1.5 md:hidden",
+        COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+      )}
+    >
       <Button
         size="xs"
         variant={view === "router" ? "secondary" : "ghost"}
@@ -491,17 +531,18 @@ function BotWorkspaceShell(props: {
         <ShieldAlertIcon aria-hidden strokeWidth={1.5} />
         {gt`Watchdog`}
       </Button>
+      {props.environmentSelector}
     </div>
   );
 
   return (
     <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh">
       {isElectron ? <WorkspacePageHeader electron /> : null}
-      <div className="flex min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1">
         {rail}
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {narrowRail}
-          <div className="min-h-0 flex-1">{props.children}</div>
+          <div className="min-h-0 min-w-0 flex-1">{props.children}</div>
         </div>
       </div>
     </SidebarInset>

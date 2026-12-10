@@ -19,6 +19,7 @@ import {
   formatRecoveryCount,
   rankWatchdogTargets,
   watchdogTone,
+  withBotTarget,
 } from "./botSuperAgent.logic";
 
 const HEALTH_LABELS: Readonly<Record<BotWatchdogHealthStatus, string | Msg>> = {
@@ -28,7 +29,7 @@ const HEALTH_LABELS: Readonly<Record<BotWatchdogHealthStatus, string | Msg>> = {
   stalled: msg`Stalled`,
   awaiting_confirmation: msg`Needs confirmation`,
   circuit_open: msg`Circuit open`,
-  muted: msg`Muted`,
+  muted: msg({ context: "watchdog target muted state" })`Muted`,
 };
 
 const TONE_DOT: Readonly<Record<ReturnType<typeof watchdogTone>, string>> = {
@@ -47,8 +48,9 @@ export function BotWatchdogSummary({ environmentId }: { readonly environmentId: 
   const snapshot = query.data;
   const targets = snapshot === null ? [] : rankWatchdogTargets(snapshot.targets);
   const botTarget = snapshot?.botTarget ?? null;
-  const attentionCount = countWatchdogAttention(targets);
-  const openCircuits = countOpenCircuits(targets);
+  const allTargets = withBotTarget(botTarget, targets);
+  const attentionCount = countWatchdogAttention(allTargets);
+  const openCircuits = countOpenCircuits(allTargets);
 
   return (
     <ThreadDetailsSection

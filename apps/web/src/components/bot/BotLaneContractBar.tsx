@@ -8,7 +8,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
-import { parseLaneContract } from "./botSuperAgent.logic";
+import { contractLinePreview, parseLaneContract } from "./botSuperAgent.logic";
 
 export function BotLaneContractBar({
   environmentId,
@@ -26,7 +26,8 @@ export function BotLaneContractBar({
   const [expanded, setExpanded] = useState(false);
   const contract = parseLaneContract(laneQuery.data?.content ?? null);
   const exists = laneQuery.data?.exists === true;
-  const goalSummary = contract.goal?.replace(/\s+/g, " ").trim() ?? null;
+  const goalSummary = contractLinePreview(contract.goal);
+  const watchdogSummary = contractLinePreview(contract.watchdogState);
 
   return (
     <div className="shrink-0 border-b border-border/60 bg-background/60">
@@ -45,10 +46,8 @@ export function BotLaneContractBar({
               {gt`Goal`}: {goalSummary}
             </span>
           ) : null}
-          {contract.watchdogState !== null ? (
-            <span className="shrink-0 text-2xs text-muted-foreground">
-              {contract.watchdogState.split(/\r?\n/)[0]}
-            </span>
+          {watchdogSummary !== null ? (
+            <span className="shrink-0 text-2xs text-muted-foreground">{watchdogSummary}</span>
           ) : null}
           {!exists && !laneQuery.isPending ? (
             <span className="shrink-0 text-2xs text-muted-foreground">

@@ -38,7 +38,6 @@ import { ThreadSelectionOverrideContext } from "../../state/use-thread-selection
 import { useQuietThreadShell } from "../../state/entities";
 import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
-import { BotSupervisionScreen } from "./BotSupervisionScreen";
 import {
   mobileWechatHeader,
   reconcilePinnedBotTarget,
@@ -153,7 +152,6 @@ export function BotRouteScreen({
   } | null>(null);
   const ensuringEnvRef = useRef<EnvironmentId | null>(null);
   const [wechatBusy, setWechatBusy] = useState(false);
-  const [supervisionOpen, setSupervisionOpen] = useState(false);
 
   const configuredThreadId = activeTarget?.settings.botThreadId ?? null;
   const effectiveEnsuredId =
@@ -411,12 +409,22 @@ export function BotRouteScreen({
           },
         ]
       : []),
-    {
-      accessibilityLabel: gt`Supervision`,
-      icon: "exclamationmark.shield",
-      separateBackground: false,
-      onPress: () => setSupervisionOpen(true),
-    },
+    ...(activeEnvironmentId !== null
+      ? [
+          {
+            accessibilityLabel: gt({ context: "bot supervision dashboard" })`Supervision`,
+            icon: "exclamationmark.shield" as const,
+            separateBackground: false,
+            onPress: () =>
+              navigation.dispatch(
+                StackActions.push("BotSupervision", {
+                  environmentId: activeEnvironmentId,
+                  botName,
+                }),
+              ),
+          },
+        ]
+      : []),
     {
       accessibilityLabel: gt`${{ name: botName }} settings`,
       icon: "slider.horizontal.3",
@@ -477,27 +485,6 @@ export function BotRouteScreen({
             />
           </View>
         </ScreenContent>
-      </View>
-    );
-  }
-
-  if (supervisionOpen) {
-    return (
-      <View className="flex-1 bg-screen">
-        <BotSupervisionScreen
-          environmentId={activeEnvironmentId}
-          botName={botName}
-          onClose={() => setSupervisionOpen(false)}
-          onOpenThread={(threadId) => {
-            setSupervisionOpen(false);
-            navigation.dispatch(
-              StackActions.push("Thread", {
-                environmentId: activeEnvironmentId,
-                threadId,
-              }),
-            );
-          }}
-        />
       </View>
     );
   }

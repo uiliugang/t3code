@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   contextUsagePercent,
+  contractLinePreview,
   countOpenCircuits,
   countWatchdogAttention,
   formatRecoveryCount,
@@ -13,6 +14,7 @@ import {
   rankWatchdogTargets,
   watchdogHealthRank,
   watchdogTone,
+  withBotTarget,
 } from "./botSuperAgent.logic";
 
 const target = (
@@ -106,6 +108,16 @@ describe("lane contract parsing", () => {
     expect(summary.userConstraints).toBeNull();
     expect(summary.branch).toBeNull();
   });
+
+  it("previews the first meaningful line without a list marker", () => {
+    expect(contractLinePreview("\n- Initial prompt: make CI green\nSecond line")).toBe(
+      "Initial prompt: make CI green",
+    );
+    expect(contractLinePreview("* status: running\n")).toBe("status: running");
+    expect(contractLinePreview("  \n\nplain sentence")).toBe("plain sentence");
+    expect(contractLinePreview("   ")).toBeNull();
+    expect(contractLinePreview(null)).toBeNull();
+  });
 });
 
 describe("watchdog ordering", () => {
@@ -142,6 +154,18 @@ describe("watchdog ordering", () => {
     expect(countWatchdogAttention(targets)).toBe(2);
     expect(countOpenCircuits(targets)).toBe(1);
     expect(formatRecoveryCount(2, 3)).toBe("2/3");
+  });
+
+  it("counts the Bot self-check target alongside supervised targets", () => {
+    const botTarget = target({ title: "Bot", targetKind: "bot_router", healthStatus: "stalled" });
+    const supervised = [target({ healthStatus: "healthy" })];
+    const all = withBotTarget(botTarget, supervised);
+
+    expect(all).toHaveLength(2);
+    expect(countWatchdogAttention(all)).toBe(1);
+    expect(countOpenCircuits(all)).toBe(0);
+    // No Bot target leaves the supervised list untouched.
+    expect(withBotTarget(null, supervised)).toBe(supervised);
   });
 
   it("ranks inbox items and drops resolved ones", () => {

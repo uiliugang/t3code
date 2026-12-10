@@ -242,6 +242,26 @@ export function parseMobileLaneContract(
 
 export type MobileWatchdogTone = "healthy" | "attention" | "danger" | "muted";
 
+/** The Bot's own self-check target counts toward attention and open-circuit totals. */
+export function withMobileBotTarget(
+  botTarget: BotWatchdogTargetSnapshot | null | undefined,
+  targets: readonly BotWatchdogTargetSnapshot[],
+): readonly BotWatchdogTargetSnapshot[] {
+  return botTarget !== null && botTarget !== undefined ? [botTarget, ...targets] : targets;
+}
+
+const MOBILE_LEADING_LIST_MARKER = /^[-*]\s+/;
+
+/** First non-empty contract line without a leading Markdown list marker. */
+export function mobileContractLinePreview(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  for (const line of value.split(/\r?\n/)) {
+    const text = line.replace(MOBILE_LEADING_LIST_MARKER, "").trim();
+    if (text.length > 0) return text;
+  }
+  return null;
+}
+
 export function mobileWatchdogTone(
   status: BotWatchdogHealthStatus | null | undefined,
 ): MobileWatchdogTone {

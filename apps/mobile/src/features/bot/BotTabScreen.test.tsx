@@ -201,6 +201,8 @@ afterEach(() => {
 
 const settingsButton = () =>
   container.querySelector<HTMLButtonElement>('button[aria-label="Bot settings"]');
+const supervisionButton = () =>
+  container.querySelector<HTMLButtonElement>('button[aria-label="Supervision"]');
 
 it("opens the Bot settings page for the active environment", () => {
   mocks.environments = [{ environmentId: "env", connectionState: "connected" }];
@@ -216,6 +218,38 @@ it("opens the Bot settings page for the active environment", () => {
     type: "PUSH",
     payload: { name: "SettingsBot", params: { environmentId: "env" } },
   });
+});
+
+it("pushes the supervision route from the header-only Bot tab", () => {
+  mocks.environments = [{ environmentId: "env", connectionState: "connected" }];
+  mocks.serverConfigs.set("env", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "Bot" },
+    environment: { label: "Machine" },
+  });
+
+  renderScreen();
+  act(() => supervisionButton()!.click());
+
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: {
+      name: "BotSupervision",
+      params: { environmentId: "env", botName: "Bot" },
+    },
+  });
+});
+
+it("hides the supervision entry when no Bot environment is enabled", () => {
+  mocks.environments = [{ environmentId: "env", connectionState: "connected" }];
+  mocks.serverConfigs.set("env", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: false },
+    environment: { label: "Machine" },
+  });
+
+  renderScreen();
+
+  expect(supervisionButton()).toBeNull();
+  expect(settingsButton()).not.toBeNull();
 });
 
 it("pushes Bot settings without an environment when no Bot is enabled", () => {

@@ -85,3 +85,128 @@ it("resets the circuit, mutes, and force-recovers a stuck target", async () => {
     { environmentId: ENV, input: { threadId: TARGET, action: "recover_now", force: true } },
   ]);
 });
+
+it("cancels a pending confirmation without acting", async () => {
+  setupTarget({ circuitState: "closed" });
+  await using _screen = await render(<BotWatchdogPanel environmentId={ENV} />);
+
+  await page.getByRole("button", { name: "Confirm recovery" }).click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  await expect.element(page.getByRole("button", { name: "Confirm recovery" })).toBeVisible();
+  expect(page.getByRole("button", { name: /Force recovery/ }).query()).toBeNull();
+  expect(state.actions).toEqual([]);
+});
+
+it("counts the Bot self-check target toward attention and circuits", async () => {
+  setupTarget({});
+  state.snapshot = {
+    ...(state.snapshot as Record<string, unknown>),
+    botTarget: {
+      threadId: ThreadId.make("bot:thread"),
+      title: "Bot",
+      targetKind: "bot_router",
+      healthStatus: "stalled",
+      circuitState: "open",
+      faultKind: null,
+      recoveryCount: 0,
+      maxRecoveryAttempts: 3,
+      lastErrorFingerprint: null,
+      lastErrorSummary: null,
+      nextRetryAt: null,
+      mutedUntil: null,
+      lastCheckedAt: null,
+      lastRecoveredAt: null,
+      lanePath: null,
+      confirmationReason: null,
+    },
+    // One attention target plus the Bot target's open circuit and stall make two.
+    targets: [
+      {
+        ...(state.snapshot as { targets: Record<string, unknown>[] }).targets[0]!,
+        healthStatus: "degraded",
+        circuitState: "closed",
+      },
+    ],
+  };
+  await using _screen = await render(<BotWatchdogPanel environmentId={ENV} />);
+
+  await expect.element(page.getByText("2 need attention")).toBeVisible();
+  await expect.element(page.getByText("1 circuit open")).toBeVisible();
+});
+
+it("shows the newest watchdog actions first", async () => {
+  setupTarget({});
+  state.snapshot = {
+    ...(state.snapshot as Record<string, unknown>),
+    logs: [
+      {
+        id: "old",
+        at: "2026-01-01T00:00:00Z",
+        threadId: TARGET,
+        targetKind: "supervised_thread",
+        action: "probe",
+        faultKind: null,
+        fingerprint: null,
+        message: "first action",
+      },
+      {
+        id: "new",
+        at: "2026-01-02T00:00:00Z",
+        threadId: TARGET,
+        targetKind: "supervised_thread",
+        action: "self_heal",
+        faultKind: null,
+        fingerprint: null,
+        message: "latest action",
+      },
+    ],
+  };
+  await using _screen = await render(<BotWatchdogPanel environmentId={ENV} />);
+
+  await page.getByRole("button", { name: /Recent watchdog actions/ }).click();
+
+  const newest = page.getByText("Self-heal").element();
+  const oldest = page.getByText("Probe").element();
+  expect(newest.compareDocumentPosition(oldest) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("localizes raw watchdog enums instead of printing them", async () => {
+  setupTarget({ tier2Status: "stagnant" });
+  state.snapshot = {
+    ...(state.snapshot as Record<string, unknown>),
+    logs: [
+      {
+        id: "log",
+        at: "2026-01-02T00:00:00Z",
+        threadId: TARGET,
+        targetKind: "supervised_thread",
+        action: "manual_recover",
+        faultKind: "silent_stall",
+        fingerprint: null,
+        message: "recovered",
+      },
+    ],
+  };
+  await using _screen = await render(<BotWatchdogPanel environmentId={ENV} />);
+  await page.getByRole("button", { name: /Recent watchdog actions/ }).click();
+
+  await expect.element(page.getByText("Needs confirmation")).toBeVisible();
+  await expect.element(page.getByText(/Stagnant/)).toBeVisible();
+  await expect.element(page.getByText("Manual recovery")).toBeVisible();
+  await expect.element(page.getByText("Silent stall")).toBeVisible();
+  expect(page.getByText("manual_recover").query()).toBeNull();
+  expect(page.getByText("silent_stall").query()).toBeNull();
+});
+
+it("notifies the parent after a successful action so the Router inbox refreshes", async () => {
+  setupTarget({ circuitState: "closed", healthStatus: "healthy" });
+  const onMutated = vi.fn();
+  await using _screen = await render(
+    <BotWatchdogPanel environmentId={ENV} onMutated={onMutated} />,
+  );
+
+  await page.getByRole("button", { name: "Mute" }).click();
+
+  expect(onMutated).toHaveBeenCalledTimes(1);
+});

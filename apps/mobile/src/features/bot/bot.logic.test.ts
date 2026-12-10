@@ -20,11 +20,13 @@ import {
   isMobileBotThread,
   isMobileThreadSupervisedByBot,
   mobileContextUsagePercent,
+  mobileContractLinePreview,
   mobileWatchdogTone,
   mobileWechatHeader,
   parseMobileLaneContract,
   rankMobileInboxItems,
   rankMobileWatchdogTargets,
+  withMobileBotTarget,
 } from "./bot.logic";
 
 const ENVIRONMENT_ID = "env-1" as EnvironmentId;
@@ -510,6 +512,15 @@ describe("Supervision summary helpers", () => {
     expect(parseMobileLaneContract(null).goal).toBeNull();
   });
 
+  it("previews the first meaningful contract line without a list marker", () => {
+    expect(mobileContractLinePreview("\n- Initial prompt: ship it\nmore")).toBe(
+      "Initial prompt: ship it",
+    );
+    expect(mobileContractLinePreview("* Health: healthy")).toBe("Health: healthy");
+    expect(mobileContractLinePreview("  ")).toBeNull();
+    expect(mobileContractLinePreview(null)).toBeNull();
+  });
+
   it("orders watchdog targets and counts attention", () => {
     const targets = [
       {
@@ -533,6 +544,17 @@ describe("Supervision summary helpers", () => {
     ]);
     expect(countMobileWatchdogAttention(targets)).toBe(1);
     expect(countMobileOpenCircuits(targets)).toBe(1);
+    const all = withMobileBotTarget(
+      {
+        title: "Bot",
+        targetKind: "bot_router",
+        healthStatus: "stalled",
+        circuitState: "closed",
+      } as never,
+      targets,
+    );
+    expect(countMobileWatchdogAttention(all)).toBe(2);
+    expect(countMobileOpenCircuits(all)).toBe(1);
     expect(mobileWatchdogTone("stalled")).toBe("danger");
     expect(mobileWatchdogTone("degraded")).toBe("attention");
     expect(mobileWatchdogTone("healthy")).toBe("healthy");

@@ -11,13 +11,16 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
+import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
 import { useEnvironmentQuery } from "../../state/query";
@@ -28,10 +31,12 @@ import {
   countMobileWatchdogAttention,
   formatMobileTokenUsage,
   mobileContextUsagePercent,
+  mobileContractLinePreview,
   mobileWatchdogTone,
   parseMobileLaneContract,
   rankMobileInboxItems,
   rankMobileWatchdogTargets,
+  withMobileBotTarget,
   type MobileWatchdogTone,
 } from "./bot.logic";
 
@@ -59,7 +64,7 @@ const WATCHDOG_STATUS_LABELS: Readonly<Record<string, string | Msg>> = {
   stalled: msg`Stalled`,
   awaiting_confirmation: msg`Needs confirmation`,
   circuit_open: msg`Circuit open`,
-  muted: msg`Muted`,
+  muted: msg({ context: "watchdog target muted state" })`Muted`,
 };
 
 const TONE_DOT_CLASS: Readonly<Record<MobileWatchdogTone, string>> = {
@@ -73,16 +78,53 @@ function StatusDot({ tone }: { readonly tone: MobileWatchdogTone }) {
   return <View className={cn("size-2 rounded-full", TONE_DOT_CLASS[tone])} />;
 }
 
+/**
+ * Pushed route form: it owns the native AppBar so the panel gets correct status-bar insets and
+ * hardware back handling even when the Bot tab renders in `headerOnly` mode.
+ */
+export function BotSupervisionRouteScreen({
+  route,
+}: StaticScreenProps<{
+  readonly environmentId: EnvironmentId;
+  readonly botName?: string;
+}>) {
+  const gt = useGT();
+  const navigation = useNavigation();
+  const { environmentId, botName } = route.params;
+  return (
+    <View className="flex-1 bg-screen">
+      <AppBar
+        title={gt({ context: "bot supervision dashboard" })`Supervision`}
+        onBack={() => navigation.goBack()}
+      />
+      <ScreenContent surface="screen">
+        <BotSupervisionScreen
+          embedded
+          environmentId={environmentId}
+          botName={botName ?? ""}
+          onClose={() => navigation.goBack()}
+          onOpenThread={(threadId) =>
+            navigation.dispatch(StackActions.push("Thread", { environmentId, threadId }))
+          }
+        />
+      </ScreenContent>
+    </View>
+  );
+}
+
 export function BotSupervisionScreen({
   environmentId,
   botName,
   onClose,
   onOpenThread,
+  embedded = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly botName: string;
   readonly onClose: () => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
+  /** The route screen draws the AppBar (and its safe area), so the panel does not repeat it. */
+  readonly embedded?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -102,6 +144,7 @@ export function BotSupervisionScreen({
     reportFailure: false,
   });
   const ensureLane = useAtomCommand(serverEnvironment.botLaneEnsure, { reportFailure: false });
+  const canEnsureLane = useAtomValue(serverEnvironment.botLaneEnsure.permissionAtom(environmentId));
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const overview = overviewQuery.data;
@@ -110,8 +153,9 @@ export function BotSupervisionScreen({
   const lanes = overview?.lanes ?? [];
   const targets = rankMobileWatchdogTargets(watchdog?.targets ?? []);
   const botTarget = watchdog?.botTarget ?? null;
-  const attentionCount = countMobileWatchdogAttention(targets);
-  const openCircuits = countMobileOpenCircuits(targets);
+  const allTargets = withMobileBotTarget(botTarget, targets);
+  const attentionCount = countMobileWatchdogAttention(allTargets);
+  const openCircuits = countMobileOpenCircuits(allTargets);
 
   const refresh = () => {
     overviewQuery.refresh();
@@ -161,6 +205,7 @@ export function BotSupervisionScreen({
       onOpenThread(lane.laneThreadId);
       return;
     }
+    if (!canEnsureLane) return;
     setBusyId(String(lane.targetThreadId));
     const result = await ensureLane({
       environmentId,
@@ -177,15 +222,19 @@ export function BotSupervisionScreen({
 
   return (
     <View className="flex-1 bg-screen">
-      <View className="flex-row items-center gap-2 border-b border-border/60 px-4 py-3">
-        <View className="min-w-0 flex-1">
-          <Text className="text-base font-t3-semibold">{gt`Supervision`}</Text>
-          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-            {botName}
-          </Text>
+      {embedded ? null : (
+        <View className="flex-row items-center gap-2 border-b border-border/60 px-4 py-3">
+          <View className="min-w-0 flex-1">
+            <Text className="text-base font-t3-semibold">
+              {gt({ context: "bot supervision dashboard" })`Supervision`}
+            </Text>
+            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+              {botName}
+            </Text>
+          </View>
+          <Button label={gt`Close`} size="compact" tone="text" onPress={onClose} />
         </View>
-        <Button label={gt`Close`} size="compact" tone="text" onPress={onClose} />
-      </View>
+      )}
 
       <View className="flex-row gap-1 border-b border-border/60 px-4 py-2">
         {(["router", "lanes", "watchdog"] as const).map((candidate) => (
@@ -327,7 +376,9 @@ export function BotSupervisionScreen({
                   environmentId={environmentId}
                   lane={lane}
                   busy={busyId === String(lane.targetThreadId)}
+                  canEnsureLane={canEnsureLane}
                   onOpen={() => void openLane(lane)}
+                  onOpenThread={() => onOpenThread(lane.targetThreadId)}
                 />
               ))
             )}
@@ -344,7 +395,7 @@ export function BotSupervisionScreen({
               <WatchdogTargetRow
                 target={botTarget}
                 canAct={canAct}
-                busy={busyId === String(botTarget.threadId)}
+                busy={busyId === `bot:${botTarget.threadId}`}
                 onAction={(action, force) =>
                   void watchdogAction(
                     botTarget.threadId,
@@ -366,7 +417,7 @@ export function BotSupervisionScreen({
                     key={String(target.threadId)}
                     target={target}
                     canAct={canAct}
-                    busy={busyId === String(target.threadId)}
+                    busy={busyId === `t:${target.threadId}`}
                     onAction={(action, force) =>
                       void watchdogAction(target.threadId, `t:${target.threadId}`, action, force)
                     }
@@ -385,12 +436,16 @@ function LaneSummaryRow({
   environmentId,
   lane,
   busy,
+  canEnsureLane,
   onOpen,
+  onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly lane: BotSupervisionLaneSummary;
   readonly busy: boolean;
+  readonly canEnsureLane: boolean;
   readonly onOpen: () => void;
+  readonly onOpenThread: () => void;
 }) {
   const gt = useGT();
   const laneQuery = useEnvironmentQuery(
@@ -400,7 +455,7 @@ function LaneSummaryRow({
     }),
   );
   const contract = parseMobileLaneContract(laneQuery.data?.content ?? null);
-  const goal = contract.goal?.replace(/\s+/g, " ").trim() ?? null;
+  const goal = mobileContractLinePreview(contract.goal);
   return (
     <View className="gap-1 border-b border-border/60 py-3">
       <View className="flex-row items-center gap-2">
@@ -424,14 +479,16 @@ function LaneSummaryRow({
           {gt`Goal`}: {goal}
         </Text>
       ) : null}
-      <View className="mt-1 flex-row gap-2">
+      <View className="mt-1 flex-row flex-wrap gap-2">
         <Button
           label={lane.laneExists ? gt`Open lane` : gt`Start lane`}
           size="compact"
           tone="secondary"
           loading={busy}
+          disabled={!lane.laneExists && !canEnsureLane}
           onPress={onOpen}
         />
+        <Button label={gt`Open thread`} size="compact" tone="text" onPress={onOpenThread} />
       </View>
     </View>
   );
@@ -472,7 +529,8 @@ function WatchdogTargetRow({
         </Text>
       </View>
       <Text className="text-2xs text-foreground-muted tabular-nums">
-        {gt`Recovery`} {target.recoveryCount}/{target.maxRecoveryAttempts} ·{" "}
+        {gt({ context: "watchdog recovery attempts label" })`Recovery`}{" "}
+        {`${target.recoveryCount}/${target.maxRecoveryAttempts}`} ·{" "}
         {target.circuitState === "open" ? gt`Circuit open` : gt`Circuit closed`}
       </Text>
       {canAct ? (

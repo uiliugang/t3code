@@ -12,17 +12,18 @@ import {
   type EnvironmentId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   ChevronDownIcon,
-  EyeIcon,
   ShieldAlertIcon,
   SquarePenIcon,
   TimerResetIcon,
+  XIcon,
 } from "lucide-react";
 import { useState } from "react";
 
+import { useHandleNewThread } from "../../hooks/useHandleNewThread";
 import { cn } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { serverEnvironment } from "../../state/server";
@@ -59,6 +60,7 @@ export function BotInboxStrip({
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
+  const { defaultProjectRef, handleNewThread } = useHandleNewThread();
   const canAct = useAtomValue(serverEnvironment.botWatchdogAction.permissionAtom(environmentId));
   const canDismiss = useAtomValue(
     serverEnvironment.botRouterDismissInboxItem.permissionAtom(environmentId),
@@ -165,7 +167,18 @@ export function BotInboxStrip({
           <span className="tabular-nums text-foreground">{items.length}</span>
         </div>
         <div className="ml-auto flex items-center gap-1">
-          <Button size="xs" variant="ghost" render={<Link to="/new" />} aria-label={gt`New task`}>
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={gt`New task`}
+            onClick={() => {
+              if (defaultProjectRef !== null) {
+                void handleNewThread(defaultProjectRef);
+                return;
+              }
+              void navigate({ to: "/" });
+            }}
+          >
             <SquarePenIcon aria-hidden strokeWidth={1.5} />
             {gt`New task`}
           </Button>
@@ -214,7 +227,7 @@ export function BotInboxStrip({
                         {item.summary}
                       </span>
                     </div>
-                    <div className="flex shrink-0 items-center justify-end gap-0.5">
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-0.5">
                       {item.kind === "watchdog_circuit_open" && canAct ? (
                         <Button
                           size="xs"
@@ -261,7 +274,7 @@ export function BotInboxStrip({
                           disabled={busy}
                           onClick={() => void dismiss(item)}
                         >
-                          <EyeIcon aria-hidden strokeWidth={1.5} />
+                          <XIcon aria-hidden strokeWidth={1.5} />
                         </Button>
                       ) : null}
                     </div>

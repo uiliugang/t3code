@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -41,15 +41,27 @@ export function BotLaneView({
   const laneThreadId = botLaneThreadIdFor(targetThreadId);
   const canEnsure = useAtomValue(serverEnvironment.botLaneEnsure.permissionAtom(environmentId));
   const ensureLane = useAtomCommand(serverEnvironment.botLaneEnsure, { reportFailure: false });
-  const [ensuredThreadId, setEnsuredThreadId] = useState<ThreadId | null>(null);
+  // A just-ensured lane belongs to the target it was started for; switching targets must never
+  // reuse the previous slot's thread id.
+  const [ensuredState, setEnsuredState] = useState<{
+    readonly forTargetThreadId: ThreadId;
+    readonly laneThreadId: ThreadId;
+  } | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const laneQuery = useEnvironmentQuery(
-    serverEnvironment.botLaneRead({ environmentId, input: { threadId: targetThreadId } }),
-  );
-
-  const activeLaneThreadId = ensuredThreadId ?? (laneExists ? laneThreadId : null);
+  const laneReadAtom = serverEnvironment.botLaneRead({
+    environmentId,
+    input: { threadId: targetThreadId },
+  });
+  const refreshLaneContract = useAtomRefresh(laneReadAtom);
+  const ensuredLaneThreadId =
+    ensuredState !== null && ensuredState.forTargetThreadId === targetThreadId
+      ? ensuredState.laneThreadId
+      : null;
+  const activeLaneThreadId = ensuredLaneThreadId ?? (laneExists ? laneThreadId : null);
+  // Once a lane is active the contract bar subscribes to the same atom; skip a second subscription.
+  const laneQuery = useEnvironmentQuery(activeLaneThreadId === null ? laneReadAtom : null);
 
   const startLane = async () => {
     if (!canEnsure || busy) return;
@@ -61,7 +73,12 @@ export function BotLaneView({
     });
     setBusy(false);
     if (result._tag === "Success") {
-      setEnsuredThreadId(result.value.laneThreadId);
+      // Show the contract the server just wrote instead of waiting for the next poll.
+      refreshLaneContract();
+      setEnsuredState({
+        forTargetThreadId: targetThreadId,
+        laneThreadId: result.value.laneThreadId,
+      });
       setDraft("");
       onOverviewChanged();
       return;

@@ -117,6 +117,29 @@ export function parseLaneContract(content: string | null | undefined): LaneContr
   };
 }
 
+/** The Bot's own self-check target counts toward attention and open-circuit totals. */
+export function withBotTarget(
+  botTarget: BotWatchdogTargetSnapshot | null | undefined,
+  targets: readonly BotWatchdogTargetSnapshot[],
+): readonly BotWatchdogTargetSnapshot[] {
+  return botTarget !== null && botTarget !== undefined ? [botTarget, ...targets] : targets;
+}
+
+const LEADING_LIST_MARKER = /^[-*]\s+/;
+
+/**
+ * First non-empty line of a contract section as a one-line preview. Markdown list markers are
+ * dropped so `## Goal` written as `- Initial prompt: …` reads like a sentence, not a bullet.
+ */
+export function contractLinePreview(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  for (const line of value.split(/\r?\n/)) {
+    const text = line.replace(LEADING_LIST_MARKER, "").trim();
+    if (text.length > 0) return text;
+  }
+  return null;
+}
+
 export type WatchdogTone = "healthy" | "attention" | "danger" | "muted";
 
 /** Health states collapse into four tones so the UI can paint one dot and one label each. */
