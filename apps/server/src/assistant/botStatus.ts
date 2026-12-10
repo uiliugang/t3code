@@ -1,4 +1,5 @@
 import {
+  type BotWatchdogSnapshot,
   IsoDateTime,
   type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadShell,
@@ -18,6 +19,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { BOT_FOLDER } from "./botCharter.ts";
 
 const MAX_SUPERVISED_THREADS = 50;
@@ -64,6 +66,7 @@ export interface BotStatusSnapshot {
     readonly exists: boolean;
     readonly content: string | null;
   };
+  readonly watchdog: BotWatchdogSnapshot | null;
 }
 
 function priorityTier(entry: {
@@ -123,6 +126,7 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
+  const watchdogService = yield* Effect.serviceOption(BotWatchdogService.BotWatchdogService);
 
   const settings = yield* serverSettings.getSettings;
   const snapshot = yield* threads.getShellSnapshot({ location: "active" });
@@ -184,5 +188,8 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
       exists,
       content,
     },
+    watchdog: Option.isSome(watchdogService)
+      ? yield* watchdogService.value.getSnapshot().pipe(Effect.orElseSucceed(() => null))
+      : null,
   } satisfies BotStatusSnapshot;
 });

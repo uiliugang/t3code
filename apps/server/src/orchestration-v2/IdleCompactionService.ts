@@ -5,21 +5,54 @@ import {
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   scheduledTaskThreadMode,
+  type OrchestrationV2WorkflowOrigin,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import * as BotLaneStateStore from "../assistant/BotLaneStateStore.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+
+/** Bot itself, or a top-level thread Bot supervises, so its lane should be flushed before compaction. */
+function isBotLaneTarget(
+  settings: {
+    readonly botEnabled: boolean;
+    readonly botThreadId: ThreadId | null;
+    readonly botGlobalSupervision: boolean;
+    readonly botWatchedThreadIds: ReadonlyArray<ThreadId>;
+    readonly botExcludedThreadIds: ReadonlyArray<ThreadId>;
+  },
+  thread: {
+    readonly id: ThreadId;
+    readonly lineage: {
+      readonly relationshipToParent: string | null;
+      readonly sideChat?: boolean | undefined;
+    };
+    readonly workflowRun?: OrchestrationV2WorkflowOrigin | undefined;
+  },
+): boolean {
+  if (!settings.botEnabled || settings.botThreadId === null) return false;
+  if (thread.id === settings.botThreadId) return true;
+  if (settings.botExcludedThreadIds.includes(thread.id)) return false;
+  if (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) {
+    return false;
+  }
+  // Workflow runs supervise their own steps; the watchdog leaves their lanes alone.
+  if (thread.workflowRun !== undefined) return false;
+  return settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(thread.id);
+}
 
 /**
  * Sends `/compact` to an idle Claude thread shortly before its prompt cache expires, or right
@@ -31,6 +64,7 @@ export const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+  const laneStore = yield* Effect.serviceOption(BotLaneStateStore.BotLaneStateStore);
 
   /** When the scheduled task that sent this run fires again in the same session, or null. */
   const nextScheduledRunMs = Effect.fn("IdleCompactionService.nextScheduledRunMs")(function* (
@@ -147,6 +181,18 @@ export const make = Effect.gen(function* () {
         if (!compactNow && nowMs < window.startMs) {
           yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
           continue;
+        }
+        if (Option.isSome(laneStore) && isBotLaneTarget(current, records.thread)) {
+          yield* laneStore.value.flushBeforeCompaction(threadId, "idle_compaction").pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.interrupt
+                : Effect.logWarning("Bot lane flush before idle compaction failed", {
+                    threadId,
+                    cause,
+                  }),
+            ),
+          );
         }
         yield* orchestrator.dispatch({
           type: "message.dispatch",

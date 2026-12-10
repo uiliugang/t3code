@@ -503,6 +503,12 @@ import {
   BotEnsureError,
   BotEnsureInput,
   BotEnsureResult,
+  BotLaneReadInput,
+  BotLaneReadResult,
+  BotWatchdogActionInput,
+  BotWatchdogActionResult,
+  BotWatchdogError,
+  BotWatchdogSnapshot,
   ServerPrepareTriageError,
   ServerPrepareTriageInput,
   ServerPrepareTriageResult,
@@ -837,6 +843,9 @@ export const WS_METHODS = {
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
   botEnsure: "bot.ensure",
+  botWatchdogGetSnapshot: "bot.watchdog.getSnapshot",
+  botWatchdogAction: "bot.watchdog.action",
+  botLaneRead: "bot.lane.read",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -1569,6 +1578,24 @@ const WsBotEnsureRpc = Rpc.make(WS_METHODS.botEnsure, {
   payload: BotEnsureInput,
   success: BotEnsureResult,
   error: Schema.Union([BotEnsureError, EnvironmentAuthorizationError]),
+});
+
+const WsBotWatchdogGetSnapshotRpc = Rpc.make(WS_METHODS.botWatchdogGetSnapshot, {
+  payload: Schema.Struct({}),
+  success: BotWatchdogSnapshot,
+  error: Schema.Union([BotWatchdogError, EnvironmentAuthorizationError]),
+});
+
+const WsBotWatchdogActionRpc = Rpc.make(WS_METHODS.botWatchdogAction, {
+  payload: BotWatchdogActionInput,
+  success: BotWatchdogActionResult,
+  error: Schema.Union([BotWatchdogError, EnvironmentAuthorizationError]),
+});
+
+const WsBotLaneReadRpc = Rpc.make(WS_METHODS.botLaneRead, {
+  payload: BotLaneReadInput,
+  success: BotLaneReadResult,
+  error: Schema.Union([BotWatchdogError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
@@ -3334,6 +3361,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsBotEnsureRpc,
+  WsBotWatchdogGetSnapshotRpc,
+  WsBotWatchdogActionRpc,
+  WsBotLaneReadRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
