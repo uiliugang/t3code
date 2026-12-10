@@ -120,6 +120,7 @@ function previewProjectIcon(input: ProjectFaviconProps): ReactNode {
     if (explicit !== null) return explicit;
     const cached = projectFaviconCache.peek({
       environmentId: candidate.environmentId,
+      projectId: candidate.id,
       cwd: candidate.workspaceRoot,
       faviconPath: candidate.faviconPath,
     });

@@ -286,7 +286,7 @@ export function antigravityUsageEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: caBundlePath }
       : {}),
-    HOME: home,
+    ...(home === undefined ? {} : { HOME: home }),
     // Keeps the CLI on the copied token file instead of the keyring entry every profile shares.
     ...(useFileToken
       ? {

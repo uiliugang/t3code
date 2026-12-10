@@ -4,6 +4,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../test/render";
+import { projectFaviconCache } from "../assets/projectFaviconCache";
 import { ProjectFavicon, type ProjectFaviconProject } from "./ProjectFavicon";
 import "../index.css";
 
@@ -198,6 +199,45 @@ it("keeps a remote icon's loading image hidden inside chat markdown", async () =
     expect(loading).not.toBeNull();
     expect(getComputedStyle(loading!).display).toBe("none");
   } finally {
+    registry.dispose();
+  }
+});
+
+it("uses cached projectId-keyed favicon immediately when deferred", async () => {
+  const registry = AtomRegistry.make();
+  const project: ProjectFaviconProject = {
+    environmentId: EnvironmentId.make("test"),
+    id: ProjectId.make("project-deferred-cache"),
+    workspaceRoot: "/project-deferred-cache",
+    title: "Deferred Cache",
+    faviconPath: "icon.png",
+    projectIcon: null,
+  };
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>';
+  const sourceUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+  const target = {
+    environmentId: project.environmentId,
+    projectId: project.id,
+    cwd: project.workspaceRoot,
+    faviconPath: project.faviconPath,
+  };
+  try {
+    const cachedUrl = await projectFaviconCache.resolve(
+      target,
+      sourceUrl,
+      new AbortController().signal,
+    );
+    expect(cachedUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+    await using screen = await render(
+      <RegistryContext value={registry}>
+        <ProjectFavicon project={project} defer />
+      </RegistryContext>,
+    );
+    expect(screen.container.querySelector("img")?.getAttribute("src")).toBe(cachedUrl);
+  } finally {
+    URL.revokeObjectURL(sourceUrl);
+    await projectFaviconCache.clearEnvironment(project.environmentId);
     registry.dispose();
   }
 });

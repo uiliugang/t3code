@@ -37,7 +37,10 @@ const storageKey = "t3code:thread-search-history:v1";
 
 // Mounts the whole app on the second thread with `history` as the saved recent searches.
 // Each test mounts its own app: one long flow overran the per-test timeout on slow CI runners.
-async function openSearchApp(history: ReadonlyArray<string> = []) {
+async function openSearchApp(
+  history: ReadonlyArray<string> = [],
+  options: { readonly expandSearch?: boolean } = {},
+) {
   await using stack = new AsyncDisposableStack();
   const searchHistory = useSearchQueryHistoryStore.getState();
   searchHistory.clear();
@@ -62,9 +65,11 @@ async function openSearchApp(history: ReadonlyArray<string> = []) {
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
   });
-  // The search input is collapsed behind its icon button until the user expands it.
-  await screen.getByRole("button", { name: "Search threads", exact: true }).click();
-  await expect.element(screen.getByRole("combobox", { name: "Search threads" })).toHaveFocus();
+  if (options.expandSearch !== false) {
+    // The search input is collapsed behind its icon button until the user expands it.
+    await screen.getByRole("button", { name: "Search threads", exact: true }).click();
+    await expect.element(screen.getByRole("combobox", { name: "Search threads" })).toHaveFocus();
+  }
   return {
     app: stack.move(),
     router,
@@ -162,15 +167,18 @@ it("widens the header icon buttons' touch targets without covering each other", 
   };
   await touch(true);
   await using _touch = { [Symbol.asyncDispose]: () => touch(false) };
-  const { app } = await openSearchApp();
+  const { app } = await openSearchApp([], { expandSearch: false });
   await using _app = app;
-  const projectsLocator = page.getByRole("combobox", { name: "Projects" });
+  const projectsLocator = page.getByRole("combobox", { name: "All projects", exact: true });
   await expect.element(projectsLocator).toBeVisible();
   const projects = projectsLocator.element();
-  const newThread = page.getByRole("button", { name: "New thread" }).element();
+  const search = page.getByRole("button", { name: "Search threads" }).element();
+  const create = page.getByRole("button", { name: "New thread or project" }).element();
   const hit = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("button");
-  const box = newThread.getBoundingClientRect();
-  expect(hit(box.left + box.width / 2, box.bottom + 8)).toBe(newThread);
+  const createBox = create.getBoundingClientRect();
+  expect(hit(createBox.left + createBox.width / 2, createBox.bottom + 8)).toBe(create);
+  const searchBox = search.getBoundingClientRect();
+  expect(hit(searchBox.left + searchBox.width / 2, searchBox.bottom + 8)).toBe(search);
   const edge = projects.getBoundingClientRect();
   expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
 });

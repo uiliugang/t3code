@@ -595,7 +595,7 @@ esac
 case "$1 $2" in
   '--version ') echo 't3 v1.2.2' ;;
   '__ssh-helper runtime-port') echo '${process.pid} 3773' ;;
-  '__ssh-helper wait-ready') exit 0 ;;
+  '__ssh-helper wait-ready') [ "$#" -eq 5 ] || exit 1; exit 0 ;;
   'auth pairing') echo '{"credential":"fixture-token"}' ;;
   *) exit 1 ;;
 esac

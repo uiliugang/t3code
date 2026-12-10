@@ -704,13 +704,17 @@ const make = Effect.gen(function* () {
     const removedWorktreePaths = new Set(
       workspaceRows.filter((row) => row.removed === 1).map((row) => row.worktreePath),
     );
-    const rows = [
-      ...threadRows.map(({ worktreePath }) => ({
-        worktreePath,
-        removed: removedWorktreePaths.has(worktreePath) ? 1 : 0,
-      })),
-      ...workspaceRows,
-    ];
+    const rowsByPath = new Map<string, number>();
+    for (const { worktreePath } of threadRows) {
+      const removed = removedWorktreePaths.has(worktreePath) ? 1 : 0;
+      const existing = rowsByPath.get(worktreePath);
+      rowsByPath.set(worktreePath, existing === undefined ? removed : Math.min(existing, removed));
+    }
+    for (const { worktreePath, removed } of workspaceRows) {
+      const existing = rowsByPath.get(worktreePath);
+      rowsByPath.set(worktreePath, existing === undefined ? removed : Math.min(existing, removed));
+    }
+    const rows = Array.from(rowsByPath, ([worktreePath, removed]) => ({ worktreePath, removed }));
     const sessionRows = yield* sql<{
       cwd: string;
     }>`SELECT DISTINCT json_extract(payload_json, '$.cwd') AS cwd

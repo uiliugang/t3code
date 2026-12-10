@@ -13,9 +13,9 @@ import {
   type SettingsSecretValue,
   type UsageLimitSourceConfig,
 } from "@t3tools/contracts";
-import { remainingPercent } from "@t3tools/shared/usageLimits";
+import { remainingPercent, usageLimitDisplayPercent } from "@t3tools/shared/usageLimits";
 import { httpQuotaAccountNotice } from "@t3tools/shared/usageLimitsCopy";
-import { useGT, useMessages } from "gt-react-native";
+import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -34,6 +34,7 @@ import { useUiLanguage, useUiTranslation } from "../../lib/useUiTranslation";
 import { environmentPresentations } from "../../state/presentation";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { usageLimitsShowUsedAtom } from "../../state/preferences";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsAddButton } from "../settings/components/SettingsAddButton";
@@ -88,6 +89,7 @@ export function UsageSourceAccountScreen({ route }: StaticScreenProps<UsageSourc
   const sourceLocked = isManagedSettingPath(config?.managedPolicy, `usageLimitSources.${sourceId}`);
   const canWrite = canWriteSettings && canManageSettings && !sourceLocked;
   const manualLoginSupported = config?.environment.capabilities.usageLimitManualLogin === true;
+  const showUsed = useAtomValue(usageLimitsShowUsedAtom) === true;
   const now = useNowMinuteMs();
   const title = sourceConfig?.label ?? snapshot?.label ?? t("Usage account");
   const missing = !sourceConfig && !snapshot;
@@ -118,11 +120,12 @@ export function UsageSourceAccountScreen({ route }: StaticScreenProps<UsageSourc
             {account ? (
               <View className="gap-3 rounded-[24px] bg-grouped-card p-4">
                 <Text className="text-sm font-t3-medium text-foreground">
-                  {t("Remaining usage")}
+                  {showUsed ? t("Usage") : t("Remaining usage")}
                 </Text>
                 {account.windows.length > 0 ? (
                   account.windows.map((window) => {
                     const remaining = remainingPercent(window);
+                    const displayed = usageLimitDisplayPercent(remaining, showUsed);
                     const reset = resetLabels(window, now, m);
                     return (
                       <View key={window.id} className="gap-1.5">
@@ -131,13 +134,19 @@ export function UsageSourceAccountScreen({ route }: StaticScreenProps<UsageSourc
                             {usageWindowDisplayLabel(window, language)}
                           </Text>
                           <Text className="text-sm font-t3-medium tabular-nums text-foreground">
-                            {t("{percent}% left", { percent: remaining })}
+                            {showUsed ? (
+                              <T>
+                                <Var>{displayed}</Var>% used
+                              </T>
+                            ) : (
+                              t("{percent}% left", { percent: remaining })
+                            )}
                           </Text>
                         </View>
                         <View className="h-1.5 overflow-hidden rounded-full bg-subtle">
                           <View
                             className="h-full rounded-full bg-primary"
-                            style={{ width: `${remaining}%` }}
+                            style={{ width: `${displayed}%` }}
                           />
                         </View>
                         {reset ? (
