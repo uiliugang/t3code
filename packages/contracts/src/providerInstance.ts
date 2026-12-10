@@ -96,6 +96,13 @@ export const ProviderInstanceConfig = Schema.Struct({
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;
 
+/** The user's answer recorded on an instance; a default instance with no entry gets one. */
+export const withProviderUsageAccess = (
+  instance: ProviderInstanceConfig | undefined,
+  driver: ProviderDriverKind,
+  usageAccess: ProviderUsageAccess,
+): ProviderInstanceConfig => ({ ...(instance ?? { driver }), usageAccess });
+
 export const ProviderInstanceMutation = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("switch-connection"),

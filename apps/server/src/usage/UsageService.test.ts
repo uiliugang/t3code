@@ -1044,10 +1044,9 @@ describe("UsageService", () => {
               settings: {
                 ...settings,
                 providerInstances: {
-                  ...settings.providerInstances,
+                  ...withDefaultInstances(settings, "pi").providerInstances,
                   [ProviderInstanceId.make("pi-extra")]: {
                     driver: ProviderDriverKind.make("pi"),
-                    enabled: false,
                     environment: [
                       {
                         name: "PI_CODING_AGENT_DIR",
@@ -1105,7 +1104,7 @@ describe("UsageService", () => {
               "actual-model": { input_cost_per_token: 1, output_cost_per_token: 4 },
             },
             settings: {
-              ...settings,
+              ...withDefaultInstances(settings, "pi"),
               usageModelAliases: { "anthropic/actual-model-preview": "anthropic/actual-model" },
             },
           }),
@@ -1334,11 +1333,9 @@ describe("UsageService", () => {
                   ...settings.providerInstances,
                   [ProviderInstanceId.make("muse")]: {
                     driver: ProviderDriverKind.make("muse"),
-                    enabled: false,
                   },
                   [ProviderInstanceId.make("muse-alias")]: {
                     driver: ProviderDriverKind.make("muse"),
-                    enabled: false,
                   },
                 },
               },
@@ -1401,7 +1398,6 @@ describe("UsageService", () => {
                 ...settings.providerInstances,
                 [ProviderInstanceId.make("muse")]: {
                   driver: ProviderDriverKind.make("muse"),
-                  enabled: false,
                 },
               },
             },
@@ -1480,7 +1476,13 @@ describe("UsageService", () => {
           assert.strictEqual(pi[0]?.costSource, "unpriced");
         }).pipe(
           Effect.scoped,
-          Effect.provide(layerService({ prefix: "usage-pi-malformed", home, settings })),
+          Effect.provide(
+            layerService({
+              prefix: "usage-pi-malformed",
+              home,
+              settings: withDefaultInstances(settings, "pi"),
+            }),
+          ),
         );
       }),
   );
@@ -1552,7 +1554,7 @@ describe("UsageService", () => {
               home,
               settings:
                 launchArgs === undefined && instanceHome === undefined
-                  ? settings
+                  ? withDefaultInstances(settings, "pi")
                   : {
                       ...settings,
                       providerInstances: {
@@ -1586,7 +1588,7 @@ describe("UsageService", () => {
     }),
   );
 
-  it.effect("reads managed and BYOK history once, including disabled accounts", () =>
+  it.effect("reads enabled managed and BYOK history once and skips disabled BYOK accounts", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;
       const prefix = "usage-managed-accounts";
@@ -1681,12 +1683,12 @@ describe("UsageService", () => {
           }),
         ),
       );
-      assert.strictEqual(totalOutputTokens(summary), 100);
+      assert.strictEqual(totalOutputTokens(summary), 69);
       assert.strictEqual(
         summary.sources.filter(
           (source) => source.fingerprint.provider === "codex" && source.status === "ok",
         ).length,
-        3,
+        2,
       );
     }),
   );
@@ -1733,7 +1735,7 @@ describe("UsageService", () => {
               environment: { CURSOR_API_KEY: "test-key" },
               home,
               settings: {
-                ...settings,
+                ...withDefaultInstances(settings, "cursor"),
                 ...(retention === undefined ? {} : { usageHistoryRetentionDays: retention }),
               },
             }),
@@ -1774,7 +1776,7 @@ describe("UsageService", () => {
             layerService({
               prefix: `usage-service-cursor-api-key-${index}`,
               home,
-              settings,
+              settings: withDefaultInstances(settings, "cursor"),
               platform: "darwin",
               environment: testCase.environment,
               secretStore: { get: () => Effect.succeed(testCase.stored) },
@@ -1895,7 +1897,13 @@ describe("UsageService", () => {
           }
         });
         const service = yield* UsageService.make.pipe(
-          Effect.provide(layerService({ prefix: "usage-service-opencode", home, settings })),
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-opencode",
+              home,
+              settings: withDefaultInstances(settings, "opencode", "cursor"),
+            }),
+          ),
         );
         const summary = yield* service.readSummary(WINDOW);
         assert.strictEqual(summary.buckets[0]?.provider, "opencode");
@@ -1937,7 +1945,13 @@ describe("UsageService", () => {
         await NodeFSP.writeFile(NodePath.join(directory, "msg_unpriced.json"), unpriced);
       });
       const service = yield* UsageService.make.pipe(
-        Effect.provide(layerService({ prefix: "usage-service-unpriced-tokens", home, settings })),
+        Effect.provide(
+          layerService({
+            prefix: "usage-service-unpriced-tokens",
+            home,
+            settings: withDefaultInstances(settings, "opencode"),
+          }),
+        ),
       );
       const summary = yield* service.readSummary(WINDOW);
       const model = mergeUsage(
@@ -1989,7 +2003,7 @@ describe("UsageService", () => {
             settings: {
               ...settings,
               providerInstances: {
-                ...settings.providerInstances,
+                ...withDefaultInstances(settings, "opencode").providerInstances,
                 [ProviderInstanceId.make("opencode-work")]: {
                   driver: ProviderDriverKind.make("opencode"),
                   environment: [
@@ -2060,7 +2074,7 @@ describe("UsageService", () => {
           layerService({
             prefix: "usage-service-aliased-roots-test",
             home,
-            settings,
+            settings: withDefaultInstances(settings, "opencode", "antigravity"),
             environment: {
               OPENCODE_DATA_DIR: `${opencode},${opencodeAlias}`,
               ANTIGRAVITY_DATA_DIR: `${antigravityA},${antigravityB}`,
@@ -2210,7 +2224,11 @@ describe("UsageService", () => {
             .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
           7,
         );
-      }).pipe(Effect.provide(layerService({ prefix, home, settings })));
+      }).pipe(
+        Effect.provide(
+          layerService({ prefix, home, settings: withDefaultInstances(settings, "antigravity") }),
+        ),
+      );
     }),
   );
 
@@ -2354,7 +2372,13 @@ describe("UsageService", () => {
         ),
       );
       const summary = yield* service.readSummary(WINDOW);
-      assert.strictEqual(totalOutputTokens(summary), 59);
+      assert.strictEqual(totalOutputTokens(summary), 52);
+      assert.isFalse(
+        summary.sources.some(
+          (source) => source.fingerprint.resolvedHomePath === NodePath.join(claudeHome, "projects"),
+        ),
+      );
+      assert.deepStrictEqual(summary.accessRequests, []);
       yield* Effect.promise(() =>
         NodeFSP.rename(
           NodePath.join(codexHome, "sessions", "rollout.jsonl"),
@@ -2370,10 +2394,10 @@ describe("UsageService", () => {
       assert.deepStrictEqual(removed.buckets, summary.buckets);
 
       const sources = summary.sources.filter((source) => source.status === "ok");
-      assert.strictEqual(sources.length, 4);
+      assert.strictEqual(sources.length, 3);
       assert.strictEqual(
         sources.reduce((sum, source) => sum + source.scannedFiles, 0),
-        4,
+        3,
       );
       assert.strictEqual(
         sources.filter((source) => source.fingerprint.provider === "codex").length,
@@ -2382,7 +2406,7 @@ describe("UsageService", () => {
     }),
   );
 
-  it.effect("reads an enabled instance's history by default and stops once denied", () =>
+  it.effect("asks before reading an enabled instance's history and reads it once allowed", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
       yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
@@ -2401,11 +2425,20 @@ describe("UsageService", () => {
               },
             }),
           );
+        // layerService grants every initial instance, so the grant is withdrawn here.
         yield* setClaude({ ...claude, enabled: true });
         const service = yield* UsageService.make;
-        const defaultRead = yield* service.readSummary(WINDOW);
-        assert.strictEqual(totalOutputTokens(defaultRead), 5);
-        assert.deepStrictEqual(defaultRead.accessRequests, []);
+        const asked = yield* service.readSummary(WINDOW);
+        assert.isFalse(asked.buckets.some((bucket) => bucket.provider === "claude"));
+        assert.isFalse(asked.sources.some((source) => source.fingerprint.provider === "claude"));
+        assert.deepStrictEqual(asked.accessRequests, [
+          {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            driver: ProviderDriverKind.make("claudeAgent"),
+            provider: "claude",
+            paths: [NodePath.join(home, "claude", "projects")],
+          },
+        ]);
 
         yield* setClaude({ ...claude, enabled: true, usageAccess: "allowed" });
         const allowed = yield* service.readSummary(WINDOW);
@@ -2471,6 +2504,8 @@ describe("UsageService", () => {
               ...settings.providerInstances,
               [ProviderInstanceId.make("claudeAgent")]: {
                 driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                usageAccess: "allowed",
                 config: { homePath: "" },
                 environment: [
                   { name: "CLAUDE_CONFIG_DIR", value: environmentHome, sensitive: false },
@@ -3283,7 +3318,7 @@ describe("UsageService", () => {
               prefix: "usage-service-retention",
               home,
               settings: {
-                ...settings,
+                ...withDefaultInstances(settings, "cursor"),
                 ...(retention === undefined ? {} : { usageHistoryRetentionDays: retention }),
               },
             }),
@@ -4267,7 +4302,7 @@ describe("UsageService", () => {
     }),
   );
 
-  it.effect("keeps default-home history after the default account moves to a custom home", () =>
+  it.effect("ignores default-home history after the default account moves to a custom home", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
       const defaultHome = NodePath.join(home, "default-claude");
@@ -4291,7 +4326,8 @@ describe("UsageService", () => {
           }),
         ),
       );
-      assert.strictEqual(totalOutputTokens(summary), 12);
+      assert.strictEqual(totalOutputTokens(summary), 5);
+      assert.deepStrictEqual(summary.accessRequests, []);
     }),
   );
 
