@@ -168,7 +168,8 @@ export function ThreadHeader(props: {
       // Land the Bot page on the environment this thread belongs to, not the first one.
       setPreferredBotEnvironmentId(environmentId);
       // Push Bot over the current thread so Back returns to this thread instead of the list.
-      navigation.dispatch(StackActions.push("Bot"));
+      // The route parameter, unlike the tab entry, may open a temporarily offline host.
+      navigation.dispatch(StackActions.push("Bot", { environmentId }));
     };
     botMenu = {
       title: botName,

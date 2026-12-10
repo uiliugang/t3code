@@ -6,7 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { effectiveBotName, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { msg, useGT, useMessages } from "gt-react-native";
@@ -55,7 +55,9 @@ const WECHAT_STATUS_ICONS: Readonly<Record<MobileWechatStatus, AppSymbolName>> =
   offline: "exclamationmark.triangle",
 };
 
-export function BotRouteScreen() {
+export function BotRouteScreen({
+  route,
+}: StaticScreenProps<{ readonly environmentId?: EnvironmentId } | undefined>) {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
@@ -67,13 +69,17 @@ export function BotRouteScreen() {
   const resolvedActiveTarget = useActiveBotTarget();
   const preferredEnvironmentId = usePreferredBotEnvironmentId();
   const workspaceEnvironmentId = useWorkspaceBotEnvironmentId();
-  const explicitEnvironment = useBotEnvironmentSnapshot(preferredEnvironmentId);
+  // Only a thread's explicit push names a host that may open while offline. The bottom tab and
+  // sidebar push Bot without params, so a stale remembered host must not outrank the live target.
+  const routeEnvironmentId = route.params?.environmentId ?? null;
+  const explicitEnvironment = useBotEnvironmentSnapshot(routeEnvironmentId);
   const explicitTarget =
-    preferredEnvironmentId !== null &&
+    routeEnvironmentId !== null &&
+    preferredEnvironmentId === routeEnvironmentId &&
     explicitEnvironment?.present === true &&
     explicitEnvironment.config?.settings.botEnabled === true
       ? {
-          environmentId: preferredEnvironmentId,
+          environmentId: routeEnvironmentId,
           label: explicitEnvironment.config.environment.label,
           settings: explicitEnvironment.config.settings,
         }
@@ -412,7 +418,7 @@ export function BotRouteScreen() {
   ];
 
   const subtitleParts = [
-    botTargets.length > 1 ? (activeTarget?.label ?? null) : null,
+    menuTargets.length > 1 ? (activeTarget?.label ?? null) : null,
     wechatStatusLabel,
   ].filter((part): part is string => part !== null);
   const botChrome: BotTabChromeProps = {

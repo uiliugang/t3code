@@ -121,19 +121,27 @@ export const activeBotTargetsAtom = Atom.make((get): ReadonlyArray<ActiveBotTarg
   return targets;
 }).pipe(Atom.withLabel("mobile:active-bot-targets"));
 
+/**
+ * The Bot tab's workspace target: the live Home filter once set, otherwise the persisted one,
+ * and `undefined` while preferences are still loading so the Bot screen can release its fallback.
+ */
+export const effectiveWorkspaceBotEnvironmentIdAtom = Atom.make(
+  (get): EnvironmentId | null | undefined => {
+    const liveWorkspaceEnvironmentId = get(workspaceBotEnvironmentIdAtom);
+    if (liveWorkspaceEnvironmentId !== undefined) return liveWorkspaceEnvironmentId;
+    const preferences = get(mobilePreferencesAtom);
+    return AsyncResult.isSuccess(preferences)
+      ? (preferences.value.threadListFilters?.environmentId ?? null)
+      : undefined;
+  },
+).pipe(Atom.withLabel("mobile:effective-workspace-bot-environment-id"));
+
 /** The single environment the Bot tab renders, falling back as described in the resolver. */
 export const activeBotTargetAtom = Atom.make((get): ActiveBotTarget | null => {
   const environments = get(workspaceConnections.environmentsAtom);
   const serverConfigs = get(environmentServerConfigsAtom);
   const preferredEnvironmentId = get(preferredBotEnvironmentIdAtom);
-  const liveWorkspaceEnvironmentId = get(workspaceBotEnvironmentIdAtom);
-  const preferences = get(mobilePreferencesAtom);
-  const workspaceEnvironmentId =
-    liveWorkspaceEnvironmentId !== undefined
-      ? liveWorkspaceEnvironmentId
-      : AsyncResult.isSuccess(preferences)
-        ? (preferences.value.threadListFilters?.environmentId ?? null)
-        : null;
+  const workspaceEnvironmentId = get(effectiveWorkspaceBotEnvironmentIdAtom) ?? null;
   return resolveActiveBotTarget({
     environments,
     serverConfigs,
@@ -180,7 +188,7 @@ export function usePreferredBotEnvironmentId(): EnvironmentId | null {
 }
 
 export function useWorkspaceBotEnvironmentId(): EnvironmentId | null | undefined {
-  return useAtomValue(workspaceBotEnvironmentIdAtom);
+  return useAtomValue(effectiveWorkspaceBotEnvironmentIdAtom);
 }
 
 export function useBotEnvironmentSnapshot(

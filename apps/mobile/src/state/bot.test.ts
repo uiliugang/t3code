@@ -47,6 +47,7 @@ import {
   activeBotNameAtom,
   activeBotTargetAtom,
   activeBotTargetsAtom,
+  effectiveWorkspaceBotEnvironmentIdAtom,
   preferredBotEnvironmentIdAtom,
   setPreferredBotEnvironmentId,
   syncWorkspaceBotEnvironmentId,
@@ -175,6 +176,36 @@ it("adopts the persisted Home environment filter on cold start", () => {
   expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
   expect(appAtomRegistry.get(activeBotNameAtom)).toBe("七喜");
   expect(appAtomRegistry.get(activeBotIconAtom)).toBe("cat");
+});
+
+it("releases the Bot screen's fallback once the persisted filter finishes loading", () => {
+  appAtomRegistry.set(preferencesAtom, AsyncResult.initial<Preferences, never>());
+  expect(appAtomRegistry.get(effectiveWorkspaceBotEnvironmentIdAtom)).toBeUndefined();
+
+  setPersistedFilter(envB);
+  expect(appAtomRegistry.get(effectiveWorkspaceBotEnvironmentIdAtom)).toBe(envB);
+
+  // A live Home filter keeps winning over the persisted one, including "all environments".
+  syncWorkspaceBotEnvironmentId(envA);
+  expect(appAtomRegistry.get(effectiveWorkspaceBotEnvironmentIdAtom)).toBe(envA);
+  syncWorkspaceBotEnvironmentId(null);
+  expect(appAtomRegistry.get(effectiveWorkspaceBotEnvironmentIdAtom)).toBeNull();
+});
+
+it("moves the cold-start Bot target to the persisted environment after preferences load", () => {
+  setEnvironments([
+    { environmentId: envA, connectionState: "connected" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  setConfigs([
+    [envA, configFor("哈基米", { botEnabled: true, botName: "哈基米", botIcon: "paw" })],
+    [envB, configFor("七喜", { botEnabled: true, botName: "七喜", botIcon: "cat" })],
+  ]);
+  appAtomRegistry.set(preferencesAtom, AsyncResult.initial<Preferences, never>());
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envA);
+
+  setPersistedFilter(envB);
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
 });
 
 it("falls back to another Bot environment when the filter is cleared, ignoring a stale preference", () => {
