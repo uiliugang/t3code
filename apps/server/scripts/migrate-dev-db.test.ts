@@ -509,7 +509,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
             return Number(row?.n ?? 0);
           }),
         );
-        assert.equal(preservedThreads, 10);
+        assert.equal(preservedThreads, 14);
 
         // POSIX resolves directory symlinks before `..`, whereas Windows normalizes `..` lexically first.
         const platform = yield* HostProcess.Platform;
@@ -537,7 +537,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
               return Number(row?.n ?? 0);
             }),
           );
-          assert.equal(decoyThreads, 10);
+          assert.equal(decoyThreads, 14);
 
           const liveInParent = yield* createFixtureSource(nestedParentDir);
           yield* fs.makeDirectory(path.join(nestedParentDir, "runtime"), { recursive: true });
@@ -560,7 +560,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
                 return Number(row?.n ?? 0);
               }),
             ),
-            10,
+            14,
           );
         }
 
@@ -747,7 +747,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       );
       assert.deepStrictEqual(
         threads.map((row) => row.thread_id),
-        ["fork-thread", "settled-thread", "stopped-thread"],
+        ["archived-root", "fork-thread", "listed-fork", "settled-thread", "stopped-thread"],
       );
     }),
   );
@@ -837,7 +837,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       );
       assert.deepStrictEqual(
         imported.threads.map((row) => row.thread_id),
-        ["fork-thread", "settled-thread", "stopped-thread"],
+        ["archived-root", "fork-thread", "listed-fork", "settled-thread", "stopped-thread"],
       );
       assert.deepStrictEqual(
         imported.schema.map((row) => row.name),
