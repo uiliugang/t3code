@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { NonBlankString, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { BrowserProfileId } from "./browserProfile.ts";
@@ -110,9 +111,13 @@ export const ZenCookieAutoSyncMapping = Schema.Struct({
 });
 export type ZenCookieAutoSyncMapping = typeof ZenCookieAutoSyncMapping.Type;
 
+// Defaulted fields keep sparse wire encoding safe: the server strips default sub-fields
+// (e.g. `mappings: []`) from the payload, so decoding must restore them.
 export const ZenCookieAutoSyncSettings = Schema.Struct({
-  enabled: Schema.Boolean,
-  mappings: Schema.Array(ZenCookieAutoSyncMapping),
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  mappings: Schema.Array(ZenCookieAutoSyncMapping).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
 });
 export type ZenCookieAutoSyncSettings = typeof ZenCookieAutoSyncSettings.Type;
 
