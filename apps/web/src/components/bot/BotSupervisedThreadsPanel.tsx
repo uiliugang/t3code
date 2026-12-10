@@ -10,7 +10,14 @@ import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import { effectiveBotName, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
-import { ChevronDownIcon, EyeIcon, EyeOffIcon, MessageSquareIcon, PlusIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  EyeIcon,
+  EyeOffIcon,
+  LayersIcon,
+  MessageSquareIcon,
+  PlusIcon,
+} from "lucide-react";
 import { useRef, useState } from "react";
 
 import { buildBotSupervisionPatch, selectBotSupervisedThreads } from "../../lib/bot";
@@ -27,6 +34,7 @@ import {
   useServerConfigs,
 } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
+import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -47,6 +55,14 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
+import { watchdogTone, type WatchdogTone } from "./botSuperAgent.logic";
+
+const TONE_DOT: Readonly<Record<WatchdogTone, string>> = {
+  healthy: "bg-muted-foreground/50",
+  muted: "bg-muted-foreground/30",
+  attention: "bg-warning-foreground",
+  danger: "bg-destructive",
+};
 
 const INITIAL_VISIBLE_COUNT = 6;
 const PAGE_INCREMENT = 12;
@@ -121,6 +137,18 @@ export function BotSupervisedThreadsPanel({
   });
   const [busyThreadId, setBusyThreadId] = useState<ThreadId | null>(null);
   const [pausedExpanded, setPausedExpanded] = useState(false);
+  const watchdogQuery = useEnvironmentQuery(
+    serverEnvironment.botWatchdogSnapshot({ environmentId, input: {} }),
+  );
+  const overviewQuery = useEnvironmentQuery(
+    serverEnvironment.botRouterOverview({ environmentId, input: {} }),
+  );
+  const watchdogByThread = new Map(
+    (watchdogQuery.data?.targets ?? []).map((target) => [String(target.threadId), target]),
+  );
+  const laneByTarget = new Map(
+    (overviewQuery.data?.lanes ?? []).map((lane) => [String(lane.targetThreadId), lane]),
+  );
 
   if (settings === undefined) return null;
 
@@ -146,6 +174,10 @@ export function BotSupervisedThreadsPanel({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
     });
+  };
+
+  const openLane = (threadId: ThreadId) => {
+    void navigate({ to: "/bot", search: { env: environmentId, view: "lanes", lane: threadId } });
   };
 
   const toggleSupervision = async (threadId: ThreadId, action: "pause" | "resume") => {
@@ -178,6 +210,12 @@ export function BotSupervisedThreadsPanel({
     const statusLabel = threadRelationshipStatusLabel(status, m);
     const project = projectsById.get(thread.projectId);
     const isBusy = busyThreadId === thread.id;
+    const lane = laneByTarget.get(String(thread.id));
+    const watchdogTarget =
+      watchdogByThread.get(String(thread.id)) ??
+      (lane !== undefined ? watchdogByThread.get(String(lane.laneThreadId)) : undefined);
+    const tone = watchdogTarget !== undefined ? watchdogTone(watchdogTarget.healthStatus) : null;
+    const bypassedCount = lane?.bypassedEventCount ?? 0;
     const actionLabel =
       action === "pause"
         ? gt`Pause ${{ name: botName }} supervision`
@@ -228,6 +266,21 @@ export function BotSupervisedThreadsPanel({
             >
               {statusLabel}
             </span>
+            {tone !== null ? (
+              <span
+                data-bot-watchdog-status
+                className={cn(
+                  "flex shrink-0 items-center gap-1 text-2xs tabular-nums text-muted-foreground",
+                  trailingVisibilityClass,
+                )}
+              >
+                <span
+                  aria-hidden
+                  className={cn("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])}
+                />
+                {bypassedCount > 0 ? bypassedCount : null}
+              </span>
+            ) : null}
           </TooltipTrigger>
           <TooltipPopup side="left" className="max-w-72">
             <span data-privacy="title" className="block font-medium">
@@ -244,7 +297,22 @@ export function BotSupervisedThreadsPanel({
           </TooltipPopup>
         </Tooltip>
         {canManage ? (
-          <div className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+          <div className="pointer-events-none absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
+            <SharedTooltipTrigger
+              label={gt`Open supervision lane`}
+              side="left"
+              render={
+                <ThreadDetailsControl
+                  size="icon-xs"
+                  variant="ghost"
+                  part="icon"
+                  aria-label={gt`Open supervision lane`}
+                  onClick={() => openLane(thread.id)}
+                >
+                  <LayersIcon className="size-3.5" aria-hidden strokeWidth={1.5} />
+                </ThreadDetailsControl>
+              }
+            />
             <SharedTooltipTrigger
               label={actionLabel}
               side="left"

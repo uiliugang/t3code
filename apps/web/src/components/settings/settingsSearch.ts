@@ -830,6 +830,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "bot-watchdog-semantic-inspection",
+    title: msg("Semantic stall inspection"),
+    to: "/settings/bot",
+    targetId: "bot",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot watchdog tier 2 semantic stall model inspection"),
+      "看门狗 语义 停滞 巡检 模型",
+    ],
+  },
+  {
     id: "bot-custom-instructions",
     title: msg("Custom instructions"),
     to: "/settings/bot",

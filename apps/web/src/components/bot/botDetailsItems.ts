@@ -15,6 +15,13 @@ export const BOT_DETAILS_ITEMS = [
     defaultVisible: true,
   },
   {
+    id: "watchdog",
+    label: msg({
+      context: "bot details item: watchdog health of Bot and supervised targets",
+    })`Watchdog`,
+    defaultVisible: true,
+  },
+  {
     id: "tasks",
     label: msg("Agent tasks"),
     defaultVisible: true,

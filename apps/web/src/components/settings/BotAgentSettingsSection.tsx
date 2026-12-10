@@ -591,6 +591,24 @@ function BotAgentSettingsSection({
 
         <SettingsRow
           serverScoped
+          {...searchableSetting("bot-watchdog-semantic-inspection")}
+          title={gt`Semantic stall inspection`}
+          settingKeys={["botWatchdogSemanticInspection"]}
+          description={gt`Let the watchdog occasionally ask a lightweight text model whether a long-running watched thread is semantically stuck. Only runs when no tools have advanced and a lightweight model is configured.`}
+          control={
+            <Switch
+              checked={settings.botWatchdogSemanticInspection}
+              disabled={saving || !permitted}
+              onCheckedChange={(checked) =>
+                void patchSettings({ botWatchdogSemanticInspection: Boolean(checked) })
+              }
+              aria-label={gt`Semantic stall inspection`}
+            />
+          }
+        />
+
+        <SettingsRow
+          serverScoped
           {...searchableSetting("bot-custom-instructions")}
           title={gt`Custom instructions`}
           settingKeys={["botCustomInstructions"]}

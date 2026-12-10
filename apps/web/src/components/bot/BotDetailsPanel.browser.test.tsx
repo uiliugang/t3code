@@ -34,6 +34,16 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
   useProjects: (() => state.projects) as never,
   useDelegatedUnderParent: (() => state.delegated) as never,
 }));
+vi.mock(import("../../state/query"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  // The panel only needs the query shape; the atom registry is not built in this test.
+  useEnvironmentQuery: (() => ({
+    data: null,
+    isPending: false,
+    error: null,
+    refresh: () => {},
+  })) as never,
+}));
 vi.mock(import("../../state/environments"), async (importOriginal) => ({
   ...(await importOriginal()),
   useEnvironmentProviders: (() => new Map()) as never,
@@ -161,7 +171,7 @@ it("renders Bot details items independently of regular thread details items", as
     );
   });
 
-  for (const name of ["Lineage", "Supervised threads", "Agent tasks", "Machine load"]) {
+  for (const name of ["Lineage", "Supervised threads", "Watchdog", "Agent tasks", "Machine load"]) {
     await expect.element(page.getByRole("menuitemcheckbox", { name })).toBeVisible();
   }
   await expect.element(page.getByRole("menuitem", { name: "Reset to default" })).toBeVisible();
@@ -178,6 +188,7 @@ it("offers Choose what to show when every Bot item is hidden and restores one", 
     botDetailsItems: {
       lineage: false,
       supervisedThreads: false,
+      watchdog: false,
       tasks: false,
       machineLoad: false,
     },
@@ -225,6 +236,16 @@ it("pauses and resumes supervision from the Bot details card", async () => {
 
   await expect.element(page.getByText("Alpha", { exact: true })).toBeVisible();
   expect(page.getByRole("button", { name: /Paused/ }).query()).toBeNull();
+});
+
+it("links the watchdog summary to the watchdog panel", async () => {
+  setupState({ ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botThreadId: null });
+
+  await using _screen = await renderBotDetailsPanel();
+
+  const link = page.getByRole("link", { name: /Open watchdog/ });
+  await expect.element(link).toBeVisible();
+  expect(link.element().getAttribute("href")).toContain("view=watchdog");
 });
 
 it("explains how to opt in when no thread is supervised", async () => {
