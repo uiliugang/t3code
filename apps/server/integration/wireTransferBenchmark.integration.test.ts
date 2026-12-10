@@ -216,6 +216,7 @@ import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as AgentAwarenessRelay from "../src/relay/AgentAwarenessRelay.ts";
 import * as BotLaneStateStore from "../src/assistant/BotLaneStateStore.ts";
 import * as BotService from "../src/assistant/BotService.ts";
+import * as BotSupervisionLaneService from "../src/assistant/BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "../src/assistant/BotWatchdogService.ts";
 import * as BranchIssueService from "../src/sourceControl/BranchIssueService.ts";
 import * as RequirementIssueService from "../src/sourceControl/IssueService.ts";
@@ -1449,6 +1450,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(BotService.BotService)({}),
         Layer.mock(BotWatchdogService.BotWatchdogService)({}),
         Layer.mock(BotLaneStateStore.BotLaneStateStore)({}),
+        Layer.mock(BotSupervisionLaneService.BotSupervisionLaneService)({}),
         Layer.mock(BranchIssueService.BranchIssueService)({}),
         Layer.mock(RequirementIssueService.IssueService)({}),
         Layer.mock(DaxiangApprovalService.DaxiangApprovalService)({}),

@@ -5,6 +5,8 @@ import {
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   scheduledTaskThreadMode,
+  botLaneTargetThreadId,
+  isBotLaneThreadId,
   type OrchestrationV2WorkflowOrigin,
   type RunId,
   type ThreadId,
@@ -45,6 +47,8 @@ function isBotLaneTarget(
 ): boolean {
   if (!settings.botEnabled || settings.botThreadId === null) return false;
   if (thread.id === settings.botThreadId) return true;
+  // A lane's own file is not authoritative; its target's lane is flushed instead.
+  if (isBotLaneThreadId(thread.id)) return false;
   if (settings.botExcludedThreadIds.includes(thread.id)) return false;
   if (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) {
     return false;
@@ -182,17 +186,25 @@ export const make = Effect.gen(function* () {
           yield* Effect.sleep(Duration.millis(window.startMs - nowMs));
           continue;
         }
-        if (Option.isSome(laneStore) && isBotLaneTarget(current, records.thread)) {
-          yield* laneStore.value.flushBeforeCompaction(threadId, "idle_compaction").pipe(
-            Effect.catchCause((cause) =>
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.interrupt
-                : Effect.logWarning("Bot lane flush before idle compaction failed", {
-                    threadId,
-                    cause,
-                  }),
-            ),
-          );
+        if (Option.isSome(laneStore)) {
+          // A supervision lane compacts its target's lane; an ordinary thread compacts its own.
+          const laneThreadId = isBotLaneThreadId(records.thread.id)
+            ? botLaneTargetThreadId(records.thread.id)
+            : null;
+          if (laneThreadId !== null || isBotLaneTarget(current, records.thread)) {
+            yield* laneStore.value
+              .flushBeforeCompaction(laneThreadId ?? threadId, "idle_compaction")
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.interrupt
+                    : Effect.logWarning("Bot lane flush before idle compaction failed", {
+                        threadId: laneThreadId ?? threadId,
+                        cause,
+                      }),
+                ),
+              );
+          }
         }
         yield* orchestrator.dispatch({
           type: "message.dispatch",

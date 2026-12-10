@@ -2060,6 +2060,10 @@ export const ServerSettings = Schema.Struct({
   ),
   botGlobalSupervision: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   botAutoRemediate: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Tier-2 semantic stagnation inspection; off by default so it never spends a model call. */
+  botWatchdogSemanticInspection: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   botCustomInstructions: Schema.String.check(Schema.isMaxLength(16000)).pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
   ),
@@ -2861,6 +2865,7 @@ export const ServerSettingsPatch = Schema.Struct({
   botModelSelection: Schema.optionalKey(Schema.NullOr(PhysicalModelSelection)),
   botGlobalSupervision: Schema.optionalKey(Schema.Boolean),
   botAutoRemediate: Schema.optionalKey(Schema.Boolean),
+  botWatchdogSemanticInspection: Schema.optionalKey(Schema.Boolean),
   botCustomInstructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16000))),
   botExcludedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
   botWatchedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),

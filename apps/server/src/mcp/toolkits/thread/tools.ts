@@ -1,4 +1,5 @@
 import {
+  BotRouterOverviewSnapshot,
   BotWatchdogSnapshot,
   OrchestratorMcpEnvironmentTarget,
   ScheduledTaskId,
@@ -342,6 +343,8 @@ const ThreadBotStatusTool = Tool.make("t3_bot_status", {
       content: Schema.NullOr(Schema.String),
     }),
     watchdog: Schema.NullOr(BotWatchdogSnapshot),
+    /** Absent on older servers that predate supervision lanes. */
+    routerOverview: Schema.optional(Schema.NullOr(BotRouterOverviewSnapshot)),
   }),
   dependencies: [
     ...commandTool.dependencies,

@@ -337,6 +337,7 @@ import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotService from "./assistant/BotService.ts";
+import * as BotSupervisionLaneService from "./assistant/BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./assistant/BotWatchdogService.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -2231,6 +2232,7 @@ export const layerWsRpc = (
       const bot = yield* BotService.BotService;
       const botWatchdog = yield* BotWatchdogService.BotWatchdogService;
       const botLane = yield* BotLaneStateStore.BotLaneStateStore;
+      const botSupervision = yield* BotSupervisionLaneService.BotSupervisionLaneService;
       const triage = yield* TriageService.TriageService;
       const awareness = yield* AgentAwarenessRelay;
       const hostResources = yield* HostResources.HostResources;
@@ -3835,6 +3837,10 @@ export const layerWsRpc = (
         [WS_METHODS.botWatchdogGetSnapshot]: () => botWatchdog.getSnapshot(),
         [WS_METHODS.botWatchdogAction]: (input) => botWatchdog.performAction(input),
         [WS_METHODS.botLaneRead]: (input) => botLane.readLane(input.threadId),
+        [WS_METHODS.botRouterGetOverview]: () => botSupervision.getRouterOverview(),
+        [WS_METHODS.botLaneEnsure]: (input) => botSupervision.ensureLane(input),
+        [WS_METHODS.botRouterDismissInboxItem]: (input) =>
+          botSupervision.dismissInboxItem(input.itemId),
         [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
         [WS_METHODS.serverReportClientActivity]: (input, metadata) =>
           Ref.update(rpcClientIds, (clientIds) => {
@@ -4958,12 +4964,11 @@ export const layerWsRpc = (
             ),
           ),
       });
-      const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
-      const otherHandlers: Pick<typeof handlers, Exclude<ServerWsRpc, SplitWsRpc>["_tag"]> =
-        handlers;
+      // Both groups read the one handler map; structural typing allows the extra tags. The
+      // assertion stops TS from re-instantiating the full handler map per split.
       return Context.merge(
-        yield* SplitWsRpcGroup.toHandlers(splitHandlers),
-        yield* OtherWsRpcGroup.toHandlers(otherHandlers),
+        yield* SplitWsRpcGroup.toHandlers(handlers as never),
+        yield* OtherWsRpcGroup.toHandlers(handlers as never),
       );
     }),
   ).pipe(

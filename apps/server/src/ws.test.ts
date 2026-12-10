@@ -253,6 +253,7 @@ import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotService from "./assistant/BotService.ts";
+import * as BotSupervisionLaneService from "./assistant/BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./assistant/BotWatchdogService.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
@@ -1707,6 +1708,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(BotService.BotService)({}),
   Layer.mock(BotWatchdogService.BotWatchdogService)({}),
   Layer.mock(BotLaneStateStore.BotLaneStateStore)({}),
+  Layer.mock(BotSupervisionLaneService.BotSupervisionLaneService)({}),
   Layer.mock(TriageService.TriageService)({}),
   Layer.mock(TextGenerators.TextGenerators)({}),
   Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),

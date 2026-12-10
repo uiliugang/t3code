@@ -140,7 +140,7 @@ export function resolveBotModelSelection(input: {
   );
 }
 
-function resolveRuntimeModeForProvider(
+export function resolveRuntimeModeForProvider(
   preferred: RuntimeMode,
   providers: ReadonlyArray<ServerProvider>,
   selection: ModelSelection,

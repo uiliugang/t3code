@@ -9,6 +9,7 @@ import {
   type OrchestrationV2LinkedSender,
   type RuntimeMode,
   type ThreadId,
+  isBotLaneThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
@@ -287,7 +288,11 @@ export const botCallersOnly = (): boolean => {
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   if (scope === undefined || scope.botThreadId === undefined) return true;
   if (scope.botThreadId === null) return false;
-  return scope.thread === undefined || scope.thread.threadId === scope.botThreadId;
+  return (
+    scope.thread === undefined ||
+    scope.thread.threadId === scope.botThreadId ||
+    isBotLaneThreadId(scope.thread.threadId)
+  );
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

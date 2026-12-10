@@ -11,6 +11,7 @@ import {
   type Project as ProjectRecord,
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
+  isBotLaneThreadId,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
 import * as Digest from "effect/crypto/Digest";
@@ -562,7 +563,11 @@ const launchesThread = McpToolAccess.startsThreads(
         const settingsService = yield* ServerSettings.ServerSettingsService;
         yield* settingsService.getSettings.pipe(
           Effect.flatMap((settings) => {
-            if (!settings.botEnabled || settings.botThreadId !== scope.thread?.threadId) {
+            if (
+              !settings.botEnabled ||
+              (settings.botThreadId !== scope.thread?.threadId &&
+                !(scope.thread !== undefined && isBotLaneThreadId(scope.thread.threadId)))
+            ) {
               return Effect.void;
             }
             const nextWatched = settings.botWatchedThreadIds.includes(thread.id)

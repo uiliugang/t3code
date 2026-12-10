@@ -1,4 +1,5 @@
 import {
+  type BotRouterOverviewSnapshot,
   type BotWatchdogSnapshot,
   IsoDateTime,
   type OrchestrationV2ShellThreadStatus,
@@ -6,6 +7,7 @@ import {
   type ProjectId,
   type ThreadId,
   effectiveBotName,
+  isBotLaneThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -19,6 +21,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
+import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { BOT_FOLDER } from "./botCharter.ts";
 
@@ -67,6 +70,8 @@ export interface BotStatusSnapshot {
     readonly content: string | null;
   };
   readonly watchdog: BotWatchdogSnapshot | null;
+  /** Supervision-lane and router inbox snapshot, when the lane service is available. */
+  readonly routerOverview: BotRouterOverviewSnapshot | null;
 }
 
 function priorityTier(entry: {
@@ -127,6 +132,9 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const managedFolders = yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders);
   const watchdogService = yield* Effect.serviceOption(BotWatchdogService.BotWatchdogService);
+  const laneService = yield* Effect.serviceOption(
+    BotSupervisionLaneService.BotSupervisionLaneService,
+  );
 
   const settings = yield* serverSettings.getSettings;
   const snapshot = yield* threads.getShellSnapshot({ location: "active" });
@@ -142,6 +150,7 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
         shell.lineage.relationshipToParent !== "subagent" &&
         shell.lineage.sideChat !== true &&
         shell.id !== settings.botThreadId &&
+        !isBotLaneThreadId(shell.id) &&
         !excludedSet.has(shell.id) &&
         (settings.botGlobalSupervision || watchedSet.has(shell.id)),
     )
@@ -190,6 +199,9 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
     },
     watchdog: Option.isSome(watchdogService)
       ? yield* watchdogService.value.getSnapshot().pipe(Effect.orElseSucceed(() => null))
+      : null,
+    routerOverview: Option.isSome(laneService)
+      ? yield* laneService.value.getRouterOverview().pipe(Effect.orElseSucceed(() => null))
       : null,
   } satisfies BotStatusSnapshot;
 });
