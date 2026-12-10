@@ -640,6 +640,7 @@ describe("SERVER_SETTINGS_DEFAULTS_DIGEST", () => {
         "observability",
         "sourceControlWritingStyle",
         "storageCleanup",
+        "zenCookieAutoSync",
       ],
       legacy: [
         "projectAgentBrowserAccessOverrides",

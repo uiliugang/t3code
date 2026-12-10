@@ -12,14 +12,9 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
-import {
-  chromium,
-  type Browser,
-  type BrowserContext,
-  type CDPSession,
-  type Page,
-} from "playwright-core";
+import type { Browser, BrowserContext, CDPSession, Page } from "playwright-core";
 
 import * as ServerSettings from "../serverSettings.ts";
 import { type BrowserBackend, type BrowserBackendDescriptor } from "./BrowserBackend.ts";
@@ -34,6 +29,11 @@ const PAGE_MATCH_TIMEOUT_MS = 5_000;
 const PAGE_MATCH_INTERVAL_MS = 50;
 
 const CDP_PROTOCOLS: ReadonlySet<string> = new Set(["http:", "https:", "ws:", "wss:"]);
+
+// Playwright needs its files on disk. createRequire also resolves it from a Node SEA executable.
+const requirePlaywright = NodeModule.createRequire(import.meta.url);
+const loadPlaywright = () =>
+  requirePlaywright("playwright-core") as typeof import("playwright-core");
 
 const operationError = (
   tag: string,
@@ -379,7 +379,10 @@ const make = (options: ExternalChromiumBackendOptions) =>
     const connectOverCDP =
       options.connectOverCDP ??
       ((wsEndpoint: string) =>
-        chromium.connectOverCDP(wsEndpoint, { isLocal: true, timeout: CONNECT_TIMEOUT_MS }));
+        loadPlaywright().chromium.connectOverCDP(wsEndpoint, {
+          isLocal: true,
+          timeout: CONNECT_TIMEOUT_MS,
+        }));
 
     const backends = new Map<string, ExternalBackendState>();
     const registrations = new Map<string, Scope.Closeable>();
