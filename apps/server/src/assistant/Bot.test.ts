@@ -16,6 +16,9 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   RuntimeRequestId,
   SourceControlProviderKind,
@@ -33,6 +36,7 @@ import {
   type OrchestrationV2TurnItem,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2PendingRuntimeRequestSummary,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -2692,6 +2696,7 @@ interface WatchdogThreadRecords {
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+  readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
   readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
 }
 
@@ -2705,8 +2710,44 @@ function makeWatchdogRecords(
     messages: overrides.messages ?? [],
     turnItems: overrides.turnItems ?? [],
     subagents: overrides.subagents ?? [],
+    providerTurns: overrides.providerTurns ?? [],
     runtimeRequests: overrides.runtimeRequests ?? [],
   };
+}
+
+function makeWatchdogProviderTurn(input: {
+  readonly id: string;
+  readonly attemptId: RunAttemptId | null;
+  readonly ordinal?: number;
+}): OrchestrationV2ProviderTurn {
+  return {
+    id: ProviderTurnId.make(input.id),
+    providerThreadId: ProviderThreadId.make("provider-thread:watchdog"),
+    nodeId: NodeId.make("node:watchdog"),
+    runAttemptId: input.attemptId,
+    nativeTurnRef: null,
+    ordinal: input.ordinal ?? 1,
+    status: "interrupted",
+    startedAt: WATCHDOG_NOW,
+    completedAt: null,
+  } as unknown as OrchestrationV2ProviderTurn;
+}
+
+function makeNotResumableRuntimeRequest(input: {
+  readonly id: string;
+  readonly providerTurnId: ProviderTurnId;
+}): OrchestrationV2RuntimeRequest {
+  return {
+    id: RuntimeRequestId.make(input.id),
+    nodeId: NodeId.make("node:watchdog"),
+    providerTurnId: input.providerTurnId,
+    nativeRequestRef: null,
+    kind: "permission",
+    status: "cancelled",
+    responseCapability: { type: "not_resumable", reason: "session ended" },
+    createdAt: WATCHDOG_NOW,
+    resolvedAt: WATCHDOG_NOW,
+  } as unknown as OrchestrationV2RuntimeRequest;
 }
 
 function makeSettledMilestone(input: {
@@ -2999,6 +3040,9 @@ describe("BotWatchdogService", () => {
           }
 
           // Dispatching the third resume is not yet a circuit: it still gets to run.
+          // A probe that lands before the continuation starts sees the same run again; it must not
+          // count the just-dispatched resume as a fourth attempt and open the circuit early.
+          yield* watchdog.probeOnce();
           let target = (yield* watchdog.getSnapshot()).targets.find(
             (entry) => entry.threadId === orphanId,
           );
@@ -3188,6 +3232,207 @@ describe("BotWatchdogService", () => {
           assert.lengthOf(harness.commands, 2);
           if (harness.commands[1]?.type === "message.dispatch") {
             assert.equal(harness.commands[1].manualContinuationOfRunId, runId);
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("resumes past a not_resumable runtime request that belongs to an earlier run", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "bot-watchdog-stale-request-",
+      });
+      yield* TestClock.setTime(WATCHDOG_NOW_MS);
+      const botThreadId = ThreadId.make("bot:stale-request");
+      const projectId = ProjectId.make("project:stale-request");
+      const orphanId = ThreadId.make("thread:stale-request");
+      const currentRunId = RunId.make("run:stale-request-current");
+      const currentAttemptId = RunAttemptId.make("attempt:current");
+      const oldAttemptId = RunAttemptId.make("attempt:old");
+      const currentTurn = makeWatchdogProviderTurn({
+        id: "turn:current",
+        attemptId: currentAttemptId,
+      });
+      const oldTurn = makeWatchdogProviderTurn({ id: "turn:old", attemptId: oldAttemptId });
+      const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Bot" });
+      const orphanShell = makeThreadShell({
+        id: orphanId,
+        projectId,
+        title: "Stale runtime request",
+        status: "interrupted",
+        latestRunId: currentRunId,
+      });
+      const harness = makeWatchdogTestLayer({
+        baseDir,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        },
+        shells: [botShell, orphanShell],
+        recordsByThread: new Map([
+          [
+            orphanId,
+            makeWatchdogRecords(orphanShell, {
+              runs: [
+                {
+                  id: currentRunId,
+                  threadId: orphanId,
+                  ordinal: 2,
+                  providerInstanceId: CODEX_INSTANCE_ID,
+                  modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+                  providerThreadId: null,
+                  userMessageId: MessageId.make("message:current"),
+                  activeAttemptId: currentAttemptId,
+                  status: "interrupted",
+                } as unknown as OrchestrationV2Run,
+              ],
+              providerTurns: [oldTurn, currentTurn],
+              runtimeRequests: [
+                makeNotResumableRuntimeRequest({
+                  id: "request:old",
+                  providerTurnId: oldTurn.id,
+                }),
+              ],
+            }),
+          ],
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const watchdog = yield* BotWatchdogService.BotWatchdogService;
+        yield* watchdog.probeOnce();
+        yield* TestClock.adjust("30 seconds");
+        yield* watchdog.probeOnce();
+
+        // The earlier run's stale request must not withhold the current run's automatic resume.
+        assert.lengthOf(harness.commands, 1);
+        const first = harness.commands[0]!;
+        assert.equal(first.type, "message.dispatch");
+        if (first.type === "message.dispatch") {
+          assert.equal(first.manualContinuationOfRunId, currentRunId);
+        }
+
+        const recovered = yield* watchdog.performAction({
+          threadId: orphanId,
+          action: "recover_now",
+        });
+        assert.isTrue(recovered.ok);
+        assert.lengthOf(harness.commands, 2);
+        const manual = harness.commands[1]!;
+        if (manual.type === "message.dispatch") {
+          assert.equal(manual.manualContinuationOfRunId, currentRunId);
+          assert.include(manual.commandId, "manual:");
+        }
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "withholds resume when a not_resumable runtime request belongs to the interrupted provider turn",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-watchdog-live-request-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:live-request");
+        const projectId = ProjectId.make("project:live-request");
+        const orphanId = ThreadId.make("thread:live-request");
+        const currentRunId = RunId.make("run:live-request-current");
+        const currentAttemptId = RunAttemptId.make("attempt:current");
+        const currentTurn = makeWatchdogProviderTurn({
+          id: "turn:current",
+          attemptId: currentAttemptId,
+        });
+        const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Bot" });
+        const orphanShell = makeThreadShell({
+          id: orphanId,
+          projectId,
+          title: "Unrecoverable request",
+          status: "interrupted",
+          latestRunId: currentRunId,
+        });
+        const harness = makeWatchdogTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells: [botShell, orphanShell],
+          recordsByThread: new Map([
+            [
+              orphanId,
+              makeWatchdogRecords(orphanShell, {
+                runs: [
+                  {
+                    id: currentRunId,
+                    threadId: orphanId,
+                    ordinal: 1,
+                    providerInstanceId: CODEX_INSTANCE_ID,
+                    modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+                    providerThreadId: null,
+                    userMessageId: MessageId.make("message:current"),
+                    activeAttemptId: currentAttemptId,
+                    status: "interrupted",
+                  } as unknown as OrchestrationV2Run,
+                ],
+                providerTurns: [currentTurn],
+                runtimeRequests: [
+                  makeNotResumableRuntimeRequest({
+                    id: "request:current",
+                    providerTurnId: currentTurn.id,
+                  }),
+                ],
+              }),
+            ],
+          ]),
+        });
+        yield* Effect.gen(function* () {
+          const watchdog = yield* BotWatchdogService.BotWatchdogService;
+          yield* watchdog.probeOnce();
+          yield* TestClock.adjust("30 seconds");
+          yield* watchdog.probeOnce();
+
+          // The only command is the alert to the Bot; no resume reaches the thread.
+          assert.lengthOf(harness.commands, 1);
+          assert.equal(harness.commands[0]?.type, "message.dispatch");
+          if (harness.commands[0]?.type === "message.dispatch") {
+            assert.equal(harness.commands[0].threadId, botThreadId);
+          }
+          const target = (yield* watchdog.getSnapshot()).targets.find(
+            (entry) => entry.threadId === orphanId,
+          );
+          assert.equal(target?.healthStatus, "awaiting_confirmation");
+          assert.include(target?.confirmationReason ?? "", "unrecoverable provider request");
+
+          const withoutForce = yield* watchdog
+            .performAction({ threadId: orphanId, action: "recover_now" })
+            .pipe(Effect.result);
+          assert.isTrue(Result.isFailure(withoutForce));
+          if (Result.isFailure(withoutForce)) {
+            assert.equal(withoutForce.failure._tag, "BotWatchdogError");
+            if (withoutForce.failure._tag === "BotWatchdogError") {
+              assert.equal(withoutForce.failure.reason, "confirmation_required");
+            }
+          }
+          assert.lengthOf(harness.commands, 1);
+
+          const forced = yield* watchdog.performAction({
+            threadId: orphanId,
+            action: "recover_now",
+            force: true,
+          });
+          assert.isTrue(forced.ok);
+          assert.lengthOf(harness.commands, 2);
+          if (harness.commands[1]?.type === "message.dispatch") {
+            assert.equal(harness.commands[1].manualContinuationOfRunId, currentRunId);
           }
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.provide(NodeServices.layer)),

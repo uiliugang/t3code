@@ -27,6 +27,8 @@ const LANE_FOLDER = "lanes";
 const LANE_ANCHOR_MAX_CHARS = 2_400;
 const GOAL_MAX_CHARS = 240;
 const SUMMARY_MAX_CHARS = 240;
+/** How many of the thread's latest messages a lane read keeps for its Goal fallback. */
+const RECENT_MESSAGE_LIMIT = 20;
 
 /** Per-section budgets for a recovery anchor, so the closing tag and watchdog state always fit. */
 const ANCHOR_SECTION_BUDGETS = {
@@ -74,6 +76,8 @@ interface LaneRunProgress {
   readonly latestCheckpointId: string | null;
   readonly latestAssistantSummary: string | null;
   readonly firstUserSummary: string | null;
+  /** The read hit its message limit, so the first user message may be older than the window. */
+  readonly messageWindowFull: boolean;
 }
 
 /** Replaces characters Windows and POSIX resolve differently, then strips traversal segments. */
@@ -239,7 +243,7 @@ const make = Effect.gen(function* () {
     const records = yield* projections
       .getThreadRecords(threadId, ["runs", "messages", "turnItems"], {
         latestRunLimit: 5,
-        recentMessageLimit: 20,
+        recentMessageLimit: RECENT_MESSAGE_LIMIT,
         turnItemTypes: ["compaction", "assistant_message"],
         turnItemStatuses: ["completed"],
       })
@@ -250,6 +254,7 @@ const make = Effect.gen(function* () {
         latestCheckpointId: null,
         latestAssistantSummary: null,
         firstUserSummary: null,
+        messageWindowFull: false,
       } satisfies LaneRunProgress;
     }
     const latestRun = records.runs.reduce<OrchestrationV2Run | undefined>(
@@ -274,6 +279,7 @@ const make = Effect.gen(function* () {
       latestAssistantSummary:
         assistants[0] === undefined ? null : truncate(assistants[0].text, SUMMARY_MAX_CHARS),
       firstUserSummary: users[0] === undefined ? null : truncate(users[0].text, GOAL_MAX_CHARS),
+      messageWindowFull: records.messages.length >= RECENT_MESSAGE_LIMIT,
     } satisfies LaneRunProgress;
   });
 
@@ -295,7 +301,9 @@ const make = Effect.gen(function* () {
             shell?.title ?? String(threadId),
             progress.firstUserSummary === null
               ? ""
-              : `First user message: ${progress.firstUserSummary}`,
+              : `${
+                  progress.messageWindowFull ? "Recent prompt" : "Initial prompt"
+                }: ${progress.firstUserSummary}`,
           ]
             .filter((part) => part.trim().length > 0)
             .join("\n\n");

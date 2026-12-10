@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   CheckpointId,
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   EventId,
   MessageId,
   type OrchestrationV2ThreadProjection,
@@ -614,6 +615,92 @@ describe("IdleCompactionService", () => {
         yield* Deferred.await(done);
       }).pipe(Effect.provide(dependencies));
       expect(flushes).toBe(1);
+      expect(dispatches).toBe(1);
+    }),
+  );
+
+  it.effect("does not flush a workflow step thread's lane", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const base = records({ cacheExpiresInMs: 2 * MINUTE_MS });
+      const data: OrchestrationV2ThreadProjection = {
+        ...base,
+        thread: {
+          ...base.thread,
+          workflowRun: {
+            environmentId: EnvironmentId.make("env:idle-compaction"),
+            runId: "workflow-run",
+            workflow: "release",
+            step: "verify",
+          },
+        },
+        attempts: [],
+        nodes: [],
+        subagents: [],
+        providerSessions: [],
+        plans: [],
+        checkpointScopes: [],
+        checkpoints: [],
+        contextHandoffs: [],
+        visibleTurnItems: [],
+        updatedAt: at(),
+      };
+      let flushes = 0;
+      let dispatches = 0;
+      const done = yield* Deferred.make<void>();
+      const dependencies = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.make({
+            id: EventId.make("idle-completed-workflow"),
+            type: "run.updated",
+            threadId,
+            runId,
+            occurredAt: at(),
+            payload: data.runs[0]!,
+          }),
+          dispatch: () =>
+            Effect.sync(() => {
+              dispatches++;
+              Deferred.doneUnsafe(done, Effect.void);
+              return { sequence: 1, storedEvents: [] };
+            }),
+        }),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThread: () => Effect.succeed(data.thread),
+          getThreadRecords: () => Effect.succeed(data),
+          getMessagesById: () => Effect.succeed(new Map()),
+        }),
+        Layer.mock(ServerSettings.ServerSettingsService)({
+          getSettings: Effect.succeed({
+            ...DEFAULT_SERVER_SETTINGS,
+            idleCompaction: "beforeCacheExpires",
+            botEnabled: true,
+            botThreadId: ThreadId.make("bot:other"),
+            botGlobalSupervision: true,
+            providerInstances: {
+              [instanceId]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: true,
+                config: {},
+              },
+            },
+          }),
+        }),
+        noScheduledTasks,
+        Layer.mock(BotLaneStateStore.BotLaneStateStore)({
+          flushBeforeCompaction: () =>
+            Effect.sync(() => {
+              flushes++;
+              return null;
+            }),
+        }),
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* IdleCompactionService.make;
+        yield* service.start();
+        yield* Deferred.await(done);
+      }).pipe(Effect.provide(dependencies));
+      expect(flushes).toBe(0);
       expect(dispatches).toBe(1);
     }),
   );

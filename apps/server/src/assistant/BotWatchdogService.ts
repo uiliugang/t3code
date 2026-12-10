@@ -16,6 +16,7 @@ import {
   type MilestoneEvent,
   NonNegativeInt,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadShell,
@@ -27,6 +28,7 @@ import {
   TrimmedNonEmptyString,
   effectiveBotName,
   isCompactionCommandMessage,
+  latestProviderTurnForAttempt,
 } from "@t3tools/contracts";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -223,22 +225,27 @@ function highRiskCommandReason(input: string): string | null {
 function detectHighRiskInterruptionBoundary(input: {
   readonly shell: Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest">;
   readonly runtimeRequests: ReadonlyArray<
-    Pick<OrchestrationV2RuntimeRequest, "status" | "kind" | "responseCapability">
+    Pick<OrchestrationV2RuntimeRequest, "status" | "kind" | "responseCapability" | "providerTurnId">
   >;
+  /** The provider turn the interrupted run's active attempt last started, if any. */
+  readonly providerTurn: Pick<OrchestrationV2ProviderTurn, "id"> | undefined;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
 }): HighRiskInterruptionBoundary {
   if (input.shell.pendingRuntimeRequest !== null) {
     return { highRisk: true, reason: "pending runtime request" };
   }
   for (const request of input.runtimeRequests) {
+    if (request.kind === "dynamic_tool_call" || request.kind === "auth_refresh") continue;
     if (request.status === "pending") {
       return { highRisk: true, reason: "unresolved runtime request" };
     }
+    // A cancelled or expired request only blocks the run whose provider turn it belongs to. A
+    // thread's history keeps stale requests, and those must not withhold a newer run's resume.
     if (
       (request.status === "cancelled" || request.status === "expired") &&
       request.responseCapability.type === "not_resumable" &&
-      request.kind !== "dynamic_tool_call" &&
-      request.kind !== "auth_refresh"
+      input.providerTurn !== undefined &&
+      request.providerTurnId === input.providerTurn.id
     ) {
       return { highRisk: true, reason: "unrecoverable provider request" };
     }
@@ -671,7 +678,9 @@ const make = Effect.gen(function* () {
   }) {
     const { state } = input;
     // A settled run stays failed across probes and milestones; count it exactly once.
-    if (input.runId !== null && state.lastObservedFailureRunId === input.runId) return false;
+    if (input.runId !== null && state.lastObservedFailureRunId === input.runId) {
+      return { observed: false, circuitOpened: false } as const;
+    }
     if (input.runId !== null) state.lastObservedFailureRunId = input.runId;
     state.faultKind = input.faultKind;
     state.lastErrorFingerprint = input.fingerprint;
@@ -689,9 +698,9 @@ const make = Effect.gen(function* () {
     });
     if (count >= MAX_RECOVERY_ATTEMPTS) {
       yield* openCircuit(state, input.fingerprint, "Repeated identical failure reached the limit");
-      return true;
+      return { observed: true, circuitOpened: true } as const;
     }
-    return false;
+    return { observed: true, circuitOpened: false } as const;
   });
 
   const detectZombieSubagent = Effect.fnUntraced(function* (input: {
@@ -857,7 +866,7 @@ const make = Effect.gen(function* () {
         errorCode: shell.lastErrorCode,
         errorMessage: shell.lastError,
       });
-      const circuitOpened = yield* markFailure({
+      const { circuitOpened } = yield* markFailure({
         state,
         runId: shell.latestRunId ?? shell.activeRunId,
         fingerprint,
@@ -970,9 +979,16 @@ const make = Effect.gen(function* () {
       }
 
       const records = yield* projections
-        .getThreadRecords(shell.id, ["turnItems", "runtimeRequests"], { runIds: [runId] })
+        .getThreadRecords(shell.id, ["runs", "providerTurns", "turnItems", "runtimeRequests"], {
+          runIds: [runId],
+        })
         .pipe(Effect.orElseSucceed(() => null));
       const turnItems = (records?.turnItems ?? []).filter((item) => item.runId === runId);
+      const interruptedRun = records?.runs.find((candidate) => candidate.id === runId);
+      const providerTurn = latestProviderTurnForAttempt(
+        records?.providerTurns ?? [],
+        interruptedRun?.activeAttemptId ?? null,
+      );
       const stoppedByRequest = turnItems.some(
         (item) =>
           item.type === "run_interrupt_request" &&
@@ -989,6 +1005,7 @@ const make = Effect.gen(function* () {
       const boundary = detectHighRiskInterruptionBoundary({
         shell,
         runtimeRequests: records?.runtimeRequests ?? [],
+        providerTurn,
         turnItems,
       });
       const fingerprint = normalizeErrorFingerprint({
@@ -1083,6 +1100,13 @@ const make = Effect.gen(function* () {
         chainCursor = parent;
       }
 
+      if (state.lastDispatchedResumeRunId === runId) {
+        // This run already got its one successful resume; its continuation has not started yet.
+        // Checked before the limit: the third resume just dispatched must still get to run.
+        state.healthStatus = "degraded";
+        return;
+      }
+
       if (state.recoveryCount >= MAX_RECOVERY_ATTEMPTS || chainLength >= MAX_RECOVERY_ATTEMPTS) {
         yield* openCircuit(state, fingerprint, "Recovery attempt limit reached");
         const link = yield* threadRef(shell);
@@ -1104,12 +1128,6 @@ const make = Effect.gen(function* () {
           ].join("\n"),
         });
         yield* syncLane(state, shell, "circuit_open");
-        return;
-      }
-
-      if (state.lastDispatchedResumeRunId === runId) {
-        // This run already got its one successful resume; wait for the continuation to start.
-        state.healthStatus = "degraded";
         return;
       }
 
@@ -1209,7 +1227,7 @@ const make = Effect.gen(function* () {
         errorMessage: shell.lastError,
       });
       const summary = shell.lastError?.trim() ?? "run failed";
-      const circuitOpened = yield* markFailure({
+      const { observed, circuitOpened } = yield* markFailure({
         state,
         runId: shell.latestRunId ?? shell.activeRunId,
         fingerprint,
@@ -1233,7 +1251,8 @@ const make = Effect.gen(function* () {
           ].join("\n"),
         });
       }
-      yield* syncLane(state, shell, "failure");
+      // A settled failed run is counted once; later probes must not rewrite the lane every 45s.
+      if (observed) yield* syncLane(state, shell, "failure");
       return;
     }
 
@@ -1464,7 +1483,7 @@ const make = Effect.gen(function* () {
         errorCode: shell.lastErrorCode,
         errorMessage: shell.lastError,
       });
-      const circuitOpened = yield* markFailure({
+      const { circuitOpened } = yield* markFailure({
         state,
         runId: event.runId,
         fingerprint,
@@ -1576,11 +1595,19 @@ const make = Effect.gen(function* () {
         // must still stop at a destructive or externally visible interruption point.
         if (shell.status === "interrupted" && runId !== null && input.force !== true) {
           const records = yield* projections
-            .getThreadRecords(threadId, ["turnItems", "runtimeRequests"], { runIds: [runId] })
+            .getThreadRecords(threadId, ["runs", "providerTurns", "turnItems", "runtimeRequests"], {
+              runIds: [runId],
+            })
             .pipe(Effect.orElseSucceed(() => null));
+          const interruptedRun = records?.runs.find((candidate) => candidate.id === runId);
+          const providerTurn = latestProviderTurnForAttempt(
+            records?.providerTurns ?? [],
+            interruptedRun?.activeAttemptId ?? null,
+          );
           const boundary = detectHighRiskInterruptionBoundary({
             shell,
             runtimeRequests: records?.runtimeRequests ?? [],
+            providerTurn,
             turnItems: (records?.turnItems ?? []).filter((item) => item.runId === runId),
           });
           if (boundary.highRisk) {

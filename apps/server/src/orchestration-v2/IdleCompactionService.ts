@@ -5,6 +5,7 @@ import {
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   scheduledTaskThreadMode,
+  type OrchestrationV2WorkflowOrigin,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -39,6 +40,7 @@ function isBotLaneTarget(
       readonly relationshipToParent: string | null;
       readonly sideChat?: boolean | undefined;
     };
+    readonly workflowRun?: OrchestrationV2WorkflowOrigin | undefined;
   },
 ): boolean {
   if (!settings.botEnabled || settings.botThreadId === null) return false;
@@ -47,6 +49,8 @@ function isBotLaneTarget(
   if (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true) {
     return false;
   }
+  // Workflow runs supervise their own steps; the watchdog leaves their lanes alone.
+  if (thread.workflowRun !== undefined) return false;
   return settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(thread.id);
 }
 
