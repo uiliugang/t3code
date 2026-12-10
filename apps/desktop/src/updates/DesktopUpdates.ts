@@ -68,9 +68,6 @@ const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
 const AUTO_UPDATE_POLL_INTERVAL = "1 hour";
 const AUTO_UPDATE_RETRY_DELAY = "2 minutes";
 const UPDATE_CHECK_WAIT = Duration.seconds(90);
-// The Windows installer can take over a minute to replace the app (Defender scans the payload), and
-// an old-version launch in that window is not a failed install.
-const INSTALL_APPLY_GRACE_MS = 5 * 60_000;
 
 type UpdateAction = "check" | "download" | "install" | "install-recovery" | "channel";
 
@@ -95,11 +92,7 @@ const DownloadProgressInfo = Schema.Struct({
 });
 export const DESKTOP_UPDATE_INSTALL_RECORD_FILE = "desktop-update-install.json";
 const DesktopUpdateInstallRecord = Schema.fromJsonString(
-  Schema.Struct({
-    fromVersion: Schema.String,
-    targetVersion: Schema.String,
-    startedAt: Schema.optional(Schema.Number),
-  }),
+  Schema.Struct({ fromVersion: Schema.String, targetVersion: Schema.String }),
 );
 const decodeInstallRecord = Schema.decodeUnknownEffect(DesktopUpdateInstallRecord);
 const encodeInstallRecord = Schema.encodeEffect(DesktopUpdateInstallRecord);
@@ -853,14 +846,7 @@ export const make = Effect.gen(function* () {
     DESKTOP_UPDATE_INSTALL_RECORD_FILE,
   );
   const writeInstallRecord = (targetVersion: string) =>
-    DateTime.now.pipe(
-      Effect.flatMap((now) =>
-        encodeInstallRecord({
-          fromVersion: environment.appVersion,
-          targetVersion,
-          startedAt: DateTime.toEpochMillis(now),
-        }),
-      ),
+    encodeInstallRecord({ fromVersion: environment.appVersion, targetVersion }).pipe(
       Effect.flatMap((text) => fileSystem.writeFileString(installRecordPath, text)),
       Effect.catch((error) =>
         logUpdaterWarning("Could not record the update install.", { errorTag: error._tag }),
@@ -870,34 +856,18 @@ export const make = Effect.gen(function* () {
     .remove(installRecordPath, { force: true })
     .pipe(Effect.ignore);
 
-  const readNotAppliedInstall = Effect.gen(function* () {
-    const record = yield* fileSystem
-      .readFileString(installRecordPath)
-      .pipe(Effect.flatMap(decodeInstallRecord), Effect.option);
-    const version = Option.flatMap(record, (value) =>
-      Option.fromNullishOr(resolveNotAppliedInstallVersion(value, environment.appVersion)),
-    );
-    if (Option.isNone(record) || Option.isNone(version)) {
-      yield* removeInstallRecord;
-      return { version, pendingMs: 0 };
-    }
-    const { startedAt } = record.value;
-    const now = DateTime.toEpochMillis(yield* DateTime.now);
-    const pendingMs =
-      startedAt === undefined || !Number.isFinite(startedAt)
-        ? 0
-        : Math.min(INSTALL_APPLY_GRACE_MS, Math.max(0, startedAt + INSTALL_APPLY_GRACE_MS - now));
-    return { version, pendingMs };
-  });
-  const flagNotAppliedInstall = (version: string) =>
-    Ref.set(notAppliedVersionRef, Option.some(version)).pipe(
-      Effect.andThen(
-        logUpdaterWarning("the last update install did not apply", {
-          version: environment.appVersion,
-          targetVersion: version,
-        }),
+  const readNotAppliedInstallVersion = fileSystem.readFileString(installRecordPath).pipe(
+    Effect.flatMap(decodeInstallRecord),
+    Effect.option,
+    Effect.map((record) =>
+      Option.flatMap(record, (value) =>
+        Option.fromNullishOr(resolveNotAppliedInstallVersion(value, environment.appVersion)),
       ),
-    );
+    ),
+    Effect.tap((notAppliedVersion) =>
+      Option.isNone(notAppliedVersion) ? removeInstallRecord : Effect.void,
+    ),
+  );
 
   const baseUpdateState = (channel: DesktopUpdateChannel, disabledReason: Option.Option<string>) =>
     Ref.get(notAppliedVersionRef).pipe(
@@ -1424,26 +1394,13 @@ export const make = Effect.gen(function* () {
       const appUpdateYmlConfig = yield* readAppUpdateYml;
       yield* Ref.set(appUpdateYmlConfigRef, appUpdateYmlConfig);
 
-      const notAppliedInstall = yield* readNotAppliedInstall;
-      if (Option.isSome(notAppliedInstall.version)) {
-        if (notAppliedInstall.pendingMs === 0) {
-          yield* flagNotAppliedInstall(notAppliedInstall.version.value);
-        } else {
-          // Decide once the installer has had time to finish; it usually ends this process first.
-          yield* Effect.sleep(Duration.millis(notAppliedInstall.pendingMs)).pipe(
-            Effect.andThen(readNotAppliedInstall),
-            Effect.flatMap(({ version, pendingMs }) =>
-              Option.isNone(version) || pendingMs > 0
-                ? Effect.void
-                : flagNotAppliedInstall(version.value).pipe(
-                    Effect.andThen(
-                      updateState((state) => ({ ...state, notAppliedVersion: version.value })),
-                    ),
-                  ),
-            ),
-            Effect.forkScoped,
-          );
-        }
+      const notAppliedVersion = yield* readNotAppliedInstallVersion;
+      yield* Ref.set(notAppliedVersionRef, notAppliedVersion);
+      if (Option.isSome(notAppliedVersion)) {
+        yield* logUpdaterWarning("the last update install did not apply", {
+          version: environment.appVersion,
+          targetVersion: notAppliedVersion.value,
+        });
       }
 
       if (mockUpdates) {
