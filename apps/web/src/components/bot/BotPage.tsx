@@ -419,7 +419,7 @@ function BotWorkspaceShell(props: {
       <div
         className={cn(
           "flex h-[var(--workspace-topbar-height)] items-center gap-2 px-3",
-          COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+          !isElectron && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
       >
         <BotPetIcon icon={props.botIcon} iconClassName="size-4" />
@@ -497,7 +497,7 @@ function BotWorkspaceShell(props: {
     <div
       className={cn(
         "flex min-h-[var(--workspace-topbar-height)] min-w-0 shrink-0 items-center border-b border-border/60 px-2 py-1.5 md:hidden",
-        COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+        !isElectron && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
       )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">

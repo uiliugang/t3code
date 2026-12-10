@@ -11,11 +11,14 @@ import { useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 import { useState } from "react";
 
+import { useThreadPopout } from "../../threadPopoutStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatView from "../ChatView";
+import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
@@ -59,7 +62,19 @@ export function BotLaneView({
     ensuredState !== null && ensuredState.forTargetThreadId === targetThreadId
       ? ensuredState.laneThreadId
       : null;
-  const activeLaneThreadId = ensuredLaneThreadId ?? (laneExists ? laneThreadId : null);
+  const laneThreadRef = scopeThreadRef(environmentId, laneThreadId);
+  const laneShell = useQuietThreadShell(laneThreadRef);
+  const lanePoppedOut = useThreadPopout(laneThreadRef) !== undefined;
+  const activeLaneThreadId =
+    ensuredLaneThreadId ??
+    (laneExists ||
+    lanePoppedOut ||
+    (laneShell !== null && laneShell.deletedAt == null && laneShell.archivedAt === null)
+      ? laneThreadId
+      : null);
+  const activeLaneThreadRef =
+    activeLaneThreadId !== null ? scopeThreadRef(environmentId, activeLaneThreadId) : null;
+  const poppedOut = useThreadPopout(activeLaneThreadRef) !== undefined;
   // Once a lane is active the contract bar subscribes to the same atom; skip a second subscription.
   const laneQuery = useEnvironmentQuery(activeLaneThreadId === null ? laneReadAtom : null);
 
@@ -108,7 +123,7 @@ export function BotLaneView({
     </Button>
   );
 
-  if (activeLaneThreadId !== null) {
+  if (activeLaneThreadId !== null && activeLaneThreadRef !== null) {
     return (
       <div className="flex h-full min-h-0 flex-col">
         <BotLaneContractBar
@@ -117,14 +132,18 @@ export function BotLaneView({
           onOpenTargetThread={openTargetThread}
         />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <ChatView
-            key={`lane:${environmentId}:${activeLaneThreadId}`}
-            environmentId={environmentId}
-            threadId={activeLaneThreadId}
-            routeKind="server"
-            botPage
-            botHeaderAddon={backButton}
-          />
+          {poppedOut ? (
+            <PoppedOutThreadState threadRef={activeLaneThreadRef} />
+          ) : (
+            <ChatView
+              key={`lane:${environmentId}:${activeLaneThreadId}`}
+              environmentId={environmentId}
+              threadId={activeLaneThreadId}
+              routeKind="server"
+              botPage
+              botHeaderAddon={backButton}
+            />
+          )}
         </div>
       </div>
     );

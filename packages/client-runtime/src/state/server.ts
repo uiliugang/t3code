@@ -2151,13 +2151,19 @@ export function createServerEnvironmentAtoms<R, E>(
     botWatchdogAction: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:bot:watchdog-action",
       tag: WS_METHODS.botWatchdogAction,
-      concurrency: { mode: "singleFlight", key: ({ input }) => String(input.threadId) },
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.threadId}`,
+      },
     }),
     /** Lazily create a supervision lane and start its task contract. */
     botLaneEnsure: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:bot:lane-ensure",
       tag: WS_METHODS.botLaneEnsure,
-      concurrency: { mode: "singleFlight", key: ({ input }) => String(input.targetThreadId) },
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.targetThreadId}`,
+      },
     }),
     /** Dismiss a high-signal Router inbox item without acting on its thread. */
     botRouterDismissInboxItem: createEnvironmentRpcCommand(runtime, {
