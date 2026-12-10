@@ -834,6 +834,152 @@ export class BotEnsureError extends Schema.TaggedError<
   }
 }
 
+export const BotWatchdogTargetKind = Schema.Literals([
+  "bot_router",
+  "supervision_lane",
+  "supervised_thread",
+]);
+export type BotWatchdogTargetKind = typeof BotWatchdogTargetKind.Type;
+
+export const BotWatchdogFaultKind = Schema.Literals([
+  "restart_orphan",
+  "silent_stall",
+  "queue_stuck",
+  "zombie_subagent",
+  "bot_self_unhealthy",
+  "repeated_failure",
+]);
+export type BotWatchdogFaultKind = typeof BotWatchdogFaultKind.Type;
+
+export const BotWatchdogHealthStatus = Schema.Literals([
+  "healthy",
+  "awaiting_input",
+  "degraded",
+  "stalled",
+  "awaiting_confirmation",
+  "circuit_open",
+  "muted",
+]);
+export type BotWatchdogHealthStatus = typeof BotWatchdogHealthStatus.Type;
+
+export const BotWatchdogCircuitState = Schema.Literals(["closed", "open"]);
+export type BotWatchdogCircuitState = typeof BotWatchdogCircuitState.Type;
+
+export const BotWatchdogTargetSnapshot = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  targetKind: BotWatchdogTargetKind,
+  healthStatus: BotWatchdogHealthStatus,
+  circuitState: BotWatchdogCircuitState,
+  faultKind: Schema.NullOr(BotWatchdogFaultKind),
+  recoveryCount: NonNegativeInt,
+  maxRecoveryAttempts: PositiveInt,
+  lastErrorFingerprint: Schema.NullOr(Schema.String),
+  lastErrorSummary: Schema.NullOr(Schema.String),
+  nextRetryAt: Schema.NullOr(IsoDateTime),
+  mutedUntil: Schema.NullOr(IsoDateTime),
+  lastCheckedAt: Schema.NullOr(IsoDateTime),
+  lastRecoveredAt: Schema.NullOr(IsoDateTime),
+  lanePath: Schema.NullOr(Schema.String),
+  confirmationReason: Schema.NullOr(Schema.String),
+});
+export type BotWatchdogTargetSnapshot = typeof BotWatchdogTargetSnapshot.Type;
+
+export const BotWatchdogLogAction = Schema.Literals([
+  "probe",
+  "auto_resume",
+  "escalate_confirmation",
+  "circuit_open",
+  "circuit_reset",
+  "manual_recover",
+  "mute",
+  "unmute",
+  "pre_compaction_flush",
+  "self_heal",
+  "alert",
+]);
+export type BotWatchdogLogAction = typeof BotWatchdogLogAction.Type;
+
+export const BotWatchdogLogEntry = Schema.Struct({
+  id: Schema.String,
+  at: IsoDateTime,
+  threadId: Schema.NullOr(ThreadId),
+  targetKind: BotWatchdogTargetKind,
+  action: BotWatchdogLogAction,
+  faultKind: Schema.NullOr(BotWatchdogFaultKind),
+  fingerprint: Schema.NullOr(Schema.String),
+  message: Schema.String,
+});
+export type BotWatchdogLogEntry = typeof BotWatchdogLogEntry.Type;
+
+export const BotWatchdogSnapshot = Schema.Struct({
+  enabled: Schema.Boolean,
+  tier1IntervalSeconds: PositiveInt,
+  botTarget: Schema.NullOr(BotWatchdogTargetSnapshot),
+  targets: Schema.Array(BotWatchdogTargetSnapshot),
+  logs: Schema.Array(BotWatchdogLogEntry),
+  updatedAt: IsoDateTime,
+});
+export type BotWatchdogSnapshot = typeof BotWatchdogSnapshot.Type;
+
+export const BotWatchdogActionInput = Schema.Struct({
+  threadId: ThreadId,
+  action: Schema.Literals(["recover_now", "reset_circuit", "mute", "unmute"]),
+  durationMinutes: Schema.optional(PositiveInt),
+  force: Schema.optional(Schema.Boolean),
+});
+export type BotWatchdogActionInput = typeof BotWatchdogActionInput.Type;
+
+export const BotWatchdogActionResult = Schema.Struct({
+  ok: Schema.Boolean,
+  target: Schema.NullOr(BotWatchdogTargetSnapshot),
+  message: Schema.String,
+});
+export type BotWatchdogActionResult = typeof BotWatchdogActionResult.Type;
+
+export class BotWatchdogError extends Schema.TaggedError<
+  BotWatchdogError,
+  { readonly brand: unique symbol }
+>()("BotWatchdogError", {
+  reason: Schema.Literals([
+    "disabled",
+    "not_found",
+    "not_supervised",
+    "confirmation_required",
+    "action_failed",
+  ]),
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    switch (this.reason) {
+      case "disabled":
+        return "Bot is disabled in server settings.";
+      case "not_found":
+        return "The Bot watchdog target was not found.";
+      case "not_supervised":
+        return "The thread is not supervised by the Bot watchdog.";
+      case "confirmation_required":
+        return "This recovery needs human confirmation; pass force to continue.";
+      case "action_failed":
+        return "The Bot watchdog action could not be completed.";
+    }
+  }
+}
+
+export const BotLaneReadInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type BotLaneReadInput = typeof BotLaneReadInput.Type;
+
+export const BotLaneReadResult = Schema.Struct({
+  threadId: ThreadId,
+  path: Schema.String,
+  exists: Schema.Boolean,
+  content: Schema.NullOr(Schema.String),
+  updatedAt: Schema.NullOr(IsoDateTime),
+});
+export type BotLaneReadResult = typeof BotLaneReadResult.Type;
+
 export const ServerTraceDiagnosticsErrorKind = Schema.Literals([
   "trace-file-not-found",
   "trace-file-read-failed",
