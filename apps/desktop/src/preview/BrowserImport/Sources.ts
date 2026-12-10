@@ -14,6 +14,8 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { copySqliteWithWal } from "./CookieDatabase.ts";
+
 export type BrowserImportEngine = "chromium" | "firefox" | "safari";
 
 export interface BrowserImportPathContext {
@@ -417,7 +419,8 @@ const countProfileCookies = Effect.fnUntraced(function* (
 ): Effect.fn.Return<number | undefined, never, FileSystem.FileSystem> {
   const database = yield* resolveCookieDatabase(definition, context, directory);
   if (database === undefined) return undefined;
-  return yield* Effect.gen(function* () {
+
+  const countRows = Effect.fn("BrowserImportSources.countRows")(function* () {
     const sql = yield* SqlClient.SqlClient;
     // readChromiumCookieDatabase imports a razed jar as empty; Firefox has no such reader guard.
     if (definition.engine !== "firefox") {
@@ -431,10 +434,23 @@ const countProfileCookies = Effect.fnUntraced(function* (
         : yield* sql`select count(*) as count from cookies`;
     const [row] = yield* decodeCookieCount(rows);
     return row?.count;
-  }).pipe(
-    Effect.provide(NodeSqliteClient.layer({ filename: database, readonly: true })),
-    Effect.orElseSucceed(() => undefined),
-  );
+  });
+
+  // A running Firefox keeps uncheckpointed rows in `-wal` and often leaves no `-shm`; opening the
+  // live database in place then fails. Count a copy inside one scope so the query sees the WAL and
+  // the temp directory is removed afterwards.
+  const counted =
+    definition.engine === "firefox"
+      ? Effect.gen(function* () {
+          const snapshot = yield* copySqliteWithWal(database, "t3code-cookie-count-");
+          return yield* countRows().pipe(
+            Effect.provide(NodeSqliteClient.layer({ filename: snapshot, readonly: true })),
+          );
+        }).pipe(Effect.provideService(Path.Path, context.path), Effect.scoped)
+      : countRows().pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename: database, readonly: true })),
+        );
+  return yield* counted.pipe(Effect.orElseSucceed(() => undefined));
 });
 
 const withCookieCounts = (

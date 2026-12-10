@@ -490,6 +490,56 @@ describe("Zen", () => {
     ),
   );
 
+  it.effect("counts uncheckpointed WAL cookies while the browser holds no -shm sidecar", () =>
+    run(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-wal-" });
+        const context = yield* sourcePathContext.pipe(
+          Effect.provideService(HostProcess.Environment, { HOME: home }),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+        const root = zen.userDataDirectory(context)!;
+        const directory = context.path.join(root, "Profiles", "zen.default");
+        yield* fileSystem.makeDirectory(directory, { recursive: true });
+        const databasePath = context.path.join(directory, "cookies.sqlite");
+        // A running Zen appends to its WAL and may leave no readable -shm behind.
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const database = new NodeSqlite.DatabaseSync(databasePath);
+            database.exec("pragma journal_mode = WAL");
+            database.exec("pragma wal_autocheckpoint = 0");
+            database.exec("create table moz_cookies (originAttributes text not null default '')");
+            const insert = database.prepare(
+              "insert into moz_cookies (originAttributes) values (?)",
+            );
+            for (const attributes of ["", "", "", "^userContextId=2"]) insert.run(attributes);
+            return database;
+          }),
+          (database) => Effect.sync(() => database.close()),
+        );
+        yield* fileSystem.remove(`${databasePath}-shm`).pipe(Effect.orElseSucceed(() => undefined));
+        yield* fileSystem.writeFileString(
+          context.path.join(root, "profiles.ini"),
+          "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+
+        assert.deepEqual(yield* listSourceProfiles(zen, context), [
+          {
+            directory: context.path.join("Profiles", "zen.default"),
+            name: "Zen",
+            cookieCount: 3,
+          },
+        ]);
+        // Counting reads a copy, so the live profile stays untouched and no temp file appears.
+        assert.deepEqual((yield* fileSystem.readDirectory(directory)).sort(), [
+          "cookies.sqlite",
+          "cookies.sqlite-wal",
+        ]);
+      }),
+    ),
+  );
+
   it.effect("does not mistake Firefox Snap installs for Zen profiles", () =>
     run(
       Effect.gen(function* () {

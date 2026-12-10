@@ -28,7 +28,10 @@ const deny = (): ManagedPolicyDocument => ({
   limits: { browserCookieImport: false },
 });
 
-const writeDatabase = (file: string, cookies: ReadonlyArray<{ name: string; value: string }>) =>
+const writeDatabase = (
+  file: string,
+  cookies: ReadonlyArray<{ name: string; value: string; originAttributes?: string }>,
+) =>
   Effect.sync(() => {
     const database = new NodeSqlite.DatabaseSync(file);
     database.exec("pragma user_version = 15");
@@ -41,7 +44,17 @@ const writeDatabase = (file: string, cookies: ReadonlyArray<{ name: string; valu
       "insert into moz_cookies (host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     for (const cookie of cookies) {
-      insert.run("example.test", cookie.name, cookie.value, "/", 1_800_000_000, 1, 0, 1, "");
+      insert.run(
+        "example.test",
+        cookie.name,
+        cookie.value,
+        "/",
+        1_800_000_000,
+        1,
+        0,
+        1,
+        cookie.originAttributes ?? "",
+      );
     }
     database.close();
   });
@@ -64,6 +77,7 @@ const insertCookies = (
 const cookieSession = () => {
   const written: Array<CookiesSetDetails> = [];
   let flushes = 0;
+  const flushWaiters: Array<() => void> = [];
   const session = {
     cookies: {
       set: (details: CookiesSetDetails) => {
@@ -72,11 +86,18 @@ const cookieSession = () => {
       },
       flushStore: () => {
         flushes += 1;
+        for (const resolve of flushWaiters.splice(0)) resolve();
         return Promise.resolve();
       },
     },
   } as unknown as Session;
-  return { session, written, flushes: () => flushes };
+  return {
+    session,
+    written,
+    flushes: () => flushes,
+    /** Resolves the next time a completed import is flushed; no polling or sleep. */
+    nextFlush: () => new Promise<void>((resolve) => flushWaiters.push(resolve)),
+  };
 };
 
 const browserSessionLayer = (session: Session) =>
@@ -98,6 +119,7 @@ const withService = <A, E>(
     readonly session: Session;
     readonly policy: ManagedPolicyDocument;
     readonly policyLayer?: Layer.Layer<DesktopManagedPolicy.DesktopManagedPolicy>;
+    readonly debounceMs?: number;
   },
   use: (service: ZenCookieAutoSync.ZenCookieAutoSync["Service"]) => Effect.Effect<A, E>,
 ) =>
@@ -106,7 +128,10 @@ const withService = <A, E>(
     return yield* use(service);
   }).pipe(
     Effect.provide(
-      ZenCookieAutoSync.layer.pipe(
+      (input.debounceMs === undefined
+        ? ZenCookieAutoSync.layer
+        : ZenCookieAutoSync.layerWithOptions({ debounceMs: input.debounceMs })
+      ).pipe(
         Layer.provide(browserSessionLayer(input.session)),
         Layer.provide(input.policyLayer ?? DesktopManagedPolicy.layerTest(input.policy)),
         Layer.provide(Layer.succeed(HostProcess.Environment, { HOME: input.home })),
@@ -132,6 +157,24 @@ const zenFixture = Effect.fnUntraced(function* () {
     { name: "two", value: "v2" },
   ]);
   return { home, profile, database: `${profile}/cookies.sqlite` };
+});
+
+const zenContainerFixture = Effect.fnUntraced(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-sync-" });
+  const root = `${home}/Library/Application Support/zen`;
+  const profile = `${root}/Profiles/zen.default`;
+  yield* fileSystem.makeDirectory(profile, { recursive: true });
+  yield* fileSystem.writeFileString(
+    `${root}/profiles.ini`,
+    "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+  );
+  yield* writeDatabase(`${profile}/cookies.sqlite`, [
+    { name: "default-one", value: "v1" },
+    { name: "default-two", value: "v2" },
+    { name: "container", value: "v3", originAttributes: "^userContextId=2" },
+  ]);
+  return { home };
 });
 
 const zenTwoProfileFixture = Effect.fnUntraced(function* () {
@@ -195,17 +238,19 @@ describe("ZenCookieAutoSync", () => {
           Effect.gen(function* () {
             yield* service.configure({ environmentId: "env1", enabled: true, mappings: [mapping] });
             assert.isTrue((yield* service.getStatus).enabled);
+            // Enabling copies the cookies already in the database.
+            assert.lengthOf(fake.written, 2);
+            assert.equal(fake.flushes(), 1);
 
             const first = yield* service.syncNow();
             assert.deepEqual(
               { imported: first.imported, skipped: first.skipped },
               {
-                imported: 2,
+                imported: 0,
                 skipped: 0,
               },
             );
             assert.lengthOf(fake.written, 2);
-            assert.equal(fake.flushes(), 1);
 
             const second = yield* service.syncNow();
             assert.equal(second.imported, 0);
@@ -278,7 +323,9 @@ describe("ZenCookieAutoSync", () => {
               enabled: true,
               mappings: [mapping],
             });
-            assert.equal((yield* service.syncNow()).imported, 2);
+            // The initial import ran once, so Sync now has nothing new to write.
+            assert.equal((yield* service.syncNow()).imported, 0);
+            assert.lengthOf(fake.written, 2);
 
             yield* Ref.set(policyRef, deny());
             const blocked = yield* service.syncNow();
@@ -303,10 +350,9 @@ describe("ZenCookieAutoSync", () => {
               enabled: true,
               mappings: [mapping, { ...mapping, sourceProfileDirectory: "Profiles/zen.work" }],
             });
-            const result = yield* service.syncNow();
-            assert.equal(result.imported, 3);
             // A later mapping that imports fewer cookies must not replace the aggregate.
             assert.equal((yield* service.getStatus).lastImported, 3);
+            assert.equal((yield* service.syncNow()).imported, 0);
           }),
       );
       assert.lengthOf(fake.written, 3);
@@ -325,6 +371,120 @@ describe("ZenCookieAutoSync", () => {
         }),
       );
       assert.lengthOf(fake.written, 0);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("imports the cookies already present as soon as syncing is enabled", () =>
+    Effect.gen(function* () {
+      const fixture = yield* zenContainerFixture();
+      const fake = cookieSession();
+      yield* withService(
+        { home: fixture.home, session: fake.session, policy: allow() },
+        (service) =>
+          Effect.gen(function* () {
+            yield* service.configure({ environmentId: "env1", enabled: true, mappings: [mapping] });
+            const status = yield* service.getStatus;
+            assert.isTrue(status.enabled);
+            assert.equal(status.lastImported, 2);
+            assert.isNotNull(status.lastSyncedAt);
+            // The default-container mapping must not copy the container's cookie.
+            assert.deepEqual(fake.written.map((cookie) => cookie.name).sort(), [
+              "default-one",
+              "default-two",
+            ]);
+            assert.equal(fake.flushes(), 1);
+          }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps its watchers and writes when the same configuration repeats", () =>
+    Effect.gen(function* () {
+      const fixture = yield* zenFixture();
+      const fake = cookieSession();
+      yield* withService(
+        { home: fixture.home, session: fake.session, policy: allow() },
+        (service) =>
+          Effect.gen(function* () {
+            const input = {
+              environmentId: "env1",
+              enabled: true,
+              mappings: [mapping] as ReadonlyArray<ZenCookieAutoSyncMapping>,
+            };
+            yield* service.configure(input);
+            const syncedAt = (yield* service.getStatus).lastSyncedAt;
+            assert.lengthOf(fake.written, 2);
+
+            yield* service.configure(input);
+            assert.equal((yield* service.getStatus).lastSyncedAt, syncedAt);
+            assert.lengthOf(fake.written, 2);
+            assert.equal(fake.flushes(), 1);
+          }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("observes cookies appended in place to an existing WAL file", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-sync-wal-" });
+      const root = `${home}/Library/Application Support/zen`;
+      const profile = `${root}/Profiles/zen.default`;
+      yield* fileSystem.makeDirectory(profile, { recursive: true });
+      yield* fileSystem.writeFileString(
+        `${root}/profiles.ini`,
+        "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+      );
+      const database = `${profile}/cookies.sqlite`;
+      const writer = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const connection = new NodeSqlite.DatabaseSync(database);
+          connection.exec("pragma user_version = 15");
+          connection.exec("pragma journal_mode = WAL");
+          // Keep every commit in the WAL so the fixture stays a live, uncheckpointed file.
+          connection.exec("pragma wal_autocheckpoint = 0");
+          connection.exec(`create table moz_cookies (
+            host text, name text, value text, path text, expiry integer,
+            isSecure integer, isHttpOnly integer, sameSite integer,
+            originAttributes text not null default ''
+          )`);
+          const insert = connection.prepare(
+            "insert into moz_cookies (host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          );
+          insert.run("example.test", "one", "v1", "/", 1_800_000_000, 1, 0, 1, "");
+          insert.run("example.test", "two", "v2", "/", 1_800_000_000, 1, 0, 1, "");
+          return connection;
+        }),
+        (connection) => Effect.sync(() => connection.close()),
+      );
+
+      const fake = cookieSession();
+      yield* withService(
+        { home, session: fake.session, policy: allow(), debounceMs: 20 },
+        (service) =>
+          Effect.gen(function* () {
+            yield* service.configure({ environmentId: "env1", enabled: true, mappings: [mapping] });
+            assert.lengthOf(fake.written, 2);
+
+            const nextFlush = fake.nextFlush();
+            // Appending through the open writer changes the existing WAL in place: no rotation,
+            // no rename, and no directory-level event on macOS.
+            yield* Effect.sync(() => {
+              writer
+                .prepare(
+                  "insert into moz_cookies (host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .run("example.test", "three", "v3", "/", 1_800_000_000, 1, 0, 1, "");
+            });
+            yield* Effect.promise(() => nextFlush);
+
+            assert.deepEqual(fake.written.map((cookie) => cookie.name).sort(), [
+              "one",
+              "three",
+              "two",
+            ]);
+          }),
+      );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -47,9 +47,16 @@ export interface ZenCookieAutoSyncConfigureInput {
   readonly mappings: ReadonlyArray<ZenCookieAutoSyncMapping>;
 }
 
+export interface ZenCookieAutoSyncOptions {
+  /** Tests fold one real edit in milliseconds; production keeps the burst-folding default. */
+  readonly debounceMs?: number;
+}
+
 interface ManagedMapping {
   readonly mapping: ZenCookieAutoSyncMapping;
   watcher: NodeFS.FSWatcher | null;
+  /** macOS reports no directory event for an in-place WAL append, so files are watched too. */
+  readonly fileWatchers: Map<string, NodeFS.FSWatcher>;
   timer: ReturnType<typeof setTimeout> | null;
   /** `mtime+size` of the database and WAL after the last complete sync; null after a failure. */
   fileFingerprint: string | null;
@@ -61,6 +68,15 @@ interface ManagedMapping {
 
 const cookieKey = (cookie: ImportedCookie) =>
   `${cookie.url}\u0000${cookie.name}\u0000${cookie.path}`;
+
+const mappingSignature = (mapping: ZenCookieAutoSyncMapping) =>
+  `${mapping.sourceId}\u0000${mapping.sourceProfileDirectory}\u0000${mapping.sourceContainerId}\u0000${mapping.targetProfileId}`;
+
+/** A repeat of the active configuration must not tear down and rebuild every watcher. */
+const configureSignature = (input: ZenCookieAutoSyncConfigureInput) =>
+  `${input.environmentId}\u0000${input.enabled ? "1" : "0"}\u0000${input.mappings
+    .map(mappingSignature)
+    .join("\u0001")}`;
 
 const cookieFingerprint = (cookie: ImportedCookie) => JSON.stringify(cookie);
 
@@ -88,7 +104,10 @@ export class ZenCookieAutoSync extends Context.Service<
   }
 >()("@t3tools/desktop/preview/BrowserImport/ZenCookieAutoSync") {}
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("ZenCookieAutoSync.make")(function* (
+  options: ZenCookieAutoSyncOptions = {},
+) {
+  const debounceMs = options.debounceMs ?? DEBOUNCE_MS;
   const managedPolicy = yield* DesktopManagedPolicy.DesktopManagedPolicy;
   const browserSession = yield* BrowserSession.BrowserSession;
   // Fail closed on a policy that cannot be read. The policy service caches its own read, so
@@ -112,6 +131,8 @@ const make = Effect.gen(function* () {
   let settings: ZenCookieAutoSyncSettings = DEFAULT_ZEN_COOKIE_AUTO_SYNC;
   let environmentId: string | null = null;
   let mappings: ReadonlyArray<ManagedMapping> = [];
+  let activeSignature: string | null = null;
+  let activeEnvironmentId: string | null = null;
 
   const definitionFor = (
     sourceId: ZenCookieAutoSyncMapping["sourceId"],
@@ -137,6 +158,14 @@ const make = Effect.gen(function* () {
         }
         entry.watcher = null;
       }
+      for (const watcher of entry.fileWatchers.values()) {
+        try {
+          watcher.close();
+        } catch {
+          // The rotated file may already be gone.
+        }
+      }
+      entry.fileWatchers.clear();
       if (entry.timer !== null) {
         clearTimeout(entry.timer);
         entry.timer = null;
@@ -145,6 +174,8 @@ const make = Effect.gen(function* () {
     mappings = [];
     settings = DEFAULT_ZEN_COOKIE_AUTO_SYNC;
     environmentId = null;
+    activeSignature = null;
+    activeEnvironmentId = null;
   };
 
   const databasePath = Effect.fnUntraced(function* (mapping: ZenCookieAutoSyncMapping) {
@@ -317,8 +348,51 @@ const make = Effect.gen(function* () {
       if (entry.cancelled) return;
       // A watcher callback is a runtime boundary; the captured context carries the platform services.
       Effect.runForkWith(platformContext)(runEntry(entry, false));
-    }, DEBOUNCE_MS);
+    }, debounceMs);
     entry.timer.unref?.();
+  };
+
+  const closeFileWatcher = (entry: ManagedMapping, filePath: string) => {
+    const watcher = entry.fileWatchers.get(filePath);
+    if (watcher === undefined) return;
+    entry.fileWatchers.delete(filePath);
+    try {
+      watcher.close();
+    } catch {
+      // The error handler that routed here may already have closed it.
+    }
+  };
+
+  const watchFile = (entry: ManagedMapping, filePath: string) => {
+    if (entry.cancelled || entry.fileWatchers.has(filePath)) return;
+    let watcher: NodeFS.FSWatcher;
+    try {
+      watcher = NodeFS.watch(filePath, { persistent: false }, (eventType) => {
+        if (entry.cancelled) return;
+        scheduleSync(entry);
+        // A rotated WAL is a new inode the old watch cannot follow; reattach now that it exists,
+        // or let the directory watcher reattach it when Firefox recreates the file.
+        if (eventType !== "rename") return;
+        closeFileWatcher(entry, filePath);
+        watchFile(entry, filePath);
+      });
+    } catch {
+      return;
+    }
+    watcher.on("error", () => {
+      closeFileWatcher(entry, filePath);
+      watchFile(entry, filePath);
+    });
+    entry.fileWatchers.set(filePath, watcher);
+  };
+
+  /** A live WAL is appended in place, which macOS never reports to its directory watcher. */
+  const watchDatabaseFiles = (entry: ManagedMapping, database: string) => {
+    watchFile(entry, database);
+    const wal = `${database}-wal`;
+    // SQLite removes the WAL after the last writer closes, so do not hold a watch on a dead path.
+    if (NodeFS.existsSync(wal)) watchFile(entry, wal);
+    else closeFileWatcher(entry, wal);
   };
 
   const watchEntry = Effect.fnUntraced(function* (entry: ManagedMapping) {
@@ -334,6 +408,8 @@ const make = Effect.gen(function* () {
             if (entry.cancelled) return;
             if (file !== null && !WATCHED_FILES.has(String(file))) return;
             scheduleSync(entry);
+            // Creation, rotation and deletion of the sidecars are only visible here.
+            watchDatabaseFiles(entry, database);
           },
         );
         watcher.on("error", () => {
@@ -345,20 +421,40 @@ const make = Effect.gen(function* () {
           if (entry.watcher === watcher) entry.watcher = null;
         });
         entry.watcher = watcher;
+        watchDatabaseFiles(entry, database);
       } catch {
         // A profile that vanished keeps its mapping; Sync now reports the read failure.
       }
     });
   });
 
+  /** Enabling must copy the cookies already there; a watcher alone would wait for the next edit. */
+  const initialSync = Effect.fnUntraced(function* (entries: ReadonlyArray<ManagedMapping>) {
+    let imported = 0;
+    let failed = false;
+    for (const entry of entries) {
+      const result = yield* runEntry(entry, true, false);
+      imported += result.imported;
+      failed ||= result.failed;
+    }
+    if (!failed) yield* recordSuccess(imported);
+  });
+
   const configure = Effect.fn("ZenCookieAutoSync.configure")(function* (
     input: ZenCookieAutoSyncConfigureInput,
   ) {
-    stopAll();
     if (!(yield* policyAllowed) || !input.enabled || input.mappings.length === 0) {
+      stopAll();
       yield* Ref.set(statusRef, disabledStatus());
       return;
     }
+    const signature = configureSignature(input);
+    // The bridge can repeat the active settings after an unrelated update; keep the watchers and
+    // skip a second initial import.
+    if (signature === activeSignature) return;
+    const previousMappings = new Set(mappings.map((entry) => mappingSignature(entry.mapping)));
+    const environmentChanged = activeEnvironmentId !== input.environmentId;
+    stopAll();
     environmentId = input.environmentId;
     settings = { enabled: true, mappings: input.mappings };
     mappings = yield* Effect.forEach(input.mappings, (mapping) =>
@@ -366,6 +462,7 @@ const make = Effect.gen(function* () {
         Effect.map((semaphore): ManagedMapping => ({
           mapping,
           watcher: null,
+          fileWatchers: new Map(),
           timer: null,
           fileFingerprint: null,
           cookies: new Map(),
@@ -374,9 +471,6 @@ const make = Effect.gen(function* () {
         })),
       ),
     );
-    yield* Effect.forEach(mappings, watchEntry, { concurrency: 1 }).pipe(
-      Effect.provide(platformContext),
-    );
     yield* Ref.set(statusRef, {
       enabled: true,
       syncing: false,
@@ -384,6 +478,18 @@ const make = Effect.gen(function* () {
       lastImported: 0,
       lastError: null,
     });
+    yield* Effect.forEach(mappings, watchEntry, { concurrency: 1 }).pipe(
+      Effect.provide(platformContext),
+    );
+    activeSignature = signature;
+    activeEnvironmentId = input.environmentId;
+    // A newly enabled or changed mapping has no fingerprint or write history, and a new
+    // environment starts with an empty session, so those need one forced pass before the first
+    // file event.
+    const targets = mappings.filter(
+      (entry) => environmentChanged || !previousMappings.has(mappingSignature(entry.mapping)),
+    );
+    if (targets.length > 0) yield* initialSync(targets).pipe(Effect.provide(platformContext));
   });
 
   const syncBeforeNavigate = Effect.fn("ZenCookieAutoSync.syncBeforeNavigate")(function* (
@@ -452,4 +558,7 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ZenCookieAutoSync, make);
+export const layerWithOptions = (options: ZenCookieAutoSyncOptions) =>
+  Layer.effect(ZenCookieAutoSync, make(options));
+
+export const layer = layerWithOptions({});
