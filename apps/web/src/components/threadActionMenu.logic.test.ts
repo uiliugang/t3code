@@ -1,5 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { DEFAULT_SERVER_SETTINGS, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { translateUi } from "@t3tools/shared/uiLocale";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -628,5 +629,36 @@ describe("buildThreadActionMenuItems", () => {
     });
 
     expect(view.supervised.map((entry) => entry.id)).toEqual(["pinned-active"]);
+  });
+
+  it("middle-truncates long branch names in new-thread-on-branch labels and translates popout actions", () => {
+    const zh = translateUi.bind(null, "zh-CN");
+    const longBranchItems = buildThreadActionMenuItems(
+      {
+        ...baseState,
+        branch: "lg/research-post-feasibility-deploy",
+        canPopout: true,
+        isPoppedOut: false,
+      },
+      zh,
+    );
+    expect(longBranchItems.find((item) => item.id === "new-thread-on-branch")?.label).toBe(
+      "在 lg/research-post…deploy 上新建会话",
+    );
+    expect(longBranchItems.find((item) => item.id === "popout")?.label).toBe("弹出到独立窗口");
+
+    const shortBranchItems = buildThreadActionMenuItems(
+      {
+        ...baseState,
+        branch: "feature/ui-polish",
+        canPopout: true,
+        isPoppedOut: true,
+      },
+      zh,
+    );
+    expect(shortBranchItems.find((item) => item.id === "new-thread-on-branch")?.label).toBe(
+      "在 feature/ui-polish 上新建会话",
+    );
+    expect(shortBranchItems.find((item) => item.id === "popout")?.label).toBe("返回主窗口");
   });
 });
