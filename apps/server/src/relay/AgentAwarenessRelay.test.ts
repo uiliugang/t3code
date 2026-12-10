@@ -1625,7 +1625,7 @@ describe("AgentAwarenessRelay", () => {
   it.effect("keeps the rate-limit pause when its timer wakes early, then publishes once", () =>
     Effect.gen(function* () {
       const baseClock = yield* Clock.Clock;
-      let wakeEarlyByMs = 0;
+      const sleepCalls: number[] = [];
       const wrappedClock: Clock.Clock = {
         currentTimeMillisUnsafe: () => baseClock.currentTimeMillisUnsafe(),
         currentTimeMillis: baseClock.currentTimeMillis,
@@ -1634,12 +1634,12 @@ describe("AgentAwarenessRelay", () => {
         monotonicTimeNanosUnsafe: () => baseClock.monotonicTimeNanosUnsafe(),
         monotonicTimeNanos: baseClock.monotonicTimeNanos,
         // The 60 s pause sleep wakes 1 ms before the retry-after deadline, like Node timers can.
+        // This applies to every long sleep, so the first pause timer scheduled by the initial
+        // publishThread already wakes early and exercises the guard's continuation sleep.
         sleep: (duration) => {
           const ms = Duration.toMillis(duration);
-          const adjusted =
-            wakeEarlyByMs > 0 && ms >= 60_000
-              ? Duration.millis(Math.max(1, ms - wakeEarlyByMs))
-              : duration;
+          sleepCalls.push(ms);
+          const adjusted = ms >= 60_000 ? Duration.millis(Math.max(1, ms - 1)) : duration;
           return baseClock.sleep(adjusted);
         },
       };
@@ -1663,14 +1663,16 @@ describe("AgentAwarenessRelay", () => {
       yield* relay.publishThread(THREAD_ID);
       assert.equal(publications.length, 1);
 
-      // The timer wakes 1 ms before the deadline: the pause must hold and publish nothing yet.
+      // The timer wakes 1 ms before the deadline: the pause must hold and publish nothing yet,
+      // and the guard must already have slept again for the remaining millisecond.
       rateLimited = false;
-      wakeEarlyByMs = 1;
       yield* TestClock.adjust(Duration.millis(60_000 - 1));
       yield* relay.drain;
       assert.equal(publications.length, 1);
+      assert.include(sleepCalls, 60_000);
+      assert.include(sleepCalls, 1);
 
-      // The last millisecond passes: the guard sleeps again and publishes exactly once.
+      // The last millisecond passes: the guard publishes exactly once.
       yield* TestClock.adjust(Duration.millis(1));
       yield* relay.drain;
       assert.equal(publications.length, 2);
