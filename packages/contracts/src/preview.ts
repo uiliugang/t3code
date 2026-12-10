@@ -163,6 +163,30 @@ export type PreviewNavStatus = typeof PreviewNavStatus.Type;
 export const PreviewRuntime = Schema.Literals(["desktop", "server"]);
 export type PreviewRuntime = typeof PreviewRuntime.Type;
 
+/** Identifies the browser engine behind an automation host. */
+export const BrowserBackendId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+export type BrowserBackendId = typeof BrowserBackendId.Type;
+
+export const BrowserBackendKind = Schema.Literals([
+  "desktop",
+  "headless",
+  "external-cdp",
+  "extension",
+]);
+export type BrowserBackendKind = typeof BrowserBackendKind.Type;
+
+export const PreviewHandoffKind = Schema.Literals(["login", "captcha", "approval", "other"]);
+export type PreviewHandoffKind = typeof PreviewHandoffKind.Type;
+
+/** A page step an agent cannot complete alone: it asks the user to take over the tab. */
+export const PreviewHandoffState = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  kind: PreviewHandoffKind,
+  reason: Schema.String.check(Schema.isMaxLength(500)),
+  requestedAt: Schema.String,
+});
+export type PreviewHandoffState = typeof PreviewHandoffState.Type;
+
 /** Sent as a `hostSetup` message, then as the JSON reason for close code 4503 (shortened to fit 123 bytes). */
 export const PreviewStreamHostSetup = Schema.Struct({
   need: Schema.Literals(["sandbox", "libraries"]),
@@ -185,6 +209,12 @@ export const PreviewSessionSnapshot = Schema.Struct({
   /** Fixed at open; Electron cannot change a webview partition after attach without losing page state. */
   profileId: Schema.optional(BrowserProfileId),
   runtime: Schema.optional(PreviewRuntime),
+  /** The browser engine running this tab, and what it can do. */
+  backendId: Schema.optional(BrowserBackendId),
+  backendKind: Schema.optional(BrowserBackendKind),
+  supportedOperations: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  /** Set while the agent waits for a human to take over the tab; null once it does. */
+  handoff: Schema.optional(Schema.NullOr(PreviewHandoffState)),
   /** The server runs this tab in headless Chromium, so the desktop streams it like other clients. */
   headless: Schema.optional(Schema.Boolean),
   automationOwner: Schema.optional(Schema.String),

@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
@@ -102,6 +103,77 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
     ]);
     expect(requests[1]?.tabId).toBe(tabId);
     expect(requests[1]?.tabIdExplicit).toBe(true);
+  }).pipe(withPreviewScope),
+);
+
+it.effect("preview_run and preview_handoff outlive their own deadlines", () =>
+  Effect.gen(function* () {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+    const connected = yield* Deferred.make<void>();
+    const tabId = PreviewTabId.make("script-tab");
+    const requests: PreviewAutomationRequest[] = [];
+    const status = {
+      available: true,
+      visible: false,
+      tabId,
+      url: "https://example.test/",
+      title: "Example",
+      loading: false,
+    };
+    const events = yield* broker.connect({
+      clientId: "client-script",
+      environmentId: scope.environmentId,
+      supportedOperations: [...PREVIEW_AUTOMATION_SERVER_OPERATIONS],
+    });
+    yield* Stream.runForEach(events, (event) => {
+      if (event.type === "connected") return Deferred.succeed(connected, undefined);
+      requests.push(event.request);
+      const result =
+        event.request.operation === "run"
+          ? { value: { ok: true }, logs: ["step"], url: status.url, title: status.title }
+          : event.request.operation === "handoff"
+            ? { resumed: true, outcome: "resumed", url: status.url, title: status.title }
+            : status;
+      return broker.respond({
+        clientId: "client-script",
+        connectionId: event.connectionId,
+        requestId: event.request.requestId,
+        ok: true,
+        result,
+      });
+    }).pipe(Effect.forkScoped);
+    yield* Deferred.await(connected);
+    const toolkit = yield* PreviewStandardToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+    );
+    const run = yield* toolkit
+      .handle("preview_run", { script: "return 1", timeoutMs: 1_000, tabId })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    const handoff = yield* toolkit
+      .handle("preview_handoff", { reason: "Sign in", tabId })
+      .pipe(Stream.unwrap, Stream.runCollect);
+
+    expect(run.at(-1)?.result).toEqual({
+      value: { ok: true },
+      logs: ["step"],
+      url: status.url,
+      title: status.title,
+      toolIcon: { _tag: "website", pageUrl: status.url },
+    });
+    expect(handoff.at(-1)?.result).toEqual({
+      resumed: true,
+      outcome: "resumed",
+      url: status.url,
+      title: status.title,
+      toolIcon: { _tag: "website", pageUrl: status.url },
+    });
+    const runRequest = requests.find((request) => request.operation === "run");
+    const handoffRequest = requests.find((request) => request.operation === "handoff");
+    expect(runRequest?.timeoutMs).toBe(6_000);
+    expect(runRequest?.input).toEqual({ script: "return 1", timeoutMs: 1_000 });
+    // The default 60s handoff plus the host response grace.
+    expect(handoffRequest?.timeoutMs).toBe(65_000);
   }).pipe(withPreviewScope),
 );
 

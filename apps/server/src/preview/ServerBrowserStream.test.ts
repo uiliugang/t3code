@@ -105,6 +105,7 @@ it.effect.each([
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      resolveHandoff: () => Effect.succeed(false),
       attachViewer: (input) =>
         Effect.sync(() => {
           attachments.push(input);
@@ -205,6 +206,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      resolveHandoff: () => Effect.succeed(false),
       attachViewer: () =>
         Effect.succeed({ output, setPaused: () => Effect.void, input: () => Effect.void }),
     });
@@ -325,6 +327,7 @@ it.effect.each([
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      resolveHandoff: () => Effect.succeed(false),
       attachViewer: () => {
         attachments++;
         return Effect.die("unauthorized viewer must not attach");
@@ -376,6 +379,7 @@ it.effect("serves a tab's download only to an authorized session", () =>
             : Option.none();
         }),
       answerFileChooser: () => Effect.succeed(false),
+      resolveHandoff: () => Effect.succeed(false),
       attachViewer: () => Effect.die("unused"),
     });
     const serve = (scopes: ReadonlyArray<AuthEnvironmentScope>, url: string) =>
@@ -433,6 +437,7 @@ it.effect("passes uploaded files to the page's open picker and needs operate sco
           });
           return input.chooserId === "chooser-1";
         }),
+      resolveHandoff: () => Effect.succeed(false),
       attachViewer: () => Effect.die("unused"),
     });
     const upload = (
@@ -521,6 +526,7 @@ it.effect.each([
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      resolveHandoff: () => Effect.succeed(false),
       attachViewer: () => Effect.fail(new ServerBrowser.ServerBrowserLaunchError({ cause: error })),
     });
     const services = yield* Layer.build(
@@ -582,6 +588,7 @@ it.effect("pauses and resumes frame streaming over the wire for read-only viewer
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
+      resolveHandoff: () => Effect.succeed(false),
       attachViewer: (input) =>
         Effect.sync(() => {
           attachments.push(input);

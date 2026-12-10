@@ -6,16 +6,21 @@ import {
   PreviewAutomationDialogInput,
   PreviewAutomationError,
   PreviewAutomationEvaluateInput,
+  PreviewAutomationHandoffInput,
+  PreviewAutomationHandoffResult,
   PreviewAutomationNavigateInput,
   PreviewAutomationOpenInput,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationRecordingStatus,
   PreviewAutomationResizeInput,
   PreviewAutomationResizeResult,
+  PreviewAutomationRunInput,
+  PreviewAutomationRunResult,
   PreviewAutomationSelectResult,
   PreviewAutomationSetColorSchemeInput,
   PreviewAutomationSetColorSchemeResult,
   PreviewAutomationSnapshot,
+  PreviewAutomationSnapshotInput,
   PreviewAutomationSnapshotMetadata,
   PreviewAutomationStatus,
   PreviewAutomationTabTargetInput,
@@ -148,6 +153,13 @@ export const PreviewSnapshotTool = safeBrowserTool(
       "Only for requested browser work, including verification; never unasked edit verification or repeated snapshots from earlier turns. Works on user-driven tabs. Returns state, elements, diagnostics, screenshot size. `locator='aria-ref=<ref>'` from `accessibilityTree` targets elements, even in frames. Refs expire on navigation/snapshot/handoff. Text caps near 20 KB; `preview_evaluate` reads more on your/unclaimed tab. Requested screenshot: `save=true`, embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
+      scope: PreviewAutomationSnapshotInput.fields.scope,
+      rootLocator: PreviewAutomationSnapshotInput.fields.rootLocator,
+      interactiveOnly: PreviewAutomationSnapshotInput.fields.interactiveOnly,
+      includeBoxes: PreviewAutomationSnapshotInput.fields.includeBoxes,
+      includeVisibleText: PreviewAutomationSnapshotInput.fields.includeVisibleText,
+      diagnosticsMode: PreviewAutomationSnapshotInput.fields.diagnosticsMode,
+      diff: PreviewAutomationSnapshotInput.fields.diff,
       includeImage: Schema.optional(
         Schema.Boolean.annotate({
           description: "Default false. True only to see the page.",
@@ -158,7 +170,17 @@ export const PreviewSnapshotTool = safeBrowserTool(
           description: "Write PNG, return `screenshotPath`.",
         }),
       ),
-    }),
+    }).check(
+      Schema.makeFilter((input) => {
+        if (input.rootLocator !== undefined && input.scope !== "subtree") {
+          return "rootLocator requires scope 'subtree'.";
+        }
+        if (input.scope === "subtree" && input.rootLocator === undefined) {
+          return "scope 'subtree' requires rootLocator.";
+        }
+        return true;
+      }),
+    ),
     success: Schema.Union([PreviewAutomationSnapshot, PreviewAutomationSnapshotMetadata]),
     failure: PreviewToolFailure,
     dependencies,
@@ -209,6 +231,28 @@ const PreviewWaitForTool = readonlyBrowserTool(
   }).annotate(Tool.Title, "Wait for preview page condition"),
 );
 
+const PreviewRunTool = browserTool(
+  Tool.make("preview_run", {
+    description:
+      "Run one async script against the chosen tab instead of a round trip per action. Await `page.goto(url)`, `page.snapshot(opts)`, `page.click(target)`, `page.fill(target, text)`, `page.press(key)`, `page.select(target, values)`, `page.scroll(opts)`, `page.waitFor(opts)`, `page.eval(expression)`, `page.handoff(reason, kind)`; `log(...)` collects progress. Locators are `aria-ref=<ref>` from `preview_snapshot`. Return JSON-serializable data; logs and value are capped at 32 KB. Default timeout 30000ms, max 120000.",
+    parameters: PreviewAutomationRunInput,
+    success: Schema.Struct({ ...PreviewAutomationRunResult.fields, ...presentationFields }),
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Run browser script"),
+);
+
+const PreviewHandoffTool = browserTool(
+  Tool.make("preview_handoff", {
+    description:
+      "Pause and ask the user to finish a step in the tab: sign-in, a CAPTCHA, or an approval. `reason` says what they must do. Returns once they take over and the request resolves, or when it times out or is cancelled. Default timeout 60000ms, max 300000.",
+    parameters: PreviewAutomationHandoffInput,
+    success: Schema.Struct({ ...PreviewAutomationHandoffResult.fields, ...presentationFields }),
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Hand off browser control"),
+);
+
 const PreviewRecordingStartTool = safeBrowserTool(
   Tool.make("preview_recording_start", {
     description: "Start recording the chosen tab.",
@@ -245,6 +289,8 @@ export const PreviewToolkit = Toolkit.make(
   PreviewActTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
+  PreviewRunTool,
+  PreviewHandoffTool,
   PreviewRecordingStartTool,
   PreviewRecordingStopTool,
 );
@@ -259,6 +305,8 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewActTool,
   PreviewEvaluateTool,
   PreviewWaitForTool,
+  PreviewRunTool,
+  PreviewHandoffTool,
   PreviewRecordingStartTool,
   PreviewRecordingStopTool,
 );

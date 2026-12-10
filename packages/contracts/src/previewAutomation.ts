@@ -2,7 +2,11 @@ import { Schema } from "effect";
 
 import { EnvironmentId, NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
+  BrowserBackendId,
+  BrowserBackendKind,
   PREVIEW_VIEWPORT_MAX_AREA,
+  PreviewHandoffKind,
+  PreviewHandoffState,
   PreviewRenderedViewportSize,
   PreviewTabId,
   PreviewViewportPresetId,
@@ -51,6 +55,8 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "run",
+  "handoff",
 ] as const;
 export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
@@ -143,6 +149,11 @@ export const PreviewAutomationStatus = Schema.Struct({
   ),
   profiles: Schema.optional(Schema.Array(PreviewAutomationProfile)),
   defaultProfileId: Schema.optional(BrowserProfileId),
+  /** The browser engine driving the chosen tab. */
+  backendId: Schema.optional(BrowserBackendId),
+  backendKind: Schema.optional(BrowserBackendKind),
+  /** A pending human-takeover request for the chosen tab, if any. */
+  handoff: Schema.optional(Schema.NullOr(PreviewHandoffState)),
 });
 export type PreviewAutomationStatus = typeof PreviewAutomationStatus.Type;
 
@@ -562,14 +573,60 @@ export const PreviewAutomationSnapshot = Schema.Struct({
   fullScreenshot: Schema.optional(
     Schema.Struct({ data: Schema.String, width: Schema.Int, height: Schema.Int }),
   ),
+  /** True when `accessibilityTree` holds only lines that changed since the previous snapshot. */
+  isDiff: Schema.optional(Schema.Boolean),
 });
 export type PreviewAutomationSnapshot = typeof PreviewAutomationSnapshot.Type;
+
+export const PreviewAutomationSnapshotScope = Schema.Literals(["viewport", "full", "subtree"]);
+export type PreviewAutomationSnapshotScope = typeof PreviewAutomationSnapshotScope.Type;
+
+export const PreviewAutomationDiagnosticsMode = Schema.Literals(["delta-errors", "all", "none"]);
+export type PreviewAutomationDiagnosticsMode = typeof PreviewAutomationDiagnosticsMode.Type;
+
+const SnapshotScopeFields = {
+  scope: Schema.optional(PreviewAutomationSnapshotScope).annotate({
+    description:
+      "Which part of the page to include. 'viewport' keeps on-screen content, 'subtree' needs rootLocator, 'full' (default) keeps everything.",
+  }),
+  rootLocator: Schema.optional(TrimmedNonEmptyString).annotate({
+    description: "Snapshot only this element and its descendants. Requires scope 'subtree'.",
+  }),
+  interactiveOnly: Schema.optional(Schema.Boolean).annotate({
+    description:
+      "Keep only actionable controls and the containers that give them context. Default false.",
+  }),
+  includeBoxes: Schema.optional(Schema.Boolean).annotate({
+    description: "Keep each element's [box=x,y,w,h]. Default false.",
+  }),
+  includeVisibleText: Schema.optional(Schema.Boolean).annotate({
+    description: "Include the page's visible text. Default false; the tree already carries it.",
+  }),
+  diagnosticsMode: Schema.optional(PreviewAutomationDiagnosticsMode).annotate({
+    description:
+      "Console and network detail: only new errors (default 'delta-errors'), 'all', or 'none'.",
+  }),
+  diff: Schema.optional(Schema.Boolean).annotate({
+    description: "Return only tree lines that changed since the previous snapshot. Default false.",
+  }),
+};
 
 // pixelsRequired is false when the caller discards the screenshot; hosts that ignore it still return a PNG.
 export const PreviewAutomationSnapshotInput = Schema.Struct({
   fullScreenshot: Schema.optional(Schema.Boolean),
   pixelsRequired: Schema.optional(Schema.Boolean),
-});
+  ...SnapshotScopeFields,
+}).check(
+  Schema.makeFilter((input) => {
+    if (input.rootLocator !== undefined && input.scope !== "subtree") {
+      return "rootLocator requires scope 'subtree'.";
+    }
+    if (input.scope === "subtree" && input.rootLocator === undefined) {
+      return "scope 'subtree' requires rootLocator.";
+    }
+    return true;
+  }),
+);
 export type PreviewAutomationSnapshotInput = typeof PreviewAutomationSnapshotInput.Type;
 
 export const PreviewAutomationSnapshotMetadata = Schema.Struct({
@@ -827,6 +884,49 @@ export const PreviewAutomationControlReason = Schema.Literals([
   "tabLimit",
 ]);
 export type PreviewAutomationControlReason = typeof PreviewAutomationControlReason.Type;
+
+/** A browser script the server runs in an isolated worker; `page` and `log` are its only inputs. */
+export const PreviewAutomationRunInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  script: TrimmedNonEmptyString.check(Schema.isMaxLength(16_384)).annotate({
+    description:
+      "Async function body. Await `page.goto`, `page.snapshot`, `page.click`, `page.fill`, `page.press`, `page.select`, `page.scroll`, `page.waitFor`, `page.eval`, `page.handoff`; call `log(...)` for progress. Return JSON-serializable data.",
+  }),
+  timeoutMs: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThan(0)).check(Schema.isLessThanOrEqualTo(120_000)),
+  ).annotate({ description: "Default 30000; max 120000." }),
+});
+export type PreviewAutomationRunInput = typeof PreviewAutomationRunInput.Type;
+
+export const PreviewAutomationRunResult = Schema.Struct({
+  value: Schema.Unknown.annotate({
+    description: "What the script returned, JSON-serializable; may be a truncation notice.",
+  }),
+  logs: Schema.Array(Schema.String),
+  url: Schema.String,
+  title: Schema.String,
+  interrupted: Schema.optional(PreviewAutomationControlReason),
+});
+export type PreviewAutomationRunResult = typeof PreviewAutomationRunResult.Type;
+
+/** Suspend the agent and ask the user to finish a step in the tab. */
+export const PreviewAutomationHandoffInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  kind: Schema.optional(PreviewHandoffKind),
+  reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  timeoutMs: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThan(0)).check(Schema.isLessThanOrEqualTo(300_000)),
+  ).annotate({ description: "Default 60000; max 300000." }),
+});
+export type PreviewAutomationHandoffInput = typeof PreviewAutomationHandoffInput.Type;
+
+export const PreviewAutomationHandoffResult = Schema.Struct({
+  resumed: Schema.Boolean,
+  outcome: Schema.Literals(["resumed", "cancelled", "timed_out"]),
+  url: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+});
+export type PreviewAutomationHandoffResult = typeof PreviewAutomationHandoffResult.Type;
 
 export class PreviewAutomationControlInterruptedError extends Schema.TaggedError<
   PreviewAutomationControlInterruptedError,

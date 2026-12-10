@@ -11,8 +11,11 @@ import {
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
+  type PreviewAutomationHandoffResult,
   type PreviewAutomationLoadError,
+  type PreviewEvent,
   type PreviewAutomationResizeResult,
+  type PreviewAutomationRunResult,
   type PreviewAutomationSnapshot,
   type PreviewAutomationStatus,
 } from "@t3tools/contracts";
@@ -33,6 +36,7 @@ import { chromium, type BrowserContext, type Page } from "playwright-core";
 import { beforeEach, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
+import * as BrowserBackendRegistry from "./BrowserBackendRegistry.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
@@ -579,6 +583,7 @@ const dependencies = Layer.mergeAll(
     turn: (threadId, active) => Effect.sync(() => desktopTurns.emit("turn", threadId, active)),
   }),
   PreviewAgentActivity.layer,
+  BrowserBackendRegistry.layer,
 ).pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-server-browser-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -615,6 +620,34 @@ const stallViewer = (viewer: ServerBrowser.ServerBrowserViewer) => {
   while (Queue.offerUnsafe(output, { _tag: "frame", data: Buffer.alloc(0), ack })) unacked++;
   return Effect.promise(() => acked.promise);
 };
+const handoffPending = (manager: Manager.PreviewManager["Service"], tabId: string) =>
+  manager
+    .list({ threadId: scope.thread.threadId })
+    .pipe(
+      Effect.map(({ sessions }) =>
+        sessions.some(
+          (session) =>
+            session.tabId === tabId && session.handoff !== null && session.handoff !== undefined,
+        ),
+      ),
+    );
+/** `setHandoff` publishes a `resized` event carrying the snapshot, so it marks the milestone. */
+const waitForHandoff = (events: Stream.Stream<PreviewEvent>, tabId: string) =>
+  events.pipe(
+    Stream.filter(
+      (event) =>
+        event.type === "resized" &&
+        event.tabId === tabId &&
+        event.snapshot.handoff !== null &&
+        event.snapshot.handoff !== undefined,
+    ),
+    Stream.runHead,
+  );
+/** Gives already-scheduled work a few dispatcher turns before asserting it did not finish. */
+const settleTurns = Effect.forEach(
+  Array.from({ length: 10 }, () => undefined),
+  () => Effect.yieldNow,
+);
 const viewportSizes = (items: ReadonlyArray<ServerBrowser.ServerBrowserViewerOutput>) =>
   items.flatMap((item) => (item._tag === "viewport" ? [`${item.width}x${item.height}`] : []));
 const openDesktopViewer = Effect.gen(function* () {
@@ -4490,6 +4523,88 @@ it.effect("a popup that loaded before it was adopted reports success", () =>
         event = yield* PubSub.take(events);
       expect(event.snapshot.openerTabId).toBe(opened.tabId);
       expect(event.snapshot.navStatus).toMatchObject({ url: "http://localhost:5173/popup" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("preview_handoff resumes only after the human releases control", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, broker, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      // Subscribe before asking, so the handoff event cannot be missed.
+      const handoffReady = yield* waitForHandoff(manager.events, tabId).pipe(Effect.forkScoped);
+      const handoff = yield* broker
+        .invoke<PreviewAutomationHandoffResult>({
+          scope,
+          tabId,
+          operation: "handoff",
+          input: { reason: "Sign in to continue." },
+        })
+        .pipe(Effect.forkScoped);
+      yield* Fiber.join(handoffReady);
+      yield* viewer.input({ type: "takeControl" });
+      // Taking control is not finishing the step: the agent must keep waiting for the release.
+      yield* settleTurns;
+      expect(handoff.pollUnsafe()).toBeUndefined();
+      expect(yield* handoffPending(manager, tabId)).toBe(true);
+      yield* viewer.input({ type: "releaseControl" });
+      expect(yield* Fiber.join(handoff)).toMatchObject({ resumed: true, outcome: "resumed" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a script handoff lets the human take over and release without killing the script", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, broker, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      // Subscribe before asking, so the script's handoff event cannot be missed.
+      const handoffReady = yield* waitForHandoff(manager.events, tabId).pipe(Effect.forkScoped);
+      const run = yield* broker
+        .invoke<PreviewAutomationRunResult>({
+          scope,
+          tabId,
+          operation: "run",
+          input: {
+            script:
+              'const result = await page.handoff("Sign in to continue."); log("resumed", result.resumed); return { resumed: result.resumed, outcome: result.outcome };',
+            timeoutMs: 10_000,
+          },
+        })
+        .pipe(Effect.forkScoped);
+      yield* Fiber.join(handoffReady);
+      // The script holds no queue slot while it waits, so the takeover and release both proceed.
+      yield* viewer.input({ type: "takeControl" });
+      yield* settleTurns;
+      expect(run.pollUnsafe()).toBeUndefined();
+      expect(yield* handoffPending(manager, tabId)).toBe(true);
+      yield* viewer.input({ type: "releaseControl" });
+      const result = yield* Fiber.join(run);
+      expect(result.value).toEqual({ resumed: true, outcome: "resumed" });
+      expect(result.logs).toContain("resumed true");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("another agent session cannot hand off a tab it does not own", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const error = yield* broker
+        .invoke<void>({
+          scope: asSession("agent-b"),
+          tabId,
+          operation: "handoff",
+          input: { reason: "Sign in to continue." },
+        })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({
+        _tag: "PreviewAutomationControlInterruptedError",
+        reason: "agentMismatch",
+      });
     }),
   ).pipe(Effect.provide(layer)),
 );
