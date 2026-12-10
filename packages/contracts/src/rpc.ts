@@ -503,8 +503,14 @@ import {
   BotEnsureError,
   BotEnsureInput,
   BotEnsureResult,
+  BotLaneEnsureError,
+  BotLaneEnsureInput,
+  BotLaneEnsureResult,
   BotLaneReadInput,
   BotLaneReadResult,
+  BotRouterDismissInboxItemInput,
+  BotRouterDismissInboxItemResult,
+  BotRouterOverviewSnapshot,
   BotWatchdogActionInput,
   BotWatchdogActionResult,
   BotWatchdogError,
@@ -846,6 +852,9 @@ export const WS_METHODS = {
   botWatchdogGetSnapshot: "bot.watchdog.getSnapshot",
   botWatchdogAction: "bot.watchdog.action",
   botLaneRead: "bot.lane.read",
+  botRouterGetOverview: "bot.router.getOverview",
+  botLaneEnsure: "bot.lane.ensure",
+  botRouterDismissInboxItem: "bot.router.dismissInboxItem",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -1596,6 +1605,24 @@ const WsBotLaneReadRpc = Rpc.make(WS_METHODS.botLaneRead, {
   payload: BotLaneReadInput,
   success: BotLaneReadResult,
   error: Schema.Union([BotWatchdogError, EnvironmentAuthorizationError]),
+});
+
+const WsBotRouterGetOverviewRpc = Rpc.make(WS_METHODS.botRouterGetOverview, {
+  payload: Schema.Struct({}),
+  success: BotRouterOverviewSnapshot,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsBotLaneEnsureRpc = Rpc.make(WS_METHODS.botLaneEnsure, {
+  payload: BotLaneEnsureInput,
+  success: BotLaneEnsureResult,
+  error: Schema.Union([BotLaneEnsureError, EnvironmentAuthorizationError]),
+});
+
+const WsBotRouterDismissInboxItemRpc = Rpc.make(WS_METHODS.botRouterDismissInboxItem, {
+  payload: BotRouterDismissInboxItemInput,
+  success: BotRouterDismissInboxItemResult,
+  error: Schema.Union([BotLaneEnsureError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
@@ -3364,6 +3391,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotWatchdogGetSnapshotRpc,
   WsBotWatchdogActionRpc,
   WsBotLaneReadRpc,
+  WsBotRouterGetOverviewRpc,
+  WsBotLaneEnsureRpc,
+  WsBotRouterDismissInboxItemRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,

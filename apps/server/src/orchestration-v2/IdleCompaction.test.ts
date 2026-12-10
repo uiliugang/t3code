@@ -15,6 +15,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  botLaneThreadIdFor,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -703,5 +704,91 @@ describe("IdleCompactionService", () => {
       expect(flushes).toBe(0);
       expect(dispatches).toBe(1);
     }),
+  );
+
+  it.effect.each([
+    { botEnabled: false, flushes: 0 },
+    { botEnabled: true, flushes: 1 },
+  ] as const)(
+    "flushes a supervision lane's target only while the Bot is enabled (botEnabled: $botEnabled)",
+    (test) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const laneTargetThreadId = ThreadId.make("thread:bot-lane-target");
+        const laneThreadId = botLaneThreadIdFor(laneTargetThreadId);
+        const base = records({ cacheExpiresInMs: 2 * MINUTE_MS });
+        const data: OrchestrationV2ThreadProjection = {
+          ...base,
+          thread: { ...base.thread, id: laneThreadId },
+          attempts: [],
+          nodes: [],
+          subagents: [],
+          providerSessions: [],
+          plans: [],
+          checkpointScopes: [],
+          checkpoints: [],
+          contextHandoffs: [],
+          visibleTurnItems: [],
+          updatedAt: at(),
+        };
+        const flushedTargets: Array<ThreadId> = [];
+        let dispatches = 0;
+        const done = yield* Deferred.make<void>();
+        const dependencies = Layer.mergeAll(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.make({
+              id: EventId.make("idle-completed-lane"),
+              type: "run.updated",
+              threadId: laneThreadId,
+              runId,
+              occurredAt: at(),
+              payload: data.runs[0]!,
+            }),
+            dispatch: () =>
+              Effect.sync(() => {
+                dispatches++;
+                Deferred.doneUnsafe(done, Effect.void);
+                return { sequence: 1, storedEvents: [] };
+              }),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThread: () => Effect.succeed(data.thread),
+            getThreadRecords: () => Effect.succeed(data),
+            getMessagesById: () => Effect.succeed(new Map()),
+          }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              ...DEFAULT_SERVER_SETTINGS,
+              idleCompaction: "beforeCacheExpires",
+              botEnabled: test.botEnabled,
+              botThreadId: ThreadId.make("bot:router"),
+              botGlobalSupervision: true,
+              providerInstances: {
+                [instanceId]: {
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  enabled: true,
+                  config: {},
+                },
+              },
+            }),
+          }),
+          noScheduledTasks,
+          Layer.mock(BotLaneStateStore.BotLaneStateStore)({
+            flushBeforeCompaction: (targetThreadId) =>
+              Effect.sync(() => {
+                flushedTargets.push(targetThreadId);
+                return null;
+              }),
+          }),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* IdleCompactionService.make;
+          yield* service.start();
+          yield* Deferred.await(done);
+        }).pipe(Effect.provide(dependencies));
+        expect(flushedTargets).toHaveLength(test.flushes);
+        if (test.flushes > 0) expect(flushedTargets[0]).toBe(laneTargetThreadId);
+        expect(dispatches).toBe(1);
+      }),
   );
 });

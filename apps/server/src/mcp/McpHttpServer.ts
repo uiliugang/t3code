@@ -28,6 +28,7 @@ import {
   RuntimeMode,
   OrchestrationV2LinkedSender,
   ThreadId,
+  isBotLaneThreadId,
 } from "@t3tools/contracts";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -431,7 +432,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const forge =
       limited.thread === undefined
         ? undefined
-        : limited.thread.threadId === botThreadId
+        : limited.thread.threadId === botThreadId || isBotLaneThreadId(limited.thread.threadId)
           ? true
           : yield* Cache.get(forgeOfThread, limited.thread.threadId).pipe(
               Effect.forkIn(lookupScope),

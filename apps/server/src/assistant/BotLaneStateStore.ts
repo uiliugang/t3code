@@ -58,6 +58,8 @@ export interface SyncBotLaneInput {
   readonly threadId: ThreadId;
   readonly shell?: OrchestrationV2ThreadShell | undefined;
   readonly watchdog?: BotLaneWatchdogState | undefined;
+  /** The supervision lane thread bound to this target; preserved when a later sync omits it. */
+  readonly laneThreadId?: ThreadId | undefined;
   readonly flushReason?: string | undefined;
 }
 
@@ -289,10 +291,13 @@ const make = Effect.gen(function* () {
     readonly existing: ParsedLane | null;
     readonly progress: LaneRunProgress;
     readonly watchdog: BotLaneWatchdogState | undefined;
+    readonly laneThreadId: ThreadId | undefined;
     readonly flushReason: string | undefined;
     readonly updatedAt: string;
   }) => {
     const { threadId, shell, existing, progress, watchdog, flushReason, updatedAt } = input;
+    // A watchdog-driven sync has no lane thread id of its own: keep the one already on disk.
+    const laneThreadId = input.laneThreadId ?? existing?.header["Lane Thread ID"] ?? null;
     const existingGoal = readSection(existing, "Goal");
     const goal =
       existingGoal.length > 0
@@ -348,6 +353,7 @@ const make = Effect.gen(function* () {
       `# Bot Lane: ${shell?.title ?? String(threadId)}`,
       "",
       `- Thread ID: ${String(threadId)}`,
+      `- Lane Thread ID: ${formatOrNone(laneThreadId)}`,
       `- Project ID: ${shell === null ? "unknown" : String(shell.projectId)}`,
       `- Branch: ${formatOrNone(shell?.branch ?? null)}`,
       `- Status: ${shell?.status ?? "unknown"}`,
@@ -430,6 +436,7 @@ const make = Effect.gen(function* () {
               existing,
               progress,
               watchdog: input.watchdog,
+              laneThreadId: input.laneThreadId,
               flushReason: input.flushReason,
               updatedAt,
             });

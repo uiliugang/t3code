@@ -259,7 +259,9 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
+import * as BotSemanticInspector from "./assistant/BotSemanticInspector.ts";
 import * as BotService from "./assistant/BotService.ts";
+import * as BotSupervisionLaneService from "./assistant/BotSupervisionLaneService.ts";
 import * as BotSweeper from "./assistant/BotSweeper.ts";
 import * as BotWatchReactor from "./assistant/BotWatchReactor.ts";
 import * as BotWatchdogService from "./assistant/BotWatchdogService.ts";
@@ -724,10 +726,17 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
-// The watchdog and its lane store are one instance: memoization is by layer reference.
+// The watchdog, its lane store, and the supervision lane share one instance: memoization is by
+// layer reference, so the reactor, watchdog, WS handlers, and MCP all see the same lane state.
+// The inspector and lane service are provided *under* the watchdog: as siblings they would never
+// be visible to `Effect.serviceOption` inside it, leaving production with `Option.none()`.
+const layerBotLaneServices = Layer.mergeAll(
+  BotSemanticInspector.layer,
+  BotSupervisionLaneService.layer,
+).pipe(Layer.provideMerge(BotLaneStateStore.layer), Layer.provideMerge(BotService.layer));
+
 const layerBotWatchdogServices = BotWatchdogService.layer.pipe(
-  Layer.provideMerge(BotLaneStateStore.layer),
-  Layer.provideMerge(BotService.layer),
+  Layer.provideMerge(layerBotLaneServices),
 );
 
 const layerBotWatchdog = Layer.effectDiscard(

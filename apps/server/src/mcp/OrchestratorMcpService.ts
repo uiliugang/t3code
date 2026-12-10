@@ -71,6 +71,7 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   ThreadId,
+  isBotLaneThreadId,
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   resolveProjectProviderInstanceEnabled,
@@ -4134,7 +4135,11 @@ const make = Effect.gen(function* () {
         if (created.length > 0) {
           yield* serverSettings.getSettings.pipe(
             Effect.flatMap((settings) => {
-              if (!settings.botEnabled || settings.botThreadId !== scope.thread.threadId) {
+              if (
+                !settings.botEnabled ||
+                (settings.botThreadId !== scope.thread.threadId &&
+                  !isBotLaneThreadId(scope.thread.threadId))
+              ) {
                 return Effect.void;
               }
               const createdIds = created.map((entry) => entry.threadId);

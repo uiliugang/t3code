@@ -6,6 +6,7 @@ import {
   type RunId,
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
+  isBotLaneThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
@@ -502,6 +503,12 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: "Bot cannot supervise its own coordinator thread.",
+          });
+        }
+        if (isBotLaneThreadId(targetThreadId)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Bot cannot supervise a supervision lane thread.",
           });
         }
         if (

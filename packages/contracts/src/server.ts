@@ -13,6 +13,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   ProjectId,
+  RuntimeRequestId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -26,6 +27,7 @@ import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
+import { OrchestrationV2ShellThreadStatus } from "./orchestrationV2.ts";
 import { HostPressure } from "./resourceTelemetry.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import {
@@ -862,6 +864,16 @@ export const BotWatchdogHealthStatus = Schema.Literals([
 ]);
 export type BotWatchdogHealthStatus = typeof BotWatchdogHealthStatus.Type;
 
+/** Tier-2 is the optional semantic stagnation inspection; "disabled" means no model is called. */
+export const BotWatchdogTier2Status = Schema.Literals([
+  "disabled",
+  "idle",
+  "healthy",
+  "stagnant",
+  "error",
+]);
+export type BotWatchdogTier2Status = typeof BotWatchdogTier2Status.Type;
+
 export const BotWatchdogCircuitState = Schema.Literals(["closed", "open"]);
 export type BotWatchdogCircuitState = typeof BotWatchdogCircuitState.Type;
 
@@ -882,6 +894,10 @@ export const BotWatchdogTargetSnapshot = Schema.Struct({
   lastRecoveredAt: Schema.NullOr(IsoDateTime),
   lanePath: Schema.NullOr(Schema.String),
   confirmationReason: Schema.NullOr(Schema.String),
+  /** Incremental Tier-2 fields; absent on snapshots from servers that predate them. */
+  tier2Status: Schema.optional(BotWatchdogTier2Status),
+  tier2CheckedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  tier2Summary: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type BotWatchdogTargetSnapshot = typeof BotWatchdogTargetSnapshot.Type;
 
@@ -897,6 +913,7 @@ export const BotWatchdogLogAction = Schema.Literals([
   "pre_compaction_flush",
   "self_heal",
   "alert",
+  "tier2_stagnant",
 ]);
 export type BotWatchdogLogAction = typeof BotWatchdogLogAction.Type;
 
@@ -919,6 +936,8 @@ export const BotWatchdogSnapshot = Schema.Struct({
   targets: Schema.Array(BotWatchdogTargetSnapshot),
   logs: Schema.Array(BotWatchdogLogEntry),
   updatedAt: IsoDateTime,
+  /** Incremental Tier-2 flag; absent on snapshots from servers that predate it. */
+  tier2Enabled: Schema.optional(Schema.Boolean),
 });
 export type BotWatchdogSnapshot = typeof BotWatchdogSnapshot.Type;
 
@@ -979,6 +998,133 @@ export const BotLaneReadResult = Schema.Struct({
   updatedAt: Schema.NullOr(IsoDateTime),
 });
 export type BotLaneReadResult = typeof BotLaneReadResult.Type;
+
+/**
+ * Every supervision lane thread id starts with this prefix, which also makes the existing
+ * `thread.id.startsWith("bot:")` hiding and exclusion rules apply with no schema migration.
+ */
+export const BOT_LANE_THREAD_PREFIX = "bot:lane:";
+
+export function isBotLaneThreadId(threadId: string | ThreadId): boolean {
+  return String(threadId).startsWith(BOT_LANE_THREAD_PREFIX);
+}
+
+/** The one lane thread a supervised thread owns, derived deterministically from its id. */
+export function botLaneThreadIdFor(targetThreadId: ThreadId): ThreadId {
+  return ThreadId.make(`${BOT_LANE_THREAD_PREFIX}${String(targetThreadId)}`);
+}
+
+export function botLaneTargetThreadId(laneThreadId: string | ThreadId): ThreadId | null {
+  const value = String(laneThreadId);
+  if (!value.startsWith(BOT_LANE_THREAD_PREFIX)) return null;
+  const target = value.slice(BOT_LANE_THREAD_PREFIX.length);
+  return target.length === 0 ? null : ThreadId.make(target);
+}
+
+export const BotSupervisionLaneSummary = Schema.Struct({
+  targetThreadId: ThreadId,
+  laneThreadId: ThreadId,
+  targetTitle: Schema.String,
+  laneStatus: Schema.NullOr(OrchestrationV2ShellThreadStatus),
+  laneExists: Schema.Boolean,
+  bypassedEventCount: NonNegativeInt,
+  escalatedEventCount: NonNegativeInt,
+  lastEventAt: Schema.NullOr(IsoDateTime),
+  lastEventSummary: Schema.NullOr(Schema.String),
+  lanePath: Schema.NullOr(Schema.String),
+});
+export type BotSupervisionLaneSummary = typeof BotSupervisionLaneSummary.Type;
+
+export const BotRouterInboxItemKind = Schema.Literals([
+  "approval",
+  "user_input",
+  "milestone_ready",
+  "watchdog_circuit_open",
+  "watchdog_confirmation",
+  "mention",
+]);
+export type BotRouterInboxItemKind = typeof BotRouterInboxItemKind.Type;
+
+export const BotRouterInboxItem = Schema.Struct({
+  id: Schema.String,
+  kind: BotRouterInboxItemKind,
+  targetThreadId: ThreadId,
+  targetTitle: Schema.String,
+  laneThreadId: Schema.NullOr(ThreadId),
+  summary: Schema.String,
+  detail: Schema.NullOr(Schema.String),
+  requestId: Schema.NullOr(RuntimeRequestId),
+  createdAt: IsoDateTime,
+  resolvedAt: Schema.NullOr(IsoDateTime),
+});
+export type BotRouterInboxItem = typeof BotRouterInboxItem.Type;
+
+export const BotRouterOverviewSnapshot = Schema.Struct({
+  enabled: Schema.Boolean,
+  botThreadId: Schema.NullOr(ThreadId),
+  routerContextTokens: Schema.NullOr(NonNegativeInt),
+  routerContextWindowTokens: Schema.NullOr(PositiveInt),
+  totalBypassedEventCount: NonNegativeInt,
+  totalEscalatedEventCount: NonNegativeInt,
+  inboxItems: Schema.Array(BotRouterInboxItem),
+  lanes: Schema.Array(BotSupervisionLaneSummary),
+  updatedAt: IsoDateTime,
+});
+export type BotRouterOverviewSnapshot = typeof BotRouterOverviewSnapshot.Type;
+
+export const BotLaneEnsureInput = Schema.Struct({
+  targetThreadId: ThreadId,
+  prompt: Schema.optional(TrimmedNonEmptyString),
+});
+export type BotLaneEnsureInput = typeof BotLaneEnsureInput.Type;
+
+export const BotLaneEnsureResult = Schema.Struct({
+  projectId: ProjectId,
+  targetThreadId: ThreadId,
+  laneThreadId: ThreadId,
+  created: Schema.Boolean,
+  lanePath: Schema.String,
+});
+export type BotLaneEnsureResult = typeof BotLaneEnsureResult.Type;
+
+export class BotLaneEnsureError extends Schema.TaggedError<
+  BotLaneEnsureError,
+  { readonly brand: unique symbol }
+>()("BotLaneEnsureError", {
+  reason: Schema.Literals([
+    "disabled",
+    "not_found",
+    "not_supervised",
+    "unavailable",
+    "launch_failed",
+  ]),
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    switch (this.reason) {
+      case "disabled":
+        return "Bot is disabled in server settings.";
+      case "not_found":
+        return "The supervised thread was not found.";
+      case "not_supervised":
+        return "The thread is not supervised by the Bot.";
+      case "unavailable":
+        return "No enabled provider or model is available for the supervision lane.";
+      case "launch_failed":
+        return "Could not prepare or launch the supervision lane.";
+    }
+  }
+}
+
+export const BotRouterDismissInboxItemInput = Schema.Struct({
+  itemId: TrimmedNonEmptyString,
+});
+export type BotRouterDismissInboxItemInput = typeof BotRouterDismissInboxItemInput.Type;
+
+export const BotRouterDismissInboxItemResult = Schema.Struct({
+  ok: Schema.Boolean,
+});
+export type BotRouterDismissInboxItemResult = typeof BotRouterDismissInboxItemResult.Type;
 
 export const ServerTraceDiagnosticsErrorKind = Schema.Literals([
   "trace-file-not-found",

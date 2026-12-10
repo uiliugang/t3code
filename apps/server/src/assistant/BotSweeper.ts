@@ -12,6 +12,7 @@ import {
   type ThreadPullRequestLink,
   TrimmedNonEmptyString,
   effectiveBotName,
+  isBotLaneThreadId,
 } from "@t3tools/contracts";
 import { modelSelectionCommandType, modelSelectionsEqual } from "@t3tools/shared/model";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -130,6 +131,8 @@ function isSupervisedTopLevelThread(
   >,
 ): boolean {
   if (settings.botThreadId === null) return false;
+  // Supervision lanes are monitored by the watchdog as their own target kind.
+  if (isBotLaneThreadId(shell.id)) return false;
   if (!isTopLevelActiveThread(shell, settings.botThreadId)) return false;
   if (settings.botExcludedThreadIds.includes(shell.id)) return false;
   return settings.botGlobalSupervision || settings.botWatchedThreadIds.includes(shell.id);
