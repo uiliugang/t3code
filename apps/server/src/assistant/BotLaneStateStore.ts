@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -26,6 +27,17 @@ const LANE_FOLDER = "lanes";
 const LANE_ANCHOR_MAX_CHARS = 2_400;
 const GOAL_MAX_CHARS = 240;
 const SUMMARY_MAX_CHARS = 240;
+
+/** Per-section budgets for a recovery anchor, so the closing tag and watchdog state always fit. */
+const ANCHOR_SECTION_BUDGETS = {
+  goal: 520,
+  constraints: 420,
+  pullRequests: 320,
+  progress: 520,
+  watchdog: 640,
+} as const;
+
+type AnchorSectionBudgets = { -readonly [K in keyof typeof ANCHOR_SECTION_BUDGETS]: number };
 
 /** The subset of watchdog state a lane mirrors, so a recovery anchor can carry it. */
 export interface BotLaneWatchdogState {
@@ -77,6 +89,29 @@ function truncate(value: string, max: number): string {
   const normalized = value.trim().replace(/\r\n/g, "\n").replace(/\s+/g, " ");
   if (normalized.length <= max) return normalized;
   return `${normalized.slice(0, max)}…`;
+}
+
+/** Keeps line breaks, unlike `truncate`, so a multi-line anchor section stays readable. */
+function truncateBlock(value: string, max: number): string {
+  const normalized = value.trim().replace(/\r\n/g, "\n");
+  if (normalized.length <= max) return normalized;
+  return `${normalized.slice(0, Math.max(0, max - 1))}…`;
+}
+
+/** Rewrites only the flush metadata of a mirrored watchdog section. */
+function withFlushMetadata(
+  existing: string,
+  updatedAt: string,
+  flushReason: string,
+): Array<string> {
+  const kept = existing
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 0)
+    .filter((line) => !/^-\s*Last flush (?:at|reason):/u.test(line));
+  kept.push(`- Last flush at: ${updatedAt}`);
+  kept.push(`- Last flush reason: ${formatOrNone(flushReason)}`);
+  return kept;
 }
 
 function parseLane(content: string): ParsedLane {
@@ -271,20 +306,24 @@ const make = Effect.gen(function* () {
       `- Latest checkpoint: ${formatOrNone(progress.latestCheckpointId)}`,
       `- Progress: ${formatOrNone(progress.latestAssistantSummary)}`,
     ];
+    const existingWatchdog = readSection(existing, "Watchdog State");
     const watchdogLines =
       watchdog === undefined
-        ? [
-            "- Health: unknown",
-            "- Circuit: unknown",
-            "- Recovery: 0/0",
-            "- Last fault: -",
-            "- Last error fingerprint: -",
-            "- Last error summary: -",
-            "- Next retry at: -",
-            "- Muted until: -",
-            `- Last flush at: ${updatedAt}`,
-            `- Last flush reason: ${formatOrNone(flushReason)}`,
-          ]
+        ? existingWatchdog.length > 0
+          ? // A sync without watchdog details (compaction flush) must not erase health history.
+            withFlushMetadata(existingWatchdog, updatedAt, formatOrNone(flushReason))
+          : [
+              "- Health: unknown",
+              "- Circuit: unknown",
+              "- Recovery: 0/0",
+              "- Last fault: -",
+              "- Last error fingerprint: -",
+              "- Last error summary: -",
+              "- Next retry at: -",
+              "- Muted until: -",
+              `- Last flush at: ${updatedAt}`,
+              `- Last flush reason: ${formatOrNone(flushReason)}`,
+            ]
         : [
             `- Health: ${watchdog.healthStatus}`,
             `- Circuit: ${watchdog.circuitState}`,
@@ -332,7 +371,7 @@ const make = Effect.gen(function* () {
   const writeAtomically = Effect.fnUntraced(function* (targetPath: string, content: string) {
     const lanesDir = path.dirname(targetPath);
     yield* fileSystem.makeDirectory(lanesDir, { recursive: true });
-    const suffix = yield* random.uuidV4().pipe(Effect.orDie);
+    const suffix = yield* random.uuidV4().pipe(Effect.orElseSucceed(() => "fallback"));
     const tempPath = path.join(lanesDir, `.${path.basename(targetPath)}.${suffix}.tmp`);
     yield* fileSystem
       .writeFileString(tempPath, content)
@@ -353,49 +392,69 @@ const make = Effect.gen(function* () {
   const syncLane: BotLaneStateStore["Service"]["syncLane"] = Effect.fn(
     "BotLaneStateStore.syncLane",
   )(function* (input) {
-    return yield* mutex
-      .withPermit(
-        Effect.gen(function* () {
-          const targetPath = yield* lanePathFor(input.threadId);
-          const existingContent = yield* readLaneContent(targetPath);
-          const existing = existingContent === null ? null : parseLane(existingContent);
-          const shell =
-            input.shell ??
-            (yield* projections
-              .getThreadShell(input.threadId)
-              .pipe(Effect.orElseSucceed(() => null)));
-          if (shell === null) {
+    return yield* (
+      mutex
+        .withPermit(
+          Effect.gen(function* () {
+            const targetPath = yield* lanePathFor(input.threadId);
+            const existingContent = yield* readLaneContent(targetPath);
+            const existing = existingContent === null ? null : parseLane(existingContent);
+            const shell =
+              input.shell ??
+              (yield* projections
+                .getThreadShell(input.threadId)
+                .pipe(Effect.orElseSucceed(() => null)));
+            if (shell === null) {
+              return {
+                threadId: input.threadId,
+                path: targetPath,
+                exists: false,
+                content: null,
+                updatedAt: null,
+              } satisfies BotLaneReadResult;
+            }
+            const progress = yield* collectProgress(input.threadId);
+            const now = yield* DateTime.now;
+            const updatedAt = DateTime.formatIso(now);
+            const content = renderLane({
+              threadId: input.threadId,
+              shell,
+              existing,
+              progress,
+              watchdog: input.watchdog,
+              flushReason: input.flushReason,
+              updatedAt,
+            });
+            yield* writeAtomically(targetPath, content);
             return {
               threadId: input.threadId,
               path: targetPath,
-              exists: false,
-              content: null,
-              updatedAt: null,
+              exists: true,
+              content,
+              updatedAt: IsoDateTime.make(updatedAt),
             } satisfies BotLaneReadResult;
-          }
-          const progress = yield* collectProgress(input.threadId);
-          const now = yield* DateTime.now;
-          const updatedAt = DateTime.formatIso(now);
-          const content = renderLane({
-            threadId: input.threadId,
-            shell,
-            existing,
-            progress,
-            watchdog: input.watchdog,
-            flushReason: input.flushReason,
-            updatedAt,
-          });
-          yield* writeAtomically(targetPath, content);
-          return {
-            threadId: input.threadId,
-            path: targetPath,
-            exists: true,
-            content,
-            updatedAt: IsoDateTime.make(updatedAt),
-          } satisfies BotLaneReadResult;
-        }),
-      )
-      .pipe(Effect.orDie);
+          }),
+        )
+        // A lane write failure must stay local: callers log and degrade instead of killing a fiber.
+        .pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Bot lane sync failed", {
+                  threadId: input.threadId,
+                  cause,
+                }).pipe(
+                  Effect.as({
+                    threadId: input.threadId,
+                    path: "",
+                    exists: false,
+                    content: null,
+                    updatedAt: null,
+                  } satisfies BotLaneReadResult),
+                ),
+          ),
+        )
+    );
   });
 
   const flushBeforeCompaction: BotLaneStateStore["Service"]["flushBeforeCompaction"] = Effect.fn(
@@ -408,9 +467,7 @@ const make = Effect.gen(function* () {
     return yield* syncLane({ threadId, shell, flushReason: reason });
   });
 
-  const buildRecoveryAnchor: BotLaneStateStore["Service"]["buildRecoveryAnchor"] = Effect.fn(
-    "BotLaneStateStore.buildRecoveryAnchor",
-  )(function* (threadId) {
+  const buildRecoveryAnchorUnsafe = Effect.fnUntraced(function* (threadId: ThreadId) {
     let lane = yield* readLane(threadId);
     if (!lane.exists || lane.content === null) {
       const synced = yield* syncLane({ threadId, flushReason: "recovery_anchor" });
@@ -424,30 +481,64 @@ const make = Effect.gen(function* () {
     const pullRequests = readSection(parsed, "Linked Pull Requests");
     const progress = readSection(parsed, "Checkpoints & Progress");
     const watchdog = readSection(parsed, "Watchdog State");
-    const lines = [
-      "<lane_state_anchor>",
-      `Thread: ${header["Thread ID"] ?? String(threadId)} (${lane.path})`,
-      `Branch: ${header["Branch"] ?? "-"}`,
-      `Status: ${header["Status"] ?? "unknown"}`,
-      "",
-      "Goal:",
-      goal.length === 0 ? "(none)" : goal,
-      "",
-      "User constraints:",
-      constraints.length === 0 ? "(none)" : constraints,
-      "",
-      "Linked pull requests:",
-      pullRequests.length === 0 ? "(none)" : pullRequests,
-      "",
-      "Progress:",
-      progress.length === 0 ? "(none)" : progress,
-      "",
-      "Watchdog:",
-      watchdog.length === 0 ? "(none)" : watchdog,
-      "</lane_state_anchor>",
-    ].join("\n");
-    if (lines.length <= LANE_ANCHOR_MAX_CHARS) return lines;
-    return `${lines.slice(0, LANE_ANCHOR_MAX_CHARS - 1)}…`;
+
+    const render = (budgets: AnchorSectionBudgets) =>
+      [
+        "<lane_state_anchor>",
+        `Thread: ${header["Thread ID"] ?? String(threadId)} (${lane.path})`,
+        `Branch: ${header["Branch"] ?? "-"}`,
+        `Status: ${header["Status"] ?? "unknown"}`,
+        "",
+        "Goal:",
+        goal.length === 0 ? "(none)" : truncateBlock(goal, budgets.goal),
+        "",
+        "User constraints:",
+        constraints.length === 0 ? "(none)" : truncateBlock(constraints, budgets.constraints),
+        "",
+        "Linked pull requests:",
+        pullRequests.length === 0 ? "(none)" : truncateBlock(pullRequests, budgets.pullRequests),
+        "",
+        "Progress:",
+        progress.length === 0 ? "(none)" : truncateBlock(progress, budgets.progress),
+        "",
+        "Watchdog:",
+        watchdog.length === 0 ? "(none)" : truncateBlock(watchdog, budgets.watchdog),
+        "</lane_state_anchor>",
+      ].join("\n");
+
+    // Shrink section budgets until the whole anchor fits; the watchdog summary and the closing tag
+    // are part of every rendering, so they can never be cut off by truncation.
+    let budgets: AnchorSectionBudgets = { ...ANCHOR_SECTION_BUDGETS };
+    let anchor = render(budgets);
+    for (let guard = 0; anchor.length > LANE_ANCHOR_MAX_CHARS && guard < 16; guard += 1) {
+      budgets = {
+        goal: Math.floor(budgets.goal * 0.7),
+        constraints: Math.floor(budgets.constraints * 0.7),
+        pullRequests: Math.floor(budgets.pullRequests * 0.7),
+        progress: Math.floor(budgets.progress * 0.7),
+        watchdog: Math.floor(budgets.watchdog * 0.7),
+      };
+      anchor = render(budgets);
+    }
+    if (anchor.length <= LANE_ANCHOR_MAX_CHARS) return anchor;
+    // Only a pathological header can get here; keep the closing tag even then.
+    const tail = "\n</lane_state_anchor>";
+    const head = anchor.slice(0, Math.max(0, LANE_ANCHOR_MAX_CHARS - tail.length - 1));
+    return `${head}…${tail}`;
+  });
+
+  const buildRecoveryAnchor: BotLaneStateStore["Service"]["buildRecoveryAnchor"] = Effect.fn(
+    "BotLaneStateStore.buildRecoveryAnchor",
+  )(function* (threadId) {
+    return yield* buildRecoveryAnchorUnsafe(threadId).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Building a recovery anchor failed", { threadId, cause }).pipe(
+              Effect.as(null),
+            ),
+      ),
+    );
   });
 
   return BotLaneStateStore.of({

@@ -16,6 +16,7 @@ import {
   type MilestoneEvent,
   NonNegativeInt,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItem,
@@ -28,16 +29,19 @@ import {
   isCompactionCommandMessage,
 } from "@t3tools/contracts";
 import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -60,7 +64,7 @@ const NON_TERMINAL_TURN_ITEM_STATUSES: ReadonlySet<OrchestrationV2TurnItem["stat
   "waiting",
 ]);
 
-const TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2ThreadShell["status"]> = new Set([
+const TERMINAL_THREAD_STATUSES: ReadonlySet<OrchestrationV2ThreadShell["status"]> = new Set([
   "completed",
   "failed",
   "interrupted",
@@ -93,6 +97,7 @@ const HIGH_RISK_COMMAND_PATTERNS: ReadonlyArray<{
   },
 ];
 
+// Only tools with external side effects: linking a thread's own issue/PR is local bookkeeping.
 const HIGH_RISK_DYNAMIC_TOOLS: ReadonlySet<string> = new Set([
   "pull_request_merge",
   "work_item_report_release",
@@ -100,12 +105,21 @@ const HIGH_RISK_DYNAMIC_TOOLS: ReadonlySet<string> = new Set([
   "work_item_associate_issue",
   "create_issue",
   "comment_on_issue",
-  "link_issue",
-  "link_pull_request",
   "pull_request_create",
   "pull_request_review",
   "pull_request_respond",
 ]);
+
+const TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+  "rolled_back",
+]);
+
+/** The recorded age of a continuation chain that still counts against the recovery budget. */
+const CONTINUATION_CHAIN_WINDOW_MS = 5 * 60_000;
 
 interface HighRiskInterruptionBoundary {
   readonly highRisk: boolean;
@@ -145,7 +159,7 @@ function isSettledOrSnoozed(shell: OrchestrationV2ThreadShell, nowMs: number): b
 function isSupervisedThread(
   shell: Pick<
     OrchestrationV2ThreadShell,
-    "id" | "deletedAt" | "archivedAt" | "lineage" | "settledAt" | "settledOverride"
+    "id" | "deletedAt" | "archivedAt" | "lineage" | "settledAt" | "settledOverride" | "workflowRun"
   >,
   settings: Pick<
     ServerSettings,
@@ -155,6 +169,8 @@ function isSupervisedThread(
   if (settings.botThreadId === null) return false;
   if (shell.id === settings.botThreadId) return false;
   if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
+  // Workflow runs own their own supervision; the watchdog must not interfere with their threads.
+  if (shell.workflowRun !== undefined) return false;
   if (shell.lineage.relationshipToParent === "subagent" || shell.lineage.sideChat === true) {
     return false;
   }
@@ -206,20 +222,37 @@ function highRiskCommandReason(input: string): string | null {
 /** Whether resuming an interrupted run could repeat a destructive or externally visible action. */
 function detectHighRiskInterruptionBoundary(input: {
   readonly shell: Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest">;
-  readonly runtimeRequests: ReadonlyArray<Pick<OrchestrationV2RuntimeRequest, "status">>;
+  readonly runtimeRequests: ReadonlyArray<
+    Pick<OrchestrationV2RuntimeRequest, "status" | "kind" | "responseCapability">
+  >;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
 }): HighRiskInterruptionBoundary {
   if (input.shell.pendingRuntimeRequest !== null) {
     return { highRisk: true, reason: "pending runtime request" };
   }
-  if (input.runtimeRequests.some((request) => request.status === "pending")) {
-    return { highRisk: true, reason: "unresolved runtime request" };
+  for (const request of input.runtimeRequests) {
+    if (request.status === "pending") {
+      return { highRisk: true, reason: "unresolved runtime request" };
+    }
+    if (
+      (request.status === "cancelled" || request.status === "expired") &&
+      request.responseCapability.type === "not_resumable" &&
+      request.kind !== "dynamic_tool_call" &&
+      request.kind !== "auth_refresh"
+    ) {
+      return { highRisk: true, reason: "unrecoverable provider request" };
+    }
   }
   for (const item of input.turnItems) {
+    if (item.type === "secret_request") {
+      if (item.secretStatus === "pending" || item.secretStatus === "cancelled") {
+        return { highRisk: true, reason: "unresolved secret_request" };
+      }
+      continue;
+    }
     if (
       NON_TERMINAL_TURN_ITEM_STATUSES.has(item.status) &&
       (item.type === "approval_request" ||
-        item.type === "secret_request" ||
         item.type === "link_request" ||
         item.type === "handoff_request" ||
         item.type === "user_input_request")
@@ -257,6 +290,10 @@ interface TargetState {
   lanePath: string | null;
   confirmationReason: string | null;
   activeRunKey: string | null;
+  /** The run whose automatic resume was dispatched; one successful resume per run. */
+  lastDispatchedResumeRunId: RunId | null;
+  /** The failed run already counted, so a 45s probe cannot recount one failure. */
+  lastObservedFailureRunId: RunId | null;
   readonly fingerprintCounts: Map<string, number>;
 }
 
@@ -297,6 +334,8 @@ function freshState(input: {
     lanePath: null,
     confirmationReason: null,
     activeRunKey: null,
+    lastDispatchedResumeRunId: null,
+    lastObservedFailureRunId: null,
     fingerprintCounts: new Map(),
   };
 }
@@ -310,10 +349,30 @@ function resetState(state: TargetState, nowMs: number): void {
   state.lastErrorSummary = null;
   state.faultKind = null;
   state.confirmationReason = null;
+  state.activeRunKey = null;
+  state.lastDispatchedResumeRunId = null;
+  state.lastObservedFailureRunId = null;
   if (state.mutedUntilMs !== null && state.mutedUntilMs <= nowMs) {
     state.mutedUntilMs = null;
   }
   state.healthStatus = state.mutedUntilMs !== null ? "muted" : "healthy";
+}
+
+/**
+ * A run making progress is healthy again, but recovery counters stay: an interrupted continuation
+ * must keep counting toward the backoff schedule and the circuit breaker.
+ */
+function markProgressing(state: TargetState, nowMs: number): void {
+  if (state.circuitState === "open") return;
+  if (state.mutedUntilMs !== null && state.mutedUntilMs <= nowMs) {
+    state.mutedUntilMs = null;
+  }
+  if (state.mutedUntilMs !== null) {
+    state.healthStatus = "muted";
+    return;
+  }
+  state.healthStatus = "healthy";
+  state.nextRetryAtMs = null;
 }
 
 const make = Effect.gen(function* () {
@@ -328,8 +387,28 @@ const make = Effect.gen(function* () {
   let botTarget: TargetState | null = null;
   const logs: Array<BotWatchdogLogEntry> = [];
   const reportedAlerts = new Set<string>();
+  const reportedFaults = new Set<string>();
   const selfHealKeys = new Set<string>();
   let logSequence = 0;
+
+  const runKeyOf = (shell: OrchestrationV2ThreadShell): string =>
+    String(shell.latestRunId ?? shell.activeRunId ?? shell.status);
+
+  /** One log entry and lane sync per thread/run/fault, so a 45s probe cannot flood the ring buffer. */
+  const shouldReportFault = (
+    threadId: ThreadId,
+    runKey: string,
+    faultKind: BotWatchdogFaultKind,
+  ): boolean => {
+    const key = `${threadId}\0${runKey}\0${faultKind}`;
+    if (reportedFaults.has(key)) return false;
+    reportedFaults.add(key);
+    if (reportedFaults.size > 500) {
+      const oldest = reportedFaults.values().next().value;
+      if (oldest !== undefined) reportedFaults.delete(oldest);
+    }
+    return true;
+  };
 
   const appendLog = Effect.fnUntraced(function* (input: {
     readonly threadId: ThreadId | null;
@@ -421,7 +500,8 @@ const make = Effect.gen(function* () {
     readonly title: string;
   }): TargetState => {
     if (input.targetKind === "bot_router") {
-      if (botTarget === null) {
+      if (botTarget === null || botTarget.threadId !== input.threadId) {
+        // A self-heal may recreate the Bot thread; the target must follow the new thread and lane.
         botTarget = freshState(input);
       } else {
         botTarget.title = input.title;
@@ -484,18 +564,32 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** A clickable thread reference, falling back to the plain id when no environment is present. */
+  const threadRef = Effect.fnUntraced(function* (thread: {
+    readonly id: ThreadId;
+    readonly title: string;
+  }) {
+    const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+    const environmentId = Option.isSome(environment)
+      ? yield* environment.value.getEnvironmentId
+      : null;
+    return formatThreadLink({ environmentId, threadId: thread.id }, thread.title);
+  });
+
   const dispatchAlert = Effect.fnUntraced(function* (input: {
     readonly settings: ServerSettings;
     readonly threadId: ThreadId;
     readonly fingerprint: string;
     readonly summary: string;
     readonly text: string;
+    /** Overrides the fingerprint part of the dedupe key, e.g. to key on a particular run. */
+    readonly dedupeKey?: string | undefined;
   }) {
     const botThreadId = input.settings.botThreadId;
     if (botThreadId === null) return;
     // The Bot cannot alert itself: record the alert and stop.
     if (botThreadId === input.threadId) return;
-    const key = `${input.threadId}\0${input.fingerprint}`;
+    const key = `${input.threadId}\0${input.dedupeKey ?? input.fingerprint}`;
     if (reportedAlerts.has(key)) return;
     reportedAlerts.add(key);
     if (reportedAlerts.size > 500) {
@@ -538,19 +632,21 @@ const make = Effect.gen(function* () {
   const dispatchResume = Effect.fn("BotWatchdogService.dispatchResume")(function* (input: {
     readonly threadId: ThreadId;
     readonly runId: RunId;
-    readonly attempt: number;
+    /** `1`/`2`/`3` for automatic resumes; a unique token for manual ones. */
+    readonly commandKey: string;
   }) {
-    const anchor = yield* laneStore
-      .buildRecoveryAnchor(input.threadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    const text =
-      anchor ??
-      "<lane_state_anchor>\n(no lane state was available)\n</lane_state_anchor>\n\nThe previous run was interrupted before it settled. Continue the task from where it stopped, then report the outcome.";
+    const anchor =
+      (yield* laneStore
+        .buildRecoveryAnchor(input.threadId)
+        .pipe(Effect.orElseSucceed(() => null))) ??
+      "<lane_state_anchor>\n(no lane state was available)\n</lane_state_anchor>";
+    // The anchor alone is context, not an instruction: always append the resume directive.
+    const text = `${anchor}\n\nThe previous run was interrupted before it settled. Before repeating any action with side effects, check whether it already took effect, then continue from where it stopped and report the outcome.`;
     const commandId = CommandId.make(
-      `server:bot-watchdog-resume:${input.threadId}:${input.runId}:${input.attempt}`,
+      `server:bot-watchdog-resume:${input.threadId}:${input.runId}:${input.commandKey}`,
     );
     const messageId = MessageId.make(
-      `bot-watchdog-resume:${input.threadId}:${input.runId}:${input.attempt}`,
+      `bot-watchdog-resume:${input.threadId}:${input.runId}:${input.commandKey}`,
     );
     yield* engine.dispatch({
       type: "message.dispatch",
@@ -568,11 +664,15 @@ const make = Effect.gen(function* () {
 
   const markFailure = Effect.fnUntraced(function* (input: {
     readonly state: TargetState;
+    readonly runId: RunId | null;
     readonly fingerprint: string;
     readonly summary: string;
     readonly faultKind: BotWatchdogFaultKind;
   }) {
     const { state } = input;
+    // A settled run stays failed across probes and milestones; count it exactly once.
+    if (input.runId !== null && state.lastObservedFailureRunId === input.runId) return false;
+    if (input.runId !== null) state.lastObservedFailureRunId = input.runId;
     state.faultKind = input.faultKind;
     state.lastErrorFingerprint = input.fingerprint;
     state.lastErrorSummary = input.summary;
@@ -607,8 +707,14 @@ const make = Effect.gen(function* () {
     const blocked = shell.blockedOnThreadWait === true || nonPrTasks.length > 0;
     if (!blocked) return null;
 
+    // Only subagents of the run that is actually running can hold this thread; earlier runs'
+    // failures are history and must not be reported as a zombie wait now.
+    const activeRunId = shell.activeRunId ?? shell.latestRunId;
     const records = yield* projections
-      .getThreadRecords(shell.id, ["subagents"])
+      .getThreadRecords(shell.id, ["subagents"], {
+        omitSettledSubagents: true,
+        ...(activeRunId !== null ? { subagentRunIds: [activeRunId] } : {}),
+      })
       .pipe(Effect.orElseSucceed(() => null));
     const childIds = new Set<ThreadId>();
     for (const task of nonPrTasks) {
@@ -730,6 +836,10 @@ const make = Effect.gen(function* () {
       state.healthStatus = "awaiting_input";
       return;
     }
+    if (isSettledOrSnoozed(shell, input.nowMs)) {
+      markProgressing(state, input.nowMs);
+      return;
+    }
     if (shell.status === "interrupted") {
       yield* evaluateInterrupted({
         settings: input.settings,
@@ -747,16 +857,38 @@ const make = Effect.gen(function* () {
         errorCode: shell.lastErrorCode,
         errorMessage: shell.lastError,
       });
-      yield* markFailure({
+      const circuitOpened = yield* markFailure({
         state,
+        runId: shell.latestRunId ?? shell.activeRunId,
         fingerprint,
         summary: shell.lastError ?? "Bot thread run failed",
         faultKind: "bot_self_unhealthy",
       });
+      if (circuitOpened) {
+        const link = yield* threadRef(shell);
+        yield* dispatchAlert({
+          settings: input.settings,
+          threadId: botThreadId,
+          fingerprint,
+          dedupeKey: `${runKeyOf(shell)}\0circuit_open`,
+          summary: `Bot watchdog circuit opened on "${shell.title}"`,
+          text: [
+            `${effectiveBotName(input.settings.botName)} watchdog circuit opened after repeated failures.`,
+            "",
+            `- Thread: ${link}`,
+            `- Fingerprint: ${fingerprint}`,
+            `- Last error: ${state.lastErrorSummary}`,
+          ].join("\n"),
+        });
+      }
       return;
     }
     const queued =
-      shell.status === "queued" || shell.status === "preparing" || shell.status === "starting";
+      shell.status === "queued" ||
+      shell.status === "preparing" ||
+      shell.status === "starting" ||
+      shell.activityRunStatus === "preparing" ||
+      shell.activityRunStatus === "starting";
     const lastActivity = latestActivityMillis(shell);
     if (
       queued &&
@@ -765,32 +897,44 @@ const make = Effect.gen(function* () {
     ) {
       state.healthStatus = "stalled";
       state.faultKind = "queue_stuck";
-      yield* appendLog({
-        threadId: botThreadId,
-        targetKind: "bot_router",
-        action: "alert",
-        faultKind: "queue_stuck",
-        fingerprint: null,
-        message: "Bot queue did not advance for 5 minutes",
-      });
+      if (shouldReportFault(botThreadId, runKeyOf(shell), "queue_stuck")) {
+        yield* appendLog({
+          threadId: botThreadId,
+          targetKind: "bot_router",
+          action: "alert",
+          faultKind: "queue_stuck",
+          fingerprint: null,
+          message: "Bot queue did not advance for 5 minutes",
+        });
+      }
       return;
     }
-    const running = shell.status === "running" || shell.activityRunStatus === "running";
+    const running =
+      shell.status === "running" ||
+      shell.activityRunStatus === "running" ||
+      shell.activityRunStatus === "starting";
     if (running && lastActivity !== null && input.nowMs - lastActivity >= STALE_RUN_THRESHOLD_MS) {
       state.healthStatus = "stalled";
       state.faultKind = "silent_stall";
-      yield* appendLog({
-        threadId: botThreadId,
-        targetKind: "bot_router",
-        action: "alert",
-        faultKind: "silent_stall",
-        fingerprint: null,
-        message: "Bot run went silent for 20 minutes",
-      });
+      if (shouldReportFault(botThreadId, runKeyOf(shell), "silent_stall")) {
+        yield* appendLog({
+          threadId: botThreadId,
+          targetKind: "bot_router",
+          action: "alert",
+          faultKind: "silent_stall",
+          fingerprint: null,
+          message: "Bot run went silent for 20 minutes",
+        });
+      }
       return;
     }
-    if (!TERMINAL_RUN_STATUSES.has(shell.status)) {
-      resetState(state, input.nowMs);
+    if (!TERMINAL_THREAD_STATUSES.has(shell.status)) {
+      // A recovered self-heal is a real reset; any other progress keeps recovery counters intact.
+      if (state.faultKind === "bot_self_unhealthy") {
+        resetState(state, input.nowMs);
+      } else {
+        markProgressing(state, input.nowMs);
+      }
     }
   });
 
@@ -816,13 +960,12 @@ const make = Effect.gen(function* () {
 
       const runKey = `${shell.id}\0${runId}`;
       if (state.activeRunKey !== runKey) {
+        // A continuation run is another step of the same recovery episode: keep recoveryCount and
+        // fingerprintCounts, only reschedule the next backoff for the attempt that run will get.
         state.activeRunKey = runKey;
-        state.recoveryCount = 0;
-        state.fingerprintCounts.clear();
-        state.nextRetryAtMs = null;
-        state.lastErrorFingerprint = null;
-        state.lastErrorSummary = null;
-        state.confirmationReason = null;
+        state.nextRetryAtMs =
+          nowMs +
+          BACKOFF_SCHEDULE_MS[Math.min(state.recoveryCount, BACKOFF_SCHEDULE_MS.length - 1)]!;
         if (state.circuitState === "closed") state.healthStatus = "degraded";
       }
 
@@ -855,12 +998,18 @@ const make = Effect.gen(function* () {
         errorMessage: shell.lastError,
       });
       const summary = shell.lastError?.trim() ?? `run ${String(runId)} was interrupted`;
+      // Auto-remediation can be disabled for supervised threads; a high-risk boundary always wins,
+      // including for the Bot thread itself.
+      const autoRemediationBlocked =
+        boundary.highRisk || (state.targetKind !== "bot_router" && !settings.botAutoRemediate);
 
-      if (boundary.highRisk || !settings.botAutoRemediate) {
+      if (autoRemediationBlocked) {
         state.healthStatus = "awaiting_confirmation";
         state.faultKind = "restart_orphan";
-        state.confirmationReason = boundary.reason ?? "auto-remediation is disabled for this Bot";
+        state.confirmationReason =
+          boundary.reason ?? "auto-remediation is disabled for this thread";
         state.nextRetryAtMs = null;
+        if (!shouldReportFault(shell.id, runKey, "restart_orphan")) return;
         yield* appendLog({
           threadId: shell.id,
           targetKind: state.targetKind,
@@ -869,20 +1018,20 @@ const make = Effect.gen(function* () {
           fingerprint,
           message: `Automatic resume withheld: ${state.confirmationReason}`,
         });
-        const botName = effectiveBotName(settings.botName);
+        const link = yield* threadRef(shell);
         yield* dispatchAlert({
           settings,
           threadId: shell.id,
           fingerprint,
           summary: `Bot watchdog withheld auto-resume on "${shell.title}"`,
           text: [
-            `${botName} watchdog withheld automatic recovery.`,
+            `${effectiveBotName(settings.botName)} watchdog withheld automatic recovery.`,
             "",
-            `- Thread: ${String(shell.id)} "${shell.title}"`,
+            `- Thread: ${link}`,
             `- Interrupted run: ${String(runId)}`,
             `- Reason: ${state.confirmationReason}`,
             "",
-            "Inspect the lane state and the thread, then confirm with the user or call `bot.watchdog.action` with `recover_now` and `force: true`.",
+            "Inspect the lane state and the thread, then ask the user to confirm. Once confirmed, resume manually from the Watchdog panel or by telling the Bot to continue in this thread.",
           ].join("\n"),
         });
         yield* syncLane(state, shell, "awaiting_confirmation");
@@ -898,65 +1047,55 @@ const make = Effect.gen(function* () {
       state.lastErrorFingerprint = fingerprint;
       state.lastErrorSummary = summary;
 
-      if (state.recoveryCount >= MAX_RECOVERY_ATTEMPTS) {
-        yield* openCircuit(state, fingerprint, "Recovery attempt limit reached");
-        yield* syncLane(state, shell, "circuit_open");
-        return;
-      }
-
-      if (state.nextRetryAtMs === null) {
-        state.nextRetryAtMs = nowMs + BACKOFF_SCHEDULE_MS[0]!;
-        state.healthStatus = "stalled";
-        yield* syncLane(state, shell, "backoff_scheduled");
-        return;
-      }
-      if (nowMs < state.nextRetryAtMs) {
-        state.healthStatus = "stalled";
-        return;
-      }
-
-      const attempt = state.recoveryCount + 1;
-      yield* dispatchResume({ threadId: shell.id, runId, attempt }).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("Bot watchdog resume dispatch failed", {
-                threadId: shell.id,
-                runId,
-                cause,
-              }),
-        ),
+      const runsRecords = yield* projections
+        .getThreadRecords(shell.id, ["runs"], { latestRunLimit: 30 })
+        .pipe(Effect.orElseSucceed(() => null));
+      const runs = runsRecords?.runs ?? [];
+      const runsById = new Map(runs.map((run) => [run.id, run]));
+      // A continuation of this run may already exist (the built-in RestartContinuation or our own
+      // earlier resume). Never dispatch a second one for the same run.
+      const existingContinuation = runs.find(
+        (run) =>
+          run.id !== runId &&
+          (run.restartContinuationOfRunId === runId || run.manualContinuationOfRunId === runId),
       );
-      state.recoveryCount = attempt;
-      state.lastRecoveredAtMs = nowMs;
-      state.healthStatus = "degraded";
-      state.nextRetryAtMs =
-        attempt >= MAX_RECOVERY_ATTEMPTS
-          ? null
-          : nowMs + BACKOFF_SCHEDULE_MS[Math.min(attempt, BACKOFF_SCHEDULE_MS.length - 1)]!;
-      const fingerprintCount = (state.fingerprintCounts.get(fingerprint) ?? 0) + 1;
-      state.fingerprintCounts.set(fingerprint, fingerprintCount);
-      yield* appendLog({
-        threadId: shell.id,
-        targetKind: state.targetKind,
-        action: "auto_resume",
-        faultKind: "restart_orphan",
-        fingerprint,
-        message: `Automatic resume attempt ${attempt}/${MAX_RECOVERY_ATTEMPTS} for run ${String(runId)}`,
-      });
-      yield* syncLane(state, shell, "auto_resume");
+      if (
+        existingContinuation !== undefined &&
+        !TERMINAL_RUN_STATUSES.has(existingContinuation.status)
+      ) {
+        state.healthStatus = "degraded";
+        return;
+      }
 
-      if (attempt >= MAX_RECOVERY_ATTEMPTS || fingerprintCount >= MAX_RECOVERY_ATTEMPTS) {
+      let chainLength = 0;
+      let chainCursor: OrchestrationV2Run | undefined = runsById.get(runId);
+      const seenChain = new Set<RunId>();
+      while (chainCursor !== undefined && chainLength < MAX_RECOVERY_ATTEMPTS + 8) {
+        const parentId =
+          chainCursor.manualContinuationOfRunId ?? chainCursor.restartContinuationOfRunId;
+        if (parentId === undefined || seenChain.has(parentId)) break;
+        const parent = runsById.get(parentId);
+        if (parent === undefined) break;
+        const requestedMs = millisOf(parent.requestedAt);
+        if (requestedMs !== null && nowMs - requestedMs > CONTINUATION_CHAIN_WINDOW_MS) break;
+        seenChain.add(parentId);
+        chainLength += 1;
+        chainCursor = parent;
+      }
+
+      if (state.recoveryCount >= MAX_RECOVERY_ATTEMPTS || chainLength >= MAX_RECOVERY_ATTEMPTS) {
         yield* openCircuit(state, fingerprint, "Recovery attempt limit reached");
+        const link = yield* threadRef(shell);
         yield* dispatchAlert({
           settings,
           threadId: shell.id,
           fingerprint,
+          dedupeKey: `${runKey}\0circuit_open`,
           summary: `Bot watchdog circuit opened on "${shell.title}"`,
           text: [
             `${effectiveBotName(settings.botName)} watchdog circuit opened after repeated recovery attempts.`,
             "",
-            `- Thread: ${String(shell.id)} "${shell.title}"`,
+            `- Thread: ${link}`,
             `- Run: ${String(runId)}`,
             `- Fingerprint: ${fingerprint}`,
             `- Last error: ${summary}`,
@@ -965,7 +1104,62 @@ const make = Effect.gen(function* () {
           ].join("\n"),
         });
         yield* syncLane(state, shell, "circuit_open");
+        return;
       }
+
+      if (state.lastDispatchedResumeRunId === runId) {
+        // This run already got its one successful resume; wait for the continuation to start.
+        state.healthStatus = "degraded";
+        return;
+      }
+
+      if (state.nextRetryAtMs === null) {
+        state.nextRetryAtMs =
+          nowMs +
+          BACKOFF_SCHEDULE_MS[Math.min(state.recoveryCount, BACKOFF_SCHEDULE_MS.length - 1)]!;
+      }
+      if (nowMs < state.nextRetryAtMs) {
+        state.healthStatus = "stalled";
+        return;
+      }
+
+      const attempt = state.recoveryCount + 1;
+      const dispatched = yield* dispatchResume({
+        threadId: shell.id,
+        runId,
+        commandKey: String(attempt),
+      }).pipe(
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Bot watchdog resume dispatch failed", {
+                threadId: shell.id,
+                runId,
+                cause,
+              }).pipe(Effect.as(false)),
+        ),
+      );
+      state.recoveryCount = attempt;
+      state.lastRecoveredAtMs = nowMs;
+      state.healthStatus = dispatched ? "degraded" : "stalled";
+      state.nextRetryAtMs =
+        nowMs + BACKOFF_SCHEDULE_MS[Math.min(attempt, BACKOFF_SCHEDULE_MS.length - 1)]!;
+      if (dispatched) state.lastDispatchedResumeRunId = runId;
+      // Count each observed orphan interruption for the lane's fingerprint history; the circuit
+      // itself is driven by recoveryCount/chainLength so the third resume still gets to run.
+      state.fingerprintCounts.set(fingerprint, (state.fingerprintCounts.get(fingerprint) ?? 0) + 1);
+      yield* appendLog({
+        threadId: shell.id,
+        targetKind: state.targetKind,
+        action: "auto_resume",
+        faultKind: "restart_orphan",
+        fingerprint,
+        message: dispatched
+          ? `Automatic resume attempt ${attempt}/${MAX_RECOVERY_ATTEMPTS} for run ${String(runId)}`
+          : `Automatic resume attempt ${attempt}/${MAX_RECOVERY_ATTEMPTS} failed to dispatch for run ${String(runId)}`,
+      });
+      yield* syncLane(state, shell, dispatched ? "auto_resume" : "dispatch_failed");
     },
   );
 
@@ -998,6 +1192,11 @@ const make = Effect.gen(function* () {
       state.nextRetryAtMs = null;
       return;
     }
+    // A settled or snoozed thread must not accrue failures or open the circuit, whatever its status.
+    if (isSettledOrSnoozed(shell, nowMs)) {
+      markProgressing(state, nowMs);
+      return;
+    }
     if (shell.status === "interrupted") {
       yield* evaluateInterrupted({ settings, shell, state, nowMs, byId: input.byId });
       return;
@@ -1012,20 +1211,23 @@ const make = Effect.gen(function* () {
       const summary = shell.lastError?.trim() ?? "run failed";
       const circuitOpened = yield* markFailure({
         state,
+        runId: shell.latestRunId ?? shell.activeRunId,
         fingerprint,
         summary,
         faultKind: "repeated_failure",
       });
       if (circuitOpened) {
+        const link = yield* threadRef(shell);
         yield* dispatchAlert({
           settings,
           threadId: shell.id,
           fingerprint,
+          dedupeKey: `${runKeyOf(shell)}\0circuit_open`,
           summary: `Bot watchdog circuit opened on "${shell.title}"`,
           text: [
             `${effectiveBotName(settings.botName)} watchdog circuit opened after repeated failures.`,
             "",
-            `- Thread: ${String(shell.id)} "${shell.title}"`,
+            `- Thread: ${link}`,
             `- Fingerprint: ${fingerprint}`,
             `- Last error: ${summary}`,
           ].join("\n"),
@@ -1035,26 +1237,48 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    if (isSettledOrSnoozed(shell, nowMs)) return;
-
     const queued =
-      shell.status === "queued" || shell.status === "preparing" || shell.status === "starting";
+      shell.status === "queued" ||
+      shell.status === "preparing" ||
+      shell.status === "starting" ||
+      shell.activityRunStatus === "preparing" ||
+      shell.activityRunStatus === "starting";
     const lastActivity = latestActivityMillis(shell);
     if (queued) {
       if (lastActivity !== null && nowMs - lastActivity >= QUEUED_STUCK_THRESHOLD_MS) {
         state.healthStatus = "stalled";
         state.faultKind = "queue_stuck";
-        yield* appendLog({
-          threadId: shell.id,
-          targetKind: state.targetKind,
-          action: "alert",
-          faultKind: "queue_stuck",
-          fingerprint: null,
-          message: "Queued run did not advance for 5 minutes",
-        });
-        yield* syncLane(state, shell, "queue_stuck");
+        if (shouldReportFault(shell.id, runKeyOf(shell), "queue_stuck")) {
+          yield* appendLog({
+            threadId: shell.id,
+            targetKind: state.targetKind,
+            action: "alert",
+            faultKind: "queue_stuck",
+            fingerprint: null,
+            message: "Queued run did not advance for 5 minutes",
+          });
+          const link = yield* threadRef(shell);
+          yield* dispatchAlert({
+            settings,
+            threadId: shell.id,
+            fingerprint: normalizeErrorFingerprint({
+              faultKind: "queue_stuck",
+              errorMessage: "queued run did not advance",
+            }),
+            dedupeKey: `${runKeyOf(shell)}\0queue_stuck`,
+            summary: `Bot watchdog saw a stuck queue on "${shell.title}"`,
+            text: [
+              `${effectiveBotName(settings.botName)} watchdog saw a queued run that did not advance.`,
+              "",
+              `- Thread: ${link}`,
+              "",
+              "Inspect the thread and decide whether to retry or stop the queued run.",
+            ].join("\n"),
+          });
+          yield* syncLane(state, shell, "queue_stuck");
+        }
       } else {
-        resetState(state, nowMs);
+        markProgressing(state, nowMs);
       }
       return;
     }
@@ -1069,6 +1293,7 @@ const make = Effect.gen(function* () {
       });
       state.lastErrorFingerprint = fingerprint;
       state.lastErrorSummary = zombie;
+      if (!shouldReportFault(shell.id, runKeyOf(shell), "zombie_subagent")) return;
       yield* appendLog({
         threadId: shell.id,
         targetKind: state.targetKind,
@@ -1077,15 +1302,17 @@ const make = Effect.gen(function* () {
         fingerprint,
         message: zombie,
       });
+      const link = yield* threadRef(shell);
       yield* dispatchAlert({
         settings,
         threadId: shell.id,
         fingerprint,
+        dedupeKey: `${runKeyOf(shell)}\0zombie_subagent`,
         summary: `Bot watchdog broke a zombie wait on "${shell.title}"`,
         text: [
           `${effectiveBotName(settings.botName)} watchdog detected a zombie subagent wait.`,
           "",
-          `- Thread: ${String(shell.id)} "${shell.title}"`,
+          `- Thread: ${link}`,
           `- Detail: ${zombie}`,
           "",
           "Inspect the child thread and decide whether to stop or re-drive the parent.",
@@ -1099,7 +1326,8 @@ const make = Effect.gen(function* () {
       (task) => !isPullRequestWatchTask(task),
     );
     if (shell.blockedOnThreadWait === true || nonPrTasks.length > 0) {
-      state.healthStatus = "degraded";
+      // Waiting on a healthy child or background task is normal work, not degradation.
+      markProgressing(state, nowMs);
       return;
     }
 
@@ -1116,6 +1344,7 @@ const make = Effect.gen(function* () {
       });
       state.lastErrorFingerprint = fingerprint;
       state.lastErrorSummary = `no activity for ${Math.floor((nowMs - lastActivity) / 60_000)} minutes`;
+      if (!shouldReportFault(shell.id, runKeyOf(shell), "silent_stall")) return;
       yield* appendLog({
         threadId: shell.id,
         targetKind: state.targetKind,
@@ -1124,26 +1353,28 @@ const make = Effect.gen(function* () {
         fingerprint,
         message: state.lastErrorSummary,
       });
+      const link = yield* threadRef(shell);
       yield* dispatchAlert({
         settings,
         threadId: shell.id,
         fingerprint,
+        dedupeKey: `${runKeyOf(shell)}\0silent_stall`,
         summary: `Bot watchdog saw a silent run on "${shell.title}"`,
         text: [
           `${effectiveBotName(settings.botName)} watchdog detected a silent run.`,
           "",
-          `- Thread: ${String(shell.id)} "${shell.title}"`,
+          `- Thread: ${link}`,
           `- Detail: ${state.lastErrorSummary}`,
           "",
-          "Inspect the thread with `t3_thread_read` and decide whether to retry or stop.",
+          "Inspect the thread and decide whether to retry or stop.",
         ].join("\n"),
       });
       yield* syncLane(state, shell, "silent_stall");
       return;
     }
 
-    if (!TERMINAL_RUN_STATUSES.has(shell.status)) {
-      resetState(state, nowMs);
+    if (!TERMINAL_THREAD_STATUSES.has(shell.status)) {
+      markProgressing(state, nowMs);
     }
   });
 
@@ -1156,7 +1387,9 @@ const make = Effect.gen(function* () {
     const snapshot = yield* projections
       .getShellSnapshot({ location: "active" })
       .pipe(Effect.orElseSucceed(() => null));
-    const threads = snapshot?.threads ?? [];
+    // A transient read failure must not wipe circuits, mutes, or recovery counters.
+    if (snapshot === null) return;
+    const threads = snapshot.threads;
     const byId = new Map(threads.map((thread) => [thread.id, thread]));
 
     const botShell =
@@ -1200,38 +1433,71 @@ const make = Effect.gen(function* () {
       yield* resetTarget(threadId);
       return;
     }
-    if (event.outcome === "failed") {
-      if (shell === null) return;
-      const state = stateFor({
-        threadId,
-        targetKind: isBot ? "bot_router" : "supervised_thread",
-        title: shell.title,
-      });
-      state.lastCheckedAtMs = nowMs;
-      const fingerprint = normalizeErrorFingerprint({
-        faultKind: isBot ? "bot_self_unhealthy" : "repeated_failure",
-        errorClass: shell.lastErrorClass,
-        errorCode: shell.lastErrorCode,
-        errorMessage: shell.lastError,
-      });
-      yield* markFailure({
-        state,
-        fingerprint,
-        summary: shell.lastError?.trim() ?? "run failed",
-        faultKind: isBot ? "bot_self_unhealthy" : "repeated_failure",
-      });
-      yield* refreshLanePath(state);
-      yield* syncLane(state, shell, "failure");
-      return;
-    }
-    if (event.outcome !== "interrupted") return;
     if (shell === null) return;
+
     const state = stateFor({
       threadId,
       targetKind: isBot ? "bot_router" : "supervised_thread",
       title: shell.title,
     });
     state.lastCheckedAtMs = nowMs;
+
+    // Milestones obey the same guards as the 45s probe: a muted, open, settled, or snoozed thread
+    // neither counts a failure nor raises a new alert.
+    if (state.mutedUntilMs !== null && state.mutedUntilMs > nowMs) {
+      state.healthStatus = "muted";
+      return;
+    }
+    if (state.circuitState === "open") {
+      state.healthStatus = "circuit_open";
+      return;
+    }
+    if (isSettledOrSnoozed(shell, nowMs)) {
+      markProgressing(state, nowMs);
+      return;
+    }
+
+    if (event.outcome === "failed") {
+      const fingerprint = normalizeErrorFingerprint({
+        faultKind: isBot ? "bot_self_unhealthy" : "repeated_failure",
+        errorClass: shell.lastErrorClass,
+        errorCode: shell.lastErrorCode,
+        errorMessage: shell.lastError,
+      });
+      const circuitOpened = yield* markFailure({
+        state,
+        runId: event.runId,
+        fingerprint,
+        summary: shell.lastError?.trim() ?? "run failed",
+        faultKind: isBot ? "bot_self_unhealthy" : "repeated_failure",
+      });
+      if (circuitOpened) {
+        const link = yield* threadRef(shell);
+        yield* dispatchAlert({
+          settings,
+          threadId,
+          fingerprint,
+          dedupeKey: `${String(event.runId)}\0circuit_open`,
+          summary: `Bot watchdog circuit opened on "${shell.title}"`,
+          text: [
+            `${effectiveBotName(settings.botName)} watchdog circuit opened after repeated failures.`,
+            "",
+            `- Thread: ${link}`,
+            `- Run: ${String(event.runId)}`,
+            `- Fingerprint: ${fingerprint}`,
+            `- Last error: ${state.lastErrorSummary}`,
+          ].join("\n"),
+        });
+      }
+      yield* refreshLanePath(state);
+      yield* syncLane(state, shell, "failure");
+      return;
+    }
+    if (event.outcome !== "interrupted") return;
+    // The queued next message may already have started a new run: only the run the shell still
+    // reports as interrupted may be treated as an orphan.
+    if (shell.status !== "interrupted") return;
+    if ((shell.latestRunId ?? shell.activeRunId) !== event.runId) return;
     yield* refreshLanePath(state);
     yield* evaluateInterrupted({ settings, shell, state, nowMs, byId });
   });
@@ -1305,13 +1571,40 @@ const make = Effect.gen(function* () {
         if (state.healthStatus === "awaiting_confirmation" && input.force !== true) {
           return yield* new BotWatchdogError({ reason: "confirmation_required" });
         }
+        const runId = shell.latestRunId ?? shell.activeRunId;
+        // Check the boundary even before the first probe populated the state: a manual recovery
+        // must still stop at a destructive or externally visible interruption point.
+        if (shell.status === "interrupted" && runId !== null && input.force !== true) {
+          const records = yield* projections
+            .getThreadRecords(threadId, ["turnItems", "runtimeRequests"], { runIds: [runId] })
+            .pipe(Effect.orElseSucceed(() => null));
+          const boundary = detectHighRiskInterruptionBoundary({
+            shell,
+            runtimeRequests: records?.runtimeRequests ?? [],
+            turnItems: (records?.turnItems ?? []).filter((item) => item.runId === runId),
+          });
+          if (boundary.highRisk) {
+            state.healthStatus = "awaiting_confirmation";
+            state.faultKind = "restart_orphan";
+            state.confirmationReason = boundary.reason;
+            state.nextRetryAtMs = null;
+            yield* syncLane(state, shell, "awaiting_confirmation");
+            return yield* new BotWatchdogError({ reason: "confirmation_required" });
+          }
+        }
         resetState(state, nowMs);
         state.confirmationReason = null;
-        const runId = shell.latestRunId ?? shell.activeRunId;
         if (shell.status === "interrupted" && runId !== null) {
-          yield* dispatchResume({ threadId, runId, attempt: 1 }).pipe(
+          // A manual resume must not collide with the automatic `attempt: 1` command id, or the
+          // orchestrator would dedupe it as an already-dispatched command.
+          yield* dispatchResume({
+            threadId,
+            runId,
+            commandKey: `manual:${nowMs}`,
+          }).pipe(
             Effect.mapError((cause) => new BotWatchdogError({ reason: "action_failed", cause })),
           );
+          state.lastDispatchedResumeRunId = runId;
           state.recoveryCount = 1;
           state.lastRecoveredAtMs = nowMs;
           state.healthStatus = "degraded";
@@ -1389,6 +1682,16 @@ const make = Effect.gen(function* () {
 
   // Untraced: runs for every domain event and returns immediately for most of them.
   const handleDomainEvent = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
+    // Synchronous filter first: streaming deltas are the overwhelming majority of events, and none
+    // of them may costs a settings read or a SQLite query.
+    const relevant =
+      (event.type === "message.updated" &&
+        event.payload.role === "user" &&
+        !event.payload.streaming) ||
+      (event.type === "turn-item.updated" && event.payload.type === "compaction") ||
+      (event.type === "run.updated" && event.payload.status === "completed");
+    if (!relevant) return;
+
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (settings === null || !settings.botEnabled) return;
     const isBot = settings.botThreadId === event.threadId;
@@ -1403,11 +1706,7 @@ const make = Effect.gen(function* () {
 
     if (event.type === "message.updated") {
       const message = event.payload;
-      if (
-        message.role === "user" &&
-        message.createdBy === "user" &&
-        message.notification === undefined
-      ) {
+      if (message.createdBy === "user" && message.notification === undefined) {
         yield* resetTarget(event.threadId);
       }
       if (isCompactionCommandMessage(message)) {
