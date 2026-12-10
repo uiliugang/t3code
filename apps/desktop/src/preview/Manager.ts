@@ -67,6 +67,7 @@ import { msg } from "gt-i18n";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
+import * as ZenCookieAutoSync from "./BrowserImport/ZenCookieAutoSync.ts";
 import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import {
@@ -600,6 +601,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const browserSession = yield* BrowserSession.BrowserSession;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
   const passkeys = yield* PreviewPasskeys.PreviewPasskeys;
+  // Optional: the service is absent in builds and tests without cookie import. Capture it here
+  // rather than depending on an ambient runtime context at each navigation.
+  const cookieAutoSync = yield* Effect.serviceOption(ZenCookieAutoSync.ZenCookieAutoSync);
   const context = yield* Effect.context<never>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
@@ -2160,6 +2164,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       latestNavStatus.url === pendingUrl &&
       wc.getURL() !== pendingUrl
     ) {
+      // The guest attached after the first navigation started; refresh the opt-in cookie sync
+      // before its pending page reads sign-in state. Best-effort, exactly like `navigate`.
+      yield* Option.match(cookieAutoSync, {
+        onNone: () => Effect.void,
+        onSome: (service) => service.syncBeforeNavigate(),
+      }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
       runFork(
         attemptPromise({ operation: "registerWebview.loadPendingUrl", tabId, webContentsId }, () =>
           wc.loadURL(pendingUrl),
@@ -2334,6 +2344,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     }
     yield* leaveBusyPage(wc);
     leavingGuests.add(wc.id);
+    // Opt-in Zen/Firefox sync refreshes cookies before the page reads them. It is best-effort:
+    // the service's fingerprint check makes an unchanged database a no-op, and navigation never waits long.
+    yield* Option.match(cookieAutoSync, {
+      onNone: () => Effect.void,
+      onSome: (service) => service.syncBeforeNavigate(),
+    }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
     if (wc.getURL() === url) {
       yield* attempt({ operation: "navigate.reload", tabId, webContentsId: wc.id }, () =>
         wc.reload(),

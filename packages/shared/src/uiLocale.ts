@@ -5358,6 +5358,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Choose which cookies to import for {environment}.": "选择要为 {environment} 导入的 Cookie。",
   From: "来源",
   Into: "目标",
+  Container: "容器",
   "New profile": "新建配置档",
   "Importing cookies": "正在导入 Cookie",
   "This may take a moment.": "这可能需要一点时间。",

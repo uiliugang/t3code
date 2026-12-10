@@ -123,6 +123,10 @@ export function createPreviewEnvironmentAtoms<R, E>(
       staleTimeMs: 5_000,
       execute: listBackends,
     }),
+    probeChromiumCdp: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:probe-chromium-cdp",
+      tag: WS_METHODS.previewProbeChromiumCdp,
+    }),
     resolveHandoff: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:resolve-handoff",
       tag: WS_METHODS.previewResolveHandoff,

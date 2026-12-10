@@ -6,8 +6,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as NodeSqlite from "node:sqlite";
 
-import { snapshotCookieDatabase } from "./CookieDatabase.ts";
+import { copySqliteWithWal, snapshotCookieDatabase } from "./CookieDatabase.ts";
 
 const runNode = <A, E>(
   effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path | Scope.Scope>,
@@ -37,6 +38,46 @@ describe("snapshotCookieDatabase", () => {
           return yield* sql<{ readonly name: string }>`SELECT name FROM cookies`;
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: snapshot, readonly: true })));
         expect(rows).toEqual([{ name: "committed-in-wal" }]);
+      }),
+    ),
+  );
+
+  it.effect("copies a live WAL read-only and leaves the source untouched", () =>
+    runNode(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sourceDirectory = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3code-cookie-copy-source-",
+        });
+        const source = path.join(sourceDirectory, "cookies.sqlite");
+        const writer = yield* Effect.acquireRelease(
+          Effect.sync(() => new NodeSqlite.DatabaseSync(source)),
+          (database) => Effect.sync(() => database.close()),
+        );
+        yield* Effect.sync(() => {
+          writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+          writer.exec("CREATE TABLE cookies(name TEXT NOT NULL)");
+          writer.exec("INSERT INTO cookies(name) VALUES ('uncheckpointed')");
+        });
+        const sourceBefore = {
+          database: yield* fileSystem.readFile(source),
+          wal: yield* fileSystem.readFile(`${source}-wal`),
+        };
+
+        const copy = yield* copySqliteWithWal(source);
+        const rows = yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return yield* sql<{ readonly name: string }>`SELECT name FROM cookies`;
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: copy, readonly: true })));
+        expect(rows).toEqual([{ name: "uncheckpointed" }]);
+
+        const sourceAfter = {
+          database: yield* fileSystem.readFile(source),
+          wal: yield* fileSystem.readFile(`${source}-wal`),
+        };
+        expect(Array.from(sourceAfter.database)).toEqual(Array.from(sourceBefore.database));
+        expect(Array.from(sourceAfter.wal)).toEqual(Array.from(sourceBefore.wal));
       }),
     ),
   );

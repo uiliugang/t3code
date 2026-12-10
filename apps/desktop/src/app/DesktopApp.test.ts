@@ -56,6 +56,7 @@ import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 
 import * as BrowserImport from "../preview/BrowserImport/BrowserImport.ts";
+import * as ZenCookieAutoSync from "../preview/BrowserImport/ZenCookieAutoSync.ts";
 import * as DesktopBackendConfiguration from "../backend/DesktopBackendConfiguration.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
 import * as DesktopCliShim from "./DesktopCliShim.ts";
@@ -204,6 +205,19 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
       Effect.provide(
         Layer.mergeAll(
           Layer.mock(BrowserImport.BrowserImport, {}),
+          Layer.succeed(ZenCookieAutoSync.ZenCookieAutoSync, {
+            configure: () => Effect.void,
+            syncNow: () =>
+              Effect.succeed({ imported: 0, skipped: 0, syncedAt: "1970-01-01T00:00:00.000Z" }),
+            syncBeforeNavigate: () => Effect.void,
+            getStatus: Effect.succeed({
+              enabled: false,
+              syncing: false,
+              lastSyncedAt: null,
+              lastImported: 0,
+              lastError: null,
+            }),
+          }),
           Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
           Layer.mock(DesktopBackendConfiguration.DesktopBackendConfiguration, {}),
           Layer.mock(DesktopCliCommand.DesktopCliCommand, {}),

@@ -146,6 +146,7 @@ import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
 import * as ServerBrowserStream from "./preview/ServerBrowserStream.ts";
 import * as BrowserBridgeStream from "./preview/BrowserBridgeStream.ts";
 import * as WebExtensionBackend from "./preview/WebExtensionBackend.ts";
+import * as ExternalChromiumBackend from "./preview/ExternalChromiumBackend.ts";
 import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as SourceControlToolInstaller from "./sourceControl/SourceControlToolInstaller.ts";
@@ -1501,6 +1502,7 @@ const layerMakeServer = Layer.unwrap(
         Layer.provide(UsageLimitLogin.layer),
         Layer.provide(ServerBrowser.layer.pipe(Layer.provide(PreviewAgentActivity.layer))),
         Layer.provide(WebExtensionBackend.layer),
+        Layer.provide(ExternalChromiumBackend.layer),
         Layer.provide(BrowserBackendRegistry.layer),
         Layer.provide(PreviewBrowser.layer),
         Layer.provide(PreviewAutomationBroker.layer),

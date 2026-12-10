@@ -231,6 +231,64 @@ describe("BrowserImport.importCookies", () => {
   );
 
   it.effect.skipIf(!symlinksSupported)(
+    "lists a running Firefox profile but still blocks a running Chromium browser",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3code-running-source-",
+        });
+        const firefoxRoot = `${home}/Library/Application Support/Firefox`;
+        const firefoxProfile = `${firefoxRoot}/Profiles/ff.default`;
+        yield* fileSystem.makeDirectory(firefoxProfile, { recursive: true });
+        yield* Effect.sync(() => {
+          const database = new NodeSqlite.DatabaseSync(`${firefoxProfile}/cookies.sqlite`);
+          database.exec(
+            "create table moz_cookies (host text, name text, value text, path text, expiry integer, isSecure integer, isHttpOnly integer, sameSite integer, originAttributes text not null default '')",
+          );
+          database.close();
+        });
+        yield* fileSystem.writeFileString(
+          `${firefoxRoot}/profiles.ini`,
+          "[Profile0]\nName=Personal\nIsRelative=1\nPath=Profiles/ff.default\n",
+        );
+        yield* fileSystem.symlink("foreign-host:+4242", `${firefoxProfile}/lock`);
+
+        const chromeRoot = `${home}/Library/Application Support/Google/Chrome`;
+        yield* fileSystem.makeDirectory(`${chromeRoot}/Default/Network`, { recursive: true });
+        yield* fileSystem.writeFileString(`${chromeRoot}/Default/Network/Cookies`, "db");
+        yield* fileSystem.writeFileString(
+          `${chromeRoot}/Local State`,
+          JSON.stringify({ profile: { info_cache: { Default: { name: "Personal" } } } }),
+        );
+        yield* fileSystem.symlink("another-host-1234", `${chromeRoot}/SingletonLock`);
+
+        const importer = yield* BrowserImport.BrowserImport.pipe(
+          Effect.provide(
+            BrowserImport.layer.pipe(
+              Layer.provide(layerRejectedBeforeSession),
+              Layer.provide(DesktopManagedPolicy.layerTest()),
+              Layer.provide(Layer.succeed(HostProcess.Environment, { HOME: home })),
+              Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
+              Layer.provide(Layer.succeed(HostProcess.ExecutablePath, "/fixture/t3code")),
+              Layer.provide(
+                Layer.succeed(HostProcess.Addresses, Effect.succeed(new Set(["127.0.0.1", "::1"]))),
+              ),
+              Layer.provide(NodeServices.layer),
+            ),
+          ),
+        );
+
+        const sources = yield* importer.listSources;
+        assert.isUndefined(sources.find((source) => source.id === "firefox")?.unavailable);
+        assert.equal(
+          sources.find((source) => source.id === "chrome")?.unavailable,
+          "browserRunning",
+        );
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
     "refuses to import while the source browser holds its profile",
     () =>
       Effect.gen(function* () {

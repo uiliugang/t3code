@@ -24,6 +24,7 @@ import {
   isSourceInstalled,
   isSourceRunning,
   listSourceProfiles,
+  parseFirefoxContainers,
   sourcePathContext,
 } from "./Sources.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
@@ -81,6 +82,86 @@ const writeFirefoxCookieDatabase = (
     for (let index = 0; index < containerCount; index += 1) insert.run("^userContextId=2");
     database.close();
   });
+
+describe("parseFirefoxContainers", () => {
+  it("keeps the default container first and reads public identities", () => {
+    const containers = parseFirefoxContainers(
+      JSON.stringify({
+        identities: [
+          {
+            userContextId: 2,
+            public: true,
+            name: "Clients",
+            color: "blue",
+            icon: "briefcase",
+          },
+          { userContextId: 3, public: true, l10nId: "userContextWork.label" },
+          { userContextId: 4, public: true, l10nID: "userContextShopping.label" },
+          { userContextId: 5, public: false, name: "Private" },
+          { userContextId: 6, public: false, l10nId: "userContextBanking.label" },
+          { userContextId: 7, public: true },
+        ],
+      }),
+    );
+    assert.deepEqual(containers, [
+      { userContextId: 0, name: "Default" },
+      { userContextId: 2, name: "Clients", color: "blue", icon: "briefcase" },
+      { userContextId: 3, name: "Work" },
+      { userContextId: 4, name: "Shopping" },
+      { userContextId: 7, name: "Container 7" },
+    ]);
+  });
+
+  it("falls back to the default container for malformed or empty metadata", () => {
+    assert.deepEqual(parseFirefoxContainers("not json"), [{ userContextId: 0, name: "Default" }]);
+    assert.deepEqual(parseFirefoxContainers("{}"), [{ userContextId: 0, name: "Default" }]);
+  });
+
+  it.effect("attaches containers to listed Firefox profiles", () =>
+    run(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-containers-" });
+        const context = yield* sourcePathContext.pipe(
+          Effect.provideService(HostProcess.Environment, { HOME: home }),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+        const root = firefox.userDataDirectory(context)!;
+        const directory = path.join(root, "Profiles", "containers.default");
+        yield* fileSystem.makeDirectory(directory, { recursive: true });
+        yield* writeFirefoxCookieDatabase(path.join(directory, "cookies.sqlite"), 1, 0);
+        yield* fileSystem.writeFileString(
+          path.join(root, "profiles.ini"),
+          [
+            "[Profile0]",
+            "Name=Containers",
+            "IsRelative=1",
+            "Path=Profiles/containers.default",
+          ].join("\n"),
+        );
+        yield* fileSystem.writeFileString(
+          path.join(directory, "containers.json"),
+          JSON.stringify({
+            identities: [{ userContextId: 1, public: true, name: "Work" }],
+          }),
+        );
+
+        assert.deepEqual(yield* listSourceProfiles(firefox, context), [
+          {
+            directory: path.join("Profiles", "containers.default"),
+            name: "Containers",
+            cookieCount: 1,
+            containers: [
+              { userContextId: 0, name: "Default" },
+              { userContextId: 1, name: "Work" },
+            ],
+          },
+        ]);
+      }),
+    ),
+  );
+});
 
 describe("isSourceRunning", () => {
   it.effect.skipIf(!symlinksSupported)(
@@ -405,6 +486,56 @@ describe("Zen", () => {
           yield* resolveCookieDatabase(zen, context, profile),
           context.path.join(profile, "cookies.sqlite"),
         );
+      }),
+    ),
+  );
+
+  it.effect("counts uncheckpointed WAL cookies while the browser holds no -shm sidecar", () =>
+    run(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-zen-wal-" });
+        const context = yield* sourcePathContext.pipe(
+          Effect.provideService(HostProcess.Environment, { HOME: home }),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+        const root = zen.userDataDirectory(context)!;
+        const directory = context.path.join(root, "Profiles", "zen.default");
+        yield* fileSystem.makeDirectory(directory, { recursive: true });
+        const databasePath = context.path.join(directory, "cookies.sqlite");
+        // A running Zen appends to its WAL and may leave no readable -shm behind.
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            const database = new NodeSqlite.DatabaseSync(databasePath);
+            database.exec("pragma journal_mode = WAL");
+            database.exec("pragma wal_autocheckpoint = 0");
+            database.exec("create table moz_cookies (originAttributes text not null default '')");
+            const insert = database.prepare(
+              "insert into moz_cookies (originAttributes) values (?)",
+            );
+            for (const attributes of ["", "", "", "^userContextId=2"]) insert.run(attributes);
+            return database;
+          }),
+          (database) => Effect.sync(() => database.close()),
+        );
+        yield* fileSystem.remove(`${databasePath}-shm`).pipe(Effect.orElseSucceed(() => undefined));
+        yield* fileSystem.writeFileString(
+          context.path.join(root, "profiles.ini"),
+          "[Profile0]\nName=Zen\nIsRelative=1\nPath=Profiles/zen.default\n",
+        );
+
+        assert.deepEqual(yield* listSourceProfiles(zen, context), [
+          {
+            directory: context.path.join("Profiles", "zen.default"),
+            name: "Zen",
+            cookieCount: 3,
+          },
+        ]);
+        // Counting reads a copy, so the live profile stays untouched and no temp file appears.
+        assert.deepEqual((yield* fileSystem.readDirectory(directory)).sort(), [
+          "cookies.sqlite",
+          "cookies.sqlite-wal",
+        ]);
       }),
     ),
   );

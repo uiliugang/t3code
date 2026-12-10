@@ -20,6 +20,9 @@ import {
   BrowserImportResult,
   BrowserImportSource,
   DesktopPreviewClearDataInputSchema,
+  ZenCookieAutoSyncConfigureInput,
+  ZenCookieAutoSyncNowResult,
+  ZenCookieAutoSyncStatus,
   DesktopPreviewImportCookiesInputSchema,
   DesktopPreviewCreateTabInputSchema,
   DesktopPreviewTabInputSchema,
@@ -43,6 +46,7 @@ import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import { resolvePartitionScope } from "../../preview/BrowserSession.ts";
 import * as BrowserImport from "../../preview/BrowserImport/BrowserImport.ts";
+import * as ZenCookieAutoSync from "../../preview/BrowserImport/ZenCookieAutoSync.ts";
 import * as LoopbackTunnel from "../../preview/LoopbackTunnel.ts";
 import * as PreviewManager from "../../preview/Manager.ts";
 import { normalizeCaptureFailure } from "../../preview/captureErrors.ts";
@@ -443,6 +447,36 @@ export const importBrowserCookies = DesktopIpc.makeIpcMethod({
       persistent,
       ...(namespace === undefined ? {} : { namespace }),
     });
+  }),
+});
+
+export const configureZenCookieAutoSync = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_ZEN_SYNC_CONFIGURE_CHANNEL,
+  payload: ZenCookieAutoSyncConfigureInput,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.preview.configureZenCookieAutoSync")(function* (input) {
+    const service = yield* ZenCookieAutoSync.ZenCookieAutoSync;
+    yield* service.configure(input);
+  }),
+});
+
+export const getZenCookieAutoSyncStatus = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_ZEN_SYNC_STATUS_CHANNEL,
+  payload: Schema.Void,
+  result: ZenCookieAutoSyncStatus,
+  handler: Effect.fn("desktop.ipc.preview.getZenCookieAutoSyncStatus")(function* () {
+    const service = yield* ZenCookieAutoSync.ZenCookieAutoSync;
+    return yield* service.getStatus;
+  }),
+});
+
+export const syncZenCookiesNow = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_ZEN_SYNC_NOW_CHANNEL,
+  payload: Schema.Void,
+  result: ZenCookieAutoSyncNowResult,
+  handler: Effect.fn("desktop.ipc.preview.syncZenCookiesNow")(function* () {
+    const service = yield* ZenCookieAutoSync.ZenCookieAutoSync;
+    return yield* service.syncNow();
   }),
 });
 

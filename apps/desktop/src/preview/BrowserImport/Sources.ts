@@ -1,4 +1,8 @@
-import type { BrowserImportSourceId, BrowserImportSourceProfile } from "@t3tools/contracts";
+import type {
+  BrowserImportSourceContainer,
+  BrowserImportSourceId,
+  BrowserImportSourceProfile,
+} from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -9,6 +13,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as SqlClient from "effect/sql/SqlClient";
+
+import { copySqliteWithWal } from "./CookieDatabase.ts";
 
 export type BrowserImportEngine = "chromium" | "firefox" | "safari";
 
@@ -285,6 +291,86 @@ export function parseFirefoxProfiles(
   return profiles;
 }
 
+/** Firefox ships these container labels through localization keys, not stored names. */
+const CONTAINER_L10N_NAMES: Readonly<Record<string, string>> = {
+  "userContextPersonal.label": "Personal",
+  "userContextWork.label": "Work",
+  "userContextBanking.label": "Banking",
+  "userContextShopping.label": "Shopping",
+};
+
+/**
+ * Read Firefox/Zen's `containers.json` into user-selectable containers. The default container
+ * (`userContextId` 0) has no entry there, so it is always prepended; only public identities are
+ * importable, and malformed JSON or entries are ignored rather than failing the profile listing.
+ */
+export function parseFirefoxContainers(json: string): ReadonlyArray<BrowserImportSourceContainer> {
+  const containers: Array<BrowserImportSourceContainer> = [{ userContextId: 0, name: "Default" }];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return containers;
+  }
+  const identities =
+    typeof parsed === "object" && parsed !== null && "identities" in parsed
+      ? (parsed as { readonly identities?: unknown }).identities
+      : undefined;
+  if (!Array.isArray(identities)) return containers;
+  for (const entry of identities) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const record = entry as Record<string, unknown>;
+    if (record.public !== true) continue;
+    const userContextId = record.userContextId;
+    if (
+      typeof userContextId !== "number" ||
+      !Number.isInteger(userContextId) ||
+      userContextId <= 0 ||
+      containers.some((container) => container.userContextId === userContextId)
+    ) {
+      continue;
+    }
+    const l10nId =
+      typeof record.l10nId === "string"
+        ? record.l10nId
+        : typeof record.l10nID === "string"
+          ? record.l10nID
+          : undefined;
+    const storedName = typeof record.name === "string" ? record.name.trim() : "";
+    const name =
+      storedName ||
+      (l10nId === undefined ? "" : (CONTAINER_L10N_NAMES[l10nId] ?? "")) ||
+      `Container ${userContextId}`;
+    containers.push({
+      userContextId,
+      name,
+      ...(typeof record.color === "string" ? { color: record.color } : {}),
+      ...(typeof record.icon === "string" ? { icon: record.icon } : {}),
+    });
+  }
+  return containers;
+}
+
+const withFirefoxContainers = Effect.fnUntraced(function* (
+  definition: BrowserImportSourceDefinition,
+  context: BrowserImportPathContext,
+  profiles: ReadonlyArray<BrowserImportSourceProfile>,
+) {
+  if (definition.engine !== "firefox") return profiles;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const root = definition.userDataDirectory(context);
+  if (root === undefined) return profiles;
+  return yield* Effect.forEach(profiles, (profile) => {
+    const directory = context.path.isAbsolute(profile.directory)
+      ? profile.directory
+      : context.path.join(root, profile.directory);
+    return fileSystem.readFileString(context.path.join(directory, "containers.json")).pipe(
+      Effect.map((json) => ({ ...profile, containers: parseFirefoxContainers(json) })),
+      Effect.orElseSucceed(() => profile),
+    );
+  });
+});
+
 export const sourcePathContext = Effect.gen(function* () {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
@@ -333,7 +419,8 @@ const countProfileCookies = Effect.fnUntraced(function* (
 ): Effect.fn.Return<number | undefined, never, FileSystem.FileSystem> {
   const database = yield* resolveCookieDatabase(definition, context, directory);
   if (database === undefined) return undefined;
-  return yield* Effect.gen(function* () {
+
+  const countRows = Effect.fn("BrowserImportSources.countRows")(function* () {
     const sql = yield* SqlClient.SqlClient;
     // readChromiumCookieDatabase imports a razed jar as empty; Firefox has no such reader guard.
     if (definition.engine !== "firefox") {
@@ -347,10 +434,23 @@ const countProfileCookies = Effect.fnUntraced(function* (
         : yield* sql`select count(*) as count from cookies`;
     const [row] = yield* decodeCookieCount(rows);
     return row?.count;
-  }).pipe(
-    Effect.provide(NodeSqliteClient.layer({ filename: database, readonly: true })),
-    Effect.orElseSucceed(() => undefined),
-  );
+  });
+
+  // A running Firefox keeps uncheckpointed rows in `-wal` and often leaves no `-shm`; opening the
+  // live database in place then fails. Count a copy inside one scope so the query sees the WAL and
+  // the temp directory is removed afterwards.
+  const counted =
+    definition.engine === "firefox"
+      ? Effect.gen(function* () {
+          const snapshot = yield* copySqliteWithWal(database, "t3code-cookie-count-");
+          return yield* countRows().pipe(
+            Effect.provide(NodeSqliteClient.layer({ filename: snapshot, readonly: true })),
+          );
+        }).pipe(Effect.provideService(Path.Path, context.path), Effect.scoped)
+      : countRows().pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename: database, readonly: true })),
+        );
+  return yield* counted.pipe(Effect.orElseSucceed(() => undefined));
 });
 
 const withCookieCounts = (
@@ -507,7 +607,11 @@ export const listSourceProfiles = Effect.fn("BrowserImportSources.listSourceProf
   context: BrowserImportPathContext,
 ): Effect.fn.Return<ReadonlyArray<BrowserImportSourceProfile>, never, FileSystem.FileSystem> {
   if (definition.engine !== "firefox" || context.platform !== "linux") {
-    return yield* listSourceProfilesInDirectory(definition, context);
+    return yield* withFirefoxContainers(
+      definition,
+      context,
+      yield* listSourceProfilesInDirectory(definition, context),
+    );
   }
 
   const root = definition.userDataDirectory(context);
@@ -526,7 +630,7 @@ export const listSourceProfiles = Effect.fn("BrowserImportSources.listSourceProf
       }
     }
   }
-  return [...profiles.values()];
+  return yield* withFirefoxContainers(definition, context, [...profiles.values()]);
 });
 
 const databaseFileExists = Effect.fnUntraced(function* (path: string) {

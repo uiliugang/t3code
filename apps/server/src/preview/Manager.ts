@@ -41,7 +41,7 @@ export class PreviewManager extends Context.Service<
         readonly openerTabId?: string;
         /** An external engine recorded before `opened` publishes, so listeners route correctly. */
         readonly backendId?: string;
-        readonly backendKind?: "extension";
+        readonly backendKind?: "extension" | "external-cdp";
         readonly supportedOperations?: ReadonlyArray<string>;
         /** Runs before the `opened` event publishes, so subscribers find state keyed by the tab. */
         readonly noiseDocument?: NoisePreviewDocument;
@@ -64,7 +64,7 @@ export class PreviewManager extends Context.Service<
       readonly threadId: ThreadId;
       readonly tabId: string;
       readonly backendId: string;
-      readonly backendKind: "extension";
+      readonly backendKind: "extension" | "external-cdp";
       readonly supportedOperations: ReadonlyArray<string>;
     }) => Effect.Effect<void, PreviewError>;
     /** Publishes the tab's unchanged snapshot again, for clients that dropped the tab. */

@@ -58,3 +58,29 @@ export const snapshotCookieDatabase = Effect.fn("CookieDatabase.snapshotCookieDa
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: cookiePath, readonly: true })));
   return target;
 });
+
+/**
+ * Copy a SQLite database together with its live WAL sidecars, so a running browser's
+ * uncheckpointed commits are readable without locking the source or opening it for writing.
+ * A missing sidecar is normal: SQLite removes `-wal`/`-shm` after its last writer closes.
+ */
+export const copySqliteWithWal = Effect.fn("CookieDatabase.copySqliteWithWal")(function* (
+  cookiePath: string,
+  tempPrefix = "t3code-cookie-import-",
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: tempPrefix });
+  const target = path.join(directory, path.basename(cookiePath));
+  yield* fileSystem.copyFile(cookiePath, target);
+  for (const suffix of ["-wal", "-shm"] as const) {
+    // A missing sidecar is normal; a real read failure still fails the copy.
+    yield* fileSystem.copyFile(`${cookiePath}${suffix}`, `${target}${suffix}`).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.void,
+      ),
+    );
+  }
+  return target;
+});

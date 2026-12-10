@@ -427,6 +427,11 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     listBrowserImportSources: () => ipcRenderer.invoke(IpcChannels.PREVIEW_IMPORT_SOURCES_CHANNEL),
     importBrowserCookies: (input) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_IMPORT_COOKIES_CHANNEL, input),
+    configureZenCookieAutoSync: (input) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_ZEN_SYNC_CONFIGURE_CHANNEL, input),
+    getZenCookieAutoSyncStatus: () =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_ZEN_SYNC_STATUS_CHANNEL),
+    syncZenCookiesNow: () => ipcRenderer.invoke(IpcChannels.PREVIEW_ZEN_SYNC_NOW_CHANNEL),
     clearCookies: (environmentId, profileId) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_CLEAR_COOKIES_CHANNEL, { environmentId, profileId }),
     clearCache: (environmentId, profileId) =>

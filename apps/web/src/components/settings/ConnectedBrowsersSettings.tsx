@@ -1,6 +1,7 @@
 import {
   AuthAccessWriteScope,
   AuthBrowserBridgeConnectScope,
+  AuthSettingsWriteScope,
   type PreviewBackendSummary,
   DEFAULT_SERVER_SETTINGS,
 } from "@t3tools/contracts";
@@ -13,6 +14,8 @@ import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "~/components/ui/button";
+import { Input } from "~/components/ui/input";
+import { Label } from "~/components/ui/label";
 import {
   Select,
   SelectItem,
@@ -63,6 +66,68 @@ export function ConnectedBrowsersSettings() {
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   const [pairingCredential, setPairingCredential] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
+
+  const savedCdpEndpoint = useScopedSettings((settings) => settings.externalChromiumCdpEndpoint);
+  const [cdpEndpointDraft, setCdpEndpointDraft] = useState<string | null>(null);
+  const [cdpProbe, setCdpProbe] = useState<{
+    readonly status: "idle" | "testing" | "ok" | "error";
+    readonly label?: string;
+    readonly detail?: string;
+  }>({ status: "idle" });
+  const cdpEndpoint = cdpEndpointDraft ?? savedCdpEndpoint ?? "";
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const probeChromiumCdp = useAtomCommand(previewEnvironment.probeChromiumCdp, {
+    reportFailure: false,
+  });
+
+  const testCdpEndpoint = async () => {
+    if (environmentId === null || cdpProbe.status === "testing") return;
+    const endpoint = cdpEndpoint.trim();
+    if (endpoint.length === 0) {
+      setCdpProbe({ status: "error", detail: gt`Enter a CDP endpoint to test.` });
+      return;
+    }
+    setCdpProbe({ status: "testing" });
+    const result = await probeChromiumCdp({ environmentId, input: { endpoint } });
+    if (result._tag === "Success") {
+      if (result.value.ok) {
+        setCdpProbe({ status: "ok", label: result.value.label ?? gt`Chromium` });
+        // The probe may have just enabled remote debugging; show the backend as online now.
+        backends.refresh();
+      } else
+        setCdpProbe({
+          status: "error",
+          detail: result.value.error ?? gt`The endpoint did not answer.`,
+        });
+      return;
+    }
+    if (isAtomCommandInterrupted(result)) {
+      setCdpProbe({ status: "idle" });
+      return;
+    }
+    const error = squashAtomCommandFailure(result);
+    setCdpProbe({
+      status: "error",
+      detail: error instanceof Error ? error.message : gt`The endpoint did not answer.`,
+    });
+  };
+
+  const saveCdpEndpoint = () => {
+    const endpoint = cdpEndpoint.trim();
+    updateSettings({
+      externalChromiumCdpEndpoint: endpoint.length === 0 ? null : endpoint,
+    });
+    setCdpEndpointDraft(null);
+    // The saved endpoint is discovered by the server on refresh; show it without a manual reload.
+    backends.refresh();
+  };
+
+  const resetCdpEndpoint = () => {
+    updateSettings({ externalChromiumCdpEndpoint: null });
+    setCdpEndpointDraft(null);
+    setCdpProbe({ status: "idle" });
+    backends.refresh();
+  };
 
   const discovered = backends.data?.backends ?? null;
   const savedDefaultMissing =
@@ -204,6 +269,76 @@ export function ConnectedBrowsersSettings() {
           </Select>
         }
       />
+
+      <SettingsRow
+        {...searchableSetting("browser-chromium-cdp")}
+        serverScoped
+        settingKeys={["externalChromiumCdpEndpoint"]}
+        title={gt`Chromium remote debugging (CDP)`}
+        description={gt`Agents can drive your own Chrome, Edge, Brave, Arc, or Vivaldi. Chrome 144+ enables remote debugging from chrome://inspect/#remote-debugging; other versions start with --remote-debugging-port=9222. The endpoint must stay on this machine.`}
+        resetAction={
+          savedCdpEndpoint !== null ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset CDP endpoint to default`}
+              onClick={resetCdpEndpoint}
+            />
+          ) : null
+        }
+      >
+        <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="grid min-w-0 flex-1 gap-1.5">
+            <Label htmlFor="chromium-cdp-endpoint">
+              <T>CDP endpoint</T>
+            </Label>
+            <Input
+              id="chromium-cdp-endpoint"
+              value={cdpEndpoint}
+              placeholder="http://127.0.0.1:9222"
+              onChange={(event) => {
+                setCdpEndpointDraft(event.target.value);
+                setCdpProbe({ status: "idle" });
+              }}
+            />
+          </div>
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={cdpProbe.status === "testing"}
+              onClick={() => void testCdpEndpoint()}
+            >
+              {cdpProbe.status === "testing" ? <T>Testing…</T> : <T>Test connection</T>}
+            </Button>
+            <Button size="sm" disabled={!canWriteSettings} onClick={saveCdpEndpoint}>
+              <T>Save</T>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canWriteSettings || savedCdpEndpoint === null}
+              onClick={resetCdpEndpoint}
+            >
+              <T>Reset</T>
+            </Button>
+          </div>
+        </div>
+        {cdpProbe.status === "ok" ? (
+          <p className="mt-2 text-sm text-success-foreground">
+            <T>Connected</T>
+            {cdpProbe.label === undefined ? null : ` · ${cdpProbe.label}`}
+          </p>
+        ) : null}
+        {cdpProbe.status === "error" ? (
+          <p className="mt-2 text-sm text-destructive-foreground">
+            {cdpProbe.detail ?? <T>Could not connect. Check that remote debugging is enabled.</T>}
+          </p>
+        ) : null}
+        {!canWriteSettings ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            <T>This connection lacks permission to change settings.</T>
+          </p>
+        ) : null}
+      </SettingsRow>
 
       <SettingsRow
         {...searchableSetting("browser-extension-pairing")}

@@ -332,6 +332,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeDiscoveredLocalServers]: "preview",
   [WS_METHODS.previewStopLocalServer]: "preview",
   [WS_METHODS.previewListBackends]: "preview",
+  [WS_METHODS.previewProbeChromiumCdp]: "preview",
   [WS_METHODS.previewResolveHandoff]: "preview",
   [WS_METHODS.deviceConfigure]: "device",
   [WS_METHODS.deviceTestHost]: "device",

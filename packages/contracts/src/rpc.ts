@@ -470,6 +470,8 @@ import {
 } from "./preview.ts";
 import {
   PreviewListBackendsResult,
+  PreviewProbeChromiumCdpInput,
+  PreviewProbeChromiumCdpResult,
   PreviewResolveHandoffInput,
   PreviewResolveHandoffResult,
 } from "./browserBridge.ts";
@@ -756,6 +758,7 @@ export const WS_METHODS = {
   previewReportStatus: "preview.reportStatus",
   previewStopLocalServer: "preview.stopLocalServer",
   previewListBackends: "preview.listBackends",
+  previewProbeChromiumCdp: "preview.probeChromiumCdp",
   previewResolveHandoff: "preview.resolveHandoff",
 
   deviceConfigure: "device.configure",
@@ -2717,6 +2720,12 @@ const WsPreviewListBackendsRpc = Rpc.make(WS_METHODS.previewListBackends, {
   error: EnvironmentAuthorizationError,
 });
 
+const WsPreviewProbeChromiumCdpRpc = Rpc.make(WS_METHODS.previewProbeChromiumCdp, {
+  payload: PreviewProbeChromiumCdpInput,
+  success: PreviewProbeChromiumCdpResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsPreviewResolveHandoffRpc = Rpc.make(WS_METHODS.previewResolveHandoff, {
   payload: PreviewResolveHandoffInput,
   success: PreviewResolveHandoffResult,
@@ -3521,6 +3530,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeHtmlPreviewThemeRpc,
   WsPreviewStopLocalServerRpc,
   WsPreviewListBackendsRpc,
+  WsPreviewProbeChromiumCdpRpc,
   WsPreviewResolveHandoffRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsDeviceConfigureRpc,

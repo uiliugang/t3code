@@ -1550,6 +1550,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("preview color scheme light dark system os")],
   },
   {
+    id: "browser-zen-cookie-sync",
+    title: msg("Zen cookie sync"),
+    to: "/settings/browser",
+    targetId: "browser-zen-cookie-sync",
+    searchTerms: [msg("firefox container cookies import automatic one way localstorage passkeys")],
+  },
+  {
     id: "browser-connected-browsers",
     title: msg("Connected browsers"),
     to: "/settings/browser",
@@ -1562,6 +1569,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/browser",
     targetId: "browser-default-backend",
     searchTerms: [msg("preview engine backend route chrome extension automatic")],
+  },
+  {
+    id: "browser-chromium-cdp",
+    title: msg("Chromium remote debugging (CDP)"),
+    to: "/settings/browser",
+    targetId: "browser-chromium-cdp",
+    searchTerms: [
+      msg("preview chrome edge brave arc vivaldi cdp remote debugging devtools endpoint loopback"),
+    ],
   },
   {
     id: "browser-extension-pairing",
