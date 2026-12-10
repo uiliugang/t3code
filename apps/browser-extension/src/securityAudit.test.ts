@@ -28,6 +28,28 @@ const FORBIDDEN_CALLS = [
   { name: "cookies.getAllCookieStores", pattern: /cookies\s*\.\s*getAllCookieStores\s*\(/ },
 ] as const;
 
+// Zen/Firefox adds `upgrade-insecure-requests` to the implicit MV3 extension_pages CSP, which
+// rewrites the plaintext ws://127.0.0.1 bridge URL to wss:// and breaks the local connection.
+// Declaring the policy explicitly keeps the strict script rules without that upgrade directive.
+describe("extension manifest CSP audit", () => {
+  it("declares a strict extension_pages CSP without upgrade-insecure-requests", async () => {
+    const manifestPath = NodePath.join(sourceRoot, "..", "manifest.firefox.json");
+    const manifest = JSON.parse(await NodeFSP.readFile(manifestPath, "utf8")) as {
+      content_security_policy?: { extension_pages?: unknown };
+    };
+
+    const policy = manifest.content_security_policy?.extension_pages;
+    expect(typeof policy).toBe("string");
+    const extensionPages = policy as string;
+
+    expect(extensionPages).toContain("script-src 'self'");
+    expect(extensionPages).toContain("object-src 'self'");
+    expect(extensionPages).not.toContain("upgrade-insecure-requests");
+    expect(extensionPages).not.toContain("unsafe-eval");
+    expect(extensionPages).not.toContain("unsafe-inline");
+  });
+});
+
 describe("extension source security audit", () => {
   it("never reads cookies from the extension source", async () => {
     const files = await sourceFiles(sourceRoot);
