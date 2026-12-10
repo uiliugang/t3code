@@ -263,10 +263,14 @@ export const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle"
   return undefined;
 });
 
-/** `agy usage` ignores GEMINI_HOME and reads its sign-in under `$HOME/.gemini`, so it runs with a private home. */
+/**
+ * `agy usage` ignores GEMINI_HOME and reads its sign-in under `$HOME/.gemini`, so `home` points it
+ * at a private copy of the instance's token. Without `home` the CLI reads the sign-in it stores
+ * itself: macOS finds the Keychain through the real HOME.
+ */
 export function antigravityUsageEnvironment(
   baseEnv: NodeJS.ProcessEnv,
-  home: string,
+  home: string | undefined,
   caBundlePath: string | undefined,
   options: { readonly useFileToken?: boolean } = {},
 ) {

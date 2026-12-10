@@ -1054,6 +1054,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notification toast popup completion input approval failure")],
   },
   {
+    id: "usage-limits-show-used",
+    title: msg("Show usage consumed"),
+    to: "/settings/general",
+    searchTerms: [msg("usage limits bars direction used remaining quota percent")],
+  },
+  {
     id: "time-format",
     title: msg("Time format"),
     to: "/settings/general",

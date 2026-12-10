@@ -34,6 +34,7 @@ import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAp
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
+import { isShellLessPage } from "../components/sidebar/mainAppLocation";
 import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
 import { RequirementPrefetchCoordinator } from "../components/requirements/RequirementPrefetchCoordinator";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
@@ -64,8 +65,13 @@ import { readProject } from "../state/entities";
 
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
 
+// Confirming a hosted pairing link strips its token from the URL, which reloads the routes; the
+// page must stay on its result instead of falling through to the hosted app.
+let hostedPairingPageOpened = false;
+
 export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
+    if (location.pathname !== "/pair") hostedPairingPageOpened = false;
     // Guest links open on the owner's tunnel host in a browser with no T3 session, and must
     // not trigger pairing or an environment connection.
     if (location.pathname === GUEST_PAGE_PATH) {
@@ -76,7 +82,11 @@ export const Route = createRootRoute({
       };
     }
 
-    if (location.pathname === "/pair" && hasHostedPairingRequest(new URL(window.location.href))) {
+    if (
+      location.pathname === "/pair" &&
+      (hostedPairingPageOpened || hasHostedPairingRequest(new URL(window.location.href)))
+    ) {
+      hostedPairingPageOpened = true;
       return {
         authGateState: {
           status: "hosted-pairing",
@@ -159,16 +169,7 @@ function RootRouteBranch() {
     authGateState.status === "hosted-static",
   );
 
-  if (pathname === GUEST_PAGE_PATH) return <Outlet />;
-
-  if (
-    pathname === "/pair" ||
-    pathname === "/connect" ||
-    pathname === "/connect-agent" ||
-    pathname === "/approve-agent"
-  ) {
-    return <Outlet />;
-  }
+  if (isShellLessPage(pathname)) return <Outlet />;
 
   // Handle links before onboarding redirects lose them.
   if (hostedPromptLinkLanding !== null) {

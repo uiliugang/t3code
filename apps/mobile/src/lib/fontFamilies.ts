@@ -11,6 +11,8 @@ export interface MobileFontFamilies {
 }
 
 const SYSTEM_FAMILY = Platform.OS === "ios" ? "System" : "sans-serif";
+// Android drops weights below 700 for system families, so semibold needs Roboto's named medium face.
+const SYSTEM_SEMIBOLD_FAMILY = Platform.OS === "ios" ? "System" : "sans-serif-medium";
 const SYSTEM_MONO_FAMILY = Platform.OS === "ios" ? "ui-monospace" : "monospace";
 
 // A system family has one name for every weight, so text picks its weight with fontWeight;
@@ -19,7 +21,7 @@ export const MOBILE_FONT_FAMILIES: Readonly<Record<MobileFontId, MobileFontFamil
   system: {
     regular: SYSTEM_FAMILY,
     medium: SYSTEM_FAMILY,
-    semibold: SYSTEM_FAMILY,
+    semibold: SYSTEM_SEMIBOLD_FAMILY,
     bold: SYSTEM_FAMILY,
   },
   "dm-sans": {
@@ -67,7 +69,7 @@ export function resolveFontFamilyVariables(
   return {
     "--font-sans": families.regular,
     "--font-medium": families.medium,
-    "--font-semibold": families.semibold,
+    "--t3-font-semibold": families.semibold,
     "--font-bold": families.bold,
     "--font-mono": MOBILE_MONO_FONT_FAMILIES[monoFontId],
   };

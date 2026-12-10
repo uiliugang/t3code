@@ -35,6 +35,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -150,6 +151,7 @@ const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const sql = yield* SqlClient.SqlClient;
   const fs = yield* FileSystem.FileSystem;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hasGitDirectory = yield* makeHasGitDirectory;
   const path = yield* Path.Path;
   const digester = yield* Digest.Digest;
@@ -1166,6 +1168,7 @@ const make = Effect.gen(function* () {
                   }).pipe(
                     Effect.provideService(FileSystem.FileSystem, fs),
                     Effect.provideService(Path.Path, path),
+                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                   );
                   const parent = path.dirname(resource.identity.checkoutRoot);
                   if (
@@ -1696,6 +1699,7 @@ const make = Effect.gen(function* () {
                 }).pipe(
                   Effect.provideService(FileSystem.FileSystem, fs),
                   Effect.provideService(Path.Path, path),
+                  Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 );
               } else yield* fs.remove(checked.path, { recursive: true });
               return "removed" as const;

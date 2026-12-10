@@ -133,15 +133,14 @@ describe("parseNewThreadLink", () => {
         { repository: gitlab("group/sub/project"), number: 4 },
       ],
     ] as const) {
+      const route =
+        {
+          "bitbucket.org": "pull-requests",
+          "gitlab.com": "-/merge_requests",
+        }[pullRequest.repository.host] ?? "pull";
       const expected = {
         ...pullRequest,
-        url: `${pullRequest.repository.url}${
-          pullRequest.repository.host === "bitbucket.org"
-            ? "/pull-requests/"
-            : pullRequest.repository.host === "gitlab.com"
-              ? "/-/merge_requests/"
-              : "/pull/"
-        }${pullRequest.number}`,
+        url: `${pullRequest.repository.url}/${route}/${pullRequest.number}`,
       };
       expect(parse({ pr })).toEqual({
         ok: true,

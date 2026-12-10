@@ -1840,6 +1840,7 @@ function createTerminalSpawnEnv(
   runtimeUnsetEnv: ReadonlyArray<string>,
   home: string,
   threadId: string,
+  platform: NodeJS.Platform,
 ): NodeJS.ProcessEnv {
   const unset = new Set(runtimeUnsetEnv);
   const spawnEnv: NodeJS.ProcessEnv = {};
@@ -1859,6 +1860,10 @@ function createTerminalSpawnEnv(
     }
   }
   spawnEnv[PortScanner.AGENT_THREAD_ENV] = threadId;
+  // launchd starts the background service with no locale; shells in the C locale mismeasure non-ASCII prompts.
+  if (platform === "darwin" && !spawnEnv.LC_ALL && !spawnEnv.LC_CTYPE && !spawnEnv.LANG) {
+    spawnEnv.LC_CTYPE = "en_US.UTF-8";
+  }
   if (!spawnEnv.COLORTERM && runtimeEnv?.COLORTERM === undefined) {
     spawnEnv.COLORTERM = "truecolor";
   }
@@ -3383,6 +3388,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               session.runtimeUnsetEnv,
               yield* HostProcess.HomeDirectory,
               session.threadId,
+              platform,
             );
             terminalEnv[PortScanner.AGENT_THREAD_ENV] = session.threadId;
             if (session.keepOnSettle)

@@ -83,12 +83,11 @@ import {
 } from "@t3tools/contracts";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
-import { CheckIcon, ChevronDownIcon, FolderIcon, PlusIcon, SettingsIcon } from "lucide-react";
+import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import {
   memo,
   useEffect,
   useLayoutEffect,
-  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -121,7 +120,6 @@ import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
   buildProjectGroups,
-  groupIconFallbacks,
   memberIconFallbacks,
   pickableProjectGroups,
   selectProjectGroupingSettings,
@@ -144,7 +142,6 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
-import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroupViews } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
@@ -197,8 +194,6 @@ import {
 import type { SidebarThreadSummary } from "../types";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
-import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
-import { ProjectRowActions } from "./ProjectComboboxRow";
 import {
   buildDraftActionMenuItems,
   buildGroupMenuItems,
@@ -220,14 +215,12 @@ import {
   buildBulkTitleRegenerationContextMenuItem,
   buildBulkUnpinContextMenuItem,
   deleteSelectedThreadEntries,
-  filterSidebarProjectScopeItems,
   isSidebarNestedLinkClick,
   isTrailingDoubleClick,
   orderItemsByPreferredIds,
   planSidebarGroupMove,
   threadGroupDestinations,
   planSidebarThreadDrop,
-  reduceSidebarProjectScopeMenuState,
   resolveAdjacentThreadId,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
@@ -259,8 +252,6 @@ import {
   snoozeWakeLabel,
   type SnoozePreset,
 } from "./Sidebar.snooze";
-import { ProjectFavicon } from "./ProjectFavicon";
-import { ProjectLabel } from "./ProjectLabel";
 import { deriveProviderEntriesByEnvironment } from "../providerInstances";
 import { useStableCallback } from "../hooks/useStableCallback";
 import {
@@ -272,26 +263,14 @@ import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
-import { Button } from "./ui/button";
-import { isProjectPinShortcut, ProjectPinButton } from "./ProjectPinButton";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
-import {
-  Combobox,
-  ComboboxEmpty,
-  ComboboxSearchInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
-  ComboboxTrigger,
-  useComboboxFilter,
-} from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 import {
   SidebarChromeFooter,
   SidebarChromeHeader,
   SidebarEnvironmentPicker,
-  SidebarScopeTrigger,
 } from "./sidebar/SidebarChrome";
+import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -315,7 +294,6 @@ import {
   isThreadSupervisedByBot,
 } from "../lib/bot";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
-import { TooltipScrollDismissArea } from "./ui/tooltip";
 import { useSidebarArchivedThreads } from "./sidebar/SidebarArchivedThreads";
 import { resolveSidebarEnvironmentId, useSidebarPreferences } from "./sidebar/sidebarPreferences";
 import {
@@ -783,7 +761,22 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
       optimisticDrop === null
         ? undefined
         : (thread, threadKey) => {
-            if (optimisticDrop.key !== threadKey) return null;
+            if (optimisticDrop.key !== threadKey) {
+              // A drop can pin a member of the thread's group. Hold it in Pinned until that lands.
+              const orderKey = optimisticDrop.assignedKeys.get(threadKey);
+              return optimisticDrop.section === "pinned" &&
+                orderKey !== undefined &&
+                thread.pinnedAt == null
+                ? {
+                    section: "pinned",
+                    thread: {
+                      ...thread,
+                      pinnedAt: optimisticDrop.occurredAt,
+                      pinOrderKey: orderKey,
+                    },
+                  }
+                : null;
+            }
             const projected = applySidebarThreadDrop(
               thread,
               optimisticDrop.section,
@@ -925,7 +918,6 @@ function useSidebarLookups(
   environmentId: EnvironmentId | null,
   environments: ReturnType<typeof useEnvironmentIdentities>,
 ) {
-  const gt = useGT();
   const allProjects = useProjects();
   const projects =
     environmentId === null
@@ -953,9 +945,6 @@ function useSidebarLookups(
       ),
     ),
   );
-  const projectGroupByScopeKey = new Map(
-    projectGroups.map((project) => [project.projectKey, project] as const),
-  );
   // Built from projects alone, not the sidebar's groups, which are rebuilt on every thread update
   // and would hand every row new arrays.
   const projectIconFallbacksByKey = new Map(
@@ -974,13 +963,6 @@ function useSidebarLookups(
       });
     }),
   );
-  const projectScopeItems = [
-    { value: "all", label: gt`All projects` },
-    ...pickableProjectGroups(projectGroups).map((project) => ({
-      value: project.projectKey,
-      label: project.displayName,
-    })),
-  ];
   return {
     projects,
     allServerConfigs,
@@ -991,23 +973,8 @@ function useSidebarLookups(
     providerEntriesByEnvironment,
     projectByKey,
     projectDisplayNameByKey,
-    projectGroupByScopeKey,
     projectIconFallbacksByKey,
-    projectScopeItems,
   };
-}
-
-function ProjectScopeRowIcon(props: { isSelected: boolean; children: ReactNode }) {
-  return (
-    <span className="relative flex shrink-0">
-      {props.children}
-      {props.isSelected ? (
-        <span className="pointer-events-none absolute -right-1 -bottom-1 grid size-3 place-items-center rounded-full bg-primary ring-2 ring-popover">
-          <CheckIcon className="size-2 text-primary-foreground" strokeWidth={4} aria-hidden />
-        </span>
-      ) : null}
-    </span>
-  );
 }
 
 function canOperateThreads(
@@ -1074,9 +1041,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     providerEntriesByEnvironment,
     projectByKey,
     projectDisplayNameByKey,
-    projectGroupByScopeKey,
     projectIconFallbacksByKey,
-    projectScopeItems: lookupProjectScopeItems,
   } = useSidebarLookups(environmentFilterId, environments);
   const allDelegatedUnderParent = useDelegatedUnderParent();
   const router = useRouter();
@@ -1182,16 +1147,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
-  const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
-    reduceSidebarProjectScopeMenuState,
-    { open: false, query: "" },
-  );
-  const projectScopeFilter = useComboboxFilter();
   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
-  // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
-  const suppressNextScopeChangeRef = useRef(false);
-  const highlightedProjectScopeKeyRef = useRef<string | null>(null);
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
   const [optimisticDrop, setOptimisticDrop] = useState<SidebarOptimisticDrop | null>(null);
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
@@ -1402,28 +1359,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveSidebarRowLayout(storedRowLayout);
-  // Pinning from a row keeps rows in place while the menu is open.
-  const visibleLookupProjectScopeItems = lookupProjectScopeItems.filter(
-    (item) => !hiddenBotProjectGroupKeys.has(item.value) || projectScopeKeys.includes(item.value),
+  const visibleScopeGroups = scopeGroups.filter(
+    (group) =>
+      !hiddenBotProjectGroupKeys.has(group.projectKey) ||
+      projectScopeKeys.includes(group.projectKey),
   );
-  const projectScopeItems = useOrderWhileOpen(
-    visibleLookupProjectScopeItems,
-    (item) => item.value,
-    projectScopeMenuState.open,
-  );
-  const selectedProjectScopeItem =
-    projectScopeKeys.length > 1
-      ? null
-      : (projectScopeItems.find((item) => item.value === (projectScopeKeys[0] ?? "all")) ??
-        projectScopeItems.find((item) => item.value === "all")!);
-  const filteredProjectScopeItems = filterSidebarProjectScopeItems({
-    items: projectScopeItems,
-    query: projectScopeMenuState.query,
-    matches: (item, query) =>
-      projectScopeFilter.contains(item, query, (candidate) => candidate.label),
-  });
   const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
-  const selectedProject = scopedProjectGroups.length === 1 ? scopedProjectGroups[0] : undefined;
   const scopedProjectNames = scopedProjectGroups.map((project) => project.displayName).join(", ");
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
@@ -1497,18 +1438,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectPin.canPinProjectGroup(completeProjectGroup(group));
   const toggleProjectGroupPin = (group: SidebarProjectSnapshot) =>
     projectPin.toggleProjectGroupPin(completeProjectGroup(group));
-  const handleProjectSettings = useStableCallback(
-    (
-      event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
-      projectGroup: SidebarProjectSnapshot,
-    ) => {
-      event.preventDefault();
-      event.stopPropagation();
-      suppressNextScopeChangeRef.current = true;
-      dispatchProjectScopeMenu({ type: "project-settings-opened" });
-      openProjectSettings(projectGroup);
-    },
-  );
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     const [entry] = buildSidebarProjectPickerEntries({
@@ -2448,7 +2377,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ...(outline.members[0] === thread
             ? [{ kind: "group" as const, key: outline.id, section, group }]
             : []),
-          { kind: "thread", key, section, group, ...(outline.collapsed ? { hidden: true } : {}) },
+          {
+            kind: "thread",
+            key,
+            section,
+            group,
+            // A collapsed group keeps the open thread's row, so the user can see where they are.
+            ...(outline.collapsed && key !== routeRowThreadKey ? { hidden: true } : {}),
+          },
         ];
       });
     const items: SidebarListItem[] = [{ kind: "marker", marker: "pinned-header" }];
@@ -2619,6 +2555,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeOrder: activeKeys,
       activeKeysById,
     });
+    // A pin with no key goes to the top of Pinned, and the thread's group would go with it.
+    if (
+      (listed === "pinned" || target.group !== null) &&
+      plan.kind === "pin" &&
+      plan.orderKey === undefined
+    )
+      return null;
     const from = thread.group?.id ?? null;
     const to = target.group === null ? null : groupOutlinesByGroup.get(target.group)?.group;
     // A thread that comes back from Snoozed or Settled keeps its group wherever it lands.
@@ -2778,12 +2721,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       for (const assignment of keyWrites) {
         const thread = threadByKey.get(assignment.id);
         if (thread === undefined) continue;
+        const ref = scopeThreadRef(thread.environmentId, thread.id);
         if (
           !(await run(
-            (plan.kind === "move-active" ? reorderActiveThread : reorderPinnedThread)(
-              scopeThreadRef(thread.environmentId, thread.id),
-              assignment.orderKey,
-            ),
+            plan.kind === "move-active"
+              ? reorderActiveThread(ref, assignment.orderKey)
+              : // An unpinned member of a pinned group has no key to reorder. The key pins it.
+                thread.pinnedAt == null
+                ? pinThread(ref, { orderKey: assignment.orderKey })
+                : reorderPinnedThread(ref, assignment.orderKey),
             plan.kind === "move-active"
               ? gt`Failed to reorder active threads`
               : gt`Failed to reorder pinned threads`,
@@ -3801,216 +3747,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             <SidebarGroup className="z-[1]">
               <SidebarThreadHeader
                 projectScope={
-                  <Combobox
-                    items={projectScopeItems}
-                    filteredItems={filteredProjectScopeItems}
-                    autoHighlight
-                    itemToStringLabel={(item) => item.label}
-                    isItemEqualToValue={(a, b) => a.value === b.value}
-                    open={projectScopeMenuState.open}
-                    onOpenChange={(open, eventDetails) => {
-                      if (eventDetails.isCanceled) return;
-                      if (open) suppressNextScopeChangeRef.current = false;
-                      dispatchProjectScopeMenu({ type: "open-changed", open });
-                    }}
-                    onItemHighlighted={(item) => {
-                      highlightedProjectScopeKeyRef.current = item?.value ?? null;
-                    }}
-                    value={selectedProjectScopeItem}
-                    onValueChange={(item, eventDetails) => {
-                      if (suppressNextScopeChangeRef.current) {
-                        suppressNextScopeChangeRef.current = false;
-                        return;
-                      }
-                      if (!item) return;
-                      if (item.value === "all") {
-                        setProjectScopeKeys([]);
-                      } else if (
-                        eventDetails.event instanceof MouseEvent &&
-                        eventDetails.event.shiftKey
-                      ) {
-                        // Canceling skips Base UI's commit, which would freeze the search query, and its close.
-                        eventDetails.cancel();
-                        toggleProjectScopeKey(item.value);
-                      } else {
-                        setProjectScopeKeys([item.value]);
-                      }
-                    }}
-                  >
-                    <ComboboxTrigger
-                      render={
-                        <SidebarScopeTrigger
-                          aria-label={
-                            scopedProjectGroups.length > 0
-                              ? gt`Projects: ${{ projects: scopedProjectNames }}`
-                              : t("All projects")
-                          }
-                          icon={
-                            selectedProject ? (
-                              <ProjectFavicon
-                                project={selectedProject}
-                                fallbackProjects={groupIconFallbacks(
-                                  selectedProject.memberProjects,
-                                  selectedProject,
-                                )}
-                                className="size-4 shrink-0"
-                              />
-                            ) : (
-                              <FolderIcon />
-                            )
-                          }
-                        >
-                          {selectedProject ? (
-                            <ProjectLabel
-                              name={selectedProject.displayName}
-                              project={selectedProject}
-                            />
-                          ) : (
-                            scopedProjectNames || t("All projects")
-                          )}
-                        </SidebarScopeTrigger>
-                      }
-                    />
-                    <ComboboxPopup
-                      align="start"
-                      collisionAvoidance={{ side: "flip", align: "shift" }}
-                      className="w-[min(18rem,var(--available-width))] overflow-hidden"
-                      finalFocus={(closeType) => closeType === "keyboard"}
-                      render={<TooltipScrollDismissArea holdPositionOnExit />}
-                    >
-                      <ComboboxSearchInput
-                        aria-label={t("Search projects")}
-                        placeholder={t("Search projects...")}
-                        value={projectScopeMenuState.query}
-                        onKeyDown={(event) => {
-                          if (
-                            event.defaultPrevented ||
-                            event.nativeEvent.isComposing ||
-                            event.keyCode === 229
-                          ) {
-                            return;
-                          }
-                          const scopeKey = highlightedProjectScopeKeyRef.current;
-                          const project = scopeKey ? projectGroupByScopeKey.get(scopeKey) : null;
-                          // The thread pin shortcut pins the highlighted project here.
-                          if (
-                            project &&
-                            canPinProject(project) &&
-                            isProjectPinShortcut(event, keybindings)
-                          ) {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            toggleProjectGroupPin(project);
-                            return;
-                          }
-                          if (event.ctrlKey || event.altKey || event.metaKey) return;
-                          if (event.shiftKey && event.key === "Enter") {
-                            if (!project) return;
-                            event.preventDefault();
-                            toggleProjectScopeKey(project.projectKey);
-                            return;
-                          }
-                          if (
-                            event.key !== "ContextMenu" &&
-                            !(event.shiftKey && event.key === "F10")
-                          ) {
-                            return;
-                          }
-                          if (project) handleProjectSettings(event, project);
-                        }}
-                        onChange={(event) =>
-                          dispatchProjectScopeMenu({
-                            type: "query-changed",
-                            query: event.target.value,
-                          })
-                        }
-                      />
-                      <ComboboxEmpty>{t("No matching projects.")}</ComboboxEmpty>
-                      <ComboboxList aria-multiselectable>
-                        {(item: (typeof projectScopeItems)[number]) => {
-                          const project = projectGroupByScopeKey.get(item.value) ?? null;
-                          const isSelected = project
-                            ? projectScopeKeys.includes(item.value)
-                            : projectScopeKeys.length === 0;
-                          return (
-                            <ComboboxItem
-                              key={item.value}
-                              hideIndicator
-                              value={item}
-                              aria-selected={isSelected}
-                              // The icon badge marks selection; Base UI's single value would shade one row.
-                              data-selected={undefined}
-                              onContextMenu={(event) => {
-                                if (project) handleProjectSettings(event, project);
-                              }}
-                            >
-                              <ProjectScopeRowIcon isSelected={isSelected}>
-                                {project ? (
-                                  <ProjectFavicon
-                                    project={project}
-                                    fallbackProjects={groupIconFallbacks(
-                                      project.memberProjects,
-                                      project,
-                                    )}
-                                    className="size-4 shrink-0"
-                                  />
-                                ) : (
-                                  <FolderIcon className="size-4 shrink-0" />
-                                )}
-                              </ProjectScopeRowIcon>
-                              <ProjectLabel
-                                name={item.label}
-                                project={project ?? undefined}
-                                className="flex-1 text-sm"
-                              />
-                              {project && showProjectEnvironments ? (
-                                <ProjectEnvironmentBadge
-                                  group={project}
-                                  primaryEnvironmentId={primaryEnvironmentId}
-                                  machineByEnvironmentId={environmentMachineById}
-                                />
-                              ) : null}
-                              {project ? (
-                                <ProjectRowActions
-                                  pin={
-                                    canPinProject(project) ? (
-                                      <ProjectPinButton
-                                        name={project.displayName}
-                                        pinned={project.pinned}
-                                        shortcutLabel={shortcutLabelForCommand(
-                                          keybindings,
-                                          "thread.pin",
-                                        )}
-                                        onToggle={() => toggleProjectGroupPin(project)}
-                                      />
-                                    ) : null
-                                  }
-                                  settings={
-                                    <Button
-                                      size="icon-xs"
-                                      variant="ghost-muted"
-                                      tabIndex={-1}
-                                      aria-hidden="true"
-                                      title={gt`Project settings for ${{ project: project.displayName }}`}
-                                      onPointerDown={(event) => event.stopPropagation()}
-                                      onClick={(event) => {
-                                        void handleProjectSettings(event, project);
-                                      }}
-                                    >
-                                      <SettingsIcon className="size-3.5" />
-                                    </Button>
-                                  }
-                                />
-                              ) : (
-                                // Keeps "All projects" as tall as the project rows.
-                                <span className="ml-auto size-7 shrink-0 sm:size-6" />
-                              )}
-                            </ComboboxItem>
-                          );
-                        }}
-                      </ComboboxList>
-                    </ComboboxPopup>
-                  </Combobox>
+                  <SidebarProjectScopeMenu
+                    scopeGroups={visibleScopeGroups}
+                    scopedProjectGroups={scopedProjectGroups}
+                    projectScopeKeys={projectScopeKeys}
+                    showProjectEnvironments={showProjectEnvironments}
+                    primaryEnvironmentId={primaryEnvironmentId}
+                    environmentMachineById={environmentMachineById}
+                    keybindings={keybindings}
+                    canPinProjectGroup={canPinProject}
+                    onToggleProjectGroupPin={toggleProjectGroupPin}
+                    onSetProjectScopeKeys={setProjectScopeKeys}
+                    onToggleProjectScopeKey={toggleProjectScopeKey}
+                    onOpenProjectSettings={openProjectSettings}
+                  />
                 }
                 activeProjectScopeLabel={scopedProjectGroups.length > 0 ? scopedProjectNames : null}
                 onClearProjectScope={
@@ -4241,7 +3991,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             thread={thread}
                             variant={rowVariant}
                             showsModelName={outline?.differences.model}
-                            lastInGroup={outline?.members.at(-1) === thread}
+                            lastInGroup={
+                              outline?.collapsed === true || outline?.members.at(-1) === thread
+                            }
                             followsGroupDrag={outline !== undefined && outline === draggedOutline}
                             dragInGroup={
                               dragState?.activeKey === threadKey && !isContextDrag
@@ -4251,6 +4003,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             }
                             activeGroup={outline?.active}
                             layout={outline?.differences.layout ?? rowLayout}
+                            section={section}
                             navigationParent={
                               outline?.id ??
                               folderRow ??
@@ -4397,7 +4150,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 for (const member of outline.members)
                                   attemptUnsnooze(scopeThreadRef(member.environmentId, member.id));
                               }}
-                              onToggle={() => toggleGroup(outline.group.id)}
+                              onToggle={() => toggleGroup(outline.section, outline.group.id)}
                               onSettle={() => {
                                 if (!checkThreadOperations(outline.members, true)) return;
                                 if (outline.section === "settled") {

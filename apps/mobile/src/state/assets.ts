@@ -290,6 +290,15 @@ export function useRefreshAssetUrl(
   environmentId: EnvironmentId | null,
   resource: AssetResource | null,
 ): (signal?: AbortSignal) => Promise<string | null> {
+  const refresh = useRefreshAssetUrlSuccess(environmentId, resource);
+  return async (signal) => (await refresh(signal))?.url ?? null;
+}
+
+/** {@link useRefreshAssetUrl} that also returns the server's file revision. */
+export function useRefreshAssetUrlSuccess(
+  environmentId: EnvironmentId | null,
+  resource: AssetResource | null,
+): (signal?: AbortSignal) => Promise<Extract<AssetUrlState, { readonly _tag: "Success" }> | null> {
   const connection = usePreparedConnection(environmentId);
   const httpBaseUrl =
     connection._tag === "Some"
@@ -311,7 +320,7 @@ export function useRefreshAssetUrl(
   return async (signal) => {
     const lease = leaseRef.current;
     if (!lease || environmentId === null || resource === null || httpBaseUrl === null) return null;
-    return refreshAssetUrl(
+    return refreshAssetUrlSuccess(
       environmentId,
       resource,
       signal ?? lease.controller.signal,
@@ -328,12 +337,12 @@ export function useRefreshAssetUrl(
  * {@link useRefreshAssetUrl} for async tasks that resolve several resources at once. Resolves
  * null without a connection and rejects with the server's error when it refuses the URL.
  */
-export async function refreshAssetUrl(
+async function refreshAssetUrlSuccess(
   environmentId: EnvironmentId,
   resource: AssetResource,
   signal?: AbortSignal,
   retain?: (release: () => void) => void,
-): Promise<string | null> {
+): Promise<Extract<AssetUrlState, { readonly _tag: "Success" }> | null> {
   const connectionAtom = environmentSession.preparedConnectionValueAtom(environmentId);
   const initial = appAtomRegistry.get(connectionAtom);
   if (initial._tag === "None") return null;
@@ -384,7 +393,12 @@ export async function refreshAssetUrl(
       }
       if (retain) retain(release);
       else setTimeout(release, 30_000);
-      return result.value.uri;
+      return {
+        _tag: "Success" as const,
+        url: result.value.uri,
+        expiresAt: Infinity,
+        ...(revision === null ? {} : { fileRevision: revision }),
+      };
     } catch (error) {
       release();
       throw error;
@@ -407,7 +421,16 @@ export async function refreshAssetUrl(
   )
     return null;
   const state = assetUrlStateFromResult(result, connection.value.httpBaseUrl, mediaOrigin);
-  return state._tag === "Success" ? state.url : null;
+  return state._tag === "Success" ? state : null;
+}
+
+export async function refreshAssetUrl(
+  environmentId: EnvironmentId,
+  resource: AssetResource,
+  signal?: AbortSignal,
+  retain?: (release: () => void) => void,
+): Promise<string | null> {
+  return (await refreshAssetUrlSuccess(environmentId, resource, signal, retain))?.url ?? null;
 }
 
 export interface AuthorizedAssetUrl {
