@@ -528,6 +528,9 @@ const make = Effect.gen(function* () {
     shell: OrchestrationV2ThreadShell,
     flushReason: string,
   ) {
+    // A lane is a view of its target's lane file. Writing here would create a phantom
+    // `lanes/bot:lane:X.md` or overwrite the target's file with the lane's own shell fields.
+    if (state.targetKind === "supervision_lane") return;
     yield* laneStore
       .syncLane({
         threadId: state.threadId,
@@ -570,8 +573,9 @@ const make = Effect.gen(function* () {
   };
 
   const refreshLanePath = Effect.fnUntraced(function* (state: TargetState) {
+    // A supervision lane mirrors the lane file of the thread it supervises; it never owns one.
     const lanePath = yield* laneStore
-      .lanePathFor(state.threadId)
+      .lanePathFor(laneTargetOf(state.threadId))
       .pipe(Effect.orElseSucceed(() => null));
     state.lanePath = lanePath;
   });
@@ -582,6 +586,24 @@ const make = Effect.gen(function* () {
   /** A lane target's inbox resolves against the thread the lane supervises. */
   const laneTargetOf = (threadId: ThreadId): ThreadId =>
     isBotLaneThreadId(threadId) ? (botLaneTargetThreadId(threadId) ?? threadId) : threadId;
+
+  /**
+   * The supervised thread a lane mirrors, or null when that thread no longer exists or stopped
+   * being supervised. A lane without such a target is a leftover and must never be watched.
+   */
+  const laneTargetShellFor = Effect.fnUntraced(function* (
+    laneThreadId: ThreadId,
+    settings: ServerSettings,
+    byId?: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+  ) {
+    const targetId = botLaneTargetThreadId(laneThreadId);
+    if (targetId === null) return null;
+    const targetShell =
+      byId?.get(targetId) ??
+      (yield* projections.getThreadShell(targetId).pipe(Effect.orElseSucceed(() => null)));
+    if (targetShell === null || !isSupervisedThread(targetShell, settings)) return null;
+    return targetShell;
+  });
 
   const resolveLaneInbox = Effect.fnUntraced(function* (input: {
     readonly threadId: ThreadId;
@@ -636,6 +658,12 @@ const make = Effect.gen(function* () {
       botTarget !== null && botTarget.threadId === threadId ? botTarget : targets.get(threadId);
     if (state === undefined || state === null) return;
     resetState(state, nowMs);
+    // A completed run clears the circuit and the decisions it surfaced; leaving stale inbox items
+    // would keep asking the user about a thread that is healthy again.
+    yield* resolveLaneInbox({
+      threadId,
+      kinds: ["watchdog_circuit_open", "watchdog_confirmation"],
+    });
     yield* appendLog({
       threadId,
       targetKind: state.targetKind,
@@ -1580,6 +1608,17 @@ const make = Effect.gen(function* () {
       return;
     }
 
+    // A run that started inside the no-tool-progress window cannot be stagnant yet. This cheap
+    // shell-only check avoids loading the thread's records on almost every probe.
+    const recentRunStartedAtMs = millisOf(shell.latestRunStartedAt ?? shell.activityRunStartedAt);
+    if (
+      recentRunStartedAtMs !== null &&
+      nowMs - recentRunStartedAtMs < TIER2_NO_TOOL_PROGRESS_THRESHOLD_MS
+    ) {
+      state.tier2Status = "healthy";
+      return;
+    }
+
     const records = yield* projections
       .getThreadRecords(shell.id, ["runs", "turnItems", "messages"], {
         latestRunLimit: 1,
@@ -1631,8 +1670,13 @@ const make = Effect.gen(function* () {
       });
       yield* syncLane(state, shell, "tier2_stagnant");
       const targetThreadId = laneTargetOf(shell.id);
+      // A stalled lane cannot unstick itself: escalate to the router instead of messaging it again.
+      const suggestedAction =
+        state.targetKind === "supervision_lane" && result.suggestedAction === "nudge_lane"
+          ? "escalate_router"
+          : result.suggestedAction;
       if (Option.isSome(laneService)) {
-        if (result.suggestedAction === "nudge_lane") {
+        if (suggestedAction === "nudge_lane") {
           yield* laneService.value
             .dispatchToLane({
               targetThreadId,
@@ -1641,7 +1685,7 @@ const make = Effect.gen(function* () {
               text: "Tier-2 semantic inspection found no progress. Check the thread's latest output and unblock it without repeating the same failing step.",
             })
             .pipe(Effect.ignore);
-        } else if (result.suggestedAction === "escalate_router") {
+        } else if (suggestedAction === "escalate_router") {
           yield* recordLaneEscalation({
             threadId: shell.id,
             kind: "watchdog_confirmation",
@@ -1711,9 +1755,11 @@ const make = Effect.gen(function* () {
     for (const shell of threads) {
       const lane = isBotLaneThreadId(shell.id);
       if (lane) {
-        // Every active supervision lane is a first-class watchdog target.
+        // Only a lane whose target is still actively supervised is a first-class watchdog target;
+        // leftover lanes of deleted, archived, unwatched, or excluded threads are never watched.
         if (settings.botThreadId === null) continue;
         if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
+        if ((yield* laneTargetShellFor(shell.id, settings, byId)) === null) continue;
       } else if (!isSupervisedThread(shell, settings)) {
         continue;
       }
@@ -1742,7 +1788,11 @@ const make = Effect.gen(function* () {
       .getThreadShell(threadId)
       .pipe(Effect.orElseSucceed(() => null));
     if (!isBot && !isLane && (shell === null || !isSupervisedThread(shell, settings))) return;
-    if (isLane && shell === null) return;
+    if (isLane) {
+      // A leftover lane of a deleted, archived, unwatched, or excluded target is not watched.
+      if (shell === null) return;
+      if ((yield* laneTargetShellFor(threadId, settings)) === null) return;
+    }
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const byId = new Map<ThreadId, OrchestrationV2ThreadShell>();
     if (shell !== null) byId.set(shell.id, shell);
@@ -1880,6 +1930,9 @@ const make = Effect.gen(function* () {
       return yield* new BotWatchdogError({ reason: "not_found" });
     }
     if (!isBot && !isBotLaneThreadId(threadId) && !isSupervisedThread(shell, settings)) {
+      return yield* new BotWatchdogError({ reason: "not_supervised" });
+    }
+    if (isBotLaneThreadId(threadId) && (yield* laneTargetShellFor(threadId, settings)) === null) {
       return yield* new BotWatchdogError({ reason: "not_supervised" });
     }
     state ??= stateFor({
@@ -2035,7 +2088,9 @@ const make = Effect.gen(function* () {
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (settings === null || !settings.botEnabled) return;
     const isBot = settings.botThreadId === event.threadId;
-    const isTarget = isBot || targets.has(event.threadId);
+    const isLane = isBotLaneThreadId(event.threadId);
+    if (isLane && (yield* laneTargetShellFor(event.threadId, settings)) === null) return;
+    const isTarget = isBot || isLane || targets.has(event.threadId);
     if (!isTarget && !isBot) {
       // Only supervised threads and the Bot itself participate in compaction flushing.
       const shell = yield* projections
@@ -2043,6 +2098,9 @@ const make = Effect.gen(function* () {
         .pipe(Effect.orElseSucceed(() => null));
       if (shell === null || !isSupervisedThread(shell, settings)) return;
     }
+    // A lane's own compaction flushes the lane file of the thread it supervises.
+    const flushTargetId = isLane ? laneTargetOf(event.threadId) : event.threadId;
+    const targetKind = isBot ? "bot_router" : isLane ? "supervision_lane" : "supervised_thread";
 
     if (event.type === "message.updated") {
       const message = event.payload;
@@ -2056,12 +2114,12 @@ const make = Effect.gen(function* () {
       }
       if (isCompactionCommandMessage(message)) {
         const result = yield* laneStore
-          .flushBeforeCompaction(event.threadId, "manual_compaction")
+          .flushBeforeCompaction(flushTargetId, "manual_compaction")
           .pipe(Effect.orElseSucceed(() => null));
         if (result !== null) {
           yield* appendLog({
             threadId: event.threadId,
-            targetKind: isBot ? "bot_router" : "supervision_lane",
+            targetKind,
             action: "pre_compaction_flush",
             faultKind: null,
             fingerprint: null,
@@ -2073,12 +2131,12 @@ const make = Effect.gen(function* () {
     }
     if (event.type === "turn-item.updated" && event.payload.type === "compaction") {
       const result = yield* laneStore
-        .flushBeforeCompaction(event.threadId, "provider_compaction")
+        .flushBeforeCompaction(flushTargetId, "provider_compaction")
         .pipe(Effect.orElseSucceed(() => null));
       if (result !== null) {
         yield* appendLog({
           threadId: event.threadId,
-          targetKind: isBot ? "bot_router" : "supervision_lane",
+          targetKind,
           action: "pre_compaction_flush",
           faultKind: null,
           fingerprint: null,

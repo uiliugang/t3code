@@ -188,9 +188,11 @@ export const make = Effect.gen(function* () {
         }
         if (Option.isSome(laneStore)) {
           // A supervision lane compacts its target's lane; an ordinary thread compacts its own.
-          const laneThreadId = isBotLaneThreadId(records.thread.id)
-            ? botLaneTargetThreadId(records.thread.id)
-            : null;
+          // With the Bot disabled, a leftover lane thread must not keep writing lane files.
+          const laneThreadId =
+            current.botEnabled && isBotLaneThreadId(records.thread.id)
+              ? botLaneTargetThreadId(records.thread.id)
+              : null;
           if (laneThreadId !== null || isBotLaneTarget(current, records.thread)) {
             yield* laneStore.value
               .flushBeforeCompaction(laneThreadId ?? threadId, "idle_compaction")

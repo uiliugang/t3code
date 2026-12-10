@@ -7,6 +7,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
   type OrchestrationV2ThreadShell,
+  type ServerSettings as ServerSettingsType,
   type ThreadId,
   TrimmedNonEmptyString,
   botLaneTargetThreadId,
@@ -243,19 +244,33 @@ function laneOutcomeForItems(
   ) {
     return "failed";
   }
+  // A watched PR merely changing state (review comments, new commits) is not a completion.
+  if (
+    items.some((item) => item.event.type === "pr.watch_wake" && item.event.outcome === "updated")
+  ) {
+    return "updated";
+  }
   return "completed";
 }
 
-function formatLaneItem(item: PendingLaneItem, threadLink: string): string {
+function formatLaneItem(item: PendingLaneItem, threadLink: string, autoRemediate: boolean): string {
   const { event, thread } = item;
   switch (event.type) {
     case "thread.run_settled":
       return event.outcome === "failed"
-        ? `- ${threadLink} (${thread.id}): Run failed (runId: ${event.runId}). Read the latest run with \`t3_thread_read\`; if the failure is actionable and unambiguous, fix it here and push, otherwise summarize the blocker.`
+        ? `- ${threadLink} (${thread.id}): Run failed (runId: ${event.runId}). Read the latest run with \`t3_thread_read\`. ${
+            autoRemediate
+              ? "If the failure is actionable and unambiguous, drive the coding thread with `t3_thread_send` (or launch a worktree fix thread on its branch) to fix and push. Never edit application code directly in this coordination workspace."
+              : "Summarize the root cause and wait for the user's confirmation before any remediation; do not edit code or push."
+          }`
         : `- ${threadLink} (${thread.id}): Run completed (runId: ${event.runId}) while a watched pull request is still open. Inspect the pull request and finish its CI/review follow-up.`;
     case "pr.watch_wake": {
       const prs = event.pullRequests.map((pr) => `${pr.repository}#${pr.number}`).join(", ");
-      return `- ${threadLink} (${thread.id}): Watched pull request update (${prs || "PR"}, outcome: ${event.outcome}${event.watchEnded ? ", watch ended" : ""}): ${event.summary}. Inspect it (\`pull_request_read\`) and remediate actionable CI or review issues here.`;
+      return `- ${threadLink} (${thread.id}): Watched pull request update (${prs || "PR"}, outcome: ${event.outcome}${event.watchEnded ? ", watch ended" : ""}): ${event.summary}. ${
+        autoRemediate
+          ? "Inspect it (`pull_request_read`) and drive the coding thread with `t3_thread_send` (or launch a worktree fix thread on the PR branch) to remediate actionable CI or review issues. Never edit application code directly in this coordination workspace."
+          : "Inspect it (`pull_request_read`), summarize the CI or review issue, and wait for the user's confirmation before any remediation; do not edit code or push."
+      }`;
     }
     default:
       return `- ${threadLink} (${thread.id}): Supervised update received.`;
@@ -291,17 +306,11 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const flushWakes = Effect.fn("BotWatchReactor.flushWakes")(function* () {
-    yield* Effect.sleep(COALESCE_WINDOW);
-    const batch = pendingWakes;
-    pendingWakes = [];
-    flushScheduled = false;
-    if (batch.length === 0) return;
-
-    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
-    if (!settings?.botEnabled || settings.botThreadId === null) return;
-    const botThreadId = settings.botThreadId;
-
+  const dispatchRouterWake = Effect.fnUntraced(function* (
+    batch: ReadonlyArray<PendingWakeItem>,
+    settings: ServerSettingsType,
+    botThreadId: ThreadId,
+  ) {
     const botShell = yield* projections
       .getThreadShell(botThreadId)
       .pipe(Effect.orElseSucceed(() => null));
@@ -349,6 +358,18 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const flushWakes = Effect.fn("BotWatchReactor.flushWakes")(function* () {
+    yield* Effect.sleep(COALESCE_WINDOW);
+    const batch = pendingWakes;
+    pendingWakes = [];
+    flushScheduled = false;
+    if (batch.length === 0) return;
+
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (!settings?.botEnabled || settings.botThreadId === null) return;
+    yield* dispatchRouterWake(batch, settings, settings.botThreadId);
+  });
+
   const flushLaneWakes = Effect.fn("BotWatchReactor.flushLaneWakes")(function* (
     targetThreadId: ThreadId,
   ) {
@@ -367,18 +388,39 @@ const make = Effect.gen(function* () {
       formatLaneItem(
         item,
         formatThreadLink({ environmentId, threadId: item.thread.id }, item.thread.title),
+        settings.botAutoRemediate,
       ),
     );
     const summary =
       batch.length === 1
         ? laneSummaryForItem(latest)
         : `${batch.length} updates for "${latest.thread.title}"`;
-    yield* laneService.value.dispatchToLane({
+    const delivered = yield* laneService.value.dispatchToLane({
       targetThreadId,
       text: lines.join("\n"),
       summary,
       outcome: laneOutcomeForItems(batch),
+      autoRemediate: settings.botAutoRemediate,
     });
+    if (delivered) return;
+
+    // The lane could not take the event: never drop a supervised failure or PR update. Record the
+    // degraded delivery and forward the same events to the global router.
+    yield* laneService.value
+      .recordEscalation({
+        kind: "watchdog_confirmation",
+        targetThreadId,
+        targetTitle: latest.thread.title,
+        summary: `Supervision lane unavailable for "${latest.thread.title}"`,
+        detail: "The lane dispatch failed; events were forwarded to the global Bot router.",
+        dedupeKey: `${String(targetThreadId)}\0lane_dispatch_failed\0${latest.event.id}`,
+      })
+      .pipe(Effect.ignore);
+    yield* dispatchRouterWake(
+      batch.map((item) => ({ ...item, escalation: false })),
+      settings,
+      settings.botThreadId,
+    );
   });
 
   const scheduleLaneWake = Effect.fnUntraced(function* (item: PendingLaneItem, scope: Scope.Scope) {

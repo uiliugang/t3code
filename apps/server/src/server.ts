@@ -728,11 +728,16 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
 
 // The watchdog, its lane store, and the supervision lane share one instance: memoization is by
 // layer reference, so the reactor, watchdog, WS handlers, and MCP all see the same lane state.
-const layerBotWatchdogServices = Layer.mergeAll(
-  BotWatchdogService.layer,
+// The inspector and lane service are provided *under* the watchdog: as siblings they would never
+// be visible to `Effect.serviceOption` inside it, leaving production with `Option.none()`.
+const layerBotLaneServices = Layer.mergeAll(
   BotSemanticInspector.layer,
   BotSupervisionLaneService.layer,
 ).pipe(Layer.provideMerge(BotLaneStateStore.layer), Layer.provideMerge(BotService.layer));
+
+const layerBotWatchdogServices = BotWatchdogService.layer.pipe(
+  Layer.provideMerge(layerBotLaneServices),
+);
 
 const layerBotWatchdog = Layer.effectDiscard(
   Effect.gen(function* () {

@@ -88,6 +88,8 @@ export interface BotSupervisionLaneDispatchInput {
   readonly text: string;
   readonly summary: string;
   readonly outcome: "failed" | "updated" | "completed";
+  /** Defaults to `settings.botAutoRemediate`; an explicit value mirrors the caller's settings read. */
+  readonly autoRemediate?: boolean | undefined;
 }
 
 export interface BotSupervisionRecordEscalationInput {
@@ -112,7 +114,8 @@ export class BotSupervisionLaneService extends Context.Service<
     readonly ensureLane: (
       input: BotLaneEnsureInput,
     ) => Effect.Effect<BotLaneEnsureResult, BotLaneEnsureError>;
-    readonly dispatchToLane: (input: BotSupervisionLaneDispatchInput) => Effect.Effect<void>;
+    /** Returns whether the event was actually delivered to the lane (creation included). */
+    readonly dispatchToLane: (input: BotSupervisionLaneDispatchInput) => Effect.Effect<boolean>;
     readonly recordBypassedEvent: (input: {
       readonly targetThreadId: ThreadId;
       readonly summary: string;
@@ -247,6 +250,7 @@ const make = Effect.gen(function* () {
     readonly targetThreadId: ThreadId;
     readonly targetTitle: string;
     readonly anchor: string | null;
+    readonly autoRemediate: boolean;
   }): string =>
     [
       "You are the dedicated supervision lane for exactly one thread.",
@@ -255,9 +259,33 @@ const make = Effect.gen(function* () {
       "- Scope: only diagnose, repair, and report on this thread and its linked pull requests. Never supervise or message any other thread from this lane.",
       "- The global Bot router stays quiet for ordinary failures, CI churn, and mid-run completions; you handle them directly.",
       "- Escalate to the user only through the global Bot router (approvals, questions, milestones).",
+      input.autoRemediate
+        ? "- Remediation is enabled: diagnose with `t3_thread_read` / `pull_request_read`, then drive the coding thread with `t3_thread_send` (or launch a worktree fix thread on its branch) to fix and push. Never edit application code directly in this coordination workspace."
+        : "- Remediation is disabled: diagnose and summarize root causes only. Wait for the user's confirmation before changing code, pushing, or driving any remediation.",
       "- Read the lane state below before repeating any action with side effects.",
       "",
       input.anchor ?? "<lane_state_anchor>\n(no lane state was available)\n</lane_state_anchor>",
+    ].join("\n");
+
+  const laneEventText = (input: {
+    readonly targetThreadId: ThreadId;
+    readonly targetTitle: string;
+    readonly summary: string;
+    readonly outcome: "failed" | "updated" | "completed";
+    readonly text: string;
+    readonly autoRemediate: boolean;
+  }): string =>
+    [
+      "[Supervision Lane] Event for your assigned thread only:",
+      `- Thread: ${String(input.targetThreadId)} ("${input.targetTitle}")`,
+      `- Outcome: ${input.outcome}`,
+      `- Summary: ${input.summary}`,
+      "",
+      input.text,
+      "",
+      input.autoRemediate
+        ? "Diagnose this one thread and drive remediation or follow-up as the outcome requires. Do not supervise any other thread."
+        : "Diagnose this one thread and summarize the root cause only. Wait for the user's confirmation before any remediation. Do not supervise any other thread.",
     ].join("\n");
 
   const dispatchText = (input: {
@@ -267,18 +295,12 @@ const make = Effect.gen(function* () {
     readonly outcome: "failed" | "updated" | "completed";
     readonly text: string;
     readonly anchor: string | null;
+    readonly autoRemediate: boolean;
   }): string =>
     [
       input.anchor ?? "<lane_state_anchor>\n(no lane state was available)\n</lane_state_anchor>",
       "",
-      "[Supervision Lane] Event for your assigned thread only:",
-      `- Thread: ${String(input.targetThreadId)} ("${input.targetTitle}")`,
-      `- Outcome: ${input.outcome}`,
-      `- Summary: ${input.summary}`,
-      "",
-      input.text,
-      "",
-      "Diagnose this one thread and remediate or follow up as the outcome requires. Do not supervise any other thread.",
+      laneEventText(input),
     ].join("\n");
 
   const readLaneShell = Effect.fnUntraced(function* (threadId: ThreadId) {
@@ -363,13 +385,18 @@ const make = Effect.gen(function* () {
           const anchor = yield* laneStore
             .buildRecoveryAnchor(input.targetThreadId)
             .pipe(Effect.orElseSucceed(() => null));
+          // A prompt never replaces the charter: the lane must keep its binding, scope, and
+          // recovery anchor before the first instruction it receives.
+          const intro = laneIntro({
+            targetThreadId: input.targetThreadId,
+            targetTitle: targetShell.title,
+            anchor,
+            autoRemediate: settings.botAutoRemediate,
+          });
           const text =
-            input.prompt ??
-            laneIntro({
-              targetThreadId: input.targetThreadId,
-              targetTitle: targetShell.title,
-              anchor,
-            });
+            input.prompt === undefined
+              ? intro
+              : [intro, "", "## Instruction", "", input.prompt].join("\n");
           const launchId = yield* randomId();
           yield* threadLaunch
             .launch({
@@ -507,14 +534,32 @@ const make = Effect.gen(function* () {
     const shell = yield* projections
       .getThreadShell(targetThreadId)
       .pipe(Effect.orElseSucceed(() => null));
-    if (shell === null || shell.deletedAt !== null) return;
-    yield* bumpBypassed({
+    if (shell === null || shell.deletedAt !== null) return false;
+
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (settings === null) return false;
+    const autoRemediate = input.autoRemediate ?? settings.botAutoRemediate;
+
+    const laneThreadId = botLaneThreadIdFor(targetThreadId);
+    const existingLane = yield* projections
+      .getThreadShell(laneThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    const laneExists = existingLane !== null && existingLane.deletedAt === null;
+
+    const eventText = laneEventText({
       targetThreadId,
       targetTitle: shell.title,
       summary: input.summary,
+      outcome: input.outcome,
+      text: input.text,
+      autoRemediate,
     });
-
-    const ensured = yield* ensureLane({ targetThreadId }).pipe(
+    // A launch delivers the event as its single initial message; an existing lane gets a queued
+    // follow-up instead. This keeps lazy creation to exactly one LLM run.
+    const ensured = yield* ensureLane({
+      targetThreadId,
+      ...(laneExists ? {} : { prompt: eventText }),
+    }).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Bot supervision lane ensure failed", {
           targetThreadId,
@@ -522,7 +567,17 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.as(null)),
       ),
     );
-    if (ensured === null) return;
+    if (ensured === null) return false;
+
+    if (!laneExists) {
+      // The event rode along with lane creation (or with ensureLane's own queued send).
+      yield* bumpBypassed({
+        targetThreadId,
+        targetTitle: shell.title,
+        summary: input.summary,
+      });
+      return true;
+    }
 
     const anchor = yield* laneStore
       .buildRecoveryAnchor(targetThreadId)
@@ -534,9 +589,10 @@ const make = Effect.gen(function* () {
       outcome: input.outcome,
       text: input.text,
       anchor,
+      autoRemediate,
     });
     const sendId = yield* randomId();
-    yield* threadManagement
+    return yield* threadManagement
       .sendToThread({
         projectId: ensured.projectId,
         threadId: ensured.laneThreadId,
@@ -549,6 +605,7 @@ const make = Effect.gen(function* () {
         creationSource: "server",
       })
       .pipe(
+        Effect.as(true),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
@@ -556,7 +613,16 @@ const make = Effect.gen(function* () {
                 targetThreadId,
                 laneThreadId: ensured.laneThreadId,
                 cause,
-              }),
+              }).pipe(Effect.as(false)),
+        ),
+        Effect.tap((delivered) =>
+          delivered
+            ? bumpBypassed({
+                targetThreadId,
+                targetTitle: shell.title,
+                summary: input.summary,
+              })
+            : Effect.void,
         ),
       );
   });
@@ -719,6 +785,19 @@ const make = Effect.gen(function* () {
     const threads = snapshot?.threads ?? [];
     const byId = new Map(threads.map((shell) => [shell.id, shell]));
     const botThreadId = settings?.botThreadId ?? null;
+
+    // A snapshot is authoritative for active supervision: drop in-memory states for threads that
+    // were deleted, archived, unwatched, or excluded. Global totals stay as lifetime counters.
+    if (snapshot !== null && settings !== null) {
+      const activeTargetIds = new Set(
+        threads
+          .filter((shell) => isSupervisedTarget(shell, settings))
+          .map((shell) => String(shell.id)),
+      );
+      for (const targetThreadId of lanes.keys()) {
+        if (!activeTargetIds.has(String(targetThreadId))) lanes.delete(targetThreadId);
+      }
+    }
 
     let routerContextTokens: number | null = null;
     let routerContextWindowTokens: number | null = null;

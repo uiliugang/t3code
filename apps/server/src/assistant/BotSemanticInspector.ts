@@ -66,7 +66,7 @@ function unavailable(): BotSemanticInspectionResult {
   return {
     status: "unavailable",
     confidence: "low",
-    summary: null,
+    summary: "No enabled text generator configured for Tier-2 semantic inspection.",
     suggestedAction: "continue",
   };
 }
