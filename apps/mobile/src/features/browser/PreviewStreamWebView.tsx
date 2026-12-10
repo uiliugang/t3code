@@ -70,6 +70,8 @@ type NativeStreamBridge = {
   readonly onPictureInPicture?: (state: PreviewPictureInPictureState, detail?: string) => void;
   /** True while frames show, so commands reach the page. */
   readonly onStreamingChange?: (streaming: boolean) => void;
+  /** An extension backend streams frames while page input stays in the user's own browser. */
+  readonly readOnlyObservation?: boolean;
   readonly compact?: boolean;
   readonly pdfUri?: string | null;
 };
@@ -258,6 +260,7 @@ function PreviewStreamDocumentView({
   onControl,
   onPictureInPicture,
   onStreamingChange,
+  readOnlyObservation,
   onRetry,
   onStreaming,
   onRecoverProcess,
@@ -393,7 +396,9 @@ function PreviewStreamDocumentView({
           >
             {previewStreamControlLabel(control, messages)}
           </AppText>
-          {control?.canOperate ? (
+          {readOnlyObservation ? (
+            <AppText className="text-xs text-foreground-muted">{gt`Read-only observation`}</AppText>
+          ) : control?.canOperate ? (
             <Button
               label={gt`Take control`}
               tone="secondary"

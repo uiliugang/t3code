@@ -88,6 +88,16 @@
         "transcribe-cpp",
       ],
     },
+    "apps/browser-extension": {
+      // The manifest loads the background and popup bundles by filename, and nothing imports
+      // the content bundle: the background injects it into agent tabs at runtime.
+      "entry": [
+        "src/background/index.ts!",
+        "src/content/index.ts!",
+        "src/popup/popup.ts!",
+        "scripts/*.mjs",
+      ],
+    },
     "apps/desktop": {
       // Electron loads these bundles by filename rather than importing them.
       "entry": [

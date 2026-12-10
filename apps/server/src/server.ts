@@ -144,6 +144,8 @@ import * as BrowserBackendRegistry from "./preview/BrowserBackendRegistry.ts";
 import * as BrowserCookieReader from "./preview/BrowserCookieReader.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
 import * as ServerBrowserStream from "./preview/ServerBrowserStream.ts";
+import * as BrowserBridgeStream from "./preview/BrowserBridgeStream.ts";
+import * as WebExtensionBackend from "./preview/WebExtensionBackend.ts";
 import * as PreviewBrowser from "./preview/PreviewBrowser.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as SourceControlToolInstaller from "./sourceControl/SourceControlToolInstaller.ts";
@@ -1026,6 +1028,7 @@ const layerMakeRoutes = Layer.mergeAll(
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
+    BrowserBridgeStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
@@ -1496,12 +1499,9 @@ const layerMakeServer = Layer.unwrap(
           ),
         ),
         Layer.provide(UsageLimitLogin.layer),
-        Layer.provide(
-          ServerBrowser.layer.pipe(
-            Layer.provide(PreviewAgentActivity.layer),
-            Layer.provide(BrowserBackendRegistry.layer),
-          ),
-        ),
+        Layer.provide(ServerBrowser.layer.pipe(Layer.provide(PreviewAgentActivity.layer))),
+        Layer.provide(WebExtensionBackend.layer),
+        Layer.provide(BrowserBackendRegistry.layer),
         Layer.provide(PreviewBrowser.layer),
         Layer.provide(PreviewAutomationBroker.layer),
         Layer.provideMerge(layerRuntimeServices),

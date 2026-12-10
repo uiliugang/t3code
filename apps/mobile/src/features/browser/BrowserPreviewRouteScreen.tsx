@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AppText } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Menu } from "../../components/ui/Menu";
 import { useContentTopInset } from "../../components/ui/useBarInset";
@@ -20,6 +21,7 @@ import { useThreadServerBrowserTabs } from "../../state/preview";
 import { usePreparedConnection } from "../../state/session";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserChrome } from "./BrowserBar";
+import { BrowserHandoffCard } from "./BrowserHandoffCard";
 import { BrowserTabMenu } from "./BrowserTabMenu";
 import { browserTabTitle, browserTabUrl, latestBrowserTab } from "./browserTabs";
 import {
@@ -96,6 +98,7 @@ function BrowserPreviewScreen({
   const streamRef = useRef<PreviewStreamRef>(null);
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
   const tab = tabs.find((entry) => entry.tabId === selectedTabId) ?? latestBrowserTab(tabs);
+  const readOnlyObservation = tab?.backendKind === "extension";
   const pdfUri =
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
   const tabId = tab?.tabId ?? null;
@@ -206,24 +209,39 @@ function BrowserPreviewScreen({
       >
         {({ onScrollDirection }) =>
           tab ? (
-            live ? (
-              <PreviewStreamWebView
-                key={`stream:${tab.tabId}`}
+            <View className="flex-1">
+              <BrowserHandoffCard
                 environmentId={environmentId}
                 threadId={threadId}
-                tabId={tab.tabId}
-                pdfUri={pdfUri}
-                ref={streamRef}
-                interactive
-                background={themeVariables["--color-sheet-solid"]}
-                onPictureInPicture={onPictureInPicture}
-                onStreamingChange={setStreaming}
-                onScrollDirection={onScrollDirection}
-                onControl={(control) => setCanControl(control?.controller === "you")}
+                snapshot={tab}
               />
-            ) : (
-              <View className="flex-1" />
-            )
+              {readOnlyObservation ? (
+                <View className="border-b border-secondary-border bg-secondary px-3 py-1.5">
+                  <AppText className="text-xs text-foreground-muted">
+                    {gt`Read-only view. Operate on this tab in Zen Browser on your computer.`}
+                  </AppText>
+                </View>
+              ) : null}
+              {live ? (
+                <PreviewStreamWebView
+                  key={`stream:${tab.tabId}`}
+                  environmentId={environmentId}
+                  threadId={threadId}
+                  tabId={tab.tabId}
+                  pdfUri={pdfUri}
+                  ref={streamRef}
+                  interactive
+                  background={themeVariables["--color-sheet-solid"]}
+                  readOnlyObservation={readOnlyObservation}
+                  onPictureInPicture={onPictureInPicture}
+                  onStreamingChange={setStreaming}
+                  onScrollDirection={onScrollDirection}
+                  onControl={(control) => setCanControl(control?.controller === "you")}
+                />
+              ) : (
+                <View className="flex-1" />
+              )}
+            </View>
           ) : (
             <View className="flex-1 items-center justify-center">
               {focused && foreground ? (

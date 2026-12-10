@@ -1,15 +1,19 @@
 import { HtmlPreviewColor, WS_METHODS, type ScopedThreadRef } from "@t3tools/contracts";
 import type { HtmlRenderTheme } from "@t3tools/shared/htmlRender";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Atom } from "effect/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { requestGuarded } from "../rpc/client.ts";
 import {
   createAtomCommandScheduler,
+  createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
+  withEnvironmentRpcPermissions,
 } from "./runtime.ts";
 
 const idleHtmlPreviewTheme = Atom.make(null);
@@ -20,6 +24,14 @@ export function createPreviewEnvironmentAtoms<R, E>(
 ) {
   const lifecycleScheduler = createAtomCommandScheduler();
   const statusScheduler = createAtomCommandScheduler();
+  // Guarded read: the caller needs the environment session, which lives behind the scope check.
+  const listBackends = Effect.fn("preview.listBackends")(function* (input: Record<string, never>) {
+    const registry = yield* AtomRegistry.AtomRegistry;
+    return yield* withEnvironmentRpcPermissions(
+      runtime,
+      registry,
+    )(requestGuarded(WS_METHODS.previewListBackends, input));
+  });
   const htmlPreviewTheme = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
     label: "environment-data:preview:html-theme",
     tag: WS_METHODS.subscribeHtmlPreviewTheme,
@@ -103,6 +115,19 @@ export function createPreviewEnvironmentAtoms<R, E>(
     stopLocalServer: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:stop-local-server",
       tag: WS_METHODS.previewStopLocalServer,
+    }),
+    listBackends: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:preview:list-backends",
+      // Settings lists backends while its panel is open; the atom releases them after that.
+      idleTtlMs: 0,
+      staleTimeMs: 5_000,
+      execute: listBackends,
+    }),
+    resolveHandoff: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:resolve-handoff",
+      tag: WS_METHODS.previewResolveHandoff,
+      scheduler: lifecycleScheduler,
+      concurrency: lifecycleConcurrency,
     }),
     reportStatus: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:report-status",

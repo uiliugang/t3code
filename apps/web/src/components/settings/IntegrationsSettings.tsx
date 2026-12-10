@@ -1,5 +1,6 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { ConnectedBrowsersSettings } from "./ConnectedBrowsersSettings";
 import { DeviceHostUpdates } from "../device/DeviceHostUpdates";
 import { DeviceToolVersions } from "../device/DeviceToolVersions";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
@@ -1865,6 +1866,10 @@ export function BrowserSettingsPanel() {
             <BrowserAppearanceSetting disabled={desktopOnly} />
           </SettingsUnavailableGroup>
         </AdvancedSettings>
+      </SettingsSection>
+      {/* Web clients can pair an extension too, so this is not desktop-only. */}
+      <SettingsSection id="browser-connected-browsers" title={gt`Connected browsers`}>
+        <ConnectedBrowsersSettings />
       </SettingsSection>
       <SettingsSection id="browser-recordings" title={t("Recordings")}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>

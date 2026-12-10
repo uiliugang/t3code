@@ -78,6 +78,7 @@ catalog:
   alchemy: 2.0.0-beta.85
   effect: 4.2.0
   electron-webauthn: 1.3.1
+  esbuild: 0.28.2
   jose: 6.2.2
   jsonc-parser: 3.3.1
   lightningcss: 1.33.0

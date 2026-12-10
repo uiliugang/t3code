@@ -29,6 +29,7 @@ import {
   type PreviewAutomationNetworkEntry,
   type PreviewAutomationOpenInput,
   type PreviewAutomationPressInput,
+  type PreviewAutomationProfile,
   type PreviewAutomationHandoffInput,
   type PreviewAutomationHandoffResult,
   type PreviewAutomationRunInput,
@@ -108,6 +109,7 @@ import * as PreviewBrowser from "./PreviewBrowser.ts";
 import * as PreviewBrowserHost from "./PreviewBrowserHost.ts";
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 import * as ScriptRunner from "./ScriptRunner.ts";
+import * as WebExtensionBackend from "./WebExtensionBackend.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 import { installNoisePreviewDocument } from "./NoisePreviewDocument.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
@@ -791,6 +793,10 @@ const make = Effect.gen(function* () {
   const manager = yield* PreviewManager.PreviewManager;
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   const backendRegistry = yield* BrowserBackendRegistry.BrowserBackendRegistry;
+  const webExtensionOption = yield* Effect.serviceOption(WebExtensionBackend.WebExtensionBackend);
+  const webExtension = Option.isSome(webExtensionOption)
+    ? webExtensionOption.value
+    : WebExtensionBackend.empty;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
@@ -2448,6 +2454,25 @@ const make = Effect.gen(function* () {
     };
   };
 
+  /**
+   * Built-in and desktop profiles first, then any connected extension backend's containers,
+   * so `preview_status` shows the Zen containers before the agent has opened a tab there.
+   */
+  const statusProfiles = async (): Promise<{
+    profiles: PreviewAutomationProfile[];
+    defaultProfileId?: string;
+  }> => {
+    const local = profileStatus();
+    const external = await runPromise(backendRegistry.profiles).catch(
+      () => [] as ReadonlyArray<PreviewAutomationProfile>,
+    );
+    const seen = new Set(local.profiles.map((profile) => profile.id));
+    return {
+      profiles: [...local.profiles, ...external.filter((profile) => !seen.has(profile.id))],
+      ...(local.defaultProfileId === undefined ? {} : { defaultProfileId: local.defaultProfileId }),
+    };
+  };
+
   const resolveOpenProfile = (requested: string | undefined): string | undefined => {
     if (requested === undefined) return reportedProfiles?.defaultProfileId;
     const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
@@ -2519,11 +2544,12 @@ const make = Effect.gen(function* () {
         url: null,
         title: null,
         loading: false,
-        ...profileStatus(),
+        ...(await statusProfiles()),
       };
     }
     const loadError = loadErrorOf(tab);
     const statusUrl = statusUrlOf(tab, loadError);
+    const profiles = await statusProfiles();
     const [viewport, title] = await Promise.all([
       // A late measurement still lands in desktopViewport for the next status.
       tab.desktop
@@ -2577,7 +2603,7 @@ const make = Effect.gen(function* () {
           visible: isVisible(candidate),
           ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
         })),
-      ...profileStatus(),
+      ...profiles,
       downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
         fileName,
         path,
@@ -3075,13 +3101,18 @@ const make = Effect.gen(function* () {
     return { resumed: outcome === "resumed", outcome, url, title };
   };
 
-  const resolveHandoff = (threadId: string, tabId: string, outcome: "resumed" | "cancelled") =>
-    Effect.sync(() => {
-      const settle = handoffWaiters.get(tabKey(threadId, tabId));
-      if (!settle) return false;
-      settle(outcome);
-      return true;
-    });
+  const resolveHandoff = Effect.fn("ServerBrowser.resolveHandoff")(function* (
+    threadId: string,
+    tabId: string,
+    outcome: "resumed" | "cancelled",
+  ) {
+    if (yield* webExtension.hasTab(threadId, tabId))
+      return yield* webExtension.resolveHandoff(threadId, tabId, outcome);
+    const settle = handoffWaiters.get(tabKey(threadId, tabId));
+    if (!settle) return false;
+    settle(outcome);
+    return true;
+  });
 
   /** Runs a script against the tab's page; every hop validates what the untrusted script sent. */
   const scriptHostFor = (
@@ -3399,6 +3430,26 @@ const make = Effect.gen(function* () {
     deadlineMs: number,
   ): Promise<unknown> => {
     const input = request.input;
+    if (request.operation !== "open") {
+      const extensionTab =
+        request.tabId !== undefined
+          ? await runPromise(webExtension.hasTab(request.threadId, request.tabId))
+          : latestThreadTab(request.threadId, request.agentSessionId) === undefined &&
+            (await runPromise(webExtension.latestTabId(request.threadId))) !== undefined;
+      if (extensionTab)
+        return runPromise(
+          webExtension.runOperation({
+            threadId: request.threadId,
+            ...(request.tabId === undefined ? {} : { tabId: request.tabId }),
+            operation: request.operation,
+            input,
+            ...(request.agentSessionId === undefined
+              ? {}
+              : { agentSessionId: request.agentSessionId }),
+            timeoutMs: request.timeoutMs,
+          }),
+        );
+    }
     switch (request.operation) {
       case "status":
         return statusWithTitle(
@@ -3414,6 +3465,24 @@ const make = Effect.gen(function* () {
           });
         const open = input as PreviewAutomationOpenInput;
         const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
+        const extensionTarget = await runPromise(
+          webExtension.resolveOpenTarget({
+            ...(open.profileId === undefined ? {} : { profileId: open.profileId }),
+            ...(url === undefined ? {} : { url }),
+          }),
+        );
+        if (extensionTarget !== null) {
+          return await runPromise(
+            webExtension.openTab({
+              threadId: request.threadId,
+              ...(url === undefined ? {} : { url }),
+              ...(open.profileId === undefined ? {} : { profileId: open.profileId }),
+              ...(request.agentSessionId === undefined
+                ? {}
+                : { agentSessionId: request.agentSessionId }),
+            }),
+          );
+        }
         const reuse = open.reuseExistingTab ?? true;
         if (
           reuse &&
@@ -3920,7 +3989,11 @@ const make = Effect.gen(function* () {
 
   const mirrorManagerEvent = (event: PreviewEvent) =>
     Effect.promise(async () => {
-      if (event.type === "opened" && event.snapshot.runtime === "server") {
+      if (
+        event.type === "opened" &&
+        event.snapshot.runtime === "server" &&
+        event.snapshot.backendKind !== "extension"
+      ) {
         const key = tabKey(event.snapshot.threadId, event.snapshot.tabId);
         if (event.snapshot.automationOwner === undefined || pendingTabs.has(key) || tabs.has(key))
           await ensureTab(event.snapshot).catch(constVoid);
@@ -4267,6 +4340,61 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         tabId: input.tabId,
       });
+    }
+    if (yield* webExtension.hasTab(input.threadId, input.tabId)) {
+      const output = yield* Queue.make<ServerBrowserViewerOutput>({
+        capacity: VIEWER_OUTPUT_LIMIT,
+        strategy: "dropping",
+      });
+      let lastSize: { width: number; height: number } | null = null;
+      const viewerId = yield* webExtension
+        .addViewer({
+          threadId: input.threadId,
+          tabId: input.tabId,
+          paused: input.paused === true,
+          maxWidth: input.maxWidth,
+          maxHeight: input.maxHeight,
+          quality: input.quality,
+          push: (frame) => {
+            if (lastSize?.width !== frame.width || lastSize?.height !== frame.height) {
+              lastSize = { width: frame.width, height: frame.height };
+              Queue.offerUnsafe(output, {
+                _tag: "viewport",
+                width: frame.width,
+                height: frame.height,
+              });
+            }
+            Queue.offerUnsafe(output, {
+              _tag: "frame",
+              data: Buffer.from(frame.data, "base64"),
+              ack: Effect.void,
+            });
+          },
+          // `ServerBrowserStream` closes on `gone`; without it a dropped tab hangs the viewer.
+          onGone: () => {
+            Queue.offerUnsafe(output, { _tag: "gone" });
+          },
+        })
+        .pipe(
+          Effect.mapError(
+            () =>
+              new ServerBrowserTabNotFoundError({ threadId: input.threadId, tabId: input.tabId }),
+          ),
+        );
+      Queue.offerUnsafe(output, {
+        _tag: "control",
+        canOperate: false,
+        controller: "agent",
+        generation: 0,
+        dialog: null,
+      });
+      // Q3: an extension tab is the user's own browser. Remote viewers may watch and pause,
+      // but input stays local; the agent guides the user through preview_handoff instead.
+      return {
+        output,
+        input: () => Effect.void,
+        setPaused: (paused) => webExtension.setViewerPaused(viewerId, paused),
+      };
     }
     const tab = yield* findTab(input.threadId, input.tabId);
     const output = yield* Queue.make<ServerBrowserViewerOutput>({
@@ -4719,7 +4847,12 @@ const make = Effect.gen(function* () {
                   const { sessions } = yield* manager.list({ threadId });
                   if (yield* agentActivity.active(threadId)) return;
                   for (const session of sessions) {
-                    if (session.automationOwner === undefined || isHumanTab(session)) continue;
+                    if (
+                      session.automationOwner === undefined ||
+                      session.backendKind === "extension" ||
+                      isHumanTab(session)
+                    )
+                      continue;
                     const tab = tabs.get(tabKey(threadId, session.tabId));
                     if (tab) {
                       if (isRetirableAgentTab(tab)) dropTab(tab, true);
@@ -4734,7 +4867,10 @@ const make = Effect.gen(function* () {
               Effect.ignore,
             ),
           )
-      ).pipe(Effect.andThen(desktopChannel.turn(threadId, active))),
+      ).pipe(
+        Effect.andThen(desktopChannel.turn(threadId, active)),
+        Effect.andThen(webExtension.notifyTurn(threadId, active)),
+      ),
     ),
     Effect.forkScoped,
   );
@@ -4745,7 +4881,10 @@ const make = Effect.gen(function* () {
         if (tabs.has(tabKey(key.threadId, key.tabId))) return;
         const { sessions } = yield* manager.list({ threadId: ThreadId.make(key.threadId) });
         const snapshot = sessions.find(
-          (session) => session.tabId === key.tabId && session.runtime === "server",
+          (session) =>
+            session.tabId === key.tabId &&
+            session.runtime === "server" &&
+            session.backendKind !== "extension",
         );
         if (snapshot) yield* Effect.promise(() => ensureTab(snapshot).catch(constVoid));
       }).pipe(Effect.ignore),

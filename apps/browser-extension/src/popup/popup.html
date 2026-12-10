@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>T3 Browser Bridge</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="title">T3 Browser Bridge</div>
+      <div id="status" class="status status-disconnected">
+        <span class="dot"></span>
+        <span id="statusText">Disconnected</span>
+      </div>
+    </header>
+
+    <main>
+      <section class="card">
+        <label class="field">
+          <span>T3 server URL</span>
+          <input
+            id="serverUrl"
+            type="url"
+            placeholder="https://t3.example.com"
+            autocomplete="off"
+          />
+        </label>
+        <label class="field">
+          <span>One-time pairing code</span>
+          <input
+            id="pairingCode"
+            type="text"
+            placeholder="browser-bridge:connect code"
+            autocomplete="off"
+          />
+        </label>
+        <div class="row">
+          <button id="connect" class="primary">Connect</button>
+          <button id="disconnect" class="secondary">Disconnect</button>
+        </div>
+        <p id="error" class="error" hidden></p>
+      </section>
+
+      <section class="card kill">
+        <label class="switch">
+          <input id="paused" type="checkbox" />
+          <span>Pause all agent operations</span>
+        </label>
+        <p class="hint">
+          The kill switch refuses new requests and aborts the ones already running.
+        </p>
+      </section>
+
+      <section class="card">
+        <div class="section-title">Containers</div>
+        <button id="createContainer" class="secondary wide">Create T3 Agent container</button>
+        <ul id="containers" class="containers"></ul>
+        <p class="hint">Only checked containers are advertised to T3 Code.</p>
+      </section>
+
+      <section class="card">
+        <label class="field">
+          <span>Blocked domains</span>
+          <textarea
+            id="denylist"
+            rows="3"
+            placeholder="example.com&#10;*.internal.example"
+          ></textarea>
+        </label>
+        <button id="saveDenylist" class="secondary wide">Save denylist</button>
+      </section>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

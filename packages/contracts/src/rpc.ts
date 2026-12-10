@@ -469,6 +469,11 @@ import {
   PreviewSessionSnapshot,
 } from "./preview.ts";
 import {
+  PreviewListBackendsResult,
+  PreviewResolveHandoffInput,
+  PreviewResolveHandoffResult,
+} from "./browserBridge.ts";
+import {
   DeviceActionInput,
   DeviceCloseInput,
   DeviceConfigureInput,
@@ -750,6 +755,8 @@ export const WS_METHODS = {
   previewReportProfiles: "preview.reportProfiles",
   previewReportStatus: "preview.reportStatus",
   previewStopLocalServer: "preview.stopLocalServer",
+  previewListBackends: "preview.listBackends",
+  previewResolveHandoff: "preview.resolveHandoff",
 
   deviceConfigure: "device.configure",
   deviceList: "device.list",
@@ -2704,6 +2711,18 @@ const WsPreviewStopLocalServerRpc = Rpc.make(WS_METHODS.previewStopLocalServer, 
   error: Schema.Union([PreviewStopLocalServerError, EnvironmentAuthorizationError]),
 });
 
+const WsPreviewListBackendsRpc = Rpc.make(WS_METHODS.previewListBackends, {
+  payload: Schema.Struct({}),
+  success: PreviewListBackendsResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsPreviewResolveHandoffRpc = Rpc.make(WS_METHODS.previewResolveHandoff, {
+  payload: PreviewResolveHandoffInput,
+  success: PreviewResolveHandoffResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsSubscribeDiscoveredLocalServersRpc = Rpc.make(WS_METHODS.subscribeDiscoveredLocalServers, {
   payload: Schema.Struct({
     configuredUrls: Schema.optional(ConfiguredLocalServerUrls),
@@ -3501,6 +3520,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribePreviewEventsRpc,
   WsSubscribeHtmlPreviewThemeRpc,
   WsPreviewStopLocalServerRpc,
+  WsPreviewListBackendsRpc,
+  WsPreviewResolveHandoffRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsDeviceConfigureRpc,
   WsDeviceListRpc,

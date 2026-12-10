@@ -39,6 +39,10 @@ export class PreviewManager extends Context.Service<
       input: PreviewOpenInput & {
         readonly automationOwner?: string;
         readonly openerTabId?: string;
+        /** An external engine recorded before `opened` publishes, so listeners route correctly. */
+        readonly backendId?: string;
+        readonly backendKind?: "extension";
+        readonly supportedOperations?: ReadonlyArray<string>;
         /** Runs before the `opened` event publishes, so subscribers find state keyed by the tab. */
         readonly noiseDocument?: NoisePreviewDocument;
         readonly beforePublish?: (snapshot: PreviewSessionSnapshot) => void;
@@ -55,6 +59,14 @@ export class PreviewManager extends Context.Service<
     readonly markHeadless: (
       input: PreviewCloseInput & { readonly tabId: string },
     ) => Effect.Effect<void, PreviewError>;
+    /** Records which engine runs a tab and what it can do, for clients and server routing. */
+    readonly markBackend: (input: {
+      readonly threadId: ThreadId;
+      readonly tabId: string;
+      readonly backendId: string;
+      readonly backendKind: "extension";
+      readonly supportedOperations: ReadonlyArray<string>;
+    }) => Effect.Effect<void, PreviewError>;
     /** Publishes the tab's unchanged snapshot again, for clients that dropped the tab. */
     readonly announce: (
       input: PreviewCloseInput & { readonly tabId: string },
@@ -228,6 +240,11 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           : {}),
         ...(input.reveal === undefined ? {} : { reveal: input.reveal }),
         ...(input.openerTabId === undefined ? {} : { openerTabId: input.openerTabId }),
+        ...(input.backendId === undefined ? {} : { backendId: input.backendId as never }),
+        ...(input.backendKind === undefined ? {} : { backendKind: input.backendKind }),
+        ...(input.supportedOperations === undefined
+          ? {}
+          : { supportedOperations: [...input.supportedOperations] }),
         updatedAt,
       };
       yield* SynchronizedRef.modifyEffect(stateRef, (state) =>
@@ -319,6 +336,35 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         const snapshot: PreviewSessionSnapshot = {
           ...session.snapshot,
           headless: true,
+          updatedAt: yield* currentIsoTimestamp,
+        };
+        return {
+          next: { ...session, snapshot },
+          emit: {
+            type: "resized",
+            threadId: session.threadId,
+            tabId: session.tabId,
+            createdAt: snapshot.updatedAt,
+            snapshot,
+          },
+          result: undefined,
+        };
+      }),
+    );
+  });
+
+  const markBackend: PreviewManager["Service"]["markBackend"] = Effect.fn(
+    "PreviewManager.markBackend",
+  )(function* (input) {
+    return yield* mutateExistingSession(
+      input.threadId,
+      input.tabId,
+      Effect.fn("PreviewManager.markSessionBackend")(function* (session) {
+        const snapshot: PreviewSessionSnapshot = {
+          ...session.snapshot,
+          backendId: input.backendId,
+          backendKind: input.backendKind,
+          supportedOperations: [...input.supportedOperations],
           updatedAt: yield* currentIsoTimestamp,
         };
         return {
@@ -553,6 +599,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     requestReveal,
     reportStatus,
     markHeadless,
+    markBackend,
     announce,
     resize,
     adjust,

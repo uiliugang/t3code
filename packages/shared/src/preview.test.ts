@@ -6,7 +6,22 @@ import {
   resolveAddressBarInput,
   previewPdfAssetUrl,
   resolveSearchUrlTemplate,
+  supportsPreviewOperation,
 } from "./preview.ts";
+
+describe("supportsPreviewOperation", () => {
+  it("keeps legacy controls when the server omits the capability list", () => {
+    expect(supportsPreviewOperation({}, "recordingStart")).toBe(true);
+    expect(supportsPreviewOperation(null, "recordingStart")).toBe(true);
+  });
+
+  it("checks the advertised operations when present", () => {
+    expect(supportsPreviewOperation({ supportedOperations: ["resize"] }, "resize")).toBe(true);
+    expect(supportsPreviewOperation({ supportedOperations: ["resize"] }, "recordingStart")).toBe(
+      false,
+    );
+  });
+});
 
 describe("previewPdfAssetUrl", () => {
   it.each(["https://host.tailnet.test"])(

@@ -35,6 +35,8 @@ export const AuthSettingsWriteScope = "settings:write" as const;
 export const AuthProvidersManageScope = "providers:manage" as const;
 export const AuthEnvironmentMaintainScope = "environment:maintain" as const;
 export const AuthPreviewOperateScope = "preview:operate" as const;
+/** Lets a WebExtension open the bridge socket only; every browser action still uses preview:operate. */
+export const AuthBrowserBridgeConnectScope = "browser-bridge:connect" as const;
 export const AuthDiagnosticsReadScope = "diagnostics:read" as const;
 export const AuthTerminalReadScope = "terminal:read" as const;
 export const AuthTerminalOperateScope = "terminal:operate" as const;
@@ -55,6 +57,7 @@ export const AuthEnvironmentScope = Schema.Literals([
   AuthProvidersManageScope,
   AuthEnvironmentMaintainScope,
   AuthPreviewOperateScope,
+  AuthBrowserBridgeConnectScope,
   AuthDiagnosticsReadScope,
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
@@ -107,6 +110,8 @@ const legacyParents: Partial<Record<AuthEnvironmentScope, AuthEnvironmentScope>>
   [AuthProvidersManageScope]: AuthOrchestrationOperateScope,
   [AuthEnvironmentMaintainScope]: AuthOrchestrationOperateScope,
   [AuthPreviewOperateScope]: AuthOrchestrationOperateScope,
+  // Old clients decode a denial for the bridge scope as a preview denial, so the error still parses.
+  [AuthBrowserBridgeConnectScope]: AuthPreviewOperateScope,
   [AuthSourceControlWriteScope]: AuthOrchestrationOperateScope,
   [AuthFilesystemWriteScope]: AuthOrchestrationOperateScope,
   [AuthTerminalReadScope]: AuthTerminalOperateScope,
@@ -114,11 +119,23 @@ const legacyParents: Partial<Record<AuthEnvironmentScope, AuthEnvironmentScope>>
 
 /** Keep permission denials decodable by clients with the original scope enum. */
 export function authScopeRequiredResponse(requiredPermission: AuthEnvironmentScope) {
+  // Follow parents until one is in the vocabulary old clients decode: a bridge denial travels
+  // through preview:operate to orchestration:operate, so a pre-granular client can still read it.
+  const legacyScope = (scope: AuthEnvironmentScope): AuthEnvironmentScope => {
+    let current = scope;
+    for (let depth = 0; depth < Object.keys(legacyParents).length; depth += 1) {
+      if (legacyScopes.has(current)) return current;
+      const parent = legacyParents[current];
+      if (parent === undefined) return current;
+      current = parent;
+    }
+    return current;
+  };
   return {
     requiredScope:
       requiredPermission === AuthRelayConfigureScope
         ? AuthRelayWriteScope
-        : (legacyParents[requiredPermission] ?? requiredPermission),
+        : legacyScope(requiredPermission),
     requiredPermission,
   };
 }
@@ -160,6 +177,7 @@ export const AuthStandardClientScopes = [
   AuthProvidersManageScope,
   AuthEnvironmentMaintainScope,
   AuthPreviewOperateScope,
+  AuthBrowserBridgeConnectScope,
   AuthDiagnosticsReadScope,
   AuthTerminalReadScope,
   AuthTerminalOperateScope,

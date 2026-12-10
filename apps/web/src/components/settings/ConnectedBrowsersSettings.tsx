@@ -1,0 +1,262 @@
+import {
+  AuthAccessWriteScope,
+  AuthBrowserBridgeConnectScope,
+  type PreviewBackendSummary,
+  DEFAULT_SERVER_SETTINGS,
+} from "@t3tools/contracts";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { msg, T, useGT, useMessages, type Msg } from "gt-react";
+import { RefreshCw } from "lucide-react";
+import { useState } from "react";
+
+import { Button } from "~/components/ui/button";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
+import { toastManager } from "~/components/ui/toast";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { useEnvironmentQuery } from "~/state/query";
+import { authEnvironment } from "~/state/auth";
+import { usePrimaryEnvironmentId } from "~/state/environments";
+import { previewEnvironment } from "~/state/preview";
+import { useEnvironmentScope } from "~/state/session";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import { SettingResetButton, SettingsRow } from "./settingsLayout";
+import { useSearchableSetting } from "./settingsSearch";
+import { useSettingsScope } from "./SettingsScopeContext";
+
+const BACKEND_KIND_LABELS: Readonly<Record<PreviewBackendSummary["kind"], string | Msg>> = {
+  desktop: msg({ context: "browser backend kind" })`Desktop`,
+  headless: msg({ context: "browser backend kind" })`Built-in`,
+  "external-cdp": msg({ context: "browser backend kind" })`External`,
+  extension: msg({ context: "browser backend kind" })`Extension`,
+};
+
+const AUTOMATIC_BACKEND_VALUE = "__automatic__";
+
+export function ConnectedBrowsersSettings() {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const searchableSetting = useSearchableSetting();
+  const { environment } = useSettingsScope();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentId = environment?.environmentId ?? primaryEnvironmentId;
+  const backends = useEnvironmentQuery(
+    environmentId === null ? null : previewEnvironment.listBackends({ environmentId, input: {} }),
+  );
+  const defaultBackendId = useScopedSettings((settings) => settings.defaultBrowserBackendId);
+  const updateSettings = useUpdateScopedSettings();
+  const canWriteAccess = useEnvironmentScope(environmentId, AuthAccessWriteScope);
+  const canConnectBridge = useEnvironmentScope(environmentId, AuthBrowserBridgeConnectScope);
+  const canPair = environmentId !== null && canWriteAccess && canConnectBridge;
+  const createPairingCredential = useAtomCommand(authEnvironment.createPairingCredential, {
+    reportFailure: false,
+  });
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  const [pairingCredential, setPairingCredential] = useState<string | null>(null);
+  const [pairing, setPairing] = useState(false);
+
+  const discovered = backends.data?.backends ?? null;
+  const savedDefaultMissing =
+    defaultBackendId !== null &&
+    discovered !== null &&
+    !discovered.some((backend) => backend.id === defaultBackendId);
+
+  const pair = async () => {
+    if (environmentId === null || pairing) return;
+    setPairing(true);
+    const result = await createPairingCredential({
+      environmentId,
+      input: { scopes: [AuthBrowserBridgeConnectScope] },
+    });
+    if (result._tag === "Success") {
+      setPairingCredential(result.value.credential);
+    } else if (!isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not create a pairing code`,
+        description: error instanceof Error ? error.message : undefined,
+      });
+    }
+    setPairing(false);
+  };
+
+  return (
+    <>
+      <SettingsRow
+        {...searchableSetting("browser-connected-browsers")}
+        title={gt`Connected browsers`}
+        description={gt`Browsers this environment can drive, including browser extensions connected to it.`}
+        control={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={backends.isPending}
+            onClick={backends.refresh}
+          >
+            <RefreshCw />
+            <T>Refresh</T>
+          </Button>
+        }
+      >
+        <div className="mt-2 overflow-hidden rounded-lg border border-border/60">
+          {discovered === null ? (
+            <p className="px-3 py-2 text-sm text-muted-foreground">
+              {backends.error ?? <T>Looking for browsers…</T>}
+            </p>
+          ) : discovered.length === 0 ? (
+            <p className="px-3 py-2 text-sm text-muted-foreground">
+              <T>No browsers are connected to this environment.</T>
+            </p>
+          ) : (
+            discovered.map((backend, index) => (
+              <div
+                key={backend.id}
+                className={
+                  index > 0
+                    ? "flex items-center gap-3 border-t border-border/60 px-3 py-2"
+                    : "flex items-center gap-3 px-3 py-2"
+                }
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm text-foreground">{backend.label}</span>
+                  <span className="block truncate text-xs text-muted-foreground">
+                    {resolveMessage(BACKEND_KIND_LABELS[backend.kind])}
+                    {backend.profiles.length > 0
+                      ? ` · ${backend.profiles.map((profile) => profile.name).join(", ")}`
+                      : null}
+                  </span>
+                </span>
+                <span
+                  className={
+                    backend.available
+                      ? "text-xs text-success-foreground"
+                      : "text-xs text-muted-foreground"
+                  }
+                >
+                  {backend.available ? <T>Online</T> : <T>Offline</T>}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </SettingsRow>
+
+      <SettingsRow
+        {...searchableSetting("browser-default-backend")}
+        serverScoped
+        settingKeys={["defaultBrowserBackendId"]}
+        title={gt`Default web browser`}
+        description={gt`Where agent browser tabs open. Automatic uses this environment's built-in browser.`}
+        resetAction={
+          defaultBackendId !== null ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset default web browser to default`}
+              onClick={() =>
+                updateSettings({
+                  defaultBrowserBackendId: DEFAULT_SERVER_SETTINGS.defaultBrowserBackendId,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Select
+            value={defaultBackendId ?? AUTOMATIC_BACKEND_VALUE}
+            onValueChange={(value) =>
+              updateSettings({
+                defaultBrowserBackendId: value === AUTOMATIC_BACKEND_VALUE ? null : value,
+              })
+            }
+          >
+            <SelectTrigger size="sm" className="min-w-48" aria-label={gt`Default web browser`}>
+              <SelectValue>
+                {defaultBackendId === null
+                  ? gt`Automatic (Built-in)`
+                  : (discovered?.find((backend) => backend.id === defaultBackendId)?.label ??
+                    defaultBackendId)}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value={AUTOMATIC_BACKEND_VALUE}>
+                <T>Automatic (Built-in)</T>
+              </SelectItem>
+              {discovered?.map((backend) => (
+                <SelectItem key={backend.id} value={backend.id}>
+                  {backend.label}
+                </SelectItem>
+              ))}
+              {savedDefaultMissing && defaultBackendId !== null ? (
+                <SelectItem value={defaultBackendId}>
+                  {defaultBackendId} · <T>Unavailable</T>
+                </SelectItem>
+              ) : null}
+            </SelectPopup>
+          </Select>
+        }
+      />
+
+      <SettingsRow
+        {...searchableSetting("browser-extension-pairing")}
+        title={gt`Pair a browser extension`}
+        description={gt`Connect Zen Browser or Firefox to let agents drive tabs in your own browser.`}
+        control={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!canPair || pairing}
+            onClick={() => void pair()}
+          >
+            {pairing ? <T>Creating code…</T> : <T>Pair browser extension</T>}
+          </Button>
+        }
+      >
+        {pairingCredential === null ? (
+          <p className="mt-2 text-sm text-muted-foreground">
+            {!canPair ? (
+              <T>
+                Pairing needs permission to manage access and connect browser extensions on this
+                environment.
+              </T>
+            ) : (
+              <T>
+                Load the T3 Code extension in Zen Browser, then pair it with the one-time code from
+                this page. You can revoke this access in Sharing &amp; access at any time.
+              </T>
+            )}
+          </p>
+        ) : (
+          <div className="mt-2 rounded-lg border border-border/60 p-3">
+            <p className="mb-2 text-sm text-muted-foreground">
+              <T>
+                Load the T3 Code extension in Zen Browser, then paste this one-time code into the
+                extension. You can revoke this access in Sharing &amp; access at any time.
+              </T>
+            </p>
+            <div className="flex items-center gap-2">
+              <code className="min-w-0 flex-1 truncate rounded-md bg-muted px-2 py-1.5 font-mono text-sm">
+                {pairingCredential}
+              </code>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => copyToClipboard(pairingCredential, undefined)}
+              >
+                {isCopied ? <T>Copied</T> : <T>Copy</T>}
+              </Button>
+            </div>
+          </div>
+        )}
+      </SettingsRow>
+    </>
+  );
+}
