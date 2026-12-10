@@ -775,9 +775,11 @@ const make = Effect.gen(function* () {
     /** `1`/`2`/`3` for automatic resumes; a unique token for manual ones. */
     readonly commandKey: string;
   }) {
+    // A supervision lane mirrors its target's lane file: anchor the resume on the supervised
+    // thread so the prompt carries the real contract and no `lanes/bot:lane:X.md` is ever written.
     const anchor =
       (yield* laneStore
-        .buildRecoveryAnchor(input.threadId)
+        .buildRecoveryAnchor(laneTargetOf(input.threadId))
         .pipe(Effect.orElseSucceed(() => null))) ??
       "<lane_state_anchor>\n(no lane state was available)\n</lane_state_anchor>";
     // The anchor alone is context, not an instruction: always append the resume directive.

@@ -5820,6 +5820,137 @@ describe("BotWatchdogService supervision lanes", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "anchors a supervision lane resume on the target lane file and never writes a bot_lane file",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-lane-resume-" });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:router");
+        const targetThreadId = ThreadId.make("thread:lane-resume");
+        const laneThreadId = botLaneThreadIdFor(targetThreadId);
+        const runId = RunId.make("run:lane-resume");
+        const projectId = ProjectId.make("project:lane-resume");
+        const targetShell = makeThreadShell({
+          id: targetThreadId,
+          projectId,
+          title: "Target",
+          status: "running",
+        });
+        const laneShell = makeThreadShell({
+          id: laneThreadId,
+          projectId,
+          title: "Lane: Target",
+          status: "interrupted",
+          latestRunId: runId,
+          updatedAt: WATCHDOG_NOW,
+        });
+        const lanesDir = `${baseDir}/scratch/bot/lanes`;
+        const laneFile = (threadId: ThreadId) =>
+          `${lanesDir}/${BotLaneStateStore.safeLaneFileName(String(threadId))}`;
+        // Seed the supervised thread's contract anchor. The lane must mirror this file, not own one.
+        yield* fileSystem.makeDirectory(lanesDir, { recursive: true });
+        yield* fileSystem.writeFileString(
+          laneFile(targetThreadId),
+          [
+            "# Bot Lane: Target",
+            "",
+            `- Thread ID: ${targetThreadId}`,
+            `- Project ID: ${projectId}`,
+            "- Branch: -",
+            "- Status: running",
+            "",
+            "## Goal",
+            "",
+            "Ship the supervised target task",
+            "",
+            "## User Constraints",
+            "",
+            "- Never touch main",
+            "",
+          ].join("\n"),
+        );
+        const fixture = makeWatchdogTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells: [
+            makeThreadShell({ id: botThreadId, projectId, title: "Router" }),
+            targetShell,
+            laneShell,
+          ],
+          recordsByThread: new Map([
+            [
+              laneThreadId,
+              makeWatchdogRecords(laneShell, {
+                runs: [
+                  {
+                    id: runId,
+                    threadId: laneThreadId,
+                    ordinal: 1,
+                    providerInstanceId: CODEX_INSTANCE_ID,
+                    modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+                    providerThreadId: null,
+                    userMessageId: MessageId.make(`message:${runId}`),
+                    rootNodeId: null,
+                    activeAttemptId: null,
+                    status: "interrupted",
+                    requestedAt: WATCHDOG_NOW,
+                    startedAt: WATCHDOG_NOW,
+                    completedAt: null,
+                    checkpointId: null,
+                    contextHandoffId: null,
+                  } as unknown as OrchestrationV2Run,
+                ],
+              }),
+            ],
+          ]),
+        });
+
+        yield* Effect.gen(function* () {
+          const watchdog = yield* BotWatchdogService.BotWatchdogService;
+          yield* watchdog.probeOnce();
+          yield* TestClock.adjust("30 seconds");
+          yield* watchdog.probeOnce();
+
+          const resumes = fixture.commands.filter(
+            (command) =>
+              command.type === "message.dispatch" && command.manualContinuationOfRunId === runId,
+          );
+          assert.lengthOf(resumes, 1);
+          const resume = resumes[0]!;
+          assert.equal(resume.type, "message.dispatch");
+          if (resume.type === "message.dispatch") {
+            // The resume still targets the lane thread, but its anchor comes from the target.
+            assert.equal(resume.threadId, laneThreadId);
+            assert.include(resume.text, "<lane_state_anchor>");
+            assert.include(resume.text, "Ship the supervised target task");
+            assert.include(resume.text, "Never touch main");
+            assert.include(
+              resume.text,
+              `lanes/${BotLaneStateStore.safeLaneFileName(String(targetThreadId))}`,
+            );
+            assert.notInclude(resume.text, "(no lane state was available)");
+          }
+
+          // The lane must never materialize a phantom `lanes/bot_lane_*.md` file.
+          assert.isFalse(yield* fileSystem.exists(laneFile(laneThreadId)));
+          const names = yield* fileSystem.readDirectory(lanesDir);
+          assert.deepEqual(
+            names.filter((name) => name.startsWith("bot_lane_")),
+            [],
+          );
+          assert.isTrue(yield* fileSystem.exists(laneFile(targetThreadId)));
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("opens the circuit on a repeatedly failing lane and records a router escalation", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
