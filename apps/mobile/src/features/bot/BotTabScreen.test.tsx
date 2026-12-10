@@ -14,6 +14,7 @@ const { Children, mocks } = vi.hoisted(() => ({
     dispatch: vi.fn(),
     navigate: vi.fn(),
     preferredEnvironmentId: null as string | null,
+    workspaceEnvironmentId: undefined as string | null | undefined,
     setPreferredBotEnvironmentId: vi.fn(),
   },
 }));
@@ -74,6 +75,19 @@ vi.mock("../../state/bot", () => {
     useActiveBotName: () => {
       const name = activeTarget()?.settings.botName;
       return typeof name === "string" ? name : "Bot";
+    },
+    usePreferredBotEnvironmentId: () => mocks.preferredEnvironmentId,
+    useWorkspaceBotEnvironmentId: () => mocks.workspaceEnvironmentId,
+    useBotEnvironmentSnapshot: (environmentId: string | null) => {
+      if (environmentId === null) return null;
+      const environment = mocks.environments.find(
+        (candidate) => candidate.environmentId === environmentId,
+      );
+      return {
+        present: environment !== undefined,
+        connectionState: environment?.connectionState ?? null,
+        config: mocks.serverConfigs.get(environmentId),
+      };
     },
     setPreferredBotEnvironmentId: (environmentId: string | null) => {
       mocks.preferredEnvironmentId = environmentId;
@@ -157,6 +171,7 @@ beforeEach(() => {
   mocks.dispatch.mockClear();
   mocks.setPreferredBotEnvironmentId.mockClear();
   mocks.preferredEnvironmentId = null;
+  mocks.workspaceEnvironmentId = undefined;
   mocks.environments = [];
   mocks.serverConfigs.clear();
 });
@@ -219,4 +234,49 @@ it("opens on the preferred environment and switches it from the environment menu
 
   act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Machine A"]')!.click());
   expect(mocks.setPreferredBotEnvironmentId).toHaveBeenCalledWith("env-a");
+});
+
+it("stays on the open Bot environment when it reconnects or another host comes online", () => {
+  mocks.environments = [
+    { environmentId: "env-a", connectionState: "connecting" },
+    { environmentId: "env-b", connectionState: "connected" },
+  ];
+  mocks.serverConfigs.set("env-a", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "哈基米" },
+    environment: { label: "Gmac" },
+  });
+  mocks.serverConfigs.set("env-b", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "七喜" },
+    environment: { label: "Gmac Air" },
+  });
+
+  act(() => root.render(<BotRouteScreen />));
+  expect(container.querySelector('[data-testid="appbar-title"]')?.textContent).toBe("七喜");
+
+  // Gmac finishes connecting while Gmac Air briefly drops offline: BotRouteScreen stays on 七喜.
+  mocks.environments = [
+    { environmentId: "env-a", connectionState: "connected" },
+    { environmentId: "env-b", connectionState: "offline" },
+  ];
+  act(() => root.render(<BotRouteScreen />));
+  expect(container.querySelector('[data-testid="appbar-title"]')?.textContent).toBe("七喜");
+});
+
+it("opens on the explicitly requested Bot environment even if it is temporarily offline", () => {
+  mocks.environments = [
+    { environmentId: "env-a", connectionState: "connected" },
+    { environmentId: "env-b", connectionState: "offline" },
+  ];
+  mocks.serverConfigs.set("env-a", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "哈基米" },
+    environment: { label: "Gmac" },
+  });
+  mocks.serverConfigs.set("env-b", {
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "七喜" },
+    environment: { label: "Gmac Air" },
+  });
+  mocks.preferredEnvironmentId = "env-b";
+
+  act(() => root.render(<BotRouteScreen />));
+  expect(container.querySelector('[data-testid="appbar-title"]')?.textContent).toBe("七喜");
 });

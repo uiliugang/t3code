@@ -100,7 +100,12 @@ it("renders no pinned top tabs and reserves floating-tab bottom clearance on And
     const scope = container.querySelector('[data-app-bar-scope="true"]')!;
     expect(scope.children).toHaveLength(1);
     expect(scope.querySelector('[data-tab-panes="pullRequests"]')).not.toBeNull();
+    expect(container.querySelector('[data-home-fab="true"]')).toBeNull();
     expect(mocks.capturedBottomClearance).toBe(20 + FLOATING_TABS.bottom + FLOATING_TABS.edge + 56);
+
+    mocks.state = { ...initialWorkspaceTabsState(), selectedTab: "threads" };
+    await act(async () => root.render(createElement(AndroidWorkspaceSidebar)));
+    expect(container.querySelector('[data-home-fab="true"]')).not.toBeNull();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

@@ -52,6 +52,8 @@ export interface AppBarMenu {
   /** Optional status indicator dot rendered on the toolbar menu button. */
   readonly statusDot?: "active" | "inactive";
   readonly status?: string;
+  /** Android: optional shortcut fired on long-press without opening the menu. */
+  readonly onLongPress?: () => void;
   readonly separateBackground?: boolean;
   /** Keeps this menu directly visible and moves the other controls to More on compact Android. */
   readonly primaryInCompactAndroid?: boolean;

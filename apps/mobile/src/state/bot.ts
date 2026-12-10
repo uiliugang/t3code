@@ -6,21 +6,18 @@ import {
   type BotIconId,
   type EnvironmentId,
   type ServerConfig,
-  type ServerSettings,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import type { ActiveBotTarget, BotEnvironmentSnapshot } from "../features/bot/bot.logic";
 import { appAtomRegistry } from "./atom-registry";
 import { mobilePreferencesAtom } from "./preferences";
 import { environmentServerConfigsAtom } from "./server";
 import { workspaceConnections } from "./workspace";
 
-/** A connected environment with Bot enabled, as the Bot page and bottom tab render it. */
-export interface ActiveBotTarget {
-  readonly environmentId: EnvironmentId;
-  readonly label: string;
-  readonly settings: ServerSettings;
-}
+export type { ActiveBotTarget, BotEnvironmentSnapshot };
+
+const TRANSIENT_RECONNECT_STATES = new Set(["connecting", "reconnecting"]);
 
 /**
  * The environment the Bot page and its header entry last targeted. Shared so opening the Bot from
@@ -54,8 +51,8 @@ export function syncWorkspaceBotEnvironmentId(environmentId: EnvironmentId | nul
 
 /**
  * Picks the Bot tab's target: the explicit override first, then the Home filter, then any connected
- * environment with Bot enabled. Returning `null` only when nothing qualifies keeps the tab from
- * vanishing when the filter points at an environment that is offline or has Bot disabled.
+ * environment with Bot enabled. Explicit/filter selections tolerate transient reconnects while
+ * their cached config still has Bot enabled so the active Bot does not bounce between hosts.
  */
 export function resolveActiveBotTarget(input: {
   readonly environments: ReadonlyArray<{
@@ -70,14 +67,23 @@ export function resolveActiveBotTarget(input: {
   readonly workspaceEnvironmentId: EnvironmentId | null;
 }): ActiveBotTarget | null {
   const { environments, serverConfigs, preferredEnvironmentId, workspaceEnvironmentId } = input;
-  const connected = new Set<EnvironmentId>();
+  const connectionStateById = new Map<EnvironmentId, string>();
   for (const environment of environments) {
-    if (environment.connectionState === "connected") {
-      connected.add(environment.environmentId);
-    }
+    connectionStateById.set(environment.environmentId, environment.connectionState);
   }
-  const targetFor = (environmentId: EnvironmentId | null): ActiveBotTarget | null => {
-    if (environmentId === null || !connected.has(environmentId)) return null;
+  const targetFor = (
+    environmentId: EnvironmentId | null,
+    allowReconnecting: boolean,
+  ): ActiveBotTarget | null => {
+    if (environmentId === null) return null;
+    const connectionState = connectionStateById.get(environmentId);
+    if (
+      connectionState === undefined ||
+      (connectionState !== "connected" &&
+        !(allowReconnecting && TRANSIENT_RECONNECT_STATES.has(connectionState)))
+    ) {
+      return null;
+    }
     const config = serverConfigs.get(environmentId);
     if (config === undefined || config.settings.botEnabled !== true) return null;
     return {
@@ -87,10 +93,10 @@ export function resolveActiveBotTarget(input: {
     };
   };
   return (
-    targetFor(preferredEnvironmentId) ??
-    targetFor(workspaceEnvironmentId) ??
+    targetFor(preferredEnvironmentId, true) ??
+    targetFor(workspaceEnvironmentId, true) ??
     environments
-      .map((environment) => targetFor(environment.environmentId))
+      .map((environment) => targetFor(environment.environmentId, false))
       .find((target): target is ActiveBotTarget => target !== null) ??
     null
   );
@@ -167,4 +173,26 @@ export function useActiveBotName(): string {
 
 export function useActiveBotIcon(): BotIconId {
   return useAtomValue(activeBotIconAtom);
+}
+
+export function usePreferredBotEnvironmentId(): EnvironmentId | null {
+  return useAtomValue(preferredBotEnvironmentIdAtom);
+}
+
+export function useWorkspaceBotEnvironmentId(): EnvironmentId | null | undefined {
+  return useAtomValue(workspaceBotEnvironmentIdAtom);
+}
+
+export function useBotEnvironmentSnapshot(
+  environmentId: EnvironmentId | null,
+): BotEnvironmentSnapshot | null {
+  const environments = useAtomValue(workspaceConnections.environmentsAtom);
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  if (environmentId === null) return null;
+  const environment = environments.find((candidate) => candidate.environmentId === environmentId);
+  return {
+    present: environment !== undefined,
+    connectionState: environment?.connectionState ?? null,
+    config: serverConfigs.get(environmentId),
+  };
 }

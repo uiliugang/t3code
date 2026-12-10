@@ -28,6 +28,7 @@ import {
 } from "../layout/workspace/floating-workspace-tabs";
 import { useEnabledNavigationTabs } from "../layout/workspace/navigation-tabs";
 import { useSoftKeyboardShowing } from "../keyboard/useSoftKeyboardShowing";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import {
   useAppearancePreferences,
   useAndroidFloatingTabs,
@@ -76,6 +77,7 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
   }, []);
   const suppressionContext = props.disabled ? parentAcquireSuppression : acquireSuppression;
 
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const active = !props.disabled;
   const fabActive =
     active &&
@@ -121,7 +123,7 @@ export function AndroidHomeFabLayout(props: ComponentProps<typeof SharedAndroidH
           </FabTopContext>
         </FabScrollContext>
       </WorkspaceTabsContext>
-      {showFab ? (
+      {showFab && tabActive ? (
         <ScrollComposeButton
           key={`${appearance.baseFontSize}:${fontScale}:${floatingWidth}`}
           size={size}

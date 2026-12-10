@@ -39,6 +39,7 @@ vi.mock("./preferences", async () => {
   };
 });
 
+import { reconcilePinnedBotTarget } from "../features/bot/bot.logic";
 import { appAtomRegistry } from "./atom-registry";
 import {
   activeBotEnabledAtom,
@@ -232,9 +233,17 @@ it("lets an explicit Bot override win, then degrades to the workspace environmen
   setPreferredBotEnvironmentId(envA);
   expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envA);
 
+  // Transient reconnects keep the selected Bot instead of bouncing to another host.
+  setEnvironments([
+    { environmentId: envA, connectionState: "reconnecting" },
+    { environmentId: envB, connectionState: "connected" },
+  ]);
+  expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envA);
+  expect(appAtomRegistry.get(activeBotNameAtom)).toBe("哈基米");
+
   // envA drops offline: the override no longer qualifies and the workspace environment takes over.
   setEnvironments([
-    { environmentId: envA, connectionState: "connecting" },
+    { environmentId: envA, connectionState: "offline" },
     { environmentId: envB, connectionState: "connected" },
   ]);
   expect(appAtomRegistry.get(activeBotTargetAtom)?.environmentId).toBe(envB);
@@ -289,4 +298,70 @@ it("reports the default bot name, icon and disabled state when no connected Bot 
   expect(appAtomRegistry.get(activeBotEnabledAtom)).toBe(false);
   expect(appAtomRegistry.get(activeBotNameAtom)).toBe(DEFAULT_BOT_NAME);
   expect(appAtomRegistry.get(activeBotIconAtom)).toBe(DEFAULT_BOT_ICON);
+});
+
+it("keeps an open Bot screen pinned across disconnects and other hosts reconnecting", () => {
+  const qixi = {
+    environmentId: envB,
+    label: "Gmac Air",
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "七喜" },
+  };
+  const hajimi = {
+    environmentId: envA,
+    label: "Gmac",
+    settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botName: "哈基米" },
+  };
+
+  // Gmac Air drops offline while Gmac is online: stay on 七喜.
+  expect(
+    reconcilePinnedBotTarget({
+      pinned: qixi,
+      pinnedEnvironment: { present: true, connectionState: "offline", config: undefined },
+      activeTarget: hajimi,
+      explicitTarget: null,
+      selectionChanged: false,
+    }),
+  ).toBe(qixi);
+
+  // Explicit user switch moves to 哈基米.
+  expect(
+    reconcilePinnedBotTarget({
+      pinned: qixi,
+      pinnedEnvironment: {
+        present: true,
+        connectionState: "connected",
+        config: { environment: { label: "Gmac Air" }, settings: qixi.settings },
+      },
+      activeTarget: hajimi,
+      explicitTarget: hajimi,
+      selectionChanged: true,
+    }),
+  ).toBe(hajimi);
+
+  // Removing the environment or disabling Bot while connected releases the pin.
+  expect(
+    reconcilePinnedBotTarget({
+      pinned: qixi,
+      pinnedEnvironment: { present: false, connectionState: null, config: undefined },
+      activeTarget: hajimi,
+      explicitTarget: null,
+      selectionChanged: false,
+    }),
+  ).toBe(hajimi);
+  expect(
+    reconcilePinnedBotTarget({
+      pinned: qixi,
+      pinnedEnvironment: {
+        present: true,
+        connectionState: "connected",
+        config: {
+          environment: { label: "Gmac Air" },
+          settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: false },
+        },
+      },
+      activeTarget: hajimi,
+      explicitTarget: null,
+      selectionChanged: false,
+    }),
+  ).toBe(hajimi);
 });

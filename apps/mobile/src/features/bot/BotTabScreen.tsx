@@ -27,6 +27,9 @@ import {
   useActiveBotName,
   useActiveBotTarget,
   useActiveBotTargets,
+  useBotEnvironmentSnapshot,
+  usePreferredBotEnvironmentId,
+  useWorkspaceBotEnvironmentId,
 } from "../../state/bot";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -35,7 +38,12 @@ import { ThreadSelectionOverrideContext } from "../../state/use-thread-selection
 import { useQuietThreadShell } from "../../state/entities";
 import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
-import { mobileWechatHeader, type MobileWechatStatus } from "./bot.logic";
+import {
+  mobileWechatHeader,
+  reconcilePinnedBotTarget,
+  type ActiveBotTarget,
+  type MobileWechatStatus,
+} from "./bot.logic";
 
 const FALSE_PERMISSION_ATOM = Atom.make(false);
 
@@ -56,8 +64,54 @@ export function BotRouteScreen() {
   const headerOnly = tabActivity?.headerOnly === true;
   const tabActive = tabActivity?.active ?? true;
   const botTargets = useActiveBotTargets();
-  const activeTarget = useActiveBotTarget();
-  const botName = useActiveBotName();
+  const resolvedActiveTarget = useActiveBotTarget();
+  const preferredEnvironmentId = usePreferredBotEnvironmentId();
+  const workspaceEnvironmentId = useWorkspaceBotEnvironmentId();
+  const explicitEnvironment = useBotEnvironmentSnapshot(preferredEnvironmentId);
+  const explicitTarget =
+    preferredEnvironmentId !== null &&
+    explicitEnvironment?.present === true &&
+    explicitEnvironment.config?.settings.botEnabled === true
+      ? {
+          environmentId: preferredEnvironmentId,
+          label: explicitEnvironment.config.environment.label,
+          settings: explicitEnvironment.config.settings,
+        }
+      : null;
+  const [pinnedState, setPinnedState] = useState<{
+    readonly target: ActiveBotTarget | null;
+    readonly preferredEnvironmentId: EnvironmentId | null;
+    readonly workspaceEnvironmentId: EnvironmentId | null | undefined;
+  }>(() => ({
+    target: explicitTarget ?? resolvedActiveTarget,
+    preferredEnvironmentId,
+    workspaceEnvironmentId,
+  }));
+  const pinnedEnvironment = useBotEnvironmentSnapshot(pinnedState.target?.environmentId ?? null);
+  const selectionChanged =
+    preferredEnvironmentId !== pinnedState.preferredEnvironmentId ||
+    workspaceEnvironmentId !== pinnedState.workspaceEnvironmentId;
+  const activeTarget = reconcilePinnedBotTarget({
+    pinned: pinnedState.target,
+    pinnedEnvironment,
+    activeTarget: resolvedActiveTarget,
+    explicitTarget,
+    selectionChanged,
+  });
+  if (
+    activeTarget !== pinnedState.target ||
+    preferredEnvironmentId !== pinnedState.preferredEnvironmentId ||
+    workspaceEnvironmentId !== pinnedState.workspaceEnvironmentId
+  ) {
+    setPinnedState({
+      target: activeTarget,
+      preferredEnvironmentId,
+      workspaceEnvironmentId,
+    });
+  }
+  const fallbackBotName = useActiveBotName();
+  const botName =
+    activeTarget !== null ? effectiveBotName(activeTarget.settings.botName) : fallbackBotName;
 
   const activeEnvironmentId = activeTarget?.environmentId ?? null;
   const wechatEnabled = activeTarget?.settings.botWechatEnabled === true;
@@ -279,16 +333,28 @@ export function BotRouteScreen() {
     wechatHeader.kind === "status" ? wechatStatus(wechatHeader.status) : null;
 
   const menus: AppBarMenu[] = [];
-  if (botTargets.length > 1 && activeTarget !== null) {
+  const menuTargets =
+    activeTarget !== null &&
+    !botTargets.some((target) => target.environmentId === activeTarget.environmentId)
+      ? [activeTarget, ...botTargets]
+      : botTargets;
+  if (menuTargets.length > 1 && activeTarget !== null) {
     menus.push({
       title: activeTarget.label,
       icon: "server.rack",
-      items: botTargets.map((target) => ({
+      items: menuTargets.map((target) => ({
         id: target.environmentId,
         title: target.label,
         subtitle: effectiveBotName(target.settings.botName),
         selected: target.environmentId === activeTarget.environmentId,
-        onPress: () => setPreferredBotEnvironmentId(target.environmentId),
+        onPress: () => {
+          setPinnedState({
+            target,
+            preferredEnvironmentId: target.environmentId,
+            workspaceEnvironmentId,
+          });
+          setPreferredBotEnvironmentId(target.environmentId);
+        },
       })),
     });
   }
@@ -451,7 +517,11 @@ export function BotRouteScreen() {
 
   return (
     <ThreadSelectionOverrideContext value={routeParams}>
-      <ThreadRouteScreen botTab={botChrome} route={{ params: routeParams }} />
+      <ThreadRouteScreen
+        key={String(activeEnvironmentId)}
+        botTab={botChrome}
+        route={{ params: routeParams }}
+      />
     </ThreadSelectionOverrideContext>
   );
 }

@@ -180,6 +180,8 @@ export interface Preferences {
   readonly composerEnterBehavior?: ComposerEnterBehavior;
   readonly followUpBehavior?: FollowUpBehavior;
   readonly showPredictedMessages?: boolean;
+  /** Whether the user has ever accepted a predicted composer message via double-tap. */
+  readonly predictionDoubleTapAccepted?: boolean;
   /** Unset means off: haptic ticks stay silent until opted in. */
   readonly streamingHapticsEnabled?: boolean;
   /** The client `language` setting: a locale code or "system". Unset means English. */
@@ -297,6 +299,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     composerEnterBehavior?: ComposerEnterBehavior;
     followUpBehavior?: FollowUpBehavior;
     showPredictedMessages?: boolean;
+    predictionDoubleTapAccepted?: boolean;
     streamingHapticsEnabled?: boolean;
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
@@ -463,6 +466,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.showPredictedMessages === "boolean") {
     preferences.showPredictedMessages = parsed.showPredictedMessages;
+  }
+  if (typeof parsed.predictionDoubleTapAccepted === "boolean") {
+    preferences.predictionDoubleTapAccepted = parsed.predictionDoubleTapAccepted;
   }
   if (parsed.followUpBehavior === "queue" || parsed.followUpBehavior === "steer") {
     preferences.followUpBehavior = parsed.followUpBehavior;

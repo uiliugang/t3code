@@ -531,3 +531,18 @@ it("hides the Android compose FAB while the soft keyboard is visible without dro
   expect(observedClearance).toBe(expectedClearance);
   expect(observedBottomInset).toBe(expectedClearance);
 });
+
+it("does not render the Android compose FAB on non-threads workspace tabs", async () => {
+  using _actEnvironment = setup(false, false, selected("pullRequests"));
+
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+
+  expect(mocks.renderedPressables).toHaveLength(0);
+
+  mocks.state = selected("usage");
+  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+
+  expect(mocks.renderedPressables).toHaveLength(0);
+});
