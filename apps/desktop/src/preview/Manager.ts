@@ -2340,14 +2340,29 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       );
       return;
     }
-    yield* attemptPromise({ operation: "navigate.loadURL", tabId, webContentsId: wc.id }, () =>
-      wc.loadURL(url),
-    ).pipe(
-      // Choosing to stay and superseding navigations both reject with ERR_ABORTED.
+    let failedLoadCode: number | undefined;
+    const onFailedLoad = (
+      _event: Electron.Event,
+      code: number,
+      _description: string,
+      _validatedUrl: string,
+      isMainFrame: boolean,
+    ) => {
+      if (isMainFrame && code !== -3) failedLoadCode = code;
+    };
+    yield* attemptPromise({ operation: "navigate.loadURL", tabId, webContentsId: wc.id }, () => {
+      wc.on("did-fail-load", onFailedLoad);
+      return wc.loadURL(url);
+    }).pipe(
+      // A page failure already reaches the tab through did-fail-load; a blocked unload rejects too.
       Effect.catchIf(
-        (error) => Predicate.hasProperty(error.cause, "errno") && error.cause.errno === -3,
+        (error) =>
+          Predicate.hasProperty(error.cause, "errno") &&
+          (error.cause.errno === -3 ||
+            (failedLoadCode !== undefined && error.cause.errno === failedLoadCode)),
         () => Effect.void,
       ),
+      Effect.ensuring(Effect.sync(() => wc.off("did-fail-load", onFailedLoad))),
     );
   });
 
