@@ -123,7 +123,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.serverPrepareTriage]: AuthOrchestrationOperateScope,
   [WS_METHODS.botEnsure]: AuthOrchestrationOperateScope,
   [WS_METHODS.botWatchdogAction]: AuthOrchestrationOperateScope,
-  [WS_METHODS.botRouterGetOverview]: AuthOrchestrationReadScope,
+  // Read-only Router overview is fetched as a reactive query; like `bot.lane.read`, the server
+  // still authorizes it, but it needs no client pre-flight guard to mount the query atom.
   [WS_METHODS.botLaneEnsure]: AuthOrchestrationOperateScope,
   [WS_METHODS.botRouterDismissInboxItem]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsGenerateDraft]: AuthOrchestrationOperateScope,

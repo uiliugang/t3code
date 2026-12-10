@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
-import { effectiveBotName, type ScopedThreadRef } from "@t3tools/contracts";
+import { botLaneTargetThreadId, effectiveBotName, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { Option } from "effect";
 import { T } from "gt-react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -50,15 +51,21 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
     },
     serverConfigs,
   );
-  const windowTitle = isBot
-    ? effectiveBotName(serverConfigs.get(threadRef.environmentId)?.settings.botName)
-    : shell?.title;
-  const shellStatus = useEnvironmentShellStatus(threadRef.environmentId);
+  const laneTargetThreadId = botLaneTargetThreadId(threadRef.threadId);
+  const botName = effectiveBotName(serverConfigs.get(threadRef.environmentId)?.settings.botName);
   // An archived or deleted thread leaves the shell, so its own detail says which it was.
   const unlistedDetail = useEnvironmentThread(
     shell === null ? threadRef.environmentId : null,
     shell === null ? threadRef.threadId : null,
   );
+  const resolvedTitle = shell?.title ?? Option.getOrNull(unlistedDetail.data)?.thread.title;
+  const windowTitle =
+    laneTargetThreadId !== null
+      ? resolvedTitle?.trim() || botName
+      : isBot
+        ? botName
+        : resolvedTitle;
+  const shellStatus = useEnvironmentShellStatus(threadRef.environmentId);
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const hidden = !isBot && hiddenKeys.has(threadKey(threadRef));
   // The thread route leaves a thread for the same reasons.
@@ -81,7 +88,18 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
     closeThreadPopout(threadRef);
     void window.desktopBridge?.revealWindow();
     if (isBot) {
-      void navigate({ to: "/bot", search: { env: threadRef.environmentId } });
+      if (laneTargetThreadId !== null) {
+        void navigate({
+          to: "/bot",
+          search: {
+            env: threadRef.environmentId,
+            view: "lanes",
+            lane: laneTargetThreadId,
+          },
+        });
+      } else {
+        void navigate({ to: "/bot", search: { env: threadRef.environmentId } });
+      }
     } else {
       void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
     }

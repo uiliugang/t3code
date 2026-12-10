@@ -2132,6 +2132,44 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.botEnsure,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    /** Bot watchdog health for the Bot itself and every supervised target. */
+    botWatchdogSnapshot: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:bot:watchdog-snapshot",
+      tag: WS_METHODS.botWatchdogGetSnapshot,
+    }),
+    /** Global Router overview: context usage, bypassed event totals, inbox items and lanes. */
+    botRouterOverview: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:bot:router-overview",
+      tag: WS_METHODS.botRouterGetOverview,
+    }),
+    /** One supervision lane's external task contract (`lanes/<id>.md`). */
+    botLaneRead: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:bot:lane-read",
+      tag: WS_METHODS.botLaneRead,
+    }),
+    /** Manual recovery, circuit reset and mute controls, gated by the RPC permission atom. */
+    botWatchdogAction: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:bot:watchdog-action",
+      tag: WS_METHODS.botWatchdogAction,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.threadId}`,
+      },
+    }),
+    /** Lazily create a supervision lane and start its task contract. */
+    botLaneEnsure: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:bot:lane-ensure",
+      tag: WS_METHODS.botLaneEnsure,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.targetThreadId}`,
+      },
+    }),
+    /** Dismiss a high-signal Router inbox item without acting on its thread. */
+    botRouterDismissInboxItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:bot:router-dismiss-inbox-item",
+      tag: WS_METHODS.botRouterDismissInboxItem,
+    }),
     databaseStorage,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {

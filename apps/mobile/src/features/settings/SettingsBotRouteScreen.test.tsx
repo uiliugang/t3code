@@ -527,4 +527,15 @@ describe("SettingsBotRouteScreen", () => {
     expect(writes()).toHaveLength(3);
     expect(writes()[2]).toEqual([{ environmentId: id("a"), patch: { botName: "Renamed" } }]);
   });
+
+  it("shows the semantic stall inspection switch off by default", () => {
+    mocks.availableTargets = [machineA];
+    mocks.selectedTargets = [machineA];
+    renderScreen("a");
+
+    const row = [...container.querySelectorAll<HTMLElement>('[data-row="switch"]')].find(
+      (candidate) => candidate.textContent?.trim() === "Semantic stall inspection",
+    );
+    expect(row?.dataset.value).toBe("false");
+  });
 });

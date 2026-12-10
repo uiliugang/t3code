@@ -11,12 +11,22 @@ import {
   botNativeIosSfSymbol,
   botSymbolName,
   buildMobileBotSupervisionPatch,
+  countMobileOpenCircuits,
+  countMobileWatchdogAttention,
   filterMobileNonBotProjects,
+  formatMobileTokenUsage,
   isMobileBotSupervisionEligible,
   isMobileBotSupervisionThreadEligible,
   isMobileBotThread,
   isMobileThreadSupervisedByBot,
+  mobileContextUsagePercent,
+  mobileContractLinePreview,
+  mobileWatchdogTone,
   mobileWechatHeader,
+  parseMobileLaneContract,
+  rankMobileInboxItems,
+  rankMobileWatchdogTargets,
+  withMobileBotTarget,
 } from "./bot.logic";
 
 const ENVIRONMENT_ID = "env-1" as EnvironmentId;
@@ -459,5 +469,113 @@ describe("Bot icon mapping", () => {
     // The custom "robot" glyph has no SF Symbol, so iOS uses the system cpu icon.
     expect(botNativeIosSfSymbol("bot")).toBe("cpu");
     expect(botNativeIosSfSymbol("cat")).toBe("cat");
+  });
+});
+
+describe("Supervision summary helpers", () => {
+  it("formats Router context usage and clamps the bar", () => {
+    expect(formatMobileTokenUsage(18_400, 200_000)).toBe("18.4k / 200k");
+    expect(formatMobileTokenUsage(null, 200_000)).toBe("0 / 200k");
+    expect(formatMobileTokenUsage(null, null)).toBe("—");
+    expect(mobileContextUsagePercent(500, 200)).toBe(100);
+    expect(mobileContextUsagePercent(-1, 200)).toBe(0);
+    expect(mobileContextUsagePercent(50, 0)).toBe(0);
+  });
+
+  it("reads a lane contract summary", () => {
+    const summary = parseMobileLaneContract(
+      [
+        "# Bot Lane: Ship it",
+        "",
+        "- Branch: feat/ship",
+        "",
+        "## Goal",
+        "",
+        "Ship the build.",
+        "",
+        "## User Constraints",
+        "",
+        "- No force pushes.",
+        "",
+        "## Watchdog State",
+        "",
+        "- Health: healthy",
+      ].join("\n"),
+    );
+    expect(summary).toEqual({
+      title: "Ship it",
+      branch: "feat/ship",
+      goal: "Ship the build.",
+      userConstraints: "- No force pushes.",
+      watchdogState: "- Health: healthy",
+    });
+    expect(parseMobileLaneContract(null).goal).toBeNull();
+  });
+
+  it("previews the first meaningful contract line without a list marker", () => {
+    expect(mobileContractLinePreview("\n- Initial prompt: ship it\nmore")).toBe(
+      "Initial prompt: ship it",
+    );
+    expect(mobileContractLinePreview("* Health: healthy")).toBe("Health: healthy");
+    expect(mobileContractLinePreview("  ")).toBeNull();
+    expect(mobileContractLinePreview(null)).toBeNull();
+  });
+
+  it("orders watchdog targets and counts attention", () => {
+    const targets = [
+      {
+        title: "Calm",
+        targetKind: "supervised_thread",
+        healthStatus: "healthy",
+        circuitState: "closed",
+      },
+      { title: "Bot", targetKind: "bot_router", healthStatus: "healthy", circuitState: "closed" },
+      {
+        title: "Stuck",
+        targetKind: "supervised_thread",
+        healthStatus: "circuit_open",
+        circuitState: "open",
+      },
+    ] as never;
+    expect(rankMobileWatchdogTargets(targets).map((target) => target.title)).toEqual([
+      "Bot",
+      "Stuck",
+      "Calm",
+    ]);
+    expect(countMobileWatchdogAttention(targets)).toBe(1);
+    expect(countMobileOpenCircuits(targets)).toBe(1);
+    const all = withMobileBotTarget(
+      {
+        title: "Bot",
+        targetKind: "bot_router",
+        healthStatus: "stalled",
+        circuitState: "closed",
+      } as never,
+      targets,
+    );
+    expect(countMobileWatchdogAttention(all)).toBe(2);
+    expect(countMobileOpenCircuits(all)).toBe(1);
+    expect(mobileWatchdogTone("stalled")).toBe("danger");
+    expect(mobileWatchdogTone("degraded")).toBe("attention");
+    expect(mobileWatchdogTone("healthy")).toBe("healthy");
+  });
+
+  it("ranks inbox items and drops resolved ones", () => {
+    const items = [
+      { id: "m", kind: "mention", resolvedAt: null, createdAt: "2026-01-01T00:00:00Z" },
+      {
+        id: "c",
+        kind: "watchdog_circuit_open",
+        resolvedAt: null,
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+      {
+        id: "r",
+        kind: "approval",
+        resolvedAt: "2026-01-02T00:00:00Z",
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+    ] as never;
+    expect(rankMobileInboxItems(items).map((item) => item.id)).toEqual(["c", "m"]);
   });
 });

@@ -409,6 +409,22 @@ export function BotRouteScreen({
           },
         ]
       : []),
+    ...(activeEnvironmentId !== null
+      ? [
+          {
+            accessibilityLabel: gt({ context: "bot supervision dashboard" })`Supervision`,
+            icon: "exclamationmark.shield" as const,
+            separateBackground: false,
+            onPress: () =>
+              navigation.dispatch(
+                StackActions.push("BotSupervision", {
+                  environmentId: activeEnvironmentId,
+                  botName,
+                }),
+              ),
+          },
+        ]
+      : []),
     {
       accessibilityLabel: gt`${{ name: botName }} settings`,
       icon: "slider.horizontal.3",
