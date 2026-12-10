@@ -70,10 +70,7 @@ function genericRepository(value: string): PromptLinkRepository | null {
 /** The repository URL a change request, commit or page URL is in; else the value itself. */
 function repositoryUrlOf(value: string): string {
   const changeRequest = sourceControlClients.parseChangeRequestUrl(value);
-  if (changeRequest !== null) {
-    const { repositoryUrl } = changeRequest.link;
-    return sourceControlClients.repositoryUrlFromPage(repositoryUrl) ?? repositoryUrl;
-  }
+  if (changeRequest !== null) return changeRequest.link.repositoryUrl;
   const commit = sourceControlClients.parseCommitUrl(value);
   if (commit !== null) {
     const url = new URL(value);
@@ -157,7 +154,7 @@ export const promptLinkSourceControl: PromptLinkSourceControl = {
     const parsed = sourceControlClients.parseChangeRequestUrl(value);
     if (parsed === null) return null;
     const { definition, link } = parsed;
-    const repository = readRepository(link.repositoryUrl);
+    const repository = readRepository(value);
     if (repository === null) return null;
     const url = definition.changeRequestUrl({
       host: link.host,

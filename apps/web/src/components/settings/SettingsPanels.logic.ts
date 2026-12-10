@@ -277,6 +277,7 @@ export function getChangedUnifiedSettingLabels(
     ...(settings.uiLanguage !== DEFAULT_UNIFIED_SETTINGS.uiLanguage
       ? [resolve(msg("Language"))]
       : []),
+    ...(settings.usageLimitsShowUsed ? [resolve(msg("Show usage consumed"))] : []),
     ...(settings.timestampFormat !== DEFAULT_UNIFIED_SETTINGS.timestampFormat
       ? [resolve(msg("Time format"))]
       : []),

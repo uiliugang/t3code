@@ -1,5 +1,5 @@
 import type { EnvironmentId, HttpQuotaAccount, UsageLimitSourceSnapshot } from "@t3tools/contracts";
-import { remainingPercent } from "@t3tools/shared/usageLimits";
+import { remainingPercent, usageLimitDisplayPercent } from "@t3tools/shared/usageLimits";
 import { httpQuotaAccountNotice } from "@t3tools/shared/usageLimitsCopy";
 import { T, useMessages, Var } from "gt-react-native";
 import { Platform, View } from "react-native";
@@ -23,13 +23,16 @@ function QuotaWindowRow({
   window,
   now,
   language,
+  showUsed,
 }: {
   readonly window: HttpQuotaWindow;
   readonly now: number;
   readonly language: string;
+  readonly showUsed: boolean;
 }) {
   const m = useMessages();
   const remaining = remainingPercent(window);
+  const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const reset = resetLabels(window, now, m);
   return (
     <View className="gap-2">
@@ -46,12 +49,21 @@ function QuotaWindowRow({
           numberOfLines={1}
           className="shrink-0 text-sm leading-(--text-3xl--line-height) text-foreground-muted"
         >
-          <T>
-            <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
-              <Var>{remaining}</Var>%
-            </Text>{" "}
-            left
-          </T>
+          {showUsed ? (
+            <T>
+              <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
+                <Var>{displayed}</Var>%
+              </Text>{" "}
+              used
+            </T>
+          ) : (
+            <T>
+              <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
+                <Var>{remaining}</Var>%
+              </Text>{" "}
+              left
+            </T>
+          )}
         </Text>
       </View>
       <View
@@ -59,10 +71,10 @@ function QuotaWindowRow({
         importantForAccessibility="no-hide-descendants"
         className="h-2 overflow-hidden rounded-full bg-subtle"
       >
-        {remaining > 0 ? (
+        {displayed > 0 ? (
           <View
             className={`h-full rounded-full ${barColor(remaining)}`}
-            style={{ width: `${remaining}%` }}
+            style={{ width: `${displayed}%` }}
           />
         ) : null}
       </View>
@@ -73,10 +85,12 @@ function QuotaWindowRow({
 export function UsageHttpQuotaSource({
   source,
   now,
+  showUsed = false,
   onAccountPress,
 }: {
   readonly source: UsageLimitSourceSnapshot & { readonly environmentId: EnvironmentId };
   readonly now: number;
+  readonly showUsed?: boolean;
   readonly onAccountPress?: (accountId: string) => void;
 }) {
   const language = useUiLanguage();
@@ -105,7 +119,13 @@ export function UsageHttpQuotaSource({
               {...(onAccountPress ? { onTitlePress: () => onAccountPress(account.id) } : {})}
             />
             {account.windows.map((window) => (
-              <QuotaWindowRow key={window.id} window={window} now={now} language={language} />
+              <QuotaWindowRow
+                key={window.id}
+                window={window}
+                now={now}
+                language={language}
+                showUsed={showUsed}
+              />
             ))}
           </View>
         );

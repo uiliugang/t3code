@@ -2,7 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -37,7 +37,10 @@ const storageKey = "t3code:thread-search-history:v1";
 
 // Mounts the whole app on the second thread with `history` as the saved recent searches.
 // Each test mounts its own app: one long flow overran the per-test timeout on slow CI runners.
-async function openSearchApp(history: ReadonlyArray<string> = []) {
+async function openSearchApp(
+  history: ReadonlyArray<string> = [],
+  options: { readonly expandSearch?: boolean } = {},
+) {
   await using stack = new AsyncDisposableStack();
   const searchHistory = useSearchQueryHistoryStore.getState();
   searchHistory.clear();
@@ -62,9 +65,11 @@ async function openSearchApp(history: ReadonlyArray<string> = []) {
   await vi.waitFor(() => {
     expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`);
   });
-  // The search input is collapsed behind its icon button until the user expands it.
-  await screen.getByRole("button", { name: "Search threads", exact: true }).click();
-  await expect.element(screen.getByRole("combobox", { name: "Search threads" })).toHaveFocus();
+  if (options.expandSearch !== false) {
+    // The search input is collapsed behind its icon button until the user expands it.
+    await screen.getByRole("button", { name: "Search threads", exact: true }).click();
+    await expect.element(screen.getByRole("combobox", { name: "Search threads" })).toHaveFocus();
+  }
   return {
     app: stack.move(),
     router,
@@ -154,4 +159,26 @@ it("shares recent searches across tabs and keeps them for the session when stora
   await expect.element(menuItem("session only")).toBeVisible();
   await page.getByRole("menuitem", { name: "Clear search history" }).click();
   await expect.element(recent).not.toBeInTheDocument();
+});
+
+it("widens the header icon buttons' touch targets without covering each other", async () => {
+  const touch = async (enabled: boolean) => {
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });
+  };
+  await touch(true);
+  await using _touch = { [Symbol.asyncDispose]: () => touch(false) };
+  const { app } = await openSearchApp([], { expandSearch: false });
+  await using _app = app;
+  const projectsLocator = page.getByRole("combobox", { name: "All projects", exact: true });
+  await expect.element(projectsLocator).toBeVisible();
+  const projects = projectsLocator.element();
+  const search = page.getByRole("button", { name: "Search threads" }).element();
+  const create = page.getByRole("button", { name: "New thread or project" }).element();
+  const hit = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("button");
+  const createBox = create.getBoundingClientRect();
+  expect(hit(createBox.left + createBox.width / 2, createBox.bottom + 8)).toBe(create);
+  const searchBox = search.getBoundingClientRect();
+  expect(hit(searchBox.left + searchBox.width / 2, searchBox.bottom + 8)).toBe(search);
+  const edge = projects.getBoundingClientRect();
+  expect(hit(edge.right - 2, edge.top + edge.height / 2)).toBe(projects);
 });

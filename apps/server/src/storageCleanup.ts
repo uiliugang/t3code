@@ -669,8 +669,17 @@ const make = Effect.gen(function* () {
     scratchRoot: string | null,
     trigger: StorageCleanupReport["trigger"],
   ) {
+    // Matches orchestration_v2_projection_threads_worktree_path_idx (migration 089).
+    const threadRows = yield* sql<{ worktreePath: string }>`
+      SELECT DISTINCT
+        CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END
+          AS "worktreePath"
+      FROM orchestration_v2_projection_threads
+      WHERE CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END
+        IS NOT NULL
+    `.pipe(NodeSqliteClient.readOnly);
     // A saved removal retains its checkout path for restoration. Only its empty parent may be pruned.
-    const rows = yield* sql<{ worktreePath: string; removed: number }>`
+    const workspaceRows = yield* sql<{ worktreePath: string; removed: number }>`
       WITH busy(thread_id) AS (
         SELECT thread_id FROM orchestration_v2_projection_runs
         WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
@@ -682,15 +691,30 @@ const make = Effect.gen(function* () {
           AND NOT EXISTS (SELECT 1 FROM json_each(s.payload_json, '$.threads') t WHERE json_extract(t.value, '$.id') IN busy)
         EXCEPT SELECT json_extract(r.value, '$.path') FROM workspace_preparations p, json_each(p.payload_json, '$.resources') r
         WHERE json_extract(r.value, '$.ready') IS NOT 1 OR p.thread_id IN busy
-        EXCEPT SELECT json_extract(payload_json, '$.worktreePath') FROM orchestration_v2_projection_threads WHERE thread_id IN busy
+        EXCEPT SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END
+          FROM orchestration_v2_projection_threads WHERE thread_id IN busy
       ), paths(path) AS (
-        SELECT json_extract(payload_json, '$.worktreePath') FROM orchestration_v2_projection_threads
-        UNION SELECT json_extract(r.value, '$.checkoutRoot')
+        SELECT json_extract(r.value, '$.checkoutRoot')
           FROM orchestration_v2_projection_workspace_revisions, json_each(payload_json, '$.resources') r
         UNION SELECT json_extract(r.value, '$.path') FROM workspace_preparations, json_each(payload_json, '$.resources') r
+        UNION SELECT path FROM removed
       )
       SELECT path AS "worktreePath", path IN removed AS removed FROM paths WHERE path IS NOT NULL
     `.pipe(NodeSqliteClient.readOnly);
+    const removedWorktreePaths = new Set(
+      workspaceRows.filter((row) => row.removed === 1).map((row) => row.worktreePath),
+    );
+    const rowsByPath = new Map<string, number>();
+    for (const { worktreePath } of threadRows) {
+      const removed = removedWorktreePaths.has(worktreePath) ? 1 : 0;
+      const existing = rowsByPath.get(worktreePath);
+      rowsByPath.set(worktreePath, existing === undefined ? removed : Math.min(existing, removed));
+    }
+    for (const { worktreePath, removed } of workspaceRows) {
+      const existing = rowsByPath.get(worktreePath);
+      rowsByPath.set(worktreePath, existing === undefined ? removed : Math.min(existing, removed));
+    }
+    const rows = Array.from(rowsByPath, ([worktreePath, removed]) => ({ worktreePath, removed }));
     const sessionRows = yield* sql<{
       cwd: string;
     }>`SELECT DISTINCT json_extract(payload_json, '$.cwd') AS cwd

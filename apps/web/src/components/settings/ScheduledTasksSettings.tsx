@@ -2223,7 +2223,9 @@ function ScheduledTaskEditorForm({
               </div>
             ) : draft.scheduleMode === "once" ? (
               <div className="flex items-center gap-2">
-                <Label htmlFor="scheduled-task-run-at">{t("Run on")}</Label>
+                <Label htmlFor="scheduled-task-run-at">
+                  <T context="a date and time">Run on</T>
+                </Label>
                 <Input
                   type="datetime-local"
                   id="scheduled-task-run-at"

@@ -21,7 +21,7 @@ describe("mobile font families", () => {
     expect(resolveFontFamilyVariables("geist", "system")).toEqual({
       "--font-sans": "Geist-Regular",
       "--font-medium": "Geist-Medium",
-      "--font-semibold": "Geist-SemiBold",
+      "--t3-font-semibold": "Geist-SemiBold",
       "--font-bold": "Geist-Bold",
       "--font-mono": "monospace",
     });

@@ -20,6 +20,7 @@ import { PlusIcon, XIcon } from "lucide-react";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useFormattingLocale } from "../../i18n/I18nProvider";
 import {
+  carrySnoozeRowKeys,
   reconcileSnoozeDraft,
   sameSnoozePresets,
   sortSnoozeRows,
@@ -51,7 +52,10 @@ const UNIT_LABELS: Record<DurationUnit, (values: { count: number }) => string | 
     msg`${plural({ count }, { one: "minute", other: "minutes" })}`,
   hours: ({ count }: { count: number }) =>
     msg`${plural({ count }, { one: "hour", other: "hours" })}`,
-  days: ({ count }: { count: number }) => msg`${plural({ count }, { one: "day", other: "days" })}`,
+  days: ({ count }: { count: number }) =>
+    msg({
+      context: "after In, as in: In 2 days",
+    })`${plural({ count }, { one: "day", other: "days" })}`,
 };
 
 const WHEN_LABELS: Record<"after" | "today" | "tomorrow", string | Msg> = {
@@ -171,7 +175,7 @@ export function SnoozePresetsRow() {
     const reconciled = reconcileSnoozeDraft(written, saved);
     if (reconciled.adopt) {
       setWritten([]);
-      setRows(sortSnoozeRows(saved, freshKeys(saved.length), now));
+      setRows(sortSnoozeRows(saved, carrySnoozeRowKeys(rows, saved, freshKeys), now));
     } else {
       setWritten(reconciled.pending);
     }

@@ -320,11 +320,11 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       className="flex-1"
       // UIKit must inset content beneath the floating translucent iOS header.
       contentInsetAdjustmentBehavior="automatic"
-      contentContainerClassName="px-5 pb-6"
+      contentContainerClassName="pb-6"
       contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 16) + 8 }}
     >
       {workflow?.isHeld && queuedRuns.length > 0 ? (
-        <View className="gap-2 py-3">
+        <View className="gap-2 px-5 py-3">
           <Text className="text-sm text-foreground-muted">{t("Queue paused")}</Text>
           <Button
             label={t("Resume queue")}
@@ -352,10 +352,10 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         </View>
       ) : null}
       {editBlockedReason !== null && queuedRuns.length > 0 ? (
-        <Text className="py-3 text-sm text-foreground-muted">{editBlockedReason}</Text>
+        <Text className="px-5 py-3 text-sm text-foreground-muted">{editBlockedReason}</Text>
       ) : null}
       {delegatedChild === null ? null : (
-        <View className="mt-2 mb-1 flex-row items-center justify-between gap-3 rounded-2xl border border-border bg-subtle px-3.5 py-2.5">
+        <View className="mx-5 mt-2 mb-1 flex-row items-center justify-between gap-3 rounded-2xl border border-border bg-subtle px-3.5 py-2.5">
           <View className="min-w-0 flex-1 flex-row items-center gap-2">
             <SymbolView
               name="checkmark.circle.fill"
@@ -386,7 +386,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         </View>
       )}
       {queuedRuns.length === 0 && delegatedChild === null ? (
-        <Text className="pt-6 text-center text-sm text-foreground-muted">
+        <Text className="px-5 pt-6 text-center text-sm text-foreground-muted">
           {t("No messages waiting in this queue.")}
         </Text>
       ) : null}
@@ -433,13 +433,13 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         const menuDisabled = busyRunId !== null;
         const showActionRow = showSendNow || showDelegation;
         return (
-          <View key={run.id} className="border-b border-border bg-sheet">
+          <View key={run.id} className="bg-sheet">
             <QueueRowSwipeable
               enabled={busyRunId === null && controls.canDismiss}
               background={theme["--color-sheet-solid"]}
               onRemove={() => void act(run.id, "remove")}
             >
-              <View>
+              <View className="mx-5 border-b border-border">
                 <Menu
                   accessibilityLabel={gt`Actions for queued message ${{ number: index + 1 }}`}
                   shouldOpenOnLongPress

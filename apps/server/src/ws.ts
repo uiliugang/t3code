@@ -70,6 +70,7 @@ import {
   AuthSessionId,
   type DiscoveredLocalServerList,
   type EditorId,
+  type ExecutionEnvironmentCapabilities,
   type FileManagerRevealKind,
   type GitActionProgressEvent,
   type GitManagerServiceError,
@@ -92,6 +93,7 @@ import {
   PROMPT_SUGGESTION_SETTINGS_CAPABILITY,
   SETTINGS_SECRET_REFERENCES_CAPABILITY,
   ORCHESTRATION_PROTOCOL_VERSION,
+  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
   OrchestrationV2DispatchCommandError,
   type OrchestrationV2Command,
   OrchestrationV2GetShellSnapshotError,
@@ -360,6 +362,7 @@ import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import { failEnvironmentAuthInvalid, failEnvironmentInternal } from "./auth/http.ts";
+import { isDirectRouteRequest, isTailscalePeerRequest } from "./auth/utils.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import { isNetworkPath } from "@t3tools/shared/path";
 import * as RelayClient from "@t3tools/shared/relayClient";
@@ -2029,6 +2032,8 @@ export const layerWsRpc = (
   settingsClient: ServerSettings.SettingsClient,
   socketScope?: Scope.Scope,
   router?: HttpRouter.HttpRouter,
+  /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
+  directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -2132,7 +2137,6 @@ export const layerWsRpc = (
       const projectConfigurations = yield* ProjectConfigurationService.ProjectConfigurationService;
       const repositoryIdentityResolver =
         yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-      const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
       const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
       const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
       const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
@@ -2527,7 +2531,16 @@ export const layerWsRpc = (
         });
 
         return {
-          environment,
+          environment:
+            directFileAttachments && environment.capabilities.fileAttachments !== undefined
+              ? {
+                  ...environment,
+                  capabilities: {
+                    ...environment.capabilities,
+                    fileAttachments: directFileAttachments,
+                  },
+                }
+              : environment,
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
@@ -2649,7 +2662,7 @@ export const layerWsRpc = (
         function* (
           options:
             | { readonly location: "active"; readonly familyOf: ThreadId }
-            | { readonly worktreePath: string },
+            | { readonly worktreePath: string; readonly insideWorktreePath: true },
           message: string,
         ) {
           const { threads, snapshotSequence } = yield* loadShellSnapshotParts({
@@ -2909,9 +2922,10 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
-          // Archived threads still own their checkout, so they keep the worktree too.
+          // Archived threads still own their checkout, and a thread in a folder inside the worktree
+          // loses its files with it, so both keep the worktree too.
           readOmittableShellRows(
-            { worktreePath: input.worktreePath },
+            { worktreePath: input.worktreePath, insideWorktreePath: true },
             "Failed to load the worktree's threads",
           ).pipe(Effect.map(({ threads }) => ({ threadIds: threads.map((thread) => thread.id) }))),
         [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) => {
@@ -4006,19 +4020,9 @@ export const layerWsRpc = (
                         }),
                   ),
                 ),
-            onCloned: (project) =>
-              repositoryIdentityResolver.resolve(project.workspaceRoot, { refresh: true }).pipe(
-                Effect.andThen(
-                  projectService.update({
-                    commandId: CommandId.make(`project-clone-done:${project.projectId}`),
-                    projectId: project.projectId,
-                  }),
-                ),
-                Effect.andThen(refreshGitStatus(project.workspaceRoot)),
-                // The folder was empty when the project was created, so the cached
-                // enrichment says "no repository" and clients cannot group it yet.
-                Effect.andThen(projectEnrichment.invalidate([project.workspaceRoot])),
-                Effect.andThen(projectEnrichment.request(project.workspaceRoot)),
+            onCloned: (clone) =>
+              projectService.finishClone(clone).pipe(
+                Effect.flatMap((project) => refreshGitStatus(project.workspaceRoot)),
                 Effect.ignoreCause({ log: true }),
               ),
           }),
@@ -4435,23 +4439,22 @@ export const layerWsRpc = (
               workspaceAccess.run(
                 input,
                 taskFolders
-                  .removeIfTaskFolder({
+                  .removeWorktree({
+                    cwd: input.cwd,
                     path: input.path,
                     force: input.force === true,
                     projectCommands,
                   })
                   .pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new GitCommandError({
-                          operation: "TaskFolders.remove",
-                          command: "git worktree remove",
-                          cwd: input.cwd,
-                          detail: cause.detail,
-                        }),
-                    ),
-                    Effect.flatMap((removed) =>
-                      removed ? Effect.void : gitWorkflow.removeWorktree(input),
+                    Effect.mapError((cause) =>
+                      cause._tag === "TaskFolderError"
+                        ? new GitCommandError({
+                            operation: "TaskFolders.remove",
+                            command: "git worktree remove",
+                            cwd: input.cwd,
+                            detail: cause.detail,
+                          })
+                        : cause,
                     ),
                   ),
               ),
@@ -5032,6 +5035,12 @@ export const layer = Layer.unwrap(
             settingsClient,
             yield* Effect.scope,
             router,
+            noiseSocket === undefined && isDirectRouteRequest(request)
+              ? {
+                  maxUploadBytes: PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
+                  ...(isTailscalePeerRequest(request) ? { tailscalePeer: true as const } : {}),
+                }
+              : undefined,
           ).pipe(
             Layer.provideMerge(RpcSerialization.layerJson),
             Layer.provide(Layer.succeed(ThreadPrediction.ThreadPrediction, threadPrediction)),

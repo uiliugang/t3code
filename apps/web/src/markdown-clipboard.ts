@@ -114,10 +114,10 @@ function serializeTableCell(cell: Element): string {
   return serializeChildren(cell, true).replace(/\n+/g, " ").trim();
 }
 
-function tableSeparatorFor(header: ReadonlyArray<{ cell: Element }>, columns: number): string {
-  const markers = Array.from({ length: columns }, (_, column) => {
-    const cell = header[column]?.cell as HTMLElement | undefined;
-    const align = cell?.style?.textAlign ?? cell?.getAttribute("align") ?? "";
+function tableSeparatorFor(headerCells: Array<Element | undefined>): string {
+  const markers = headerCells.map((cell) => {
+    const align =
+      (cell as HTMLElement | undefined)?.style?.textAlign ?? cell?.getAttribute("align") ?? "";
     if (align === "center") return ":---:";
     if (align === "right") return "---:";
     return "---";
@@ -126,15 +126,19 @@ function tableSeparatorFor(header: ReadonlyArray<{ cell: Element }>, columns: nu
 }
 
 function serializeTable(table: Element): string {
+  // Lay cells onto the rendered grid, so values after a merged cell stay under their headers.
   const rows = tableGrid(table, serializeTableCell);
-  const header = rows[0];
-  if (!header) return "";
-  const columns = rows.reduce((width, row) => Math.max(width, row.length), 0);
+  if (rows.length === 0) return "";
+  const columns = Math.max(...rows.map((row) => row.length));
   const lines = rows.map(
     (row) =>
       `| ${Array.from({ length: columns }, (_, column) => row[column]?.text ?? "").join(" | ")} |`,
   );
-  lines.splice(1, 0, tableSeparatorFor(header, columns));
+  lines.splice(
+    1,
+    0,
+    tableSeparatorFor(Array.from({ length: columns }, (_, c) => rows[0]![c]?.cell)),
+  );
   return `${BLOCK_GUARD}${lines.join(`\n${BLOCK_GUARD}`)}\n\n`;
 }
 

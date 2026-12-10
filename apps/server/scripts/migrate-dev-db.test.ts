@@ -60,7 +60,8 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
         (project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at)
         VALUES
         ('project-kept', 'Kept', '/tmp/kept', ${scripts}, '2026-08-01', '2026-08-01', NULL),
-        ('project-deleted', 'Deleted', '/tmp/deleted', '[]', '2026-08-01', '2026-08-02', '2026-08-02')`;
+        ('project-deleted', 'Deleted', '/tmp/deleted', '[]', '2026-08-01', '2026-08-02', '2026-08-02'),
+        ('project-forks', 'Forks', '/tmp/forks', '[]', '2026-08-01', '2026-08-01', NULL)`;
 
       const forkPayload =
         '{"lineage":{"parentThreadId":"stopped-thread","relationshipToParent":"fork","rootThreadId":"stopped-thread"}}';
@@ -113,6 +114,35 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
         ["subagent-parent", "project-kept", "completed", "{}", "2026-08-05"],
         ["subagent-child", "project-kept", "completed", subagentPayload, "2026-08-05"],
         ["deleted-project-thread", "project-deleted", "completed", "{}", "2026-08-05"],
+        // A fork stays listed after its source is archived; a side chat never is.
+        [
+          "archived-root",
+          "project-forks",
+          "completed",
+          '{"archivedAt":"2026-08-01"}',
+          "2026-08-01",
+        ],
+        [
+          "listed-fork",
+          "project-forks",
+          "completed",
+          '{"lineage":{"parentThreadId":"archived-root","relationshipToParent":"fork","rootThreadId":"archived-root"}}',
+          "2026-08-02",
+        ],
+        [
+          "archived-chat-root",
+          "project-forks",
+          "completed",
+          '{"archivedAt":"2026-08-01"}',
+          "2026-08-01",
+        ],
+        [
+          "side-chat",
+          "project-forks",
+          "completed",
+          '{"lineage":{"parentThreadId":"archived-chat-root","relationshipToParent":"fork","rootThreadId":"archived-chat-root","sideChat":true}}',
+          "2026-08-02",
+        ],
         // Finished, but startup recovery would deliver its unread steer and start a turn.
         ["steer-thread", "project-kept", "completed", "{}", "2026-08-09"],
       ] as const;
@@ -283,11 +313,11 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       );
       assert.deepStrictEqual(
         kept.threads.map((row) => row.thread_id),
-        ["fork-thread", "settled-thread", "stopped-thread"],
+        ["archived-root", "fork-thread", "listed-fork", "settled-thread", "stopped-thread"],
       );
       assert.deepStrictEqual(
         kept.events.map((row) => row.stream_id),
-        ["fork-thread", "settled-thread", "stopped-thread"],
+        ["archived-root", "fork-thread", "listed-fork", "settled-thread", "stopped-thread"],
       );
       assert.deepStrictEqual(
         kept.sessions.map((row) => row.provider_session_id),
@@ -360,7 +390,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
           return Number(row?.n ?? 0);
         }),
       );
-      assert.equal(threads, 10, "the shared database is untouched");
+      assert.equal(threads, 14, "the shared database is untouched");
     }),
   );
 
@@ -479,7 +509,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
             return Number(row?.n ?? 0);
           }),
         );
-        assert.equal(preservedThreads, 10);
+        assert.equal(preservedThreads, 14);
 
         // POSIX resolves directory symlinks before `..`, whereas Windows normalizes `..` lexically first.
         const platform = yield* HostProcess.Platform;
@@ -507,7 +537,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
               return Number(row?.n ?? 0);
             }),
           );
-          assert.equal(decoyThreads, 10);
+          assert.equal(decoyThreads, 14);
 
           const liveInParent = yield* createFixtureSource(nestedParentDir);
           yield* fs.makeDirectory(path.join(nestedParentDir, "runtime"), { recursive: true });
@@ -530,7 +560,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
                 return Number(row?.n ?? 0);
               }),
             ),
-            10,
+            14,
           );
         }
 
@@ -717,7 +747,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       );
       assert.deepStrictEqual(
         threads.map((row) => row.thread_id),
-        ["fork-thread", "settled-thread", "stopped-thread"],
+        ["archived-root", "fork-thread", "listed-fork", "settled-thread", "stopped-thread"],
       );
     }),
   );
@@ -807,7 +837,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
       );
       assert.deepStrictEqual(
         imported.threads.map((row) => row.thread_id),
-        ["fork-thread", "settled-thread", "stopped-thread"],
+        ["archived-root", "fork-thread", "listed-fork", "settled-thread", "stopped-thread"],
       );
       assert.deepStrictEqual(
         imported.schema.map((row) => row.name),

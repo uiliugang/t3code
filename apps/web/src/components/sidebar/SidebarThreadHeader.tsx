@@ -87,7 +87,7 @@ export function SidebarThreadHeader({
 
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="isolate flex min-w-0 items-center gap-1">
         {!expanded ? <div className="min-w-0 flex-1">{projectScope}</div> : null}
         {!expanded ? (
           <SidebarHeaderIconButton
@@ -195,7 +195,7 @@ export function SidebarThreadHeader({
                 size="icon"
                 type="button"
                 aria-label={gt`New thread or project`}
-                className="relative size-7 shrink-0"
+                className="relative size-7 shrink-0 not-pointer-fine:overflow-visible"
               />
             }
           >
@@ -204,6 +204,10 @@ export function SidebarThreadHeader({
                 "transition-transform duration-150 motion-reduce:transition-none",
                 createOpen && "rotate-45",
               )}
+            />
+            <span
+              aria-hidden
+              className="absolute left-1/2 top-1/2 -z-10 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
             />
           </MenuTrigger>
           <MenuPopup align="end">
@@ -277,7 +281,7 @@ function SidebarHeaderIconButton({
           type="button"
           aria-label={label}
           {...rest}
-          className={cn("relative size-7 shrink-0", className)}
+          className={cn("relative size-7 shrink-0 not-pointer-fine:overflow-visible", className)}
         />
       }
       label={tooltip}
@@ -286,7 +290,7 @@ function SidebarHeaderIconButton({
       {children}
       <span
         aria-hidden
-        className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
+        className="absolute left-1/2 top-1/2 -z-10 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
       />
     </SharedTooltipTrigger>
   );

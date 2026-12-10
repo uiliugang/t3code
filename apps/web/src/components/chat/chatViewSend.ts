@@ -36,6 +36,7 @@ import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type ComposerThreadTarget,
+  terminalContextDedupKey,
   useComposerDraftStore,
   composerDraftHasUserContent,
   onComposerDraftContentReset,
@@ -56,6 +57,12 @@ import {
 } from "../ChatView.logic";
 import { readPreparedConnection } from "../../state/session";
 import { recallComposerMessage } from "./composerPromptHistory";
+import {
+  asKnownContextRecord,
+  terminalContextDraftFromRecord,
+  terminalContextReference,
+} from "../../lib/composerContextRecords";
+import type { TerminalContextDraft } from "../../lib/terminalContext";
 import {
   collectInlineContextIds,
   formatInlineContextReference,
@@ -337,6 +344,28 @@ export async function rewindToMessage(input: {
               ];
         }),
       );
+      // Terminal excerpts go back as drafts; one the draft already holds keeps its chip.
+      const heldTerminalContexts = store.getComposerDraft(draftTarget)?.terminalContexts ?? [];
+      const terminalContexts: TerminalContextDraft[] = [];
+      for (const candidate of message.context?.records ?? []) {
+        const record = asKnownContextRecord(candidate);
+        if (record?.kind !== "terminal") continue;
+        const held = [...heldTerminalContexts, ...terminalContexts];
+        const imported = terminalContextDraftFromRecord(record, input.threadId);
+        const kept = held.find(
+          (entry) => terminalContextDedupKey(entry) === terminalContextDedupKey(imported),
+        );
+        const restored =
+          kept ??
+          (held.some((entry) => entry.id === imported.id)
+            ? { ...imported, id: randomUUID() }
+            : imported);
+        if (!kept) terminalContexts.push(restored);
+        attachmentChips.set(
+          record.contextId,
+          formatInlineContextReference(terminalContextReference(restored)),
+        );
+      }
       const { prompt: restoredPrompt, mentions } = recallComposerMessage(message, attachmentChips);
       const nextPrompt =
         restoredPrompt.length === 0
@@ -349,6 +378,13 @@ export async function rewindToMessage(input: {
       store.addEnvironmentContexts(draftTarget, mentions.environmentContexts, {
         appendReference: false,
       });
+      store.addTerminalContexts(
+        draftTarget,
+        terminalContexts.filter((context) =>
+          restoredPrompt.includes(terminalContextReference(context).contextId),
+        ),
+        { appendReference: false },
+      );
       recall?.dispose();
       const dispose = onComposerDraftContentReset(draftTarget, () => {
         dispose();

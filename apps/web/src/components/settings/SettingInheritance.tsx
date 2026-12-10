@@ -124,13 +124,21 @@ function settingValueForLayer(settings: ServerSettings, key: keyof ServerSetting
     : settings[key];
 }
 
+/** A row that edits one field of an object setting shows that field, not the whole object. */
+function pickSettingField(value: unknown, field: string | undefined): unknown {
+  return field !== undefined && typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)[field]
+    : value;
+}
+
 export function isEnvironmentSettingCustomized(
   settings: ServerSettings,
   key: keyof ServerSettings,
+  field?: string,
 ): boolean {
   return !Equal.equals(
-    settingValueForLayer(settings, key),
-    settingValueForLayer(DEFAULT_SERVER_SETTINGS, key),
+    pickSettingField(settingValueForLayer(settings, key), field),
+    pickSettingField(settingValueForLayer(DEFAULT_SERVER_SETTINGS, key), field),
   );
 }
 
@@ -140,9 +148,11 @@ export function settingInheritanceLayers(
   environmentSettings: ServerSettings,
   key: keyof ServerSettings,
   t: UiTranslator = translateUi.bind(null, "en"),
+  field?: string,
 ): readonly InheritanceLayer[] {
-  const environmentValue = settingValueForLayer(environmentSettings, key);
-  const defaultValue = settingValueForLayer(DEFAULT_SERVER_SETTINGS, key);
+  const pick = (value: unknown): unknown => pickSettingField(value, field);
+  const environmentValue = pick(settingValueForLayer(environmentSettings, key));
+  const defaultValue = pick(settingValueForLayer(DEFAULT_SERVER_SETTINGS, key));
   const source = isProjectScopedSettingKey(key) ? target.sources[key] : "environment";
   const fileBacked = isProjectFileBackedSettingKey(key);
   // File-backed keys inherit when unset (null), not when they differ from the schema default:
@@ -155,7 +165,7 @@ export function settingInheritanceLayers(
     layers.push({
       key: "project",
       label: t("Project"),
-      value: source === "project" ? formatValue(key, target.settings[key], t) : t("Inherits"),
+      value: source === "project" ? formatValue(key, pick(target.settings[key]), t) : t("Inherits"),
       effective: source === "project",
       set: source === "project",
     });
@@ -171,13 +181,13 @@ export function settingInheritanceLayers(
     layers.push({
       key: "t3.json",
       label: "t3.json",
-      value: source === "t3.json" ? formatValue(key, target.settings[key], t) : t("Inherits"),
+      value: source === "t3.json" ? formatValue(key, pick(target.settings[key]), t) : t("Inherits"),
       effective: source === "t3.json",
       set: source === "t3.json",
     });
   }
   // File-backed defaults come from the resolver, not the schema's decoded null.
-  const builtIn = fileBacked ? PROJECT_FILE_BACKED_SETTINGS[key].builtIn : defaultValue;
+  const builtIn = fileBacked ? pick(PROJECT_FILE_BACKED_SETTINGS[key].builtIn) : defaultValue;
   layers.push({
     key: "built-in",
     label: t("Default"),
@@ -212,6 +222,7 @@ export function SettingInheritance({
   targets,
   environments,
   keys,
+  field,
   overridingProjects = [],
   onClearOverrides,
 }: {
@@ -223,6 +234,7 @@ export function SettingInheritance({
     "environmentId" | "label" | "displayUrl" | "serverConfig"
   >[];
   keys: readonly (keyof ServerSettings)[];
+  field?: string | undefined;
   overridingProjects?: readonly SettingOverridingProject[];
   onClearOverrides?: (entries: readonly ProjectOverrideEntry[]) => void;
 }) {
@@ -254,7 +266,13 @@ export function SettingInheritance({
     const secondary = [labels.secondary, path?.split(/[\\/]/).filter(Boolean).slice(-2).join("/")]
       .filter(Boolean)
       .join(" · ");
-    const layers = settingInheritanceLayers(target, environment.serverConfig.settings, key, t);
+    const layers = settingInheritanceLayers(
+      target,
+      environment.serverConfig.settings,
+      key,
+      t,
+      field,
+    );
     const winningLayer = layers.find((layer) => layer.effective);
     return [
       {
@@ -485,10 +503,13 @@ export function SettingInheritance({
                             {isProjectScopedSettingKey(key)
                               ? formatValue(
                                   key,
-                                  members.find(
-                                    (member) =>
-                                      member.target.environmentId === project.environmentId,
-                                  )?.overrides[project.projectId]?.[key],
+                                  pickSettingField(
+                                    members.find(
+                                      (member) =>
+                                        member.target.environmentId === project.environmentId,
+                                    )?.overrides[project.projectId]?.[key],
+                                    field,
+                                  ),
                                   t,
                                 )
                               : null}
