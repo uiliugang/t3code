@@ -658,6 +658,21 @@ export function SettingsBotRouteScreen({
                   writeToTarget(scopedTarget.environment, { botAutoRemediate: value })
                 }
               />
+              <SettingsSwitchRow
+                icon="exclamationmark.shield"
+                label={gt`Semantic stall inspection`}
+                subtitle={managedSubtitle(
+                  "botWatchdogSemanticInspection",
+                  gt`Occasionally ask a lightweight text model whether a watched thread that stopped advancing is semantically stuck. Off by default.`,
+                )}
+                value={scopedTarget.settings.botWatchdogSemanticInspection}
+                disabled={disabledFor("botWatchdogSemanticInspection")}
+                onValueChange={(value) =>
+                  writeToTarget(scopedTarget.environment, {
+                    botWatchdogSemanticInspection: value,
+                  })
+                }
+              />
             </SettingsSection>
 
             <SettingsSection

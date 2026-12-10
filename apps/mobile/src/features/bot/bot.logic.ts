@@ -8,6 +8,10 @@ import {
   DEFAULT_BOT_ICON,
   isListedThreadLineage,
   type BotIconId,
+  type BotRouterInboxItem,
+  type BotRouterInboxItemKind,
+  type BotWatchdogHealthStatus,
+  type BotWatchdogTargetSnapshot,
   type EnvironmentId,
   type ServerSettings,
   type ThreadId,
@@ -146,6 +150,185 @@ export function mobileWechatHeader(input: {
   }
   if (!state.activated) return { kind: "status", status: "awaiting-activation" };
   return { kind: "status", status: "offline" };
+}
+
+// oxlint-disable-next-line t3code/no-em-dash-copy -- A dash is the conventional empty-value placeholder, not prose.
+const EMPTY_VALUE = "—";
+
+/** Compact token counts for the mobile Router summary: `18.4k / 200k`, or the empty placeholder. */
+export function formatMobileTokenUsage(
+  used: number | null | undefined,
+  total: number | null | undefined,
+): string {
+  const format = (value: number | null | undefined): string => {
+    if (value === null || value === undefined || !Number.isFinite(value) || value < 0)
+      return EMPTY_VALUE;
+    if (value < 1_000) return String(Math.round(value));
+    if (value < 1_000_000) {
+      const scaled = value / 1_000;
+      const text = scaled.toFixed(scaled >= 100 ? 0 : 1);
+      return `${text.endsWith(".0") ? text.slice(0, -2) : text}k`;
+    }
+    const scaled = value / 1_000_000;
+    const text = scaled.toFixed(scaled >= 100 ? 0 : 1);
+    return `${text.endsWith(".0") ? text.slice(0, -2) : text}M`;
+  };
+  if (total === null || total === undefined || total <= 0) {
+    return used === null || used === undefined ? EMPTY_VALUE : format(used);
+  }
+  return `${format(used ?? 0)} / ${format(total)}`;
+}
+
+export function mobileContextUsagePercent(
+  used: number | null | undefined,
+  total: number | null | undefined,
+): number {
+  if (used === null || used === undefined || total === null || total === undefined || total <= 0) {
+    return 0;
+  }
+  const percent = (used / total) * 100;
+  if (!Number.isFinite(percent)) return 0;
+  return Math.min(100, Math.max(0, Math.round(percent)));
+}
+
+export interface MobileLaneContractSummary {
+  readonly title: string | null;
+  readonly branch: string | null;
+  readonly goal: string | null;
+  readonly userConstraints: string | null;
+  readonly watchdogState: string | null;
+}
+
+function mobileSection(sections: ReadonlyMap<string, string>, name: string): string | null {
+  const body = sections.get(name)?.trim();
+  return body === undefined || body.length === 0 || body === "(none)" || body === "- (none)"
+    ? null
+    : body;
+}
+
+/** Reads the summary fields of a `lanes/<id>.md` contract on the phone. */
+export function parseMobileLaneContract(
+  content: string | null | undefined,
+): MobileLaneContractSummary {
+  if (content === null || content === undefined) {
+    return { title: null, branch: null, goal: null, userConstraints: null, watchdogState: null };
+  }
+  const sections = new Map<string, string>();
+  let current: string | null = null;
+  const preamble: string[] = [];
+  for (const line of content.split(/\r?\n/)) {
+    const heading = /^##\s+(.+?)\s*$/.exec(line);
+    if (heading !== null) {
+      current = heading[1]!.trim().toLowerCase();
+      sections.set(current, "");
+      continue;
+    }
+    if (current === null) preamble.push(line);
+    else sections.set(current, `${sections.get(current) ?? ""}${line}\n`);
+  }
+  const title = /^#\s+Bot Lane:\s*(.+?)\s*$/m.exec(content)?.[1]?.trim() || null;
+  const branch =
+    preamble
+      .map((line) => /^[-*]\s+Branch:\s*(.*)$/i.exec(line)?.[1]?.trim())
+      .find((value) => value !== undefined && value.length > 0 && value !== "(none)") ?? null;
+  return {
+    title,
+    branch,
+    goal: mobileSection(sections, "goal"),
+    userConstraints: mobileSection(sections, "user constraints"),
+    watchdogState: mobileSection(sections, "watchdog state"),
+  };
+}
+
+export type MobileWatchdogTone = "healthy" | "attention" | "danger" | "muted";
+
+export function mobileWatchdogTone(
+  status: BotWatchdogHealthStatus | null | undefined,
+): MobileWatchdogTone {
+  switch (status) {
+    case "circuit_open":
+    case "stalled":
+      return "danger";
+    case "degraded":
+    case "awaiting_confirmation":
+      return "attention";
+    case "muted":
+      return "muted";
+    default:
+      return "healthy";
+  }
+}
+
+function mobileWatchdogRank(status: BotWatchdogHealthStatus): number {
+  switch (status) {
+    case "circuit_open":
+      return 0;
+    case "awaiting_confirmation":
+      return 1;
+    case "stalled":
+      return 2;
+    case "degraded":
+      return 3;
+    case "awaiting_input":
+      return 4;
+    case "muted":
+      return 5;
+    case "healthy":
+      return 6;
+  }
+}
+
+/** The Bot itself first, then urgent targets, then titles. */
+export function rankMobileWatchdogTargets(
+  targets: readonly BotWatchdogTargetSnapshot[],
+): BotWatchdogTargetSnapshot[] {
+  return [...targets].sort((left, right) => {
+    if (left.targetKind !== right.targetKind) {
+      if (left.targetKind === "bot_router") return -1;
+      if (right.targetKind === "bot_router") return 1;
+    }
+    const delta = mobileWatchdogRank(left.healthStatus) - mobileWatchdogRank(right.healthStatus);
+    return delta !== 0 ? delta : left.title.localeCompare(right.title);
+  });
+}
+
+export function countMobileWatchdogAttention(
+  targets: readonly BotWatchdogTargetSnapshot[],
+): number {
+  return targets.filter((target) => {
+    const tone = mobileWatchdogTone(target.healthStatus);
+    return tone === "danger" || tone === "attention";
+  }).length;
+}
+
+export function countMobileOpenCircuits(targets: readonly BotWatchdogTargetSnapshot[]): number {
+  return targets.filter((target) => target.circuitState === "open").length;
+}
+
+function mobileInboxRank(kind: BotRouterInboxItemKind): number {
+  switch (kind) {
+    case "watchdog_circuit_open":
+      return 0;
+    case "watchdog_confirmation":
+      return 1;
+    case "approval":
+      return 2;
+    case "user_input":
+      return 3;
+    case "milestone_ready":
+      return 4;
+    case "mention":
+      return 5;
+  }
+}
+
+export function rankMobileInboxItems(items: readonly BotRouterInboxItem[]): BotRouterInboxItem[] {
+  return items
+    .filter((item) => item.resolvedAt === null)
+    .sort((left, right) => {
+      const delta = mobileInboxRank(left.kind) - mobileInboxRank(right.kind);
+      return delta !== 0 ? delta : right.createdAt.localeCompare(left.createdAt);
+    });
 }
 
 export interface MobileBotStatus {
