@@ -1122,7 +1122,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         platform: device.platform,
         openedAt,
       };
-      yield* lifecycleLock.withPermit(
+      return yield* lifecycleLock.withPermit(
         Effect.gen(function* () {
           const deviceSettings = yield* readDeviceSettings;
           if (!deviceSettings.enabled)
@@ -1136,6 +1136,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             managed.idleSince =
               deviceSettings.idleMinutes === 0 ? null : DateTime.toEpochMillis(yield* DateTime.now);
           }
+          // `closeRetired` matches the claim it was handed by identity, so publish and return the
+          // same object. Only inheriting the opened-as id from a replaced claim needs a new object.
+          let claim = session;
           yield* publish((current) => {
             const replaced = current.sessions.find(
               (existing) =>
@@ -1145,17 +1148,18 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             );
             // Reopening by the booted id keeps the id the device was first opened as.
             const openedAs = session.openedAs ?? replaced?.openedAs;
+            claim =
+              openedAs === undefined || openedAs === session.openedAs
+                ? session
+                : { ...session, openedAs };
             return {
               ...current,
-              sessions: [
-                ...current.sessions.filter((existing) => existing !== replaced),
-                openedAs === undefined ? session : { ...session, openedAs },
-              ],
+              sessions: [...current.sessions.filter((existing) => existing !== replaced), claim],
             };
           });
+          return claim;
         }),
       );
-      return session;
     },
     (effect, input) =>
       Effect.acquireUseRelease(
@@ -1246,13 +1250,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           [...openingDevices].some(({ hostId }) => hostId === expectedSession.hostId)
         )
           return [];
-        const closing = state.sessions.filter(
+        // A session opened by a pool model or AVD is known by the id it was opened as; close it
+        // through that id too, as reopening does.
+        const inScope = state.sessions.filter(
           (session) =>
             session.threadId === input.threadId &&
             (expected === undefined || expected.includes(session)) &&
-            (input.hostId === undefined || session.hostId === input.hostId) &&
-            (input.deviceId === undefined || session.deviceId === input.deviceId),
+            (input.hostId === undefined || session.hostId === input.hostId),
         );
+        const closing =
+          input.deviceId === undefined ? inScope : sessionsOpenedBy(inScope, input.deviceId);
         const ending = input.shutdown
           ? state.sessions.filter((session) =>
               closing.some(
