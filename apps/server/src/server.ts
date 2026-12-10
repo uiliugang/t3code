@@ -258,9 +258,11 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
+import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotService from "./assistant/BotService.ts";
 import * as BotSweeper from "./assistant/BotSweeper.ts";
 import * as BotWatchReactor from "./assistant/BotWatchReactor.ts";
+import * as BotWatchdogService from "./assistant/BotWatchdogService.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as NativeTelemetryClient from "./resourceTelemetry/NativeTelemetryClient.ts";
@@ -722,9 +724,21 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
+// The watchdog and its lane store are one instance: memoization is by layer reference.
+const layerBotWatchdogServices = BotWatchdogService.layer.pipe(
+  Layer.provideMerge(BotLaneStateStore.layer),
+  Layer.provideMerge(BotService.layer),
+);
+
+const layerBotWatchdog = Layer.effectDiscard(
+  Effect.gen(function* () {
+    yield* (yield* BotWatchdogService.BotWatchdogService).start();
+  }),
+).pipe(Layer.provideMerge(layerBotWatchdogServices), Layer.provide(ProjectionStoreV2.layer));
+
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(ProjectionStoreV2.layer));
+).pipe(Layer.provide(BotLaneStateStore.layer), Layer.provide(ProjectionStoreV2.layer));
 
 const layerThreadPullRequestWorker = Layer.effectDiscard(
   ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -819,6 +833,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerSourceControlRepositoryService),
   ),
   layerIdleCompactionWorker,
+  layerBotWatchdog,
   StorageCleanup.layer.pipe(
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerPullRequestService),
@@ -867,6 +882,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(
     Layer.provide(BotWatchReactor.layer),
     Layer.provide(BotService.layer),
+    Layer.provide(layerBotWatchdogServices),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerServerEnvironment),
   ),
@@ -877,6 +893,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(
     Layer.provide(BotSweeper.layer),
     Layer.provide(BotService.layer),
+    Layer.provide(layerBotWatchdogServices),
     Layer.provide(PullRequestWatchService.layer),
     Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),

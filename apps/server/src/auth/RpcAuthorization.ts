@@ -48,6 +48,8 @@ export const RPC_REQUIRED_SCOPES = {
   ...CLIENT_GUARDED_RPC_SCOPES,
   [WS_METHODS.managedWorktreesListResiduals]: AuthOrchestrationReadScope,
   [WS_METHODS.managedWorktreesList]: AuthOrchestrationReadScope,
+  [WS_METHODS.botWatchdogGetSnapshot]: AuthOrchestrationReadScope,
+  [WS_METHODS.botLaneRead]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: AuthOrchestrationReadScope,

@@ -49,6 +49,7 @@ import {
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as BotService from "./BotService.ts";
+import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { BOT_FOLDER, buildBotAgentsMd } from "./botCharter.ts";
 
 const PR_SWEEP_INTERVAL: Duration.Input = "10 minutes";
@@ -220,6 +221,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const botService = yield* BotService.BotService;
+  const watchdog = yield* Effect.serviceOption(BotWatchdogService.BotWatchdogService);
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const random = yield* SecureRandom.SecureRandom;
 
@@ -666,6 +668,8 @@ const make = Effect.gen(function* () {
     if (settings === null || !settings.botEnabled || settings.botThreadId === null) {
       return;
     }
+    // The dedicated watchdog supersedes this legacy 5-minute stale-run sweep.
+    if (Option.isSome(watchdog)) return;
     if (!(yield* backgroundPolicy.shouldRunHostWork)) return;
 
     const botThreadId = settings.botThreadId;

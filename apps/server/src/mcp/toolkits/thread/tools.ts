@@ -1,4 +1,5 @@
 import {
+  BotWatchdogSnapshot,
   OrchestratorMcpEnvironmentTarget,
   ScheduledTaskId,
   ScheduledTask,
@@ -340,6 +341,7 @@ const ThreadBotStatusTool = Tool.make("t3_bot_status", {
       exists: Schema.Boolean,
       content: Schema.NullOr(Schema.String),
     }),
+    watchdog: Schema.NullOr(BotWatchdogSnapshot),
   }),
   dependencies: [
     ...commandTool.dependencies,

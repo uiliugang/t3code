@@ -22,6 +22,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -32,6 +33,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BotService from "./BotService.ts";
+import * as BotWatchdogService from "./BotWatchdogService.ts";
 
 const COALESCE_WINDOW = "2 seconds";
 const MAX_CONSECUTIVE_FAILURE_WAKES = 3;
@@ -209,6 +211,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const botService = yield* BotService.BotService;
+  const watchdog = yield* Effect.serviceOption(BotWatchdogService.BotWatchdogService);
   const random = yield* SecureRandom.SecureRandom;
 
   const failureWakeCounts = new Map<ThreadId, number>();
@@ -300,6 +303,12 @@ const make = Effect.gen(function* () {
       failureWakeCounts.delete(event.threadId);
     }
 
+    // The watchdog observes every terminal run, including the Bot's own, so it can recover
+    // restart orphans even when the run settled before this reactor subscribed.
+    if (event.type === "thread.run_settled" && Option.isSome(watchdog)) {
+      yield* watchdog.value.handleThreadMilestone(event).pipe(Effect.ignore);
+    }
+
     const actionable =
       (event.type === "thread.run_settled" &&
         (event.outcome === "completed" || event.outcome === "failed")) ||
@@ -332,6 +341,10 @@ const make = Effect.gen(function* () {
 
     let escalation = false;
     if (event.type === "thread.run_settled" && event.outcome === "failed") {
+      if (Option.isSome(watchdog)) {
+        if (yield* watchdog.value.isCircuitOpen(thread.id)) return;
+        if (yield* watchdog.value.isMuted(thread.id)) return;
+      }
       const nextCount = (failureWakeCounts.get(thread.id) ?? 0) + 1;
       failureWakeCounts.set(thread.id, nextCount);
       if (nextCount > ESCALATION_FAILURE_WAKE) {

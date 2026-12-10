@@ -335,7 +335,9 @@ import { AgentAwarenessRelay } from "./relay/AgentAwarenessRelay.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
+import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotService from "./assistant/BotService.ts";
+import * as BotWatchdogService from "./assistant/BotWatchdogService.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -2227,6 +2229,8 @@ export const layerWsRpc = (
       const sessions = yield* SessionStore.SessionStore;
       const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
       const bot = yield* BotService.BotService;
+      const botWatchdog = yield* BotWatchdogService.BotWatchdogService;
+      const botLane = yield* BotLaneStateStore.BotLaneStateStore;
       const triage = yield* TriageService.TriageService;
       const awareness = yield* AgentAwarenessRelay;
       const hostResources = yield* HostResources.HostResources;
@@ -3828,6 +3832,9 @@ export const layerWsRpc = (
         [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
         [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
         [WS_METHODS.botEnsure]: (input) => bot.ensure(input),
+        [WS_METHODS.botWatchdogGetSnapshot]: () => botWatchdog.getSnapshot(),
+        [WS_METHODS.botWatchdogAction]: (input) => botWatchdog.performAction(input),
+        [WS_METHODS.botLaneRead]: (input) => botLane.readLane(input.threadId),
         [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
         [WS_METHODS.serverReportClientActivity]: (input, metadata) =>
           Ref.update(rpcClientIds, (clientIds) => {

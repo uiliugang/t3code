@@ -23,12 +23,17 @@ import {
   TrimmedNonEmptyString,
   type MilestoneEvent,
   type OrchestrationProjectShell,
+  type OrchestrationV2AppThread,
   type OrchestrationV2Command,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2TurnItem,
   type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2PendingRuntimeRequestSummary,
   type OrchestrationV2ShellThreadStatus,
-  type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type PullRequestListEntry,
@@ -81,9 +86,11 @@ import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as BotLaneStateStore from "./BotLaneStateStore.ts";
 import * as BotService from "./BotService.ts";
 import * as BotSweeper from "./BotSweeper.ts";
 import * as BotWatchReactor from "./BotWatchReactor.ts";
+import * as BotWatchdogService from "./BotWatchdogService.ts";
 
 const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
 const CLAUDE_INSTANCE_ID = ProviderInstanceId.make("claudeAgent");
@@ -135,6 +142,14 @@ function makeThreadShell(input: {
   readonly updatedAt?: DateTime.Utc;
   readonly providerInstanceId?: ProviderInstanceId;
   readonly modelSlug?: string;
+  readonly latestRunStopRequested?: boolean;
+  readonly activityRunStartedAt?: DateTime.Utc | null;
+  readonly latestRunStartedAt?: DateTime.Utc | null;
+  readonly lastError?: string | null;
+  readonly lastErrorClass?: string | null;
+  readonly lastErrorCode?: string | null;
+  readonly settledAt?: DateTime.Utc | null;
+  readonly snoozedUntil?: DateTime.Utc | null;
 }): OrchestrationV2ThreadShell {
   const providerInstanceId = input.providerInstanceId ?? CODEX_INSTANCE_ID;
   return {
@@ -169,7 +184,21 @@ function makeThreadShell(input: {
     archivedAt: input.archivedAt ?? null,
     deletedAt: input.deletedAt ?? null,
     settledOverride: input.settledOverride ?? null,
+    settledAt: input.settledAt ?? null,
     autoSettleDisabledAt: input.autoSettleDisabledAt ?? null,
+    ...(input.latestRunStopRequested !== undefined
+      ? { latestRunStopRequested: input.latestRunStopRequested }
+      : {}),
+    ...(input.activityRunStartedAt !== undefined
+      ? { activityRunStartedAt: input.activityRunStartedAt }
+      : {}),
+    ...(input.latestRunStartedAt !== undefined
+      ? { latestRunStartedAt: input.latestRunStartedAt }
+      : {}),
+    ...(input.lastError !== undefined ? { lastError: input.lastError } : {}),
+    ...(input.lastErrorClass !== undefined ? { lastErrorClass: input.lastErrorClass } : {}),
+    ...(input.lastErrorCode !== undefined ? { lastErrorCode: input.lastErrorCode } : {}),
+    ...(input.snoozedUntil !== undefined ? { snoozedUntil: input.snoozedUntil } : {}),
   } as unknown as OrchestrationV2ThreadShell;
 }
 
@@ -2616,5 +2645,855 @@ describe("t3_bot_status MCP tool", () => {
         assert.isTrue(parsed.memory.content?.startsWith("# Memory\n"));
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+const WATCHDOG_NOW = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+const WATCHDOG_NOW_MS = DateTime.toEpochMillis(WATCHDOG_NOW);
+
+interface WatchdogThreadRecords {
+  readonly thread: OrchestrationV2AppThread;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+  readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+  readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+}
+
+function makeWatchdogRecords(
+  shell: OrchestrationV2ThreadShell,
+  overrides: Partial<Omit<WatchdogThreadRecords, "thread">> = {},
+): WatchdogThreadRecords {
+  return {
+    thread: shell as unknown as OrchestrationV2AppThread,
+    runs: overrides.runs ?? [],
+    messages: overrides.messages ?? [],
+    turnItems: overrides.turnItems ?? [],
+    subagents: overrides.subagents ?? [],
+    runtimeRequests: overrides.runtimeRequests ?? [],
+  };
+}
+
+function makeSettledMilestone(input: {
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly runId: RunId;
+  readonly outcome: "completed" | "failed" | "interrupted" | "cancelled";
+}): MilestoneEvent {
+  return {
+    id: MilestoneId.make(`milestone:${input.threadId}:${input.runId}:${input.outcome}`),
+    occurredAt: IsoDateTime.make(DateTime.formatIso(WATCHDOG_NOW)),
+    projectId: input.projectId,
+    threadId: input.threadId,
+    parentThreadId: null,
+    actor: { type: "system" },
+    isSubagentChild: false,
+    type: "thread.run_settled",
+    runId: input.runId,
+    outcome: input.outcome,
+  } as MilestoneEvent;
+}
+
+function makeWatchdogTestLayer(input: {
+  readonly baseDir: string;
+  readonly settings: ServerSettingsType;
+  readonly shells: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly recordsByThread?: ReadonlyMap<ThreadId, WatchdogThreadRecords> | undefined;
+  readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent> | undefined;
+  readonly ensureCounter?: { value: number } | undefined;
+}) {
+  const commands: Array<OrchestrationV2Command> = [];
+  const shells = new Map(input.shells.map((shell) => [shell.id, shell]));
+  const recordsByThread = input.recordsByThread ?? new Map<ThreadId, WatchdogThreadRecords>();
+  const scratchRoot = `${input.baseDir}/scratch`;
+  const layer = BotWatchdogService.layer.pipe(
+    Layer.provide(BotLaneStateStore.layer),
+    Layer.provide(ServerConfig.ServerConfig.layerTest(input.baseDir, input.baseDir)),
+    Layer.provide(
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        scratchRoot: Effect.succeedSome(scratchRoot),
+      }),
+    ),
+    Layer.provide(ServerSettings.layerTest(input.settings)),
+    Layer.provide(
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+        getShellSnapshot: () =>
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            threads: [...shells.values()],
+            archivedThreads: [],
+          }),
+        getThreadRecords: (threadId) => {
+          const records =
+            recordsByThread.get(threadId) ??
+            (() => {
+              const shell = shells.get(threadId);
+              return shell === undefined ? null : makeWatchdogRecords(shell);
+            })();
+          return Effect.succeed(records as never);
+        },
+        getThread: (threadId) =>
+          Effect.succeed((recordsByThread.get(threadId)?.thread ?? shells.get(threadId)) as never),
+        getMessagesById: () => Effect.succeed(new Map()),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        streamDomainEvents: input.domainEvents ?? Stream.empty,
+        dispatch: (command) => {
+          commands.push(command as OrchestrationV2Command);
+          return Effect.succeed({ sequence: 1, storedEvents: [] } as never);
+        },
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunHostWork: Effect.succeed(false),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(BotService.BotService)({
+        ensure: () => {
+          if (input.ensureCounter !== undefined) input.ensureCounter.value += 1;
+          return Effect.succeed({
+            projectId: ProjectId.make("project:bot-watchdog"),
+            threadId: input.settings.botThreadId ?? ThreadId.make("bot:ensured"),
+            created: true,
+          });
+        },
+      }),
+    ),
+    Layer.provide(NodeCrypto.layer),
+  );
+  return { layer, commands, shells };
+}
+
+function makeLaneStateStoreLayer(input: {
+  readonly baseDir: string;
+  readonly shells: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly recordsByThread: ReadonlyMap<ThreadId, WatchdogThreadRecords>;
+}) {
+  const shells = new Map(input.shells.map((shell) => [shell.id, shell]));
+  return BotLaneStateStore.layer.pipe(
+    Layer.provide(ServerConfig.ServerConfig.layerTest(input.baseDir, input.baseDir)),
+    Layer.provide(
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        scratchRoot: Effect.succeedSome(`${input.baseDir}/scratch`),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+        getThreadRecords: (threadId) =>
+          Effect.succeed((input.recordsByThread.get(threadId) ?? null) as never),
+      }),
+    ),
+    Layer.provide(NodeCrypto.layer),
+  );
+}
+
+describe("BotWatchdogService", () => {
+  it.effect(
+    "resumes an interrupted supervised run with 30s/2m/5m backoff, an anchor, and idempotent commands",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-watchdog-" });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:watchdog");
+        const projectId = ProjectId.make("project:watchdog");
+        const orphanId = ThreadId.make("thread:orphan");
+        const runId = RunId.make("run:orphan");
+        const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Bot" });
+        const orphanShell = makeThreadShell({
+          id: orphanId,
+          projectId,
+          title: "Restart orphan",
+          status: "interrupted",
+          latestRunId: runId,
+          updatedAt: WATCHDOG_NOW,
+        });
+        const harness = makeWatchdogTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells: [botShell, orphanShell],
+          recordsByThread: new Map([[orphanId, makeWatchdogRecords(orphanShell)]]),
+        });
+        const resumes = () =>
+          harness.commands.filter(
+            (command) =>
+              command.type === "message.dispatch" && command.manualContinuationOfRunId === runId,
+          );
+        yield* Effect.gen(function* () {
+          const watchdog = yield* BotWatchdogService.BotWatchdogService;
+          yield* watchdog.probeOnce();
+          assert.lengthOf(resumes(), 0);
+
+          yield* TestClock.adjust("29 seconds");
+          yield* watchdog.probeOnce();
+          assert.lengthOf(resumes(), 0);
+
+          yield* TestClock.adjust("1 second");
+          yield* watchdog.probeOnce();
+          assert.lengthOf(resumes(), 1);
+          const first = resumes()[0]!;
+          assert.equal(first.type, "message.dispatch");
+          if (first.type === "message.dispatch") {
+            assert.equal(first.manualContinuationOfRunId, runId);
+            assert.include(first.text, "<lane_state_anchor>");
+            assert.equal(first.commandId, "server:bot-watchdog-resume:thread:orphan:run:orphan:1");
+          }
+
+          // The same interrupted run does not dispatch twice before its backoff elapses.
+          yield* watchdog.probeOnce();
+          assert.lengthOf(resumes(), 1);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* watchdog.probeOnce();
+          assert.lengthOf(resumes(), 2);
+
+          yield* TestClock.adjust("5 minutes");
+          yield* watchdog.probeOnce();
+          assert.lengthOf(resumes(), 3);
+
+          const snapshot = yield* watchdog.getSnapshot();
+          const target = snapshot.targets.find((entry) => entry.threadId === orphanId);
+          assert.equal(target?.recoveryCount, 3);
+          assert.equal(target?.circuitState, "open");
+
+          yield* TestClock.adjust("10 minutes");
+          yield* watchdog.probeOnce();
+          assert.lengthOf(resumes(), 3);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("never auto-resumes a run the user stopped", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-watchdog-stop-" });
+      yield* TestClock.setTime(WATCHDOG_NOW_MS);
+      const botThreadId = ThreadId.make("bot:stop");
+      const projectId = ProjectId.make("project:stop");
+      const stoppedId = ThreadId.make("thread:stopped");
+      const requestedId = ThreadId.make("thread:stop-requested");
+      const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Bot" });
+      const stoppedShell = makeThreadShell({
+        id: stoppedId,
+        projectId,
+        title: "Stopped by user",
+        status: "interrupted",
+        latestRunId: RunId.make("run:stopped"),
+        latestRunStopRequested: true,
+        updatedAt: WATCHDOG_NOW,
+      });
+      const requestedShell = makeThreadShell({
+        id: requestedId,
+        projectId,
+        title: "Stop requested",
+        status: "interrupted",
+        latestRunId: RunId.make("run:requested"),
+        updatedAt: WATCHDOG_NOW,
+      });
+      const harness = makeWatchdogTestLayer({
+        baseDir,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        },
+        shells: [botShell, stoppedShell, requestedShell],
+        recordsByThread: new Map([
+          [
+            requestedId,
+            makeWatchdogRecords(requestedShell, {
+              turnItems: [
+                {
+                  kind: "run_interrupt_request",
+                  id: "item:stop",
+                  threadId: requestedId,
+                  runId: RunId.make("run:requested"),
+                  type: "run_interrupt_request",
+                  status: "completed",
+                  message: "Stopping",
+                } as unknown as OrchestrationV2TurnItem,
+              ],
+            }),
+          ],
+        ]),
+      });
+      yield* Effect.gen(function* () {
+        const watchdog = yield* BotWatchdogService.BotWatchdogService;
+        yield* watchdog.probeOnce();
+        yield* TestClock.adjust("10 minutes");
+        yield* watchdog.probeOnce();
+        assert.lengthOf(harness.commands, 0);
+        const snapshot = yield* watchdog.getSnapshot();
+        assert.equal(
+          snapshot.targets.find((entry) => entry.threadId === stoppedId)?.healthStatus,
+          "degraded",
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "withholds auto-resume at a high-risk boundary and requires force for manual recovery",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-watchdog-risk-" });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:risk");
+        const projectId = ProjectId.make("project:risk");
+        const orphanId = ThreadId.make("thread:risky");
+        const runId = RunId.make("run:risky");
+        const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Bot" });
+        const orphanShell = makeThreadShell({
+          id: orphanId,
+          projectId,
+          title: "Destructive command",
+          status: "interrupted",
+          latestRunId: runId,
+          updatedAt: WATCHDOG_NOW,
+        });
+        const harness = makeWatchdogTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells: [botShell, orphanShell],
+          recordsByThread: new Map([
+            [
+              orphanId,
+              makeWatchdogRecords(orphanShell, {
+                turnItems: [
+                  {
+                    id: "item:push",
+                    threadId: orphanId,
+                    runId,
+                    nodeId: null,
+                    providerThreadId: null,
+                    providerTurnId: null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal: 1,
+                    type: "command_execution",
+                    status: "completed",
+                    title: null,
+                    startedAt: null,
+                    completedAt: null,
+                    updatedAt: WATCHDOG_NOW,
+                    input: "git push --force origin main",
+                  } as unknown as OrchestrationV2TurnItem,
+                ],
+              }),
+            ],
+          ]),
+        });
+        yield* Effect.gen(function* () {
+          const watchdog = yield* BotWatchdogService.BotWatchdogService;
+          yield* watchdog.probeOnce();
+          yield* TestClock.adjust("10 minutes");
+          yield* watchdog.probeOnce();
+
+          // One alert to the Bot, no resume to the risky thread.
+          assert.lengthOf(harness.commands, 1);
+          assert.equal(harness.commands[0]?.type, "message.dispatch");
+          if (harness.commands[0]?.type === "message.dispatch") {
+            assert.equal(harness.commands[0].threadId, botThreadId);
+          }
+          const snapshot = yield* watchdog.getSnapshot();
+          const target = snapshot.targets.find((entry) => entry.threadId === orphanId);
+          assert.equal(target?.healthStatus, "awaiting_confirmation");
+          assert.include(target?.confirmationReason ?? "", "git push --force");
+
+          const withoutForce = yield* watchdog
+            .performAction({ threadId: orphanId, action: "recover_now" })
+            .pipe(Effect.result);
+          assert.isTrue(Result.isFailure(withoutForce));
+          if (Result.isFailure(withoutForce)) {
+            assert.equal(withoutForce.failure._tag, "BotWatchdogError");
+            if (withoutForce.failure._tag === "BotWatchdogError") {
+              assert.equal(withoutForce.failure.reason, "confirmation_required");
+            }
+          }
+
+          const forced = yield* watchdog.performAction({
+            threadId: orphanId,
+            action: "recover_now",
+            force: true,
+          });
+          assert.isTrue(forced.ok);
+          assert.lengthOf(harness.commands, 2);
+          if (harness.commands[1]?.type === "message.dispatch") {
+            assert.equal(harness.commands[1].manualContinuationOfRunId, runId);
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "breaks zombie waits on failed, silent, or opaque child work without false positives",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const projectId = ProjectId.make("project:zombie");
+        const botThreadId = ThreadId.make("bot:zombie");
+        const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Bot" });
+        const parentId = ThreadId.make("thread:parent");
+        const failedChildId = ThreadId.make("thread:child-failed");
+        const silentChildId = ThreadId.make("thread:child-silent");
+        const healthyChildId = ThreadId.make("thread:child-healthy");
+        const parentShell = makeThreadShell({
+          id: parentId,
+          projectId,
+          title: "Parent waiting",
+          status: "running",
+          blockedOnThreadWait: true,
+          updatedAt: WATCHDOG_NOW,
+        });
+        const failedChild = makeThreadShell({
+          id: failedChildId,
+          projectId,
+          title: "Failed child",
+          status: "failed",
+          updatedAt: WATCHDOG_NOW,
+        });
+        const silentChild = makeThreadShell({
+          id: silentChildId,
+          projectId,
+          title: "Silent child",
+          status: "running",
+          updatedAt: DateTime.makeUnsafe(WATCHDOG_NOW_MS - 21 * 60_000),
+        });
+        const healthyChild = makeThreadShell({
+          id: healthyChildId,
+          projectId,
+          title: "Healthy child",
+          status: "running",
+          updatedAt: WATCHDOG_NOW,
+        });
+        const subagent = (childThreadId: ThreadId, status: string) =>
+          ({
+            id: NodeId.make(`subagent:${childThreadId}`),
+            threadId: parentId,
+            runId: null,
+            parentNodeId: NodeId.make("node:parent"),
+            origin: "app_owned",
+            createdBy: "agent",
+            driver: CODEX_DRIVER,
+            providerInstanceId: CODEX_INSTANCE_ID,
+            providerThreadId: null,
+            childThreadId,
+            nativeTaskRef: null,
+            prompt: "child",
+            title: null,
+            model: null,
+            status,
+            result: null,
+            startedAt: WATCHDOG_NOW,
+            completedAt: null,
+            updatedAt: WATCHDOG_NOW,
+          }) as unknown as OrchestrationV2Subagent;
+
+        const runCase = (
+          name: string,
+          inputShells: ReadonlyArray<OrchestrationV2ThreadShell>,
+          parentRecords: WatchdogThreadRecords,
+          expectation: (target: { faultKind: string | null } | undefined) => void,
+        ) =>
+          Effect.gen(function* () {
+            const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+              prefix: `bot-watchdog-${name}-`,
+            });
+            yield* TestClock.setTime(WATCHDOG_NOW_MS);
+            const harness = makeWatchdogTestLayer({
+              baseDir,
+              settings: {
+                ...DEFAULT_SERVER_SETTINGS,
+                botEnabled: true,
+                botThreadId,
+                botGlobalSupervision: true,
+                botAutoRemediate: true,
+              },
+              shells: [botShell, ...inputShells],
+              recordsByThread: new Map([[parentId, parentRecords]]),
+            });
+            yield* Effect.gen(function* () {
+              const watchdog = yield* BotWatchdogService.BotWatchdogService;
+              yield* watchdog.probeOnce();
+              const snapshot = yield* watchdog.getSnapshot();
+              expectation(snapshot.targets.find((entry) => entry.threadId === parentId));
+            }).pipe(Effect.provide(harness.layer));
+          });
+
+        yield* runCase(
+          "failed-child",
+          [parentShell, failedChild],
+          makeWatchdogRecords(parentShell, {
+            subagents: [subagent(failedChildId, "failed")],
+          }),
+          (target) => assert.equal(target?.faultKind, "zombie_subagent"),
+        );
+        yield* runCase(
+          "silent-child",
+          [parentShell, silentChild],
+          makeWatchdogRecords(parentShell, {
+            subagents: [subagent(silentChildId, "running")],
+          }),
+          (target) => assert.equal(target?.faultKind, "zombie_subagent"),
+        );
+        yield* runCase(
+          "healthy-child",
+          [parentShell, healthyChild],
+          makeWatchdogRecords(parentShell, {
+            subagents: [subagent(healthyChildId, "running")],
+          }),
+          (target) => assert.notEqual(target?.faultKind, "zombie_subagent"),
+        );
+
+        // Passive PR watch tasks never count as zombie waits.
+        const prParent = makeThreadShell({
+          id: parentId,
+          projectId,
+          title: "Watching a PR",
+          status: "completed",
+          pendingBackgroundTasks: [
+            { kind: "monitor", taskId: "pull-request-watch:1", description: "CI" },
+          ],
+          updatedAt: DateTime.makeUnsafe(WATCHDOG_NOW_MS - 40 * 60_000),
+        });
+        yield* runCase("pr-watch", [prParent], makeWatchdogRecords(prParent), (target) =>
+          assert.notEqual(target?.faultKind, "zombie_subagent"),
+        );
+
+        // An opaque wait with no child breaks after 30 minutes.
+        const opaqueParent = makeThreadShell({
+          id: parentId,
+          projectId,
+          title: "Opaque wait",
+          status: "running",
+          blockedOnThreadWait: true,
+          updatedAt: DateTime.makeUnsafe(WATCHDOG_NOW_MS - 31 * 60_000),
+        });
+        yield* runCase("opaque", [opaqueParent], makeWatchdogRecords(opaqueParent), (target) =>
+          assert.equal(target?.faultKind, "zombie_subagent"),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("self-checks the Bot thread without waking itself into a loop", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("project:self");
+      const botThreadId = ThreadId.make("bot:self");
+      const interruptedBot = makeThreadShell({
+        id: botThreadId,
+        projectId,
+        title: "Bot",
+        status: "interrupted",
+        latestRunId: RunId.make("run:bot-self"),
+        updatedAt: WATCHDOG_NOW,
+      });
+      const runSelfHeal = (shell: OrchestrationV2ThreadShell | null) =>
+        Effect.gen(function* () {
+          const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "bot-watchdog-self-",
+          });
+          yield* TestClock.setTime(WATCHDOG_NOW_MS);
+          const ensureCounter = { value: 0 };
+          const harness = makeWatchdogTestLayer({
+            baseDir,
+            settings: {
+              ...DEFAULT_SERVER_SETTINGS,
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            },
+            shells: shell === null ? [] : [shell],
+            recordsByThread:
+              shell === null ? new Map() : new Map([[botThreadId, makeWatchdogRecords(shell)]]),
+            ensureCounter,
+          });
+          return yield* Effect.gen(function* () {
+            const watchdog = yield* BotWatchdogService.BotWatchdogService;
+            yield* watchdog.probeOnce();
+            yield* TestClock.adjust("20 minutes");
+            yield* watchdog.probeOnce();
+            const snapshot = yield* watchdog.getSnapshot();
+            return { snapshot, commands: harness.commands, ensureCounter };
+          }).pipe(Effect.provide(harness.layer));
+        });
+
+      const interrupted = yield* runSelfHeal(interruptedBot);
+      const interruptedTarget = interrupted.snapshot.botTarget;
+      assert.equal(interruptedTarget?.targetKind, "bot_router");
+      assert.isAtMost(interrupted.commands.length, 3);
+      for (const command of interrupted.commands) {
+        assert.equal(command.type, "message.dispatch");
+        if (command.type === "message.dispatch") assert.equal(command.threadId, botThreadId);
+      }
+
+      const missing = yield* runSelfHeal(null);
+      assert.equal(missing.snapshot.botTarget?.faultKind, "bot_self_unhealthy");
+      assert.lengthOf(missing.commands, 0);
+      assert.isAtLeast(missing.ensureCounter.value, 1);
+
+      const stuckBot = makeThreadShell({
+        id: botThreadId,
+        projectId,
+        title: "Bot",
+        status: "queued",
+        updatedAt: DateTime.makeUnsafe(WATCHDOG_NOW_MS - 6 * 60_000),
+      });
+      const stuck = yield* runSelfHeal(stuckBot);
+      assert.equal(stuck.snapshot.botTarget?.faultKind, "queue_stuck");
+      assert.lengthOf(stuck.commands, 0);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "normalizes fingerprints, opens a circuit after repeated failures, and honors manual controls",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-watchdog-circuit-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:circuit");
+        const projectId = ProjectId.make("project:circuit");
+        const failingId = ThreadId.make("thread:failing");
+        const runId = RunId.make("run:failing");
+        const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Bot" });
+        const failingShell = makeThreadShell({
+          id: failingId,
+          projectId,
+          title: "Repeated failure",
+          status: "failed",
+          latestRunId: runId,
+          lastError:
+            "Provider failed for run run-123e4567-e89b-12d3-a456-426614174000 at 2026-08-20T00:00:00.000Z",
+          updatedAt: WATCHDOG_NOW,
+        });
+        const harness = makeWatchdogTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells: [botShell, failingShell],
+          recordsByThread: new Map([[failingId, makeWatchdogRecords(failingShell)]]),
+        });
+
+        const first = BotWatchdogService.normalizeErrorFingerprint({
+          faultKind: "repeated_failure",
+          errorMessage:
+            "run run-123e4567-e89b-12d3-a456-426614174000 failed at 2026-08-20T00:00:00.000Z",
+        });
+        const second = BotWatchdogService.normalizeErrorFingerprint({
+          faultKind: "repeated_failure",
+          errorMessage:
+            "run run-987e6543-e21b-12d3-a456-426614174999 failed at 2027-01-01T05:06:07.000Z",
+        });
+        assert.equal(first, second);
+
+        yield* Effect.gen(function* () {
+          const watchdog = yield* BotWatchdogService.BotWatchdogService;
+          for (let attempt = 0; attempt < 3; attempt += 1) {
+            yield* watchdog.handleThreadMilestone(
+              makeSettledMilestone({
+                threadId: failingId,
+                projectId,
+                runId,
+                outcome: "failed",
+              }),
+            );
+          }
+          let snapshot = yield* watchdog.getSnapshot();
+          let target = snapshot.targets.find((entry) => entry.threadId === failingId);
+          assert.equal(target?.circuitState, "open");
+
+          const reset = yield* watchdog.performAction({
+            threadId: failingId,
+            action: "reset_circuit",
+          });
+          assert.isTrue(reset.ok);
+          snapshot = yield* watchdog.getSnapshot();
+          target = snapshot.targets.find((entry) => entry.threadId === failingId);
+          assert.equal(target?.circuitState, "closed");
+          assert.equal(target?.recoveryCount, 0);
+
+          yield* watchdog.performAction({
+            threadId: failingId,
+            action: "mute",
+            durationMinutes: 30,
+          });
+          assert.isTrue(yield* watchdog.isMuted(failingId));
+          yield* watchdog.probeOnce();
+          snapshot = yield* watchdog.getSnapshot();
+          assert.equal(
+            snapshot.targets.find((entry) => entry.threadId === failingId)?.healthStatus,
+            "muted",
+          );
+          yield* watchdog.performAction({ threadId: failingId, action: "unmute" });
+          assert.isFalse(yield* watchdog.isMuted(failingId));
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("BotLaneStateStore", () => {
+  it.effect(
+    "writes structured lanes, preserves human sections, blocks traversal, and builds anchors",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-lane-" });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const projectId = ProjectId.make("project:lane");
+        const threadId = ThreadId.make("123e4567-e89b-12d3-a456-426614174000");
+        const shell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Lane thread",
+          status: "running",
+          branch: "feat/lane",
+          updatedAt: WATCHDOG_NOW,
+          pullRequests: [makePullRequestLink(7, "open")],
+        });
+        const records = makeWatchdogRecords(shell, {
+          runs: [
+            {
+              id: RunId.make("run:lane"),
+              threadId,
+              ordinal: 1,
+              providerInstanceId: CODEX_INSTANCE_ID,
+              modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("message:lane-user"),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: WATCHDOG_NOW,
+              startedAt: WATCHDOG_NOW,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          ],
+          messages: [
+            {
+              id: MessageId.make("message:lane-user"),
+              threadId,
+              runId: RunId.make("run:lane"),
+              nodeId: null,
+              role: "user",
+              text: "Please ship the lane feature",
+              attachments: [],
+              streaming: false,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: WATCHDOG_NOW,
+              updatedAt: WATCHDOG_NOW,
+            },
+            {
+              id: MessageId.make("message:lane-assistant"),
+              threadId,
+              runId: RunId.make("run:lane"),
+              nodeId: null,
+              role: "assistant",
+              text: "Implementing the lane store",
+              attachments: [],
+              streaming: false,
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: WATCHDOG_NOW,
+              updatedAt: WATCHDOG_NOW,
+            },
+          ],
+        });
+        const layer = makeLaneStateStoreLayer({
+          baseDir,
+          shells: [shell],
+          recordsByThread: new Map([[threadId, records]]),
+        });
+
+        yield* Effect.gen(function* () {
+          const laneStore = yield* BotLaneStateStore.BotLaneStateStore;
+          const lanePath = yield* laneStore.lanePathFor(threadId);
+          assert.equal(path.basename(lanePath), `${threadId}.md`);
+
+          const created = yield* laneStore.syncLane({
+            threadId,
+            shell,
+            flushReason: "test",
+            watchdog: {
+              healthStatus: "degraded",
+              circuitState: "closed",
+              recoveryCount: 1,
+              maxRecoveryAttempts: 3,
+              faultKind: "restart_orphan",
+              lastErrorFingerprint: "restart_orphan:unknown",
+              lastErrorSummary: "interrupted",
+              nextRetryAt: null,
+              mutedUntil: null,
+            },
+          });
+          assert.isTrue(created.exists);
+          assert.include(created.content ?? "", "## Goal");
+          assert.include(created.content ?? "", "Please ship the lane feature");
+          assert.include(created.content ?? "", "acme/app#7");
+          assert.include(created.content ?? "", "## Watchdog State");
+          assert.include(created.content ?? "", "Health: degraded");
+
+          // Hand-maintained sections survive a later sync.
+          const manual = (created.content ?? "")
+            .replace(
+              /## Goal\n\n[\s\S]*?\n\n## User Constraints/u,
+              "## Goal\n\nHUMAN GOAL\n\n## User Constraints",
+            )
+            .replace("## User Constraints\n\n- (none)", "## User Constraints\n\n- Keep it small");
+          yield* fileSystem.writeFileString(lanePath, manual);
+          const synced = yield* laneStore.syncLane({ threadId, shell, flushReason: "again" });
+          assert.include(synced.content ?? "", "HUMAN GOAL");
+          assert.include(synced.content ?? "", "Keep it small");
+
+          const anchor = yield* laneStore.buildRecoveryAnchor(threadId);
+          assert.include(anchor ?? "", "<lane_state_anchor>");
+          assert.include(anchor ?? "", "HUMAN GOAL");
+
+          const flushed = yield* laneStore.flushBeforeCompaction(threadId, "idle_compaction");
+          assert.equal(flushed?.threadId, threadId);
+
+          const escaped = BotLaneStateStore.safeLaneFileName("../../etc/passwd");
+          assert.notInclude(escaped, "/");
+          assert.notInclude(escaped, "..");
+          const traversalPath = yield* laneStore.lanePathFor(ThreadId.make("../../etc/passwd"));
+          assert.isTrue(traversalPath.startsWith(path.dirname(lanePath)));
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

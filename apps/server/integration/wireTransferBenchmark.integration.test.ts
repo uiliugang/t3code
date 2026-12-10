@@ -214,7 +214,9 @@ import * as WorkspaceFileSystem from "../src/workspace/WorkspaceFileSystem.ts";
 import * as WorkspaceFolders from "../src/workspace/WorkspaceFolders.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as AgentAwarenessRelay from "../src/relay/AgentAwarenessRelay.ts";
+import * as BotLaneStateStore from "../src/assistant/BotLaneStateStore.ts";
 import * as BotService from "../src/assistant/BotService.ts";
+import * as BotWatchdogService from "../src/assistant/BotWatchdogService.ts";
 import * as BranchIssueService from "../src/sourceControl/BranchIssueService.ts";
 import * as RequirementIssueService from "../src/sourceControl/IssueService.ts";
 import * as DaxiangApprovalService from "../src/communication/DaxiangApprovalService.ts";
@@ -1445,6 +1447,8 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
       const layerForkMocks = Layer.mergeAll(
         Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({}),
         Layer.mock(BotService.BotService)({}),
+        Layer.mock(BotWatchdogService.BotWatchdogService)({}),
+        Layer.mock(BotLaneStateStore.BotLaneStateStore)({}),
         Layer.mock(BranchIssueService.BranchIssueService)({}),
         Layer.mock(RequirementIssueService.IssueService)({}),
         Layer.mock(DaxiangApprovalService.DaxiangApprovalService)({}),
