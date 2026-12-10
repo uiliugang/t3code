@@ -619,8 +619,9 @@ export const make = Effect.gen(function* () {
     activityDetails.clear();
   };
   // The relay limits publishes per environment, so a 429 pauses every thread. Threads that change
-  // during the pause publish their latest state once when it ends.
-  let publishPausedUntilMs = 0;
+  // during the pause publish their latest state once when it ends. Monotonic time, like the other
+  // cooldowns: a wall clock that jumps back or forward must not extend or shrink the pause.
+  let publishPausedUntilNanos: bigint | null = null;
   const pausedThreads = new Set<ThreadId>();
   const pausePublishing = Effect.fnUntraced(function* (
     threadId: ThreadId,
@@ -628,9 +629,9 @@ export const make = Effect.gen(function* () {
   ) {
     pausedThreads.add(threadId);
     yield* cancelPublishRetry(threadId);
-    const now = yield* Clock.currentTimeMillis;
-    if (now < publishPausedUntilMs) return;
-    publishPausedUntilMs = now + retryAfterSeconds * 1_000;
+    const nowNanos = yield* Clock.monotonicTimeNanos;
+    if (publishPausedUntilNanos !== null && nowNanos < publishPausedUntilNanos) return;
+    publishPausedUntilNanos = nowNanos + BigInt(retryAfterSeconds) * 1_000_000_000n;
     yield* Effect.logWarning("T3 Connect is rate limiting agent activity; pausing publishes", {
       retryAfterSeconds,
     });
@@ -1120,7 +1121,10 @@ export const make = Effect.gen(function* () {
       retry.timer = undefined;
       yield* Fiber.interrupt(timer);
     }
-    if ((yield* Clock.currentTimeMillis) < publishPausedUntilMs) {
+    if (
+      publishPausedUntilNanos !== null &&
+      (yield* Clock.monotonicTimeNanos) < publishPausedUntilNanos
+    ) {
       pausedThreads.add(threadId);
       return yield* cancelPublishRetry(threadId);
     }

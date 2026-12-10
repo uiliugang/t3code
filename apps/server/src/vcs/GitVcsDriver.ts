@@ -3135,6 +3135,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ...scope,
           ]);
         yield* restoreAll();
+        // Restoring away its last tracked file removes a nested workspace directory; the probes
+        // below run git with this cwd, which needs the directory back.
+        yield* recreateWorkspace;
         // restore writes and removes in one pass in index order, so on a case-insensitive volume
         // removing `components/a` deletes the `Components/a` it just wrote. The index now matches
         // the checkpoint, so a second pass only writes back what is missing.
@@ -3146,7 +3149,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             maxOutputBytes: 1,
             outputMode: "truncate",
           });
-          if (missing.stdout.length > 0) yield* restoreAll();
+          if (missing.stdout.length > 0) {
+            yield* restoreAll();
+            yield* recreateWorkspace;
+          }
         }
         if (sparseCheckout) {
           // Sparse exclusions stay excluded; only skip-worktree paths the rules select are manual.

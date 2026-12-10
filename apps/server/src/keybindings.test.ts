@@ -429,7 +429,12 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       });
       assert.deepEqual(
         saved.keybindings.filter((rule) => rule.command === reset.command),
-        SharedKeybindings.compileResolvedKeybindingsConfig([sibling, reset]),
+        SharedKeybindings.compileResolvedKeybindingsConfig([
+          sibling,
+          // This fork binds chat.new to mod+t as well; both inherited shortcuts survive.
+          { ...reset, key: "mod+t" },
+          reset,
+        ]),
       );
     }).pipe(Effect.provide(layerKeybindings())),
   );
