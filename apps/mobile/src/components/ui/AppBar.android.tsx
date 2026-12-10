@@ -1,6 +1,7 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useGT } from "gt-react-native";
-import { type RefObject, use, useRef, useState } from "react";
+import { type RefObject, use, useRef, useState, useSyncExternalStore } from "react";
+import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
 import { Keyboard, type TextInputInstance, View } from "react-native";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useToolbarLayout } from "./useToolbarLayout";
@@ -37,11 +38,28 @@ interface SearchState {
 
 export function AppBar(barProps: AppBarProps) {
   const { layout } = useAdaptiveWorkspaceLayout();
+  const navigation = use(NavigationContext);
+  const route = use(NavigationRouteContext);
+  // A thread or Bot pushed from a thread sits on it, not beside the list, so it keeps Back.
+  const threadBelow = useSyncExternalStore(
+    (onChange) => navigation?.addListener("state", onChange) ?? (() => {}),
+    () => {
+      const routes = navigation?.getState()?.routes;
+      const index = routes?.findIndex((candidate) => candidate.key === route?.key) ?? -1;
+      return (
+        (route?.name === "Thread" || route?.name === "Bot") &&
+        index > 0 &&
+        routes?.[index - 1]?.name === "Thread"
+      );
+    },
+  );
   const props = {
     ...barProps,
     onBack:
       barProps.onBack ??
-      (layout.usesSplitView ? barProps.backInSplitView?.onPress : barProps.onBackToList),
+      (layout.usesSplitView && !threadBelow
+        ? barProps.backInSplitView?.onPress
+        : barProps.onBackToList),
   };
   return props.search ? (
     <SearchableAppBar {...props} search={props.search} />

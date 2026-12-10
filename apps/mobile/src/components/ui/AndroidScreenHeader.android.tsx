@@ -9,7 +9,7 @@ import {
 import { semantics, size as composeSize } from "@expo/ui/jetpack-compose/modifiers";
 
 import { use, useState, type ReactNode } from "react";
-import { useWindowDimensions, View } from "react-native";
+import { Pressable, useWindowDimensions, View } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "./AppSymbol";
 import { AndroidSheetGrabber } from "./AndroidSheetGrabber.android";
@@ -51,7 +51,8 @@ export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu })
   const { themeAppearance } = useAppearancePreferences();
   const { colors } = useControlTheme();
   const { iconSize, buttonSize } = useAndroidControlSizing();
-  const hasCustomButton = menu.customIcon !== undefined || menu.statusDot !== undefined;
+  const hasCustomButton =
+    menu.customIcon !== undefined || menu.statusDot !== undefined || menu.onLongPress !== undefined;
   const dotColor =
     menu.statusDot === "active"
       ? themeAppearance === "dark"
@@ -72,20 +73,35 @@ export function AndroidHeaderMenuButton({ menu }: { readonly menu: AppBarMenu })
       {(open) =>
         hasCustomButton ? (
           <View accessible={false} style={{ width: buttonSize, height: buttonSize }}>
-            <NativeThemeHost
-              ignoreSafeAreaKeyboardInsets
-              style={{ width: buttonSize, height: buttonSize }}
-            >
-              <ComposeIconButton
-                onClick={open}
-                modifiers={[
-                  composeSize(buttonSize, buttonSize),
-                  semantics({ contentDescription: accessibilityLabel }),
-                ]}
+            {menu.onLongPress ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={accessibilityLabel}
+                accessibilityActions={[{ name: "longpress" }]}
+                onAccessibilityAction={(event) => {
+                  if (event.nativeEvent.actionName === "longpress") menu.onLongPress?.();
+                }}
+                onPress={open}
+                onLongPress={menu.onLongPress}
+                android_ripple={{ borderless: true, radius: Math.round(buttonSize / 2) }}
+                style={{ width: buttonSize, height: buttonSize }}
+              />
+            ) : (
+              <NativeThemeHost
+                ignoreSafeAreaKeyboardInsets
+                style={{ width: buttonSize, height: buttonSize }}
               >
-                {null}
-              </ComposeIconButton>
-            </NativeThemeHost>
+                <ComposeIconButton
+                  onClick={open}
+                  modifiers={[
+                    composeSize(buttonSize, buttonSize),
+                    semantics({ contentDescription: accessibilityLabel }),
+                  ]}
+                >
+                  {null}
+                </ComposeIconButton>
+              </NativeThemeHost>
+            )}
             <View
               pointerEvents="none"
               accessible={false}

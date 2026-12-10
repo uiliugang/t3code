@@ -10,7 +10,6 @@ import { WorkspaceTabsContext } from "./WorkspaceTabsContext";
 import {
   FLOATING_TABS,
   floatingTabsBarWidth,
-  floatingTabsComposePosition,
   floatingTabsMetrics,
 } from "./floating-workspace-tabs";
 import {
@@ -294,11 +293,17 @@ vi.mock("react-native", () => ({
     readonly className?: string;
     readonly style?: unknown;
     readonly children?: ReactNode;
+    readonly onLayout?: (event: {
+      readonly nativeEvent: { readonly layout: { width: number } };
+    }) => void;
   }) => {
     mocks.renderedViews.push({
       className: props.className,
       style: flattenStyle(props.style),
     });
+    if (props.onLayout) {
+      queueMicrotask(() => props.onLayout?.({ nativeEvent: { layout: { width: 400 } } }));
+    }
     return createElement("div", null, props.children);
   },
 }));
@@ -353,7 +358,13 @@ vi.mock("../../../components/ui/ScreenContent", () => ({
 vi.mock("../../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ fabClearance: 64, iconSize: 24, scale: 1, fabSize: 56 }),
 }));
-vi.mock("../../home/HomeRouteScreen", () => ({ HomeRouteScreen: () => null }));
+vi.mock("../../home/HomeRouteScreen", async () => {
+  const { createElement } = await import("react");
+  const { AndroidHomeFabLayout } = await import("../../home/AndroidHomeFab.android");
+  return {
+    HomeRouteScreen: () => createElement(AndroidHomeFabLayout, { onStartNewTask: () => undefined }),
+  };
+});
 vi.mock("../../pull-requests/PullRequestFilterMenuContext", () => ({
   PullRequestFilterMenuProvider: ({ children }: { children: ReactNode }) =>
     createElement("div", null, children),
@@ -423,80 +434,11 @@ it("Back from the Pulls tab returns to Threads instead of leaving the app", asyn
   expect(pressBack()).toBe(false);
 });
 
-it("aligns split-view floating compose FAB with listPaneWidth and avoids doubling bottomClearance when nested disabled", async () => {
-  using _actEnvironment = setup(true, true, selected("usage"));
-
-  const paneWidth = 300;
-  const expectedBarWidth = floatingTabsBarWidth(paneWidth, 0);
-  // The mocked navigation enables three tabs; the FAB metrics cap at four.
-  const expectedMetrics = floatingTabsMetrics(3, 1, 56, expectedBarWidth);
-  const expectedPosition = floatingTabsComposePosition(24, expectedMetrics.height, paneWidth);
-
-  let observedClearance: number | undefined;
-  let observedBottomInset: number | undefined;
-  function Probe() {
-    observedClearance = useContext(WorkspaceTabsContext)?.bottomClearance;
-    observedBottomInset = useContext(SafeAreaInsetsContext)?.bottom;
-    return null;
-  }
-
-  const root = createRoot(document.createElement("div"));
-  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-  await act(async () =>
-    root.render(
-      createElement(
-        AndroidHomeFabLayout,
-        {
-          sidebar: true,
-          paneWidth,
-          reserveSafeAreaBottom: true,
-          onStartNewTask: () => undefined,
-        },
-        createElement(
-          AndroidHomeFabLayout,
-          {
-            disabled: true,
-            reserveSafeAreaBottom: true,
-            onStartNewTask: () => undefined,
-          },
-          createElement(Probe),
-        ),
-      ),
-    ),
-  );
-
-  const expectedClearance = 24 + FLOATING_TABS.bottom + FLOATING_TABS.edge + expectedMetrics.height;
-  const fabContainer = mocks.renderedViews.find((view) => view.className === "absolute");
-  expect(fabContainer?.style).toEqual({
-    ...expectedPosition,
-    left: 0,
-    width: paneWidth - FLOATING_TABS.edge,
-    bottom: 24 + FLOATING_TABS.bottom,
-    height: expectedMetrics.height,
-  });
-  expect(fabContainer?.style.right).toBeUndefined();
-  expect(mocks.renderedPressables).toContainEqual(
-    expect.objectContaining({
-      accessibilityLabel: "New thread",
-      style: expect.objectContaining({ right: 0, width: expectedMetrics.height }),
-    }),
-  );
-  // Narrow split panes still keep enough outer width for the unscaled 56dp native FAB.
-  expect(floatingTabsComposePosition(24, 48, 60)).toEqual({
-    left: 0,
-    width: 56,
-    bottom: 24 + FLOATING_TABS.bottom,
-  });
-  expect(observedClearance).toBe(expectedClearance);
-  expect(observedBottomInset).toBe(expectedClearance);
-});
-
 it("hides the Android compose FAB while the soft keyboard is visible without dropping bottom clearance", async () => {
   using _actEnvironment = setup(true, true, selected("usage"));
   mocks.keyboardShowing = true;
 
-  const paneWidth = 300;
-  const expectedBarWidth = floatingTabsBarWidth(paneWidth, 0);
+  const expectedBarWidth = floatingTabsBarWidth(400, 0);
   // The mocked navigation enables three tabs; the FAB metrics cap at four.
   const expectedMetrics = floatingTabsMetrics(3, 1, 56, expectedBarWidth);
   const expectedClearance = 24 + FLOATING_TABS.bottom + FLOATING_TABS.edge + expectedMetrics.height;
@@ -515,12 +457,7 @@ it("hides the Android compose FAB while the soft keyboard is visible without dro
     root.render(
       createElement(
         AndroidHomeFabLayout,
-        {
-          sidebar: true,
-          paneWidth,
-          reserveSafeAreaBottom: true,
-          onStartNewTask: () => undefined,
-        },
+        { sidebar: true, onStartNewTask: () => undefined },
         createElement(Probe),
       ),
     ),
@@ -529,5 +466,26 @@ it("hides the Android compose FAB while the soft keyboard is visible without dro
   expect(mocks.renderedViews.find((view) => view.className === "absolute")).toBeUndefined();
   expect(mocks.renderedPressables).toHaveLength(0);
   expect(observedClearance).toBe(expectedClearance);
-  expect(observedBottomInset).toBe(expectedClearance);
+  expect(observedBottomInset).toBe(24);
+});
+
+it("renders the Android compose FAB only on the threads workspace tab", async () => {
+  using _actEnvironment = setup(false, false, selected("threads"));
+
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+
+  expect(mocks.renderedPressables).toContainEqual(
+    expect.objectContaining({ accessibilityLabel: "New thread" }),
+  );
+
+  mocks.renderedPressables.length = 0;
+  mocks.state = selected("pullRequests");
+  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+  expect(mocks.renderedPressables).toHaveLength(0);
+
+  mocks.state = selected("usage");
+  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+  expect(mocks.renderedPressables).toHaveLength(0);
 });

@@ -9,6 +9,7 @@ import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime
 import { AsyncResult } from "effect/reactivity";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import { serverEnvironment } from "../../state/server";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValue } from "@effect/atom-react";
 import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
@@ -31,10 +32,11 @@ import {
   isUsageLimitsCommand,
 } from "@t3tools/shared/usageLimits";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
+import * as Haptics from "expo-haptics";
 import { msg, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useEffectEvent, useRef, useState, type RefObject } from "react";
-import { Keyboard, Platform, View } from "react-native";
+import { Keyboard, Platform, Pressable, View } from "react-native";
 import { composerImageGallery } from "../../lib/composerImageGallery";
 import { filePreviewGallery } from "../../lib/filePreviewGallery";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
@@ -143,6 +145,7 @@ export const COMPOSER_COLLAPSED_CHROME = 60;
 export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
 
 const NO_MACHINES: ReadonlyArray<ComposerEnvironmentCandidate> = [];
+const PREDICTION_DOUBLE_TAP_DELAY_MS = 320;
 
 export interface ThreadComposerProps {
   readonly isDraft?: boolean;
@@ -324,6 +327,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     draftAttachments.length > 0 ||
     (queuedEdit?.edit.existingAttachments.length ?? 0) > 0;
   const t = useUiTranslation();
+  const mobilePreferences = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
+  const mobilePreferencesLoaded = AsyncResult.isSuccess(mobilePreferences);
+  const predictionDoubleTapAccepted =
+    mobilePreferencesLoaded && mobilePreferences.value.predictionDoubleTapAccepted === true;
+  const showPredictionDoubleTapHint = mobilePreferencesLoaded && !predictionDoubleTapAccepted;
+  const lastPredictionTapRef = useRef<{ readonly at: number; readonly text: string } | null>(null);
   const prediction = useComposerPrediction(
     props.selectedThread,
     !props.isDraft &&
@@ -339,12 +349,38 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       !props.sendBlockedReason,
     props.serverConfig,
   );
+  const predictionHint = gt`Double-tap to use predicted message, tap input to dismiss`;
+  const dismissPrediction = () => {
+    if (!prediction.text) return;
+    lastPredictionTapRef.current = null;
+    prediction.dismiss();
+  };
   const acceptPrediction = () => {
     const current = getComposerDraftSnapshot(composerDraftKey);
     if (!prediction.text || current.text.length > 0 || current.attachments.length > 0) return;
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     props.onChangeDraftMessage(prediction.text);
-    prediction.dismiss();
+    dismissPrediction();
+    if (!predictionDoubleTapAccepted) {
+      void savePreferences({ predictionDoubleTapAccepted: true });
+    }
     inputRef.current?.focus();
+  };
+  const handlePredictionPress = () => {
+    const text = prediction.text;
+    if (!text) return;
+    const now = Date.now();
+    const previous = lastPredictionTapRef.current;
+    if (
+      previous !== null &&
+      previous.text === text &&
+      now - previous.at <= PREDICTION_DOUBLE_TAP_DELAY_MS
+    ) {
+      lastPredictionTapRef.current = null;
+      acceptPrediction();
+      return;
+    }
+    lastPredictionTapRef.current = { at: now, text };
   };
   const showStopAction = !hasContent && props.canStopThread && queuedEdit === null;
   const onResumeQueue = props.onResumeQueue;
@@ -608,6 +644,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
   const onEditorFocusChange = props.onEditorFocusChange;
   const handleFocus = () => {
+    dismissPrediction();
     setIsFocused(true);
     settingsSheetPresentation.onEditorFocusChange(true);
     onEditorFocusChange?.(true);
@@ -834,13 +871,23 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       >
         {props.draftControls}
         {prediction.text ? (
-          <View className="gap-1 px-2 pb-2">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={prediction.text}
+            accessibilityHint={predictionHint}
+            accessibilityActions={[{ name: "activate" }]}
+            onAccessibilityAction={(event) => {
+              if (event.nativeEvent.actionName === "activate") acceptPrediction();
+            }}
+            onPress={handlePredictionPress}
+            className="gap-1 px-2 pb-2"
+            style={({ pressed }) => (pressed ? { opacity: 0.72 } : undefined)}
+          >
             <Text className="text-sm text-foreground-muted">{prediction.text}</Text>
-            <View className="flex-row items-center gap-2">
-              <Button label={t("Use prediction")} tone="text" onPress={acceptPrediction} />
-              <Button label={t("Dismiss prediction")} tone="text" onPress={prediction.dismiss} />
-            </View>
-          </View>
+            {showPredictionDoubleTapHint ? (
+              <Text className="text-xs text-foreground-muted opacity-75">{predictionHint}</Text>
+            ) : null}
+          </Pressable>
         ) : null}
         {!isSubmissionLocked &&
         composerMenu.trigger &&
@@ -936,6 +983,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               <Animated.View
                 className="min-w-0 flex-1"
                 onLayout={compactEditor.onEditorLayout}
+                onTouchStart={dismissPrediction}
                 style={[
                   {
                     minWidth:
@@ -951,6 +999,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               ></Animated.View>
               {/* TalkBack orders siblings by position; outside this row the editor reads after Send. */}
               <Animated.View
+                onTouchStart={dismissPrediction}
                 style={[
                   compactEditor.editorStyle,
                   // iOS destroys a view under display: none; the editor would lose its focus and caret.
@@ -991,7 +1040,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   selection={composerMenu.selection}
                   onChangeText={(text) => {
                     perfProbe?.key();
-                    if (!isSubmissionLocked) props.onChangeDraftMessage(text);
+                    if (!isSubmissionLocked) {
+                      if (text.length > 0) dismissPrediction();
+                      props.onChangeDraftMessage(text);
+                    }
                   }}
                   onSelectionChange={composerMenu.onSelectionChange}
                   onPasteImages={(uris) => {

@@ -2,6 +2,11 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
+const mocks = vi.hoisted(() => ({
+  usesSplitView: false,
+  lastOnBack: undefined as (() => void) | undefined,
+}));
+
 vi.mock("../../lib/useUiTranslation", async () => {
   const { translateUi } = await import("@t3tools/shared/uiLocale");
   return { useUiTranslation: () => translateUi.bind(null, "en") };
@@ -16,11 +21,19 @@ const useIsFocusedMock = vi.fn<() => boolean>(() => {
   throw new Error("Couldn't find a navigation object.");
 });
 // React Navigation throws this outside a navigator, as for the Arrange threads sheet.
-vi.mock("@react-navigation/native", () => ({
-  useIsFocused: () => useIsFocusedMock(),
-}));
+vi.mock("@react-navigation/native", async () => {
+  const React = await import("react");
+  return {
+    useIsFocused: () => useIsFocusedMock(),
+    NavigationContext: React.createContext(undefined),
+    NavigationRouteContext: React.createContext(undefined),
+  };
+});
 vi.mock("./AndroidScreenHeader.android", () => ({
-  AndroidScreenHeader: (props: { readonly title: string }) => <h1>{props.title}</h1>,
+  AndroidScreenHeader: (props: { readonly title: string; readonly onBack?: () => void }) => {
+    mocks.lastOnBack = props.onBack;
+    return <h1>{props.title}</h1>;
+  },
   AndroidHeaderMenuButton: (props: { readonly menu: { readonly title: string } }) => (
     <button type="button">{props.menu.title}</button>
   ),
@@ -33,7 +46,7 @@ vi.mock("./ScreenHeaderButton.android", () => ({ ScreenHeaderButton: () => null 
 vi.mock("./SearchField", () => ({ SearchField: () => null }));
 vi.mock("./Button", () => ({ Button: () => null }));
 vi.mock("../../features/layout/adaptive-workspace-context", () => ({
-  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false } }),
+  useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: mocks.usesSplitView } }),
 }));
 vi.mock("./useToolbarLayout", () => ({
   useToolbarLayout: () => ({ height: 48, paddingTop: 0, paddingBottom: 0 }),
@@ -44,6 +57,7 @@ vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () =
   useAppearancePreferences: () => ({ themeVariables: {} }),
 }));
 
+import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
 import { AppBar } from "./AppBar.android";
 
 const roots: Root[] = [];
@@ -59,6 +73,8 @@ function render(node: ReactNode) {
 }
 
 afterEach(() => {
+  mocks.usesSplitView = false;
+  mocks.lastOnBack = undefined;
   for (const root of roots.splice(0)) act(() => root.unmount());
   document.body.innerHTML = "";
 });
@@ -94,4 +110,30 @@ it("keeps the menu accessible without mounting the hidden screen header during i
 
   expect(container.querySelector("h1")).toBeNull();
   expect(container.querySelector("button")?.textContent).toBe("Filter");
+});
+
+it("keeps Back in split view when Bot is pushed over a Thread", () => {
+  mocks.usesSplitView = true;
+  const onBackToList = vi.fn();
+  const routes = [
+    { key: "home-1", name: "Home" },
+    { key: "thread-1", name: "Thread" },
+    { key: "bot-1", name: "Bot" },
+  ];
+  render(
+    <NavigationContext
+      value={
+        {
+          addListener: () => () => {},
+          getState: () => ({ routes }),
+        } as never
+      }
+    >
+      <NavigationRouteContext value={routes[2] as never}>
+        <AppBar title="Bot" onBackToList={onBackToList} />
+      </NavigationRouteContext>
+    </NavigationContext>,
+  );
+
+  expect(mocks.lastOnBack).toBe(onBackToList);
 });

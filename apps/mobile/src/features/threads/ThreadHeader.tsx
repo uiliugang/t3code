@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { Platform } from "react-native";
+import { Keyboard, Platform } from "react-native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { useGT } from "gt-react-native";
 import { useAtomValue } from "@effect/atom-react";
@@ -35,7 +36,6 @@ import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
 } from "../layout/AdaptiveWorkspaceLayout";
-import { useSelectWorkspaceTab } from "../layout/workspace/useSelectWorkspaceTab";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import {
@@ -81,7 +81,7 @@ export function ThreadHeader(props: {
   const goBack = useWorkspaceBackNavigation();
   const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
-  const selectWorkspaceTab = useSelectWorkspaceTab();
+  const navigation = useNavigation();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = useThreadTerminalMenu(props.gitControls);
   const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
@@ -163,6 +163,14 @@ export function ThreadHeader(props: {
         );
       }
     };
+    const openBotChat = () => {
+      Keyboard.dismiss();
+      // Land the Bot page on the environment this thread belongs to, not the first one.
+      setPreferredBotEnvironmentId(environmentId);
+      // Push Bot over the current thread so Back returns to this thread instead of the list.
+      // The route parameter, unlike the tab entry, may open a temporarily offline host.
+      navigation.dispatch(StackActions.push("Bot", { environmentId }));
+    };
     botMenu = {
       title: botName,
       icon: botSymbolName(botIcon),
@@ -171,6 +179,10 @@ export function ThreadHeader(props: {
       status: isSupervised
         ? gt`${{ name: botName }} is supervising`
         : gt`${{ name: botName }} supervision paused`,
+      onLongPress: () => {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        openBotChat();
+      },
       primaryInCompactAndroid: isSupervised,
       separateBackground: false,
       items: [
@@ -197,11 +209,7 @@ export function ThreadHeader(props: {
           id: "bot:open",
           title: gt`Open ${{ name: botName }}`,
           icon: botMenuItemIcon,
-          onPress: () => {
-            // Land the Bot page on the environment this thread belongs to, not the first one.
-            setPreferredBotEnvironmentId(environmentId);
-            selectWorkspaceTab("bot");
-          },
+          onPress: openBotChat,
         },
       ],
     };

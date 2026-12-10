@@ -16,6 +16,71 @@ import {
 
 import { scopedProjectKey } from "../../lib/scopedEntities";
 
+/** A connected environment with Bot enabled, as the Bot page and bottom tab render it. */
+export interface ActiveBotTarget {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly settings: ServerSettings;
+}
+
+export interface BotEnvironmentSnapshot {
+  readonly present: boolean;
+  readonly connectionState: string | null;
+  readonly config:
+    | {
+        readonly environment: { readonly label: string };
+        readonly settings: ServerSettings;
+      }
+    | undefined;
+}
+
+/**
+ * Keeps an open Bot screen anchored to its displayed environment across reconnects, transient
+ * config reloads, or another host coming online. Switches only on explicit selection changes or
+ * when the pinned environment is removed or disables Bot while connected.
+ */
+export function reconcilePinnedBotTarget(input: {
+  readonly pinned: ActiveBotTarget | null;
+  readonly pinnedEnvironment: BotEnvironmentSnapshot | null;
+  readonly activeTarget: ActiveBotTarget | null;
+  readonly explicitTarget: ActiveBotTarget | null;
+  readonly selectionChanged: boolean;
+}): ActiveBotTarget | null {
+  if (input.selectionChanged) {
+    return input.explicitTarget ?? input.activeTarget;
+  }
+  if (input.pinned === null) {
+    return input.activeTarget;
+  }
+  const snapshot = input.pinnedEnvironment;
+  if (snapshot !== null) {
+    if (!snapshot.present) {
+      return input.activeTarget;
+    }
+    if (
+      snapshot.connectionState === "connected" &&
+      snapshot.config !== undefined &&
+      snapshot.config.settings.botEnabled !== true
+    ) {
+      return input.activeTarget;
+    }
+    if (snapshot.config !== undefined && snapshot.config.settings.botEnabled === true) {
+      if (
+        snapshot.config.environment.label === input.pinned.label &&
+        snapshot.config.settings === input.pinned.settings
+      ) {
+        return input.pinned;
+      }
+      return {
+        environmentId: input.pinned.environmentId,
+        label: snapshot.config.environment.label,
+        settings: snapshot.config.settings,
+      };
+    }
+  }
+  return input.pinned;
+}
+
 export type BotSymbolName =
   | "cat"
   | "dog"

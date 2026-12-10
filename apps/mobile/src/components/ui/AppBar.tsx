@@ -81,13 +81,17 @@ export function AppBar(props: AppBarProps) {
       : null;
   const navigation = use(NavigationContext);
   const route = use(NavigationRouteContext);
-  // A thread opened from another thread sits on it, not beside the list, so it keeps Back.
+  // A thread or Bot pushed from a thread sits on it, not beside the list, so it keeps Back.
   const threadBelow = useSyncExternalStore(
     (onChange) => navigation?.addListener("state", onChange) ?? (() => {}),
     () => {
       const routes = navigation?.getState()?.routes;
       const index = routes?.findIndex((candidate) => candidate.key === route?.key) ?? -1;
-      return route?.name === "Thread" && index > 0 && routes?.[index - 1]?.name === "Thread";
+      return (
+        (route?.name === "Thread" || route?.name === "Bot") &&
+        index > 0 &&
+        routes?.[index - 1]?.name === "Thread"
+      );
     },
   );
   const listBeside = layout.usesSplitView && props.onBackToList !== undefined && !threadBelow;

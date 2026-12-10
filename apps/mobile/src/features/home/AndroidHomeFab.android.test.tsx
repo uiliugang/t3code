@@ -71,6 +71,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAndroidFloatingTabs: () => mocks.floatingTabs,
 }));
 
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { WorkspaceTabsContext } from "../layout/workspace/WorkspaceTabsContext";
 import { AndroidHomeFabLayout } from "./AndroidHomeFab.android";
 
@@ -179,6 +180,36 @@ describe("AndroidHomeFab bottom clearance", () => {
       expect(capturedClearance).toBe(
         20 + FLOATING_TABS.bottom + FLOATING_TABS.edge + expectedHeight,
       );
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("hides the FAB when its workspace tab is inactive without dropping bottom clearance", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    mocks.floatingTabs = false;
+    mocks.hasConnections = true;
+    mocks.insetsBottom = 0;
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      let capturedClearance: number | null = null;
+      await act(async () => {
+        root.render(
+          <NativeWorkspaceTabActivityContext value={{ active: false, isActive: () => false }}>
+            <AndroidHomeFabLayout onStartNewTask={() => {}}>
+              <Probe
+                onClearance={(value) => {
+                  capturedClearance = value;
+                }}
+              />
+            </AndroidHomeFabLayout>
+          </NativeWorkspaceTabActivityContext>,
+        );
+      });
+      expect(container.querySelector("[data-fab]")).toBeNull();
+      expect(capturedClearance).toBe(16 + 56 + 16);
     } finally {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();

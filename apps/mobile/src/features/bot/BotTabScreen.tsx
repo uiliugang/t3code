@@ -6,7 +6,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { effectiveBotName, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { Atom } from "effect/reactivity";
 import * as Haptics from "expo-haptics";
 import { msg, useGT, useMessages } from "gt-react-native";
@@ -27,6 +27,9 @@ import {
   useActiveBotName,
   useActiveBotTarget,
   useActiveBotTargets,
+  useBotEnvironmentSnapshot,
+  usePreferredBotEnvironmentId,
+  useWorkspaceBotEnvironmentId,
 } from "../../state/bot";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -35,7 +38,12 @@ import { ThreadSelectionOverrideContext } from "../../state/use-thread-selection
 import { useQuietThreadShell } from "../../state/entities";
 import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
-import { mobileWechatHeader, type MobileWechatStatus } from "./bot.logic";
+import {
+  mobileWechatHeader,
+  reconcilePinnedBotTarget,
+  type ActiveBotTarget,
+  type MobileWechatStatus,
+} from "./bot.logic";
 
 const FALSE_PERMISSION_ATOM = Atom.make(false);
 
@@ -47,7 +55,9 @@ const WECHAT_STATUS_ICONS: Readonly<Record<MobileWechatStatus, AppSymbolName>> =
   offline: "exclamationmark.triangle",
 };
 
-export function BotRouteScreen() {
+export function BotRouteScreen({
+  route,
+}: StaticScreenProps<{ readonly environmentId?: EnvironmentId } | undefined>) {
   const gt = useGT();
   const m = useMessages();
   const navigation = useNavigation();
@@ -56,8 +66,58 @@ export function BotRouteScreen() {
   const headerOnly = tabActivity?.headerOnly === true;
   const tabActive = tabActivity?.active ?? true;
   const botTargets = useActiveBotTargets();
-  const activeTarget = useActiveBotTarget();
-  const botName = useActiveBotName();
+  const resolvedActiveTarget = useActiveBotTarget();
+  const preferredEnvironmentId = usePreferredBotEnvironmentId();
+  const workspaceEnvironmentId = useWorkspaceBotEnvironmentId();
+  // Only a thread's explicit push names a host that may open while offline. The bottom tab and
+  // sidebar push Bot without params, so a stale remembered host must not outrank the live target.
+  const routeEnvironmentId = route.params?.environmentId ?? null;
+  const explicitEnvironment = useBotEnvironmentSnapshot(routeEnvironmentId);
+  const explicitTarget =
+    routeEnvironmentId !== null &&
+    preferredEnvironmentId === routeEnvironmentId &&
+    explicitEnvironment?.present === true &&
+    explicitEnvironment.config?.settings.botEnabled === true
+      ? {
+          environmentId: routeEnvironmentId,
+          label: explicitEnvironment.config.environment.label,
+          settings: explicitEnvironment.config.settings,
+        }
+      : null;
+  const [pinnedState, setPinnedState] = useState<{
+    readonly target: ActiveBotTarget | null;
+    readonly preferredEnvironmentId: EnvironmentId | null;
+    readonly workspaceEnvironmentId: EnvironmentId | null | undefined;
+  }>(() => ({
+    target: explicitTarget ?? resolvedActiveTarget,
+    preferredEnvironmentId,
+    workspaceEnvironmentId,
+  }));
+  const pinnedEnvironment = useBotEnvironmentSnapshot(pinnedState.target?.environmentId ?? null);
+  const selectionChanged =
+    preferredEnvironmentId !== pinnedState.preferredEnvironmentId ||
+    workspaceEnvironmentId !== pinnedState.workspaceEnvironmentId;
+  const activeTarget = reconcilePinnedBotTarget({
+    pinned: pinnedState.target,
+    pinnedEnvironment,
+    activeTarget: resolvedActiveTarget,
+    explicitTarget,
+    selectionChanged,
+  });
+  if (
+    activeTarget !== pinnedState.target ||
+    preferredEnvironmentId !== pinnedState.preferredEnvironmentId ||
+    workspaceEnvironmentId !== pinnedState.workspaceEnvironmentId
+  ) {
+    setPinnedState({
+      target: activeTarget,
+      preferredEnvironmentId,
+      workspaceEnvironmentId,
+    });
+  }
+  const fallbackBotName = useActiveBotName();
+  const botName =
+    activeTarget !== null ? effectiveBotName(activeTarget.settings.botName) : fallbackBotName;
 
   const activeEnvironmentId = activeTarget?.environmentId ?? null;
   const wechatEnabled = activeTarget?.settings.botWechatEnabled === true;
@@ -279,16 +339,28 @@ export function BotRouteScreen() {
     wechatHeader.kind === "status" ? wechatStatus(wechatHeader.status) : null;
 
   const menus: AppBarMenu[] = [];
-  if (botTargets.length > 1 && activeTarget !== null) {
+  const menuTargets =
+    activeTarget !== null &&
+    !botTargets.some((target) => target.environmentId === activeTarget.environmentId)
+      ? [activeTarget, ...botTargets]
+      : botTargets;
+  if (menuTargets.length > 1 && activeTarget !== null) {
     menus.push({
       title: activeTarget.label,
       icon: "server.rack",
-      items: botTargets.map((target) => ({
+      items: menuTargets.map((target) => ({
         id: target.environmentId,
         title: target.label,
         subtitle: effectiveBotName(target.settings.botName),
         selected: target.environmentId === activeTarget.environmentId,
-        onPress: () => setPreferredBotEnvironmentId(target.environmentId),
+        onPress: () => {
+          setPinnedState({
+            target,
+            preferredEnvironmentId: target.environmentId,
+            workspaceEnvironmentId,
+          });
+          setPreferredBotEnvironmentId(target.environmentId);
+        },
       })),
     });
   }
@@ -346,7 +418,7 @@ export function BotRouteScreen() {
   ];
 
   const subtitleParts = [
-    botTargets.length > 1 ? (activeTarget?.label ?? null) : null,
+    menuTargets.length > 1 ? (activeTarget?.label ?? null) : null,
     wechatStatusLabel,
   ].filter((part): part is string => part !== null);
   const botChrome: BotTabChromeProps = {
@@ -451,7 +523,11 @@ export function BotRouteScreen() {
 
   return (
     <ThreadSelectionOverrideContext value={routeParams}>
-      <ThreadRouteScreen botTab={botChrome} route={{ params: routeParams }} />
+      <ThreadRouteScreen
+        key={String(activeEnvironmentId)}
+        botTab={botChrome}
+        route={{ params: routeParams }}
+      />
     </ThreadSelectionOverrideContext>
   );
 }
