@@ -496,42 +496,44 @@ function BotWorkspaceShell(props: {
   const narrowRail = (
     <div
       className={cn(
-        "flex min-h-[var(--workspace-topbar-height)] min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-border/60 px-2 py-1.5 md:hidden",
+        "flex min-h-[var(--workspace-topbar-height)] min-w-0 shrink-0 items-center border-b border-border/60 px-2 py-1.5 md:hidden",
         COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
       )}
     >
-      <Button
-        size="xs"
-        variant={view === "router" ? "secondary" : "ghost"}
-        onClick={() => props.onGo({ view: "router" })}
-      >
-        {gt`Router`}
-      </Button>
-      {lanes.map((candidate) => (
+      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
         <Button
-          key={String(candidate.targetThreadId)}
           size="xs"
-          variant={
-            view === "lanes" && lane !== null && String(lane) === String(candidate.targetThreadId)
-              ? "secondary"
-              : "ghost"
-          }
-          onClick={() => props.onGo({ view: "lanes", lane: candidate.targetThreadId })}
+          variant={view === "router" ? "secondary" : "ghost"}
+          onClick={() => props.onGo({ view: "router" })}
         >
-          <span data-privacy="title" className="max-w-40 truncate">
-            {candidate.targetTitle}
-          </span>
+          {gt`Router`}
         </Button>
-      ))}
-      <Button
-        size="xs"
-        variant={view === "watchdog" ? "secondary" : "ghost"}
-        onClick={() => props.onGo({ view: "watchdog" })}
-      >
-        <ShieldAlertIcon aria-hidden strokeWidth={1.5} />
-        {gt`Watchdog`}
-      </Button>
-      {props.environmentSelector}
+        {lanes.map((candidate) => (
+          <Button
+            key={String(candidate.targetThreadId)}
+            size="xs"
+            variant={
+              view === "lanes" && lane !== null && String(lane) === String(candidate.targetThreadId)
+                ? "secondary"
+                : "ghost"
+            }
+            onClick={() => props.onGo({ view: "lanes", lane: candidate.targetThreadId })}
+          >
+            <span data-privacy="title" className="max-w-40 truncate">
+              {candidate.targetTitle}
+            </span>
+          </Button>
+        ))}
+        <Button
+          size="xs"
+          variant={view === "watchdog" ? "secondary" : "ghost"}
+          onClick={() => props.onGo({ view: "watchdog" })}
+        >
+          <ShieldAlertIcon aria-hidden strokeWidth={1.5} />
+          {gt`Watchdog`}
+        </Button>
+        {props.environmentSelector}
+      </div>
     </div>
   );
 
@@ -542,7 +544,9 @@ function BotWorkspaceShell(props: {
         {rail}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {narrowRail}
-          <div className="min-h-0 min-w-0 flex-1">{props.children}</div>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {props.children}
+          </div>
         </div>
       </div>
     </SidebarInset>
@@ -662,7 +666,7 @@ function BotRouterView({
         onOpenLane={onOpenLane}
         onOpenWatchdog={onOpenWatchdog}
       />
-      <div className="min-h-0 flex-1">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {readyThreadId !== null && poppedOut && activeThreadRef !== null ? (
           <PoppedOutThreadState threadRef={activeThreadRef} />
         ) : readyThreadId !== null ? (

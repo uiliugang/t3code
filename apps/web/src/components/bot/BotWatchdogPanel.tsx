@@ -311,11 +311,15 @@ export function BotWatchdogPanel({
           <StatusDot tone={hasDanger ? "danger" : attentionCount > 0 ? "attention" : "healthy"} />
           <span className="font-medium">{gt`Watchdog`}</span>
           <span className="tabular-nums text-muted-foreground">
-            {gt`${{ count: attentionCount }} need attention`}
+            {attentionCount === 1
+              ? gt`1 needs attention`
+              : gt`${{ count: attentionCount }} need attention`}
           </span>
           {openCircuits > 0 ? (
             <span className="tabular-nums text-destructive-foreground">
-              {gt`${{ count: openCircuits }} circuit open`}
+              {openCircuits === 1
+                ? gt`1 circuit open`
+                : gt`${{ count: openCircuits }} circuits open`}
             </span>
           ) : null}
         </div>

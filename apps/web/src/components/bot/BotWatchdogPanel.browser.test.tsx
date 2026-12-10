@@ -135,6 +135,30 @@ it("counts the Bot self-check target toward attention and circuits", async () =>
   await expect.element(page.getByText("1 circuit open")).toBeVisible();
 });
 
+it("uses singular wording for one attention target and one open circuit", async () => {
+  setupTarget({});
+  await using _screen = await render(<BotWatchdogPanel environmentId={ENV} />);
+
+  await expect.element(page.getByText("1 needs attention")).toBeVisible();
+  await expect.element(page.getByText("1 circuit open")).toBeVisible();
+});
+
+it("pluralizes attention and circuit counts above one", async () => {
+  setupTarget({});
+  const base = (state.snapshot as { targets: Record<string, unknown>[] }).targets[0]!;
+  state.snapshot = {
+    ...(state.snapshot as Record<string, unknown>),
+    targets: [
+      { ...base, healthStatus: "degraded", circuitState: "open" },
+      { ...base, threadId: ThreadId.make("thread:other"), healthStatus: "degraded" },
+    ],
+  };
+  await using _screen = await render(<BotWatchdogPanel environmentId={ENV} />);
+
+  await expect.element(page.getByText("2 need attention")).toBeVisible();
+  await expect.element(page.getByText("2 circuits open")).toBeVisible();
+});
+
 it("shows the newest watchdog actions first", async () => {
   setupTarget({});
   state.snapshot = {

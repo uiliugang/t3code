@@ -116,7 +116,7 @@ export function BotLaneView({
           targetThreadId={targetThreadId}
           onOpenTargetThread={openTargetThread}
         />
-        <div className="min-h-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <ChatView
             key={`lane:${environmentId}:${activeLaneThreadId}`}
             environmentId={environmentId}

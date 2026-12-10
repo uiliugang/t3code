@@ -388,8 +388,16 @@ export function BotSupervisionScreen({
         {tab === "watchdog" ? (
           <View className="px-4 pt-3">
             <Text className="text-xs text-foreground-muted">
-              {gt`${{ count: attentionCount }} need attention`}
-              {openCircuits > 0 ? ` · ${gt`${{ count: openCircuits }} circuit open`}` : ""}
+              {attentionCount === 1
+                ? gt`1 needs attention`
+                : gt`${{ count: attentionCount }} need attention`}
+              {openCircuits > 0
+                ? ` · ${
+                    openCircuits === 1
+                      ? gt`1 circuit open`
+                      : gt`${{ count: openCircuits }} circuits open`
+                  }`
+                : ""}
             </Text>
             {botTarget !== null ? (
               <WatchdogTargetRow
@@ -448,11 +456,15 @@ function LaneSummaryRow({
   readonly onOpenThread: () => void;
 }) {
   const gt = useGT();
+  // Reading the lane contract hits the filesystem, so only fetch it once the row is expanded.
+  const [showContract, setShowContract] = useState(false);
   const laneQuery = useEnvironmentQuery(
-    serverEnvironment.botLaneRead({
-      environmentId,
-      input: { threadId: lane.targetThreadId },
-    }),
+    showContract
+      ? serverEnvironment.botLaneRead({
+          environmentId,
+          input: { threadId: lane.targetThreadId },
+        })
+      : null,
   );
   const contract = parseMobileLaneContract(laneQuery.data?.content ?? null);
   const goal = mobileContractLinePreview(contract.goal);
@@ -471,13 +483,27 @@ function LaneSummaryRow({
           {lane.bypassedEventCount}
         </Text>
       </View>
-      {contract.branch !== null ? (
-        <Text className="text-2xs text-foreground-muted">{contract.branch}</Text>
-      ) : null}
-      {goal !== null ? (
-        <Text className="text-xs text-foreground-muted" data-privacy="title" numberOfLines={2}>
-          {gt`Goal`}: {goal}
-        </Text>
+      {showContract ? (
+        laneQuery.isPending ? (
+          <Text className="text-2xs text-foreground-muted">{gt`Loading contract…`}</Text>
+        ) : contract.branch !== null || goal !== null ? (
+          <>
+            {contract.branch !== null ? (
+              <Text className="text-2xs text-foreground-muted">{contract.branch}</Text>
+            ) : null}
+            {goal !== null ? (
+              <Text
+                className="text-xs text-foreground-muted"
+                data-privacy="title"
+                numberOfLines={2}
+              >
+                {gt`Goal`}: {goal}
+              </Text>
+            ) : null}
+          </>
+        ) : (
+          <Text className="text-2xs text-foreground-muted">{gt`No contract yet.`}</Text>
+        )
       ) : null}
       <View className="mt-1 flex-row flex-wrap gap-2">
         <Button
@@ -489,6 +515,12 @@ function LaneSummaryRow({
           onPress={onOpen}
         />
         <Button label={gt`Open thread`} size="compact" tone="text" onPress={onOpenThread} />
+        <Button
+          label={showContract ? gt`Hide contract` : gt`Contract`}
+          size="compact"
+          tone="text"
+          onPress={() => setShowContract((value) => !value)}
+        />
       </View>
     </View>
   );

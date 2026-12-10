@@ -66,7 +66,7 @@ export function BotWatchdogSummary({ environmentId }: { readonly environmentId: 
           </span>
         ) : attentionCount > 0 ? (
           <span className="text-2xs font-medium tabular-nums text-warning-foreground">
-            {gt`${{ count: attentionCount }} alert`}
+            {attentionCount === 1 ? gt`1 alert` : gt`${{ count: attentionCount }} alerts`}
           </span>
         ) : (
           <span className="text-2xs font-medium tabular-nums text-muted-foreground">
@@ -98,7 +98,11 @@ export function BotWatchdogSummary({ environmentId }: { readonly environmentId: 
         ) : null}
         <div className="flex items-center gap-3 py-0.5 text-2xs text-muted-foreground">
           <span className="tabular-nums">{gt`${{ count: targets.length }} supervised`}</span>
-          <span className="tabular-nums">{gt`${{ count: attentionCount }} need attention`}</span>
+          <span className="tabular-nums">
+            {attentionCount === 1
+              ? gt`1 needs attention`
+              : gt`${{ count: attentionCount }} need attention`}
+          </span>
         </div>
       </div>
       <ThreadDetailsControl
