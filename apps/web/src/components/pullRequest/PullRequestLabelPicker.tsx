@@ -12,6 +12,7 @@ import {
   emptySelection,
   isSelected,
   changeBatches,
+  matchingPullRequestLabels,
   selectionChanges,
   toggleSelection,
 } from "@t3tools/client-runtime/pull-request-selection";
@@ -20,15 +21,6 @@ import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "./PullRequestCandidatePicker";
 import { readableFailure } from "./pullRequestDetail.logic";
 import { pullRequestLabelColor } from "./pullRequestList.logic";
-
-function matches(candidate: PullRequestLabelCandidate, query: string): boolean {
-  if (query.length === 0) return true;
-  const needle = query.toLowerCase();
-  return (
-    candidate.name.toLowerCase().includes(needle) ||
-    (candidate.description ?? "").toLowerCase().includes(needle)
-  );
-}
 
 export function PullRequestLabelPicker({
   environmentId,
@@ -52,9 +44,7 @@ export function PullRequestLabelPicker({
     reportFailure: false,
   });
 
-  const candidates = (candidatesQuery.data?.candidates ?? []).filter((entry) =>
-    matches(entry, query),
-  );
+  const candidates = matchingPullRequestLabels(candidatesQuery.data?.candidates ?? [], query);
 
   const send = async (labels: ReadonlyArray<PullRequestLabelCandidate>, applied: boolean) => {
     for (const batch of changeBatches(labels)) await sendBatch(batch, applied);

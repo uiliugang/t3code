@@ -179,7 +179,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
           ConnectReachability.ConnectReachability,
           ConnectReachability.ConnectReachability.of({
             check: Effect.die("unused"),
-            latest: harness.latestReachability ?? Effect.succeedNone,
+            latest: harness.latestReachability ?? (() => Effect.succeedNone),
           }),
         ),
         Effect.provideService(HttpServer.HttpServer, {
@@ -1054,7 +1054,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
         store,
         applyConfigCalls: [],
         requests: [],
-        latestReachability: Effect.succeedSome(notLinked),
+        latestReachability: () => Effect.succeedSome(notLinked),
         connector: {
           pid: 123,
           readyConnections: 0,
@@ -1084,7 +1084,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
         store,
         applyConfigCalls: [],
         requests: [],
-        latestReachability: Effect.succeedSome(reachable),
+        latestReachability: () => Effect.succeedSome(reachable),
       }),
     );
   });

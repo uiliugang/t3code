@@ -69,6 +69,7 @@ export const chatUiMessages: Readonly<Record<string, string>> = {
   "Ask a side question in a new side chat": "在新的侧边对话中提出附带问题",
   "Ask a side question while this thread keeps working.": "在当前会话继续运行时提出附加问题。",
   "Ask anything...": "输入任何内容…",
+  "Ask in side chat": "在侧边对话中提问",
   "Attach again": "重新附加",
   "Attach dropped files again or remove them before stashing":
     "暂存前请重新附加已掉落的文件或将其移除",
@@ -208,6 +209,7 @@ export const chatUiMessages: Readonly<Record<string, string>> = {
   Diff: "差异",
   "Diff is only available for server threads in Git repositories.":
     "差异面板仅适用于 Git 仓库中的服务器会话。",
+  "Discard your comment?": "放弃你的评论？",
   "Disconnect agent session": "断开智能体会话",
   "Disconnect server": "断开服务器",
   "Dismiss branch change notice": "关闭分支变更提示",
@@ -387,6 +389,7 @@ export const chatUiMessages: Readonly<Record<string, string>> = {
   "Open source conversation": "打开源会话",
   "Open subagent": "打开子智能体",
   "Open subagent thread": "打开子智能体会话",
+  "Open subagents in panel": "在面板中打开子智能体",
   "Open the full diff": "打开完整差异",
   "or run": "或运行",
   "Originally queued, then promoted to steer the active turn": "原本排队，后升级为调整当前任务",
@@ -487,6 +490,7 @@ export const chatUiMessages: Readonly<Record<string, string>> = {
   "Searching workspace skills...": "正在搜索工作区技能…",
   "Select a base branch before sending in New worktree mode.":
     "在新建工作树模式下发送前，请选择一个基础分支。",
+  "Selection actions": "所选文字操作",
   "Send a message before you submit feedback.": "提交反馈前请先发送一条消息。",
   "Send again once it goes through or fails.": "待其发送成功或失败后再发送。",
   "Send again once its chip resolves.": "标签就绪后请重新发送。",

@@ -18,6 +18,7 @@ import {
   pullRequestFilterChoices,
   pullRequestLabelColors,
   pullRequestListFacets,
+  pullRequestListCoveredRepositories,
   pullRequestListHead,
   pullRequestListInput,
   readPullRequestStat,
@@ -32,15 +33,17 @@ import {
 } from "./pullRequestList";
 
 function entry(number: number, patch: Partial<PullRequestListEntry> = {}): PullRequestListEntry {
+  const host = patch.host ?? "github.com";
+  const repository = patch.repository ?? "org/repo";
   return {
     number,
     provider: SourceControlProviderKind.make("github"),
-    host: "github.com",
-    repository: "org/repo",
+    host,
+    repository,
     projectId: "project" as PullRequestListEntry["projectId"],
     projectTitle: "Project",
     title: `Change ${number}`,
-    url: `https://github.com/org/repo/pull/${number}`,
+    url: `https://${host}/${repository}/pull/${number}`,
     author: { login: "octocat", name: null, avatarUrl: null },
     headBranch: `branch-${number}`,
     baseBranch: "main",
@@ -227,6 +230,107 @@ describe("mobile PR scan and filters", () => {
     expect(pick(new Set(["server"]))).toEqual(["server"]);
     expect(pick(new Set(["laptop", "server"]))).toEqual(["laptop"]);
     expect(pick(new Set())).toEqual(["laptop"]);
+
+    // An offline environment's cached rows for a repository a connected environment listed are
+    // stale (merged or closed PRs linger). Repositories that failed, live only offline, or sit in
+    // another organization under the same short name keep their offline rows.
+    const connected = new Set(["desktop"]);
+    const covered = pullRequestListCoveredRepositories(
+      [
+        {
+          environmentId: "desktop",
+          head: {
+            viewers: { "github.com": "alice" },
+            providers: [
+              {
+                host: "github.com",
+                kind: SourceControlProviderKind.make("github"),
+                searchesOnHost: true,
+                projectCount: 2,
+                configured: true,
+                detail: null,
+              },
+            ],
+            errors: [
+              {
+                projectId: "desktop-errored" as PullRequestListEntry["projectId"],
+                projectTitle: "Errored",
+                message: "Rate limited",
+              },
+            ],
+          },
+        },
+      ],
+      [
+        {
+          id: "desktop-shared",
+          environmentId: "desktop",
+          repositoryIdentity: { canonicalKey: "github.com/org/shared" },
+        },
+        {
+          id: "desktop-errored",
+          environmentId: "desktop",
+          repositoryIdentity: { canonicalKey: "github.com/org/errored" },
+        },
+        {
+          id: "desktop-org-a",
+          environmentId: "desktop",
+          repositoryIdentity: { canonicalKey: "github.com/org-a/web" },
+        },
+      ],
+      connected,
+    );
+    // The server names an unselected repository by its short name, so two organizations can
+    // report the same `repository`; only the URL distinguishes them.
+    const github = (number: number, organization: string) => ({
+      ...entry(number, {
+        provider: SourceControlProviderKind.make("github"),
+        host: "github.com",
+        repository: "web",
+        url: `https://github.com/${organization}/web/pull/${number}`,
+      }),
+      environmentId: "laptop",
+    });
+    const mixedRows = [
+      { ...entry(1, { repository: "org/shared" }), environmentId: "desktop" },
+      { ...entry(2, { repository: "org/shared" }), environmentId: "laptop" },
+      { ...entry(3, { repository: "org/errored" }), environmentId: "laptop" },
+      { ...entry(4, { repository: "org/only-laptop" }), environmentId: "laptop" },
+      github(5, "org-a"),
+      github(6, "org-b"),
+    ];
+    expect(
+      filterPullRequestList(
+        mixedRows,
+        DEFAULT_PR_LIST_CONTROLS,
+        {},
+        "",
+        new Set(),
+        connected,
+        covered,
+      ).map((row) => row.number),
+    ).toEqual([6, 4, 3, 1]);
+
+    // "Authored by me" depends on who the offline environment is signed in as: only rows for the
+    // same viewer are covered by the connected environment's answer.
+    const authored = (number: number, login: string, environmentId: string) => ({
+      ...entry(number, {
+        repository: "org/shared",
+        author: { login, name: null, avatarUrl: null },
+      }),
+      environmentId,
+    });
+    expect(
+      filterPullRequestList(
+        [authored(10, "alice", "laptop"), authored(11, "bob", "other-laptop")],
+        { ...DEFAULT_PR_LIST_CONTROLS, involvement: "authored" },
+        { "laptop github.com": "alice", "other-laptop github.com": "bob" },
+        "",
+        new Set(),
+        connected,
+        covered,
+      ).map((row) => row.number),
+    ).toEqual([11]);
   });
 });
 

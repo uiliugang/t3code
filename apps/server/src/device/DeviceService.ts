@@ -251,7 +251,9 @@ export class DeviceService extends Context.Service<
       input: DeviceOpenInput,
       context?: DeviceHost.DeviceOpenContext,
     ) => Effect.Effect<DeviceSession, DeviceError>;
-    readonly close: (input: DeviceCloseInput) => Effect.Effect<void, DeviceError>;
+    readonly close: (
+      input: DeviceCloseInput,
+    ) => Effect.Effect<void, DeviceError | DeviceHostAmbiguousError>;
     readonly closeRetired: (
       session: DeviceSession,
       shouldClose: Effect.Effect<boolean>,
@@ -315,6 +317,18 @@ export class DeviceService extends Context.Service<
     ) => Effect.Effect<boolean, DeviceError>;
   }
 >()("t3/device/DeviceService") {}
+
+// Opening one pool model or AVD twice gives two devices; then the opened-as id names neither.
+const sessionsOpenedBy = (sessions: ReadonlyArray<DeviceSession>, deviceId: DeviceId) => {
+  const exact = sessions.filter((session) => session.deviceId === deviceId);
+  if (exact.length > 0) return exact;
+  const aliased = sessions.filter((session) => session.openedAs === deviceId);
+  return aliased.filter((session) =>
+    aliased.every(
+      (other) => other.hostId !== session.hostId || other.deviceId === session.deviceId,
+    ),
+  );
+};
 
 interface ServiceState {
   readonly state: DeviceServiceState;
@@ -1106,10 +1120,11 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         threadId: input.threadId,
         hostId: host.id,
         deviceId: device.id,
+        ...(device.id === input.deviceId ? {} : { openedAs: input.deviceId }),
         platform: device.platform,
         openedAt,
       };
-      yield* lifecycleLock.withPermit(
+      return yield* lifecycleLock.withPermit(
         Effect.gen(function* () {
           const deviceSettings = yield* readDeviceSettings;
           if (!deviceSettings.enabled)
@@ -1123,23 +1138,30 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             managed.idleSince =
               deviceSettings.idleMinutes === 0 ? null : DateTime.toEpochMillis(yield* DateTime.now);
           }
-          yield* publish((current) => ({
-            ...current,
-            sessions: [
-              ...current.sessions.filter(
-                (existing) =>
-                  !(
-                    existing.threadId === session.threadId &&
-                    existing.hostId === session.hostId &&
-                    existing.deviceId === session.deviceId
-                  ),
-              ),
-              session,
-            ],
-          }));
+          // `closeRetired` matches the claim it was handed by identity, so publish and return the
+          // same object. Only inheriting the opened-as id from a replaced claim needs a new object.
+          let claim = session;
+          yield* publish((current) => {
+            const replaced = current.sessions.find(
+              (existing) =>
+                existing.threadId === session.threadId &&
+                existing.hostId === session.hostId &&
+                existing.deviceId === session.deviceId,
+            );
+            // Reopening by the booted id keeps the id the device was first opened as.
+            const openedAs = session.openedAs ?? replaced?.openedAs;
+            claim =
+              openedAs === undefined || openedAs === session.openedAs
+                ? session
+                : { ...session, openedAs };
+            return {
+              ...current,
+              sessions: [...current.sessions.filter((existing) => existing !== replaced), claim],
+            };
+          });
+          return claim;
         }),
       );
-      return session;
     },
     (effect, input) =>
       Effect.acquireUseRelease(
@@ -1230,13 +1252,26 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           [...openingDevices].some(({ hostId }) => hostId === expectedSession.hostId)
         )
           return [];
-        const closing = state.sessions.filter(
+        // A session opened by a pool model or AVD is known by the id it was opened as; close it
+        // through that id too, as reopening does.
+        const inScope = state.sessions.filter(
           (session) =>
             session.threadId === input.threadId &&
             (expected === undefined || expected.includes(session)) &&
-            (input.hostId === undefined || session.hostId === input.hostId) &&
-            (input.deviceId === undefined || session.deviceId === input.deviceId),
+            (input.hostId === undefined || session.hostId === input.hostId),
         );
+        const closing =
+          input.deviceId === undefined ? inScope : sessionsOpenedBy(inScope, input.deviceId);
+        // An AVD name can exist on two hosts; without a hostId a close must not end both.
+        if (input.deviceId !== undefined && input.hostId === undefined) {
+          const hostIds = [...new Set(closing.map((session) => session.hostId))];
+          if (hostIds.length > 1) {
+            return yield* new DeviceHostAmbiguousError({
+              deviceId: input.deviceId,
+              hosts: hostIds.map((id) => namedHost(state, id)),
+            });
+          }
+        }
         const ending = input.shutdown
           ? state.sessions.filter((session) =>
               closing.some(
@@ -1322,6 +1357,18 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         { threadId: session.threadId, hostId: session.hostId, deviceId: session.deviceId },
         shouldClose,
         session,
+      ).pipe(
+        // Unreachable: a hostId is always supplied, so the alias cannot span hosts.
+        Effect.catchTags({
+          DeviceHostAmbiguousError: (error) =>
+            Effect.fail(
+              new DeviceOperationError({
+                operation: "close",
+                reason: "request_failed",
+                cause: error,
+              }),
+            ),
+        }),
       ),
   );
 
@@ -1608,8 +1655,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     return yield* locate(
       state,
       input,
-      state.sessions.filter(
-        (session) => session.threadId === input.threadId && session.deviceId === input.deviceId,
+      sessionsOpenedBy(
+        state.sessions.filter((session) => session.threadId === input.threadId),
+        input.deviceId,
       ),
     );
   });
@@ -2067,6 +2115,7 @@ export const make = Effect.gen(function* () {
                   current.simlockDeviceHosts.find((saved) => saved.id === host.id),
                 ),
               ),
+              service.retryHost(host.id).pipe(Effect.ignore),
             ).pipe(Effect.provideService(Scope.Scope, hostScope), Effect.provide(simlockContext));
             hosts.set(host.id, instance);
             configured.set(host.id, { config: host, scope: hostScope });

@@ -128,6 +128,7 @@ export const deviceUiMessages: Readonly<Record<string, string>> = {
   "Push notification": "推送通知",
   "Reading device settings…": "正在读取设备设置…",
   Recents: "最近应用",
+  "Pair directly": "直接配对",
   "Red / green (protanopia)": "红 / 绿（红色盲）",
   "Reduce Motion": "减弱动态效果",
   "Reduce Transparency": "降低透明度",

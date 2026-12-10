@@ -18,6 +18,7 @@ import { EDITORS } from "@t3tools/contracts";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import * as ExternalLauncher from "./externalLauncher.ts";
 
 // Windows drive letters break mocked POSIX PATH splitting; these tests also require /bin/sh stubs.
@@ -66,6 +67,7 @@ const layerTest = (input: {
   readonly onUnref?: () => void;
   readonly spawnResult?: (command: ChildProcess.StandardCommand) => MockSpawnResult | undefined;
   readonly existingPaths?: ReadonlyArray<string>;
+  readonly revealInDesktopApp?: (path: string) => boolean;
 }) => {
   const layerSpawner = Layer.succeed(
     ChildProcessSpawner.ChildProcessSpawner,
@@ -93,6 +95,11 @@ const layerTest = (input: {
           NodeServices.layer,
           layerSpawner,
           input.path ? Layer.succeed(Path.Path, input.path) : Layer.empty,
+          input.revealInDesktopApp
+            ? DesktopTelemetryReceiver.layerTest({
+                revealItemInFolder: (path) => Effect.sync(() => input.revealInDesktopApp!(path)),
+              })
+            : Layer.empty,
           // Reveal fixtures name paths that do not exist on the test host.
           Layer.effect(
             FileSystem.FileSystem,
@@ -247,6 +254,52 @@ it.effect.skipIf(windowsHost)(
           command,
           env: { PATH: binDir, DISPLAY: ":0" },
           extendEnv: false,
+        })),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+// zsh rewrites argv[0] from an inherited ARGV0, which breaks argv[0]-dispatched tools like mise.
+it.effect.skipIf(windowsHost)(
+  "launched browsers and editors do not inherit the AppImage runtime env",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const binDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-editors-" });
+      const codePath = path.join(binDir, "code");
+      yield* fileSystem.writeFileString(codePath, "#!/bin/sh\n");
+      yield* fileSystem.chmod(codePath, 0o755);
+      const appDir = "/tmp/.mount_T3-CodeAbc";
+
+      const spawned: ChildProcess.StandardCommand[] = [];
+      yield* Effect.gen(function* () {
+        const launcher = yield* ExternalLauncher.ExternalLauncher;
+        yield* launcher.launchBrowser("https://example.com");
+        yield* launcher.launchEditor({ editor: "vscode", cwd: "/workspace" });
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            platform: "linux",
+            env: { PATH: binDir, DISPLAY: ":0" },
+            onSpawn: (command) => spawned.push(command),
+          }),
+        ),
+        Effect.provideService(HostProcess.Environment, {
+          PATH: `${appDir}/usr/bin:${binDir}`,
+          DISPLAY: ":0",
+          APPIMAGE: "/home/user/T3-Code.AppImage",
+          APPDIR: appDir,
+          ARGV0: "/home/user/T3-Code.AppImage",
+          OWD: "/home/user",
+        }),
+      );
+
+      assert.deepEqual(
+        spawned.map((command) => ({ command: command.command, env: command.options.env })),
+        ["xdg-open", "code"].map((command) => ({
+          command,
+          env: { PATH: binDir, DISPLAY: ":0" },
         })),
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

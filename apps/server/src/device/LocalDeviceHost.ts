@@ -74,6 +74,7 @@ const AgentDeviceDaemonFile = Schema.Struct({
   httpPort: Schema.Int,
   token: Schema.String,
   pid: Schema.optional(Schema.Int),
+  processStartTime: Schema.optional(Schema.NullOr(Schema.String)),
   version: Schema.optional(Schema.String),
 });
 const decodeDaemonFile = Schema.decodeUnknownEffect(Schema.fromJsonString(AgentDeviceDaemonFile));
@@ -648,6 +649,17 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       });
     }
     const result = runResult.success;
+    // The client waits for a registration that proves the daemon's identity; without a start
+    // time it never accepts the daemon, so name that instead of a bare timeout.
+    if (result.timedOut && started._tag === "Some" && !started.value.processStartTime?.trim()) {
+      return yield* new DeviceHost.AgentDeviceStartError({
+        hostId,
+        stateDir,
+        exitCode: null,
+        reason: "daemon_registration_unproven",
+        cause: result,
+      });
+    }
     if (result.timedOut) {
       return yield* new DeviceHost.DeviceHostTimeoutError({
         hostId,

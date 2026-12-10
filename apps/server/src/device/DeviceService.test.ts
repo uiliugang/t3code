@@ -2576,6 +2576,45 @@ describe("locating a device id across hosts", () => {
       }),
     ),
   );
+  it.effect("refuses to close an alias opened on two hosts without a hostId", () =>
+    withHosts(
+      [
+        listingHost(thisMachine, [{ id: "emulator-5554", name: "Pixel_10" }]),
+        listingHost(macMini, [{ id: "emulator-5556", name: "Pixel_10" }]),
+      ],
+      (service) =>
+        Effect.gen(function* () {
+          yield* service.list;
+          const deviceId = DeviceId.make("Pixel_10");
+          // Both hosts run an emulator whose AVD name is Pixel_10, so each open records the alias
+          // instead of the actual serial.
+          yield* open(service, LOCAL_DEVICE_HOST_ID, "Pixel_10");
+          yield* open(service, "mac-mini", "Pixel_10");
+          const error = yield* service
+            .close({ threadId, deviceId, shutdown: true })
+            .pipe(Effect.flip);
+          expect(error).toMatchObject({
+            _tag: "DeviceHostAmbiguousError",
+            deviceId,
+            hosts: expect.arrayContaining([thisMachine, macMini]),
+          });
+          // The close really went through the opened-as alias: neither host's session was
+          // released, and neither emulator was powered off.
+          const state = yield* service.state;
+          expect(state.sessions).toHaveLength(2);
+          expect(state.sessions.map((session) => session.openedAs)).toEqual([
+            "Pixel_10",
+            "Pixel_10",
+          ]);
+          expect(
+            state.devices
+              .filter((device) => device.id === "emulator-5554" || device.id === "emulator-5556")
+              .map((device) => device.booted),
+          ).toEqual([true, true]);
+        }),
+    ),
+  );
+
   it.effect(
     "finds a running emulator by the AVD name it was opened with on local and remote hosts",
     () =>

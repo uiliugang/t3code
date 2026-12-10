@@ -216,6 +216,26 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
           return;
         }
         const groups = readProjectGroups();
+        const settings = getClientSettings();
+        const scopeKeys = resolveSidebarProjectScopeKeys({
+          groups,
+          keys: useUiStateStore.getState().sidebarProjectScopeKeys,
+          settings: selectProjectGroupingSettings(settings),
+        });
+        const { activeThread, activeDraftThread } = readThreadContext();
+        const scopedProjectRef = resolveScopedNewThreadProjectRef({
+          shiftKey: false,
+          // The folder sidebar's header button always opens the picker.
+          scopedProjectGroups: settings.boringSidebarEnabled
+            ? []
+            : pickableProjectGroups(groups).filter((group) => scopeKeys.includes(group.projectKey)),
+          viewed: activeThread ?? activeDraftThread,
+        });
+        if (scopedProjectRef) {
+          claim(event);
+          void handleNewThread(scopedProjectRef);
+          return;
+        }
         if (
           !shouldCreateNewThreadInCurrentProject(
             false,
@@ -276,6 +296,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
             : false,
           rightPanelOpen: isRightPanelOpen(threadRef),
           previewOpen: readPreviewOpen(),
+          draftThreadRoute: readRouteTarget()?.kind === "draft",
         };
       },
       onKeyDown: (event) => {

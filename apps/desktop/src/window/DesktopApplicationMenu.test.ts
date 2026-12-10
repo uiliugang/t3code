@@ -17,6 +17,9 @@ vi.mock("electron", () => ({
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopApplicationMenu from "./DesktopApplicationMenu.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -72,6 +75,7 @@ const layerElectronDialog = ({ shownMessageBox }: MenuServices) =>
       (shownMessageBox ? Deferred.succeed(shownMessageBox, options) : Effect.void).pipe(
         Effect.as({ response: options.cancelId ?? 0, checkboxChecked: false }),
       ),
+    showMessageBoxSync: (options) => Effect.succeed(options.cancelId ?? 0),
     showErrorBox: () => Effect.void,
   } satisfies ElectronDialog.ElectronDialog["Service"]);
 
@@ -103,6 +107,8 @@ const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>
     handleBackendNotReady: Effect.void,
     flushMainWindowBounds: Effect.void,
     dispatchMenuAction: (action) => Deferred.succeed(selectedAction, action).pipe(Effect.asVoid),
+    allowThreadPopout: () => Effect.void,
+    revealThreadPopout: () => Effect.void,
     zoomMain: (direction) =>
       Deferred.succeed(selectedAction, `zoom-${direction}`).pipe(Effect.asVoid),
     runMainContentsCommand: (command) =>
@@ -144,6 +150,19 @@ const configureMenu = (
           ),
         ),
         Layer.provideMerge(layerDesktopWindow(selectedAction)),
+        Layer.provideMerge(DesktopAppSettings.layerTest()),
+        Layer.provideMerge(ElectronShell.layer),
+        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(
+          ElectronWindow.layer.pipe(
+            Layer.provide(
+              Layer.succeed(
+                HostProcess.Platform,
+                environment.platform ?? environmentInput.platform,
+              ),
+            ),
+          ),
+        ),
         Layer.provideMerge(layerDesktopUpdates(services)),
         Layer.provideMerge(layerElectronDialog(services)),
         Layer.provideMerge(layerElectronApp),

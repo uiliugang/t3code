@@ -141,3 +141,26 @@ it("scrolls the horizontal provider row when the providers overflow", async () =
   row!.scrollLeft = row!.scrollWidth;
   expect(row!.scrollLeft).toBeGreaterThan(0);
 });
+
+it("shows the Add provider action at the end of the horizontal provider row", async () => {
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
+  initializeI18n();
+  let addProviderCalls = 0;
+  await using screen = await render(
+    <ModelPickerSidebar
+      orientation="horizontal"
+      selectedInstanceId={codexId}
+      instanceEntries={instanceEntries}
+      onSelectInstance={() => {}}
+      onFocusSearch={() => {}}
+      onAddProvider={() => {
+        addProviderCalls += 1;
+      }}
+    />,
+    { locale: "en" },
+  );
+
+  const addProviderButton = screen.getByRole("button", { name: "Add provider", exact: true });
+  await addProviderButton.click();
+  expect(addProviderCalls).toBe(1);
+});

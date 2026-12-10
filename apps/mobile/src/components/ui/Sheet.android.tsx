@@ -11,6 +11,7 @@ import { BottomSheetContext } from "./BottomSheetContext";
 import { OverlayPortalScope } from "./OverlayPortal";
 import { RoutedFormSheetContext } from "./RoutedFormSheetContext";
 import { ScreenContent } from "./ScreenContent";
+import { SheetOpenContext } from "./SheetOpenContext";
 import type { SheetProps } from "./Sheet.types";
 export type { SheetProps } from "./Sheet.types";
 
@@ -53,7 +54,9 @@ export function Sheet(props: SheetProps) {
                   />
                 }
               />
-              <ScreenContent>{props.children}</ScreenContent>
+              <ScreenContent>
+                <SheetOpenContext value={isOpen}>{props.children}</SheetOpenContext>
+              </ScreenContent>
               <AndroidSheetGrabber />
             </OverlayPortalScope>
           </View>

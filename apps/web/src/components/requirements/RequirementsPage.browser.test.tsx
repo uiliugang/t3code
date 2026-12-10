@@ -127,6 +127,7 @@ vi.mock(import("~/state/issues"), async (original) => {
         { name: "docs", color: "0075ca", description: null },
       ],
       assignees: [],
+      assigneeSearch: [],
       error: null,
       isPending: false,
       truncated: false,

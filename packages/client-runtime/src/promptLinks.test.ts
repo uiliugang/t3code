@@ -19,6 +19,18 @@ const github = (path: string) => ({
   url: `https://github.com/${path}`,
 });
 
+const gitlab = (path: string) => ({
+  host: "gitlab.com",
+  path,
+  url: `https://gitlab.com/${path}`,
+});
+
+const meituan = (path: string) => ({
+  host: "git.sankuai.com",
+  path,
+  url: `https://git.sankuai.com/${path}`,
+});
+
 describe("parseNewThreadLink", () => {
   const parse = (params: Record<string, string>) =>
     parseNewThreadLink(new URLSearchParams(params).toString());
@@ -90,6 +102,9 @@ describe("parseNewThreadLink", () => {
           url: "https://gitlab.com/group/sub/project",
         },
       ],
+      ["https://gitlab.com/group/sub/project/-/tree/main", gitlab("group/sub/project")],
+      ["https://git.sankuai.com/acme/app", meituan("acme/app")],
+      ["https://git.sankuai.com/acme/app.git", meituan("acme/app")],
     ] as const) {
       const link = parse({ prompt: "x", repo });
       expect(link.ok && link.value.kind === "new" && link.value.repository).toEqual(repository);
@@ -113,10 +128,20 @@ describe("parseNewThreadLink", () => {
           number: 7,
         },
       ],
+      [
+        "https://gitlab.com/group/sub/project/-/merge_requests/4",
+        { repository: gitlab("group/sub/project"), number: 4 },
+      ],
     ] as const) {
       const expected = {
         ...pullRequest,
-        url: `${pullRequest.repository.url}/${pullRequest.repository.host === "github.com" ? "pull" : "pull-requests"}/${pullRequest.number}`,
+        url: `${pullRequest.repository.url}${
+          pullRequest.repository.host === "bitbucket.org"
+            ? "/pull-requests/"
+            : pullRequest.repository.host === "gitlab.com"
+              ? "/-/merge_requests/"
+              : "/pull/"
+        }${pullRequest.number}`,
       };
       expect(parse({ pr })).toEqual({
         ok: true,

@@ -12,6 +12,7 @@ import {
   OrchestrationV2ThreadProjection,
   ProviderInteractionMode,
   RuntimeMode,
+  ThreadGroup,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -71,6 +72,8 @@ export interface ThreadForkServiceV2Shape {
     readonly modelSelection?: ModelSelection;
     readonly runtimeMode?: RuntimeMode;
     readonly interactionMode?: ProviderInteractionMode;
+    /** The group the fork joins: its source's, or one made for both. Not for a side chat. */
+    readonly group?: ThreadGroup;
     readonly createdBy: OrchestrationV2Actor;
     readonly creationSource: OrchestrationV2CreationSource;
     readonly createdAt: DateTime.Utc;
@@ -136,6 +139,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         delegatedFrom: _delegatedFrom,
         workflowRun: _workflowRun,
         handoff: _handoff,
+        // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
+        group: _group,
         ...inherited
       } = workspaceThread;
       const modelSelection = input.modelSelection ?? inherited.modelSelection;
@@ -148,6 +153,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         ...(input.isolateWorkspace
           ? { workspace: undefined, branch: null, worktreePath: null }
           : {}),
+        ...(input.group === undefined ? {} : { group: input.group }),
         // PR context follows the conversation; watching remains the source thread's responsibility.
         pullRequests: workspaceThread.pullRequests?.map(({ watch: _watch, ...link }) => link),
         createdBy: input.createdBy,

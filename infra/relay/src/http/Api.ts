@@ -27,6 +27,7 @@ import {
   RelayApi,
   RelayAgentActivityPublishProofExpiredError,
   RelayAgentActivityPublishProofInvalidError,
+  RelayAgentActivityPublishRateLimitedError,
   RelayClientAuth,
   RelayClientPrincipal,
   RelayAccessTokenType,
@@ -56,6 +57,7 @@ import {
   RelayHostRequestInvalidError,
   RelayHostRequestNotFoundError,
   RelayHostRequestRateLimitedError,
+  RelayMobileDeviceNotRegisteredError,
 } from "@t3tools/contracts/relay";
 import {
   normalizeRelayIssuer,
@@ -773,15 +775,25 @@ export const layerMobileApi = HttpApiBuilder.group(
       )
       .handle(
         "registerLiveActivity",
-        Effect.fn("relay.api.mobile.registerLiveActivity")(function* (args) {
-          const { payload } = args;
-          const { userId, token } = yield* RelayClientPrincipal;
-          const proofKeyThumbprint = yield* requireDpopPrincipalScope("mobile:registration");
-          yield* requireDpopThumbprint(proofKeyThumbprint, {
-            expectedAccessToken: token,
-          }).pipe(Effect.provideService(DpopProofs.DpopProofReplay, dpopProofs));
-          return yield* registrations.registerLiveActivity({ userId, payload });
-        }, mapRelayCommonApiErrors("invalid_dpop")),
+        Effect.fn("relay.api.mobile.registerLiveActivity")(
+          function* (args) {
+            const { payload } = args;
+            const { userId, token } = yield* RelayClientPrincipal;
+            const proofKeyThumbprint = yield* requireDpopPrincipalScope("mobile:registration");
+            yield* requireDpopThumbprint(proofKeyThumbprint, {
+              expectedAccessToken: token,
+            }).pipe(Effect.provideService(DpopProofs.DpopProofReplay, dpopProofs));
+            return yield* registrations.registerLiveActivity({ userId, payload });
+          },
+          mapRelayCommonApiErrors("invalid_dpop"),
+          mapErrorTags({
+            LiveActivityDeviceNotRegisteredError: (_error, traceId) =>
+              new RelayMobileDeviceNotRegisteredError({
+                code: "mobile_device_not_registered",
+                traceId,
+              }),
+          }),
+        ),
       )
       .handle(
         "getAgentActivitySnapshot",
@@ -1420,6 +1432,7 @@ export const layerServerApi = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
     const fcm = yield* FcmDeliveries.FcmDeliveries;
+    const publishRateLimiter = yield* AgentActivityPublisher.AgentActivityPublishRateLimiter;
     const publishSignatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
     const heldHooks = yield* HeldHooks.HeldHooks;
     const requireOwnEnvironment =
@@ -1431,10 +1444,10 @@ export const layerServerApi = HttpApiBuilder.group(
         }
         return principal;
       });
-    const verifyActivity = Effect.fnUntraced(function* (
+    const verifyActivitySignature = Effect.fnUntraced(function* (
+      principal: typeof RelayEnvironmentPrincipal.Service,
       input: EnvironmentPublishSignatures.ActivityPublication,
     ) {
-      const principal = yield* requireOwnEnvironment(input.environmentId);
       yield* publishSignatures
         .verify({ ...input, environmentPublicKey: principal.environmentPublicKey })
         .pipe(
@@ -1460,12 +1473,38 @@ export const layerServerApi = HttpApiBuilder.group(
         );
       return principal.environmentPublicKey;
     });
+    const verifyActivity = Effect.fnUntraced(function* (
+      input: EnvironmentPublishSignatures.ActivityPublication,
+    ) {
+      const principal = yield* requireOwnEnvironment(input.environmentId);
+      return yield* verifyActivitySignature(principal, input);
+    });
     const activityHandlers = handlers.handle(
       "publishAgentActivity",
       Effect.fn("relay.api.server.publishAgentActivity")(
         function* (args) {
           const { params, payload } = args;
-          const environmentPublicKey = yield* verifyActivity({
+          // Environment ownership is checked before spending a token from the target environment's
+          // quota. Otherwise any caller could exhaust another environment's budget and force its
+          // own publishes into 429s.
+          const principal = yield* requireOwnEnvironment(params.environmentId);
+          // Rate limiting runs before signature and replay verification so a throttled caller
+          // never reaches Ed25519 verification or writes a `relay_dpop_proofs` row.
+          if (!(yield* publishRateLimiter.allow(params.environmentId))) {
+            yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+              Effect.succeed(
+                HttpServerResponse.setHeader(
+                  response,
+                  "retry-after",
+                  String(AgentActivityPublisher.AGENT_ACTIVITY_PUBLISH_RATE_LIMIT.periodSeconds),
+                ),
+              ),
+            );
+            return yield* new AgentActivityPublisher.AgentActivityPublishRateLimited({});
+          }
+          // Verify the signed payload only after the caller is known to be the owning environment
+          // and within its quota.
+          const environmentPublicKey = yield* verifyActivitySignature(principal, {
             environmentId: params.environmentId,
             threadId: params.threadId,
             request: payload,
@@ -1478,6 +1517,13 @@ export const layerServerApi = HttpApiBuilder.group(
           });
         },
         mapErrorTags({
+          AgentActivityPublishRateLimited: (_error, traceId) =>
+            new RelayAgentActivityPublishRateLimitedError({
+              code: "agent_activity_publish_rate_limited",
+              retryAfterSeconds:
+                AgentActivityPublisher.AGENT_ACTIVITY_PUBLISH_RATE_LIMIT.periodSeconds,
+              traceId,
+            }),
           ApnsDeliveryJobQueuePayloadInvalid: (_error, traceId) =>
             new RelayInternalError({
               code: "internal_error",
@@ -1747,6 +1793,7 @@ const RelayCommonPersistenceError = Schema.Union([
   EnvironmentCredentials.EnvironmentCredentialRevokePersistenceError,
   DpopProofs.DpopProofReplayPersistenceError,
   LiveActivities.LiveActivityTargetListPersistenceError,
+  LiveActivities.LiveActivityEnvironmentTargetListPersistenceError,
   AgentActivityRows.AgentActivityRowUpsertPersistenceError,
   AgentActivityRows.AgentActivityRowDeletePersistenceError,
   AgentActivityRows.AgentActivityRowListPersistenceError,

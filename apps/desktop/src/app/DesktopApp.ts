@@ -235,7 +235,7 @@ const startLocalBackend = Effect.gen(function* () {
 
   yield* DesktopBackendPool.recoverLocalBackend;
   // A backend started while another server holds this home's lock can only exit with code 78.
-  if (!(yield* DesktopHomeOwner.awaitHomeOwnershipRelease())) {
+  if (!(yield* DesktopHomeOwner.awaitHomeAvailable())) {
     const owner = yield* DesktopHomeOwner.readLiveHomeOwner();
     yield* logBootstrapWarning("bootstrap found another server owning the T3 home", {
       owner: Option.getOrNull(owner),

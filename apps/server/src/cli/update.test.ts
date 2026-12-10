@@ -222,6 +222,9 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
       }
       yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
       yield* fs.symlink(oldExe, launcher);
+      const script = path.join(root, "bin/t3-script");
+      yield* fs.writeFileString(script, posixLauncherScript(oldExe), { mode: 0o755 });
+      yield* fs.writeFileString(path.join(root, "runtime/launchers"), `${script}\n`);
 
       const repointed = yield* repointLauncher({
         launchedAs: launcher,
@@ -230,7 +233,9 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
       });
 
       assert.deepStrictEqual(Option.getOrUndefined(repointed), launcher);
-      assert.equal(yield* fs.readFileString(launcher), posixLauncherScript(newExe));
+      for (const file of [launcher, script]) {
+        assert.equal(yield* fs.readFileString(file), posixLauncherScript(newExe));
+      }
       // Replaced, not written through.
       assert.equal(yield* fs.readFileString(oldExe), "");
     }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
@@ -304,6 +309,15 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
         yield* fs.writeFileString(launcher, edited);
         assert.isTrue(Option.isNone(yield* repoint({ PATH: path.dirname(launcher) })));
         assert.equal(yield* fs.readFileString(launcher), edited);
+
+        const custom = path.join(root, "custom/bin/t3");
+        yield* fs.makeDirectory(path.dirname(custom), { recursive: true });
+        for (const command of [launcher, custom]) {
+          yield* fs.writeFileString(command, posixLauncherScript(entry("1.0.0")), { mode: 0o755 });
+        }
+        yield* fs.writeFileString(path.join(home, "runtime/launchers"), `${launcher}\n${custom}\n`);
+        yield* repoint({ PATH: path.dirname(launcher) });
+        assert.equal(yield* fs.readFileString(custom), posixLauncherScript(entry("2.0.0")));
       }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
   );
 

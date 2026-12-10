@@ -17,7 +17,7 @@ const ExactName = Schema.String.check(
 
 const WorkflowTool = Tool.make("t3_workflow", {
   description:
-    "Workflow runs. start(workflow,input,idempotencyKey): same key, same run. list by status/tag/subject (URL or thread ID). read(runId): run and steps. questions by kind. hooks: start URLs. store: key prefix; store_set(key,value); store_delete(key). signal(value): runId+wait or workflow+channel; answer with {choice,reason?}. withdraw(runId,wait,reason?): unanswered, resumes as on timeout. resume retries the failed step; cancel stops the run.",
+    "Workflow runs. start(workflow,input,idempotencyKey): same key, same run. list by status/tag/subject (URL or thread ID), paged by `limit`/`before` (last run's id) with `more`. read(runId): run and steps. questions by kind. hooks: start URLs. store: key prefix; store_set(key,value); store_delete(key). signal(value): runId+wait or workflow+channel; answer with {choice,reason?}. withdraw(runId,wait,reason?): unanswered, resumes as on timeout. resume retries the failed step; cancel stops the run.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...WORKFLOW_READ_ACTIONS,
@@ -48,11 +48,14 @@ const WorkflowTool = Tool.make("t3_workflow", {
       }),
     ),
     reason: Schema.optional(Schema.String),
+    before: Schema.optional(TrimmedNonEmptyString),
+    limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
   }),
   success: Schema.Struct({
     run: Schema.optional(WorkflowRun),
     steps: Schema.optional(Schema.Array(WorkflowStep)),
     runs: Schema.optional(Schema.Array(WorkflowRun)),
+    more: Schema.optional(Schema.Boolean),
     questions: Schema.optional(Schema.Array(Workflows.WorkflowQuestion)),
     hooks: Schema.optional(Schema.Array(WorkflowHook)),
     entries: Schema.optional(

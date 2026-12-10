@@ -30,7 +30,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import {
   ensurePinnedRuntimeInstalled,
-  findPosixLauncher,
+  findPosixLaunchers,
   isUnpublishedRelease,
   pinnedRuntimePaths,
   PinnedRuntimeInstallError,
@@ -232,20 +232,25 @@ export const repointLauncher = Effect.fn("cli.update.repoint_launcher")(function
       ),
     );
 
-  const launcher = yield* findPosixLauncher({ launchedAs: input.launchedAs, versionsDir });
-  if (launcher === undefined) return Option.none<string>();
-  yield* remember(launcher);
-  yield* writePosixLauncher({
-    launcher,
-    executable: input.targetEntryPath,
-    exclusive: false,
-  }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new CliUpdateError({ reason: `Could not repoint the t3 launcher at ${launcher}.`, cause }),
-    ),
-  );
-  return Option.some(launcher);
+  // argv0 names the runtime, not the script that ran it, so repoint every one that runs it.
+  const launchers = yield* findPosixLaunchers({ launchedAs: input.launchedAs, versionsDir });
+  for (const launcher of launchers) {
+    yield* remember(launcher);
+    yield* writePosixLauncher({
+      launcher,
+      executable: input.targetEntryPath,
+      exclusive: false,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new CliUpdateError({
+            reason: `Could not repoint the t3 launcher at ${launcher}.`,
+            cause,
+          }),
+      ),
+    );
+  }
+  return Option.fromNullishOr(launchers[0]);
 });
 
 const updateFlags = {

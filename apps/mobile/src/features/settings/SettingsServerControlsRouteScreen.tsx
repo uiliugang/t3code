@@ -472,6 +472,25 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onValueChange={(value) => write({ enableAgentBrowserAccess: value })}
                   />
                 </SettingsSection>
+                {!projectSelected &&
+                  targets.every(
+                    ({ environment }) =>
+                      environment.serverConfig.environment.capabilities.threadGroups === true,
+                  ) && (
+                    <SettingsSection title={gt`Thread groups`}>
+                      <SettingsSwitchRow
+                        icon="square.grid.2x2"
+                        label={gt`Enable thread groups`}
+                        subtitle={managedSubtitle(
+                          "threadGroupsEnabled",
+                          gt`Keep a machine's related threads together in the thread list, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. Create and edit groups on web or desktop.`,
+                        )}
+                        value={uniform("threadGroupsEnabled")}
+                        disabled={disabledFor("threadGroupsEnabled")}
+                        onValueChange={(value) => write({ threadGroupsEnabled: value })}
+                      />
+                    </SettingsSection>
+                  )}
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
               </>
             ) : null}

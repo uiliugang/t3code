@@ -1,3 +1,4 @@
+import { Atom } from "effect/reactivity";
 import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -18,6 +19,9 @@ vi.mock("gt-react-native", () => ({ useMessages: () => () => "" }));
 vi.mock("../../lib/useUiTranslation", () => ({ useUiTranslation: () => (text: string) => text }));
 vi.mock("../../lib/clock", () => ({ useDeadlinePassed: () => true }));
 vi.mock("../../state/workspace", () => ({ useWorkspaceState: () => ({ state: {} }) }));
+vi.mock("../../state/threads", () => ({
+  syncingThreadsEnvironmentIdsAtom: Atom.make(new Set<string>()),
+}));
 vi.mock("./workspace-connection-status", () => ({
   workspaceConnectionStatusPresentation: () =>
     harness.disconnected ? { label: "Disconnected", showsProgress: false } : null,

@@ -31,6 +31,7 @@ const SECTIONS = [
       { id: "SettingsEnvironmentSourceControl", label: "Source control & issues" },
     ],
   },
+  { title: "Threads", rows: [{ id: "SettingsThreads", label: "Threads" }] },
 ];
 
 function visible(query: string) {
@@ -59,6 +60,10 @@ describe("filterSettingsSections", () => {
     },
   ])("$query", ({ query, expected }) => {
     expect(visible(query)).toEqual(expected);
+  });
+
+  it("finds thread groups on the Threads page", () => {
+    expect(visible("Thread groups")).toEqual([["Threads", ["Threads"]]]);
   });
 
   it("drops sections that start empty", () => {

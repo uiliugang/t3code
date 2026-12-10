@@ -14,6 +14,7 @@ export type HardwareKeyboardCommand =
   | "focusSearch"
   | "back"
   | "files"
+  | "agents"
   | "terminal"
   | "review"
   | "copyThreadReference"

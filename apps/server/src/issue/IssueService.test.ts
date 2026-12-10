@@ -1015,6 +1015,7 @@ describe("IssueService with a standalone tracker", () => {
                 botActor: null,
                 assignee: null,
                 labels: { nodes: [] },
+                allLabels: { nodes: [] },
                 comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                 reactions: [],
                 attachments: { nodes: [] },

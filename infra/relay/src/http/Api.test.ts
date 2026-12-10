@@ -349,6 +349,7 @@ describe("relay environment authentication", () => {
       create: () => Effect.die("unused create"),
       authenticate: () => Effect.fail(failure),
       revokeForEnvironmentPublicKey: () => Effect.die("unused revoke"),
+      pruneRevoked: Effect.die("unused pruneRevoked"),
     };
 
     return Effect.gen(function* () {
@@ -419,6 +420,7 @@ function layerRelayUnlinkTest(input?: {
           Effect.die("unexpected Live Activity preference update"),
         setHoldWebhooksWhileOffline: () => Effect.die("unused setHoldWebhooksWhileOffline"),
         revokeForUser: input?.revokeForUser ?? (() => Effect.succeed(false)),
+        pruneRevoked: Effect.die("unused pruneRevoked"),
       }),
     ),
     Layer.succeed(
@@ -427,6 +429,7 @@ function layerRelayUnlinkTest(input?: {
         create: () => Effect.die("unused create"),
         authenticate: () => Effect.die("unused authenticate"),
         revokeForEnvironmentPublicKey: input?.revokeCredential ?? (() => Effect.succeed(false)),
+        pruneRevoked: Effect.die("unused pruneRevoked"),
       }),
     ),
     Layer.succeed(
@@ -1145,6 +1148,10 @@ describe("relay routing fallback", () => {
         replayForLiveActivityRegistration: () => Effect.succeed(null),
         endIdleLiveActivities: Effect.void,
       });
+      const layerPublishRateLimiter = Layer.succeed(
+        AgentActivityPublisher.AgentActivityPublishRateLimiter,
+        { allow: () => Effect.succeed(true) },
+      );
       const layerSignatures = Layer.succeed(
         EnvironmentPublishSignatures.EnvironmentPublishSignatures,
         {
@@ -1178,6 +1185,7 @@ describe("relay routing fallback", () => {
             ),
             Layer.provide([
               layerPublisher,
+              layerPublishRateLimiter,
               layerSignatures,
               layerWakes,
               Layer.mock(HeldHooks.HeldHooks, {}),
@@ -1243,6 +1251,196 @@ describe("relay routing fallback", () => {
         environmentPublicKey,
         request: { proof: "wake-proof" },
       });
+    }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
+  );
+});
+
+describe("agent activity publish rate limiting", () => {
+  it.effect("does not spend the target environment's quota for a rejected publish", () =>
+    Effect.gen(function* () {
+      const authenticatedEnvironmentId = "attacker-environment";
+      const targetEnvironmentId = "victim-environment";
+      const allowCalls: string[] = [];
+      const verified: Array<string> = [];
+      const layerPublisher = Layer.succeed(AgentActivityPublisher.AgentActivityPublisher, {
+        publish: () => Effect.succeed({ ok: true as const, deliveries: [] }),
+        replayForLiveActivityRegistration: () => Effect.succeed(null),
+        endIdleLiveActivities: Effect.void,
+      });
+      const layerPublishRateLimiter = Layer.succeed(
+        AgentActivityPublisher.AgentActivityPublishRateLimiter,
+        {
+          allow: (environmentId) =>
+            Effect.sync(() => {
+              allowCalls.push(environmentId);
+              return true;
+            }),
+        },
+      );
+      const layerSignatures = Layer.succeed(
+        EnvironmentPublishSignatures.EnvironmentPublishSignatures,
+        {
+          verify: (input) =>
+            Effect.sync(() => {
+              verified.push(input.environmentId);
+            }),
+        },
+      );
+      const layerAuth = Layer.succeed(RelayEnvironmentAuth, {
+        environmentBearer: (effect) =>
+          effect.pipe(
+            Effect.provideService(RelayEnvironmentPrincipal, {
+              environmentId: authenticatedEnvironmentId,
+              environmentPublicKey: "attacker-public-key",
+            }),
+          ),
+      });
+      const layerRoutes = HttpApiBuilder.layer(
+        HttpApi.make("RelayApi").add(RelayApi.groups.server),
+      ).pipe(
+        Layer.provide(
+          RelayHttpApi.layerServerApi.pipe(
+            HttpRouter.provideRequest(
+              Layer.mergeAll(
+                Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+                Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+                Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations, {}),
+                Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+              ),
+            ),
+            Layer.provide([
+              layerPublisher,
+              layerPublishRateLimiter,
+              layerSignatures,
+              Layer.mock(FcmDeliveries.FcmDeliveries, {}),
+              Layer.mock(HeldHooks.HeldHooks, {}),
+            ]),
+          ),
+        ),
+        Layer.provide(layerAuth),
+        Layer.provide([NodeServices.layer, NodeHttpPlatform.layer, Etag.layerWeak]),
+      );
+      const httpEffect = yield* HttpRouter.toHttpEffect(
+        Layer.mergeAll(layerRoutes, RelayHttpApi.layerNotFoundRoute, RelayHttpApi.layerCors),
+      ).pipe(Effect.provideService(HttpRouter.RouterConfig, RELAY_HTTP_ROUTER_CONFIG));
+      const publish = (environmentId: string) =>
+        sendRelayRequest(
+          httpEffect,
+          new Request(
+            `https://relay.test/v1/environments/${environmentId}/threads/thread-1/agent-activity`,
+            {
+              method: "POST",
+              headers: {
+                authorization: "Bearer environment-credential",
+                "content-type": "application/json",
+              },
+              body: '{"state":null,"proof":"signed-proof"}',
+            },
+          ),
+        );
+
+      // A request carrying another environment's credentials is rejected before the quota moves.
+      const rejected = yield* publish(targetEnvironmentId);
+      expect(rejected.status).toBe(401);
+      expect(allowCalls).toEqual([]);
+      expect(verified).toEqual([]);
+
+      // The same caller publishing to its own environment does spend its own quota.
+      const accepted = yield* publish(authenticatedEnvironmentId);
+      expect(accepted.status).toBe(200);
+      expect(allowCalls).toEqual([authenticatedEnvironmentId]);
+    }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
+  );
+
+  it.effect("rejects a rate-limited caller before signature verification", () =>
+    Effect.gen(function* () {
+      const environmentId = "rate-limited-environment";
+      const allowCalls: string[] = [];
+      const verified: Array<string> = [];
+      const layerPublisher = Layer.succeed(AgentActivityPublisher.AgentActivityPublisher, {
+        publish: () => Effect.succeed({ ok: true as const, deliveries: [] }),
+        replayForLiveActivityRegistration: () => Effect.succeed(null),
+        endIdleLiveActivities: Effect.void,
+      });
+      const layerPublishRateLimiter = Layer.succeed(
+        AgentActivityPublisher.AgentActivityPublishRateLimiter,
+        {
+          allow: (environmentId) =>
+            Effect.sync(() => {
+              allowCalls.push(environmentId);
+              return false;
+            }),
+        },
+      );
+      const layerSignatures = Layer.succeed(
+        EnvironmentPublishSignatures.EnvironmentPublishSignatures,
+        {
+          verify: (input) =>
+            Effect.sync(() => {
+              verified.push(input.environmentId);
+            }),
+        },
+      );
+      const layerAuth = Layer.succeed(RelayEnvironmentAuth, {
+        environmentBearer: (effect) =>
+          effect.pipe(
+            Effect.provideService(RelayEnvironmentPrincipal, {
+              environmentId,
+              environmentPublicKey: "environment-public-key",
+            }),
+          ),
+      });
+      const layerRoutes = HttpApiBuilder.layer(
+        HttpApi.make("RelayApi").add(RelayApi.groups.server),
+      ).pipe(
+        Layer.provide(
+          RelayHttpApi.layerServerApi.pipe(
+            HttpRouter.provideRequest(
+              Layer.mergeAll(
+                Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+                Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
+                Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations, {}),
+                Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
+              ),
+            ),
+            Layer.provide([
+              layerPublisher,
+              layerPublishRateLimiter,
+              layerSignatures,
+              Layer.mock(FcmDeliveries.FcmDeliveries, {}),
+              Layer.mock(HeldHooks.HeldHooks, {}),
+            ]),
+          ),
+        ),
+        Layer.provide(layerAuth),
+        Layer.provide([NodeServices.layer, NodeHttpPlatform.layer, Etag.layerWeak]),
+      );
+      const httpEffect = yield* HttpRouter.toHttpEffect(
+        Layer.mergeAll(layerRoutes, RelayHttpApi.layerNotFoundRoute, RelayHttpApi.layerCors),
+      ).pipe(Effect.provideService(HttpRouter.RouterConfig, RELAY_HTTP_ROUTER_CONFIG));
+      const response = yield* sendRelayRequest(
+        httpEffect,
+        new Request(
+          `https://relay.test/v1/environments/${environmentId}/threads/thread-1/agent-activity`,
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer environment-credential",
+              "content-type": "application/json",
+            },
+            body: '{"state":null,"proof":"signed-proof"}',
+          },
+        ),
+      );
+
+      // The owning environment is throttled: 429 with retry-after, and neither the signature
+      // verifier nor the publisher ran.
+      expect(response.status).toBe(429);
+      expect(response.headers["retry-after"]).toBe(
+        String(AgentActivityPublisher.AGENT_ACTIVITY_PUBLISH_RATE_LIMIT.periodSeconds),
+      );
+      expect(allowCalls).toEqual([environmentId]);
+      expect(verified).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
   );
 });

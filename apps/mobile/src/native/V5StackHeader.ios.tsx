@@ -161,10 +161,10 @@ export function V5StackHeader(props: {
   readonly canGoBack: boolean;
   /** Workspace split columns share the vertical bar with the workspace tab bar. */
   readonly column?: "primary" | "detail";
-  /** The workspace's compose action, shown as its own group in this column's bar. */
-  readonly onCompose?: () => void;
   /** UIKit morphs search items that share an identifier between bars as columns change. */
   readonly searchIdentifier?: string;
+  /** Adds a compose action to the trailing items of a column's vertical bar. */
+  readonly onCompose?: () => void;
 }) {
   const t = useUiTranslation();
   const { options } = props;

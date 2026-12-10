@@ -49,6 +49,7 @@ import { usePullRequestListActions } from "./usePullRequestListActions";
 import {
   distinctIgnoringCase,
   filterPullRequestList,
+  pullRequestListCoveredRepositories,
   pullRequestListFacets,
   pullRequestListInput,
   pullRequestListRowsAreEqual,
@@ -232,19 +233,45 @@ export function PullRequestsScreen(
   const paneRole = usePaneRole();
   const sidebar = props.sidebar === true || (primaryColumn !== null && paneRole === "sidebar");
   const selectedKey = props.selectedPullRequestKey ?? primaryColumn?.selectedPullRequestKey;
-  const entries = filterPullRequestList(
-    result.entries,
-    controls,
-    result.data.viewers,
-    query,
-    result.data.localSearchHosts,
-    new Set(connectedTargets.map((target) => target.environmentId)),
+  const connectedKey = connectedTargets.map((target) => target.environmentId).join("\n");
+  const connectedEnvironmentIds = useMemo(
+    () => new Set(connectedKey ? connectedKey.split("\n") : []),
+    [connectedKey],
+  );
+  const coveredRepositories = useMemo(
+    () =>
+      pullRequestListCoveredRepositories(
+        result.answeredHeads,
+        allProjects,
+        connectedEnvironmentIds,
+      ),
+    [result.answeredHeads, allProjects, connectedEnvironmentIds],
+  );
+  const entries = useMemo(
+    () =>
+      filterPullRequestList(
+        result.entries,
+        controls,
+        result.data?.viewers ?? {},
+        query,
+        result.data.localSearchHosts,
+        connectedEnvironmentIds,
+        coveredRepositories,
+      ),
+    [result.entries, controls, query, result.data, connectedEnvironmentIds, coveredRepositories],
   );
   const facets = pullRequestListFacets(result.entries);
-  const [knownFacets, setKnownFacets] = useState({ environmentId, source: facets, ...facets });
-  if (knownFacets.environmentId !== environmentId || knownFacets.source !== facets) {
+  // Track the entries array itself, not the facets derived from it: `pullRequestListFacets`
+  // returns a fresh object on every render, so comparing against it never settled and React
+  // aborted with "Too many re-renders". The entries reference only changes when the data does.
+  const [knownFacets, setKnownFacets] = useState({
+    environmentId,
+    source: result.entries,
+    ...facets,
+  });
+  if (knownFacets.environmentId !== environmentId || knownFacets.source !== result.entries) {
     setKnownFacets((previous) => ({
-      source: facets,
+      source: result.entries,
       environmentId,
       authors: distinctIgnoringCase([
         ...(previous.environmentId === environmentId ? previous.authors : []),
@@ -312,7 +339,7 @@ export function PullRequestsScreen(
         targets.length > 1
           ? environments.find((environment) => environment.environmentId === id)?.environmentLabel
           : undefined,
-      connected: connectedTargets.some((target) => target.environmentId === id),
+      connected: connectedEnvironmentIds.has(id),
     }),
   );
   const errorItems: PullRequestErrorNoticeItem[] = (result.data?.errors ?? []).map((error) => ({

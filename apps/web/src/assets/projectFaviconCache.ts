@@ -9,6 +9,13 @@ const DATABASE_NAME = "t3code:project-favicons";
 const DATABASE_VERSION = 2;
 const STORE_NAME = "images";
 let database: Promise<IDBDatabase> | undefined;
+let connection: IDBDatabase | undefined;
+
+function forget(db: IDBDatabase) {
+  if (connection !== db) return;
+  connection = undefined;
+  database = undefined;
+}
 
 function openDatabase() {
   if (database) return database;
@@ -28,20 +35,23 @@ function openDatabase() {
       reject(error);
     };
     request.addEventListener("success", () => {
-      const connection = request.result;
+      const db = request.result;
       if (abandoned) {
-        connection.close();
+        db.close();
         return;
       }
       const invalidate = () => {
+        if (connection === db) connection = undefined;
         if (database === opening) database = undefined;
       };
-      connection.addEventListener("versionchange", () => {
+      db.addEventListener("close", invalidate);
+      // Another tab upgrading or deleting the cache waits on this connection.
+      db.addEventListener("versionchange", () => {
         invalidate();
-        connection.close();
+        db.close();
       });
-      connection.addEventListener("close", invalidate);
-      resolve(connection);
+      connection = db;
+      resolve(db);
     });
     request.addEventListener("error", () => failed(request.error));
     request.addEventListener("blocked", () => failed(new Error("Project icon cache is blocked.")));
@@ -64,8 +74,20 @@ function completed(transaction: IDBTransaction) {
 async function withStore<A>(
   mode: IDBTransactionMode,
   use: (store: IDBObjectStore) => IDBRequest<A> | void,
-) {
-  const transaction = (await openDatabase()).transaction(STORE_NAME, mode);
+  retry = true,
+): Promise<A | undefined> {
+  const db = await openDatabase();
+  let transaction: IDBTransaction;
+  try {
+    transaction = db.transaction(STORE_NAME, mode);
+  } catch (error) {
+    // Browsers can close a connection without a close event.
+    if (error instanceof DOMException && error.name === "InvalidStateError") {
+      forget(db);
+      if (retry) return withStore(mode, use, false);
+    }
+    throw error;
+  }
   const request = use(transaction.objectStore(STORE_NAME));
   await completed(transaction);
   return request?.result;
