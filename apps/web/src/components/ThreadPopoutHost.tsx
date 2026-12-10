@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { effectiveBotName, type ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { T } from "gt-react";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -11,8 +11,9 @@ import { useStableCallback } from "../hooks/useStableCallback";
 import type { SideChatParentPanel } from "../lib/sideChatPane";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useDiffPanelStore } from "../diffPanelStore";
+import { isBotThread } from "../lib/bot";
 import { OwnerWindowContext } from "../lib/ownerWindow";
-import { useQuietThreadShell } from "../state/entities";
+import { useQuietThreadShell, useServerConfigs } from "../state/entities";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import {
@@ -40,15 +41,26 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const navigate = useNavigate();
   const { threadRef } = popout;
   const shell = useQuietThreadShell(threadRef);
+  const serverConfigs = useServerConfigs();
+  const isBot = isBotThread(
+    {
+      environmentId: threadRef.environmentId,
+      id: threadRef.threadId,
+      archivedAt: shell?.archivedAt ?? null,
+    },
+    serverConfigs,
+  );
+  const windowTitle = isBot
+    ? effectiveBotName(serverConfigs.get(threadRef.environmentId)?.settings.botName)
+    : shell?.title;
   const shellStatus = useEnvironmentShellStatus(threadRef.environmentId);
   // An archived or deleted thread leaves the shell, so its own detail says which it was.
   const unlistedDetail = useEnvironmentThread(
     shell === null ? threadRef.environmentId : null,
     shell === null ? threadRef.threadId : null,
   );
-  const hidden = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom).has(
-    threadKey(threadRef),
-  );
+  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const hidden = !isBot && hiddenKeys.has(threadKey(threadRef));
   // The thread route leaves a thread for the same reasons.
   const gone =
     hidden ||
@@ -68,7 +80,11 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const returnToMainWindow = useStableCallback(() => {
     closeThreadPopout(threadRef);
     void window.desktopBridge?.revealWindow();
-    void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+    if (isBot) {
+      void navigate({ to: "/bot", search: { env: threadRef.environmentId } });
+    } else {
+      void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+    }
   });
   // A file, pull request, preview or diff opened from the pop-out lands in this thread's right
   // panel, which only the main window draws.
@@ -95,7 +111,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
     // The attribute is how the embedded chat knows the keyboard is meant for it.
     <div data-side-chat-pane className="flex h-dvh min-h-0 flex-col bg-background text-foreground">
       {/* React moves a title to the head of the document it is drawn in: the native window's name. */}
-      <title>{shell?.title}</title>
+      <title>{windowTitle}</title>
       <OwnerWindowContext value={popout.window}>
         <PortalContainerContext value={popout.popups}>
           <SharedTooltipProvider>

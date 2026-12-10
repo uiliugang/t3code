@@ -5,9 +5,8 @@ import {
   Files,
   FileDiff,
   Link,
-  SearchIcon,
-  SlidersHorizontalIcon,
   Smartphone,
+  SquareArrowOutUpRightIcon,
   MessagesSquare,
 } from "lucide-react";
 import { useUiTranslation } from "../hooks/useUiTranslation";
@@ -57,6 +56,7 @@ import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
 import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
+import { openThreadPopout, threadPopoutsSupported } from "../threadPopoutStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import {
@@ -4314,16 +4314,9 @@ export default function ChatView(props: ChatViewProps) {
       {rightPanelMaximized ? panelToggleControls : null}
     </WorkspaceTitlebarControls>
   ) : null;
-  // The Bot page has no git, files, terminal, or pull requests, so its split panel offers only
-  // side chats beside the conversation.
+  // The Bot page keeps only the thread-details and split-panel toggles in the header.
   const botHeaderPanelControls = (
-    <PanelLayoutControls
-      {...panelToggleControlProps}
-      shortcuts={panelToggleControlProps.shortcuts.filter(
-        (shortcut) => shortcut.id === "side-chat",
-      )}
-      rightPanelAvailable
-    />
+    <PanelLayoutControls {...panelToggleControlProps} shortcuts={undefined} rightPanelAvailable />
   );
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
     setDragActive: setIsWorkspaceFileDragActive,
@@ -4402,10 +4395,10 @@ export default function ChatView(props: ChatViewProps) {
                   {botHeaderAddon}
                 </div>
                 <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-                  {threadFindEnabled ? (
+                  {settings.threadPopoutWindowsEnabled && threadPopoutsSupported ? (
                     <SharedTooltipTrigger
                       render={<span className="flex shrink-0" />}
-                      label={t("Find in thread")}
+                      label={t("Pop out into window")}
                       side="bottom"
                     >
                       <Button
@@ -4413,31 +4406,15 @@ export default function ChatView(props: ChatViewProps) {
                         variant="ghost"
                         size="icon-sm"
                         className="shrink-0 [-webkit-app-region:no-drag]"
-                        aria-label={t("Find in thread")}
-                        onClick={() => openThreadFindStable(routeThreadRef)}
+                        aria-label={t("Pop out into window")}
+                        onClick={() => {
+                          void openThreadPopout(routeThreadRef);
+                        }}
                       >
-                        <SearchIcon className="size-4" />
+                        <SquareArrowOutUpRightIcon className="size-4" />
                       </Button>
                     </SharedTooltipTrigger>
                   ) : null}
-                  <SharedTooltipTrigger
-                    render={<span className="flex shrink-0" />}
-                    label={gt`${{ name: botDisplayName }} settings`}
-                    side="bottom"
-                  >
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      className="shrink-0 [-webkit-app-region:no-drag]"
-                      aria-label={gt`${{ name: botDisplayName }} settings`}
-                      onClick={() => {
-                        void navigate({ to: "/settings/bot" });
-                      }}
-                    >
-                      <SlidersHorizontalIcon className="size-4" />
-                    </Button>
-                  </SharedTooltipTrigger>
                   {botHeaderPanelControls}
                 </div>
               </div>

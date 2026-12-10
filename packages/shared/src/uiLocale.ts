@@ -6736,6 +6736,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "This sheet has values beyond the previewed columns.": "该工作表在预览列范围之外仍有数据。",
   "Pause {name} supervision": "暂停 {name} 监管",
   "Resume {name} supervision": "恢复 {name} 监管",
+  "Pop out into window": "弹出到独立窗口",
+  "Return to main window": "返回主窗口",
 };
 
 export function hasUiTranslation(message: string): boolean {

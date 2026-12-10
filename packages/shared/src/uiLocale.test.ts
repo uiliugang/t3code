@@ -36,6 +36,8 @@ describe("UI translations", () => {
       "Couldn’t list microphones. The system default still works.",
       "无法列出麦克风，仍可使用系统默认设备。",
     ],
+    ["Pop out into window", "弹出到独立窗口"],
+    ["Return to main window", "返回主窗口"],
   ])("translates settings and action text: %s", (message, translated) => {
     expect(translateUi("zh-CN", message)).toBe(translated);
     expect(translateUi("en", message)).toBe(message);
