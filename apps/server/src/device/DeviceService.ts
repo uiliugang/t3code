@@ -251,7 +251,9 @@ export class DeviceService extends Context.Service<
       input: DeviceOpenInput,
       context?: DeviceHost.DeviceOpenContext,
     ) => Effect.Effect<DeviceSession, DeviceError>;
-    readonly close: (input: DeviceCloseInput) => Effect.Effect<void, DeviceError>;
+    readonly close: (
+      input: DeviceCloseInput,
+    ) => Effect.Effect<void, DeviceError | DeviceHostAmbiguousError>;
     readonly closeRetired: (
       session: DeviceSession,
       shouldClose: Effect.Effect<boolean>,
@@ -1260,6 +1262,16 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         );
         const closing =
           input.deviceId === undefined ? inScope : sessionsOpenedBy(inScope, input.deviceId);
+        // An AVD name can exist on two hosts; without a hostId a close must not end both.
+        if (input.deviceId !== undefined && input.hostId === undefined) {
+          const hostIds = [...new Set(closing.map((session) => session.hostId))];
+          if (hostIds.length > 1) {
+            return yield* new DeviceHostAmbiguousError({
+              deviceId: input.deviceId,
+              hosts: hostIds.map((id) => namedHost(state, id)),
+            });
+          }
+        }
         const ending = input.shutdown
           ? state.sessions.filter((session) =>
               closing.some(
@@ -1345,6 +1357,18 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         { threadId: session.threadId, hostId: session.hostId, deviceId: session.deviceId },
         shouldClose,
         session,
+      ).pipe(
+        // Unreachable: a hostId is always supplied, so the alias cannot span hosts.
+        Effect.catchTags({
+          DeviceHostAmbiguousError: (error) =>
+            Effect.fail(
+              new DeviceOperationError({
+                operation: "close",
+                reason: "request_failed",
+                cause: error,
+              }),
+            ),
+        }),
       ),
   );
 

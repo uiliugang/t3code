@@ -453,12 +453,23 @@ const handlers = {
               .locateSession({ threadId: scope.thread.threadId, deviceId, hostId: inputHostId })
               .pipe(mapLocateErrors);
       const hostId = Option.isSome(open) ? open.value.hostId : inputHostId;
-      yield* devices.close({
-        threadId: scope.thread.threadId,
-        ...(hostId === undefined ? {} : { hostId }),
-        ...(deviceId === undefined ? {} : { deviceId }),
-        ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
-      });
+      yield* devices
+        .close({
+          threadId: scope.thread.threadId,
+          ...(hostId === undefined ? {} : { hostId }),
+          ...(deviceId === undefined ? {} : { deviceId }),
+          ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
+        })
+        .pipe(
+          Effect.catchTags({
+            DeviceHostAmbiguousError: (error) =>
+              Effect.fail(
+                new DeviceToolUnavailableError({
+                  reason: `Device ${error.deviceId} is on more than one host: ${error.hosts.map(hostName).join(", ")}. Pass hostId.`,
+                }),
+              ),
+          }),
+        );
       return {};
     }).pipe(Effect.mapError(toolError)),
   ),

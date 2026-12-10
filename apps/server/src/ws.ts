@@ -144,6 +144,7 @@ import {
   PersistChatAttachmentsError,
   RpcClientId,
   AuthSettingsWriteScope,
+  DeviceOperationError,
   EnvironmentAuthorizationError,
   ThreadId,
   type TerminalMetadataStreamEvent,
@@ -4598,7 +4599,20 @@ export const layerWsRpc = (
           threadWorkspaceRoot(input.threadId).pipe(
             Effect.flatMap((workspaceRoot) => deviceService.open(input, { workspaceRoot })),
           ),
-        [WS_METHODS.deviceClose]: (input) => deviceService.close(input),
+        [WS_METHODS.deviceClose]: (input) =>
+          deviceService.close(input).pipe(
+            // The RPC error contract has no ambiguity variant; clients get a device close failure.
+            Effect.catchTags({
+              DeviceHostAmbiguousError: (cause) =>
+                Effect.fail(
+                  new DeviceOperationError({
+                    operation: "close",
+                    reason: "request_failed",
+                    cause,
+                  }),
+                ),
+            }),
+          ),
         [WS_METHODS.deviceShutdown]: (input) => deviceService.shutdown(input),
         [WS_METHODS.deviceDetail]: (input) => deviceService.detail(input),
         [WS_METHODS.deviceAction]: (input) => deviceService.action(input),

@@ -2576,6 +2576,30 @@ describe("locating a device id across hosts", () => {
       }),
     ),
   );
+  it.effect("refuses to close an alias opened on two hosts without a hostId", () =>
+    withTwoHosts((service) =>
+      Effect.gen(function* () {
+        const deviceId = DeviceId.make("Pixel_10");
+        yield* open(service, LOCAL_DEVICE_HOST_ID, "Pixel_10");
+        yield* open(service, "mac-mini", "Pixel_10");
+        const error = yield* service
+          .close({ threadId, deviceId, shutdown: true })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({
+          _tag: "DeviceHostAmbiguousError",
+          deviceId,
+          hosts: expect.arrayContaining([thisMachine, macMini]),
+        });
+        // Neither host's session was released, and neither device was powered off.
+        const state = yield* service.state;
+        expect(state.sessions).toHaveLength(2);
+        expect(
+          state.devices.filter((device) => device.id === deviceId).map((device) => device.booted),
+        ).toEqual([true, true]);
+      }),
+    ),
+  );
+
   it.effect(
     "finds a running emulator by the AVD name it was opened with on local and remote hosts",
     () =>

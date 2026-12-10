@@ -631,25 +631,39 @@ export const make = Effect.gen(function* () {
     yield* cancelPublishRetry(threadId);
     const nowNanos = yield* Clock.monotonicTimeNanos;
     if (publishPausedUntilNanos !== null && nowNanos < publishPausedUntilNanos) return;
-    publishPausedUntilNanos = nowNanos + BigInt(retryAfterSeconds) * 1_000_000_000n;
+    const pausedUntilNanos = nowNanos + BigInt(retryAfterSeconds) * 1_000_000_000n;
+    publishPausedUntilNanos = pausedUntilNanos;
     yield* Effect.logWarning("T3 Connect is rate limiting agent activity; pausing publishes", {
       retryAfterSeconds,
     });
-    yield* Effect.sleep(retryAfterSeconds * 1_000).pipe(
-      Effect.andThen(
-        Effect.suspend(() => {
-          const threads = [...pausedThreads];
-          pausedThreads.clear();
-          return Effect.forEach(threads, (id) => enqueueTopLevelPublish(id), { discard: true });
-        }),
-      ),
-      Effect.forkIn(scope),
-    );
+    yield* Effect.gen(function* () {
+      yield* Effect.sleep(retryAfterSeconds * 1_000);
+      // Node timers truncate to milliseconds, so this sleep can wake just before the deadline;
+      // sleeping again until the deadline has really passed keeps the retry-after promise.
+      let now = yield* Clock.monotonicTimeNanos;
+      let early = publishPausedUntilNanos === pausedUntilNanos && now < pausedUntilNanos;
+      while (early) {
+        const remaining = pausedUntilNanos - now;
+        yield* Effect.sleep(Math.max(1, Number((remaining + 999_999n) / 1_000_000n)));
+        now = yield* Clock.monotonicTimeNanos;
+        early = publishPausedUntilNanos === pausedUntilNanos && now < pausedUntilNanos;
+      }
+      // A newer pause owns pausedThreads; its timer resumes them instead.
+      if (publishPausedUntilNanos !== pausedUntilNanos) return;
+      publishPausedUntilNanos = null;
+      const threads = [...pausedThreads];
+      pausedThreads.clear();
+      yield* Effect.forEach(threads, (id) => enqueueTopLevelPublish(id), { discard: true });
+    }).pipe(Effect.forkIn(scope));
   });
   const resetPublishedConnection = Effect.gen(function* () {
     publishedRelayConfig = undefined;
     cachedRelayClient = undefined;
     transportBlockedUntilNanos = null;
+    // The pause belonged to the replaced connection. A pending wake timer sees the cleared deadline
+    // and stands down, so it cannot resume threads for the new connection on the old schedule.
+    publishPausedUntilNanos = null;
+    pausedThreads.clear();
     yield* clearUnsupportedWake;
     publishConfirmDeadlines.clear();
     heldCompletions.clear();
