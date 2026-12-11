@@ -143,6 +143,15 @@ function refuseReadOnlyThreadWrites({ caller }: Caller) {
       }),
     );
   }
+  if (caller?.lineage.readOnlyWorkspace === true) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "This delegated thread is read-only in a shared workspace. Start an isolated task to make changes.",
+      }),
+    );
+  }
   return Effect.void;
 }
 

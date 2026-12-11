@@ -309,11 +309,15 @@ function DelegationProfilesEditor(props: {
                       {profile.description}
                     </p>
                   ) : null}
-                  {profile.capabilities?.mcpDelegate !== false ? (
-                    <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
+                    {profile.capabilities?.mcpDelegate !== false ? (
                       <Badge variant="outline">{gt`MCP delegate_task`}</Badge>
-                    </div>
-                  ) : null}
+                    ) : (
+                      <Badge variant="secondary">
+                        {gt({ context: "agent profile status" })`Disabled`}
+                      </Badge>
+                    )}
+                  </div>
                   <p className="wrap-anywhere text-sm text-muted-foreground">
                     {profile.modelSelection === undefined
                       ? gt`Inherit parent model`

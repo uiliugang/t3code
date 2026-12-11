@@ -2366,8 +2366,6 @@ export default function ChatView(props: ChatViewProps) {
     isGitRepo ||
     (activeProject?.trackedFolders?.length ?? 0) > 0 ||
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
-  // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
-  const showProviderSubagentBar = isProviderSubagent;
   const isArchived = activeThread?.archivedAt != null;
   const unarchivePending = unarchivePendingThreadKey === routeThreadKey;
   const handleUnarchiveThread = async () => {
@@ -2386,7 +2384,8 @@ export default function ChatView(props: ChatViewProps) {
       toastManager.add({ type: "error", title: t("Failed to unarchive thread") });
     }
   };
-  const composerMounted = !showProviderSubagentBar && !isArchived;
+  // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
+  const composerMounted = !isProviderSubagent && !isArchived;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -2617,7 +2616,7 @@ export default function ChatView(props: ChatViewProps) {
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
-      hasActiveProject: activeProject !== null && !showProviderSubagentBar,
+      hasActiveProject: activeProject !== null && !isProviderSubagent,
       isGitRepo,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
       inlineDetailsPanelCoversControls,
@@ -4676,11 +4675,7 @@ export default function ChatView(props: ChatViewProps) {
             </div>
 
             <div
-              {...workspaceAreaProps(
-                "composer",
-                2,
-                showProviderSubagentBar ? "Subagent" : undefined,
-              )}
+              {...workspaceAreaProps("composer", 2, isProviderSubagent ? "Subagent" : undefined)}
               ref={(overlay: HTMLDivElement | null) => {
                 setComposerOverlayElement(overlay);
                 attachFollowComposerOverlay(overlay);
@@ -4732,7 +4727,7 @@ export default function ChatView(props: ChatViewProps) {
                           aria-busy={queuedRunEdit.isSaving}
                         >
                           <div className="relative z-10">
-                            {showProviderSubagentBar ? (
+                            {isProviderSubagent ? (
                               <ProviderSubagentBar
                                 provider={selectedProviderEntry ?? null}
                                 showInstanceBadge={
@@ -4756,7 +4751,7 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
-                            {isArchived && !showProviderSubagentBar ? (
+                            {isArchived && !isProviderSubagent ? (
                               <ReadOnlyComposerBar
                                 actions={
                                   canOperateThread ? (
@@ -4877,7 +4872,10 @@ export default function ChatView(props: ChatViewProps) {
                                 activePendingIsResponding={activePendingIsResponding}
                                 respondingRequestIds={respondingRequestIds}
                                 runtimeMode={runtimeMode}
-                                readOnlySideChat={activeThread?.lineage.sideChat === true}
+                                readOnlySideChat={
+                                  activeThread?.lineage.sideChat === true ||
+                                  activeThread?.lineage.readOnlyWorkspace === true
+                                }
                                 defaultRuntimeMode={defaultRuntimeMode}
                                 lockedProvider={modelPickerLockedProvider}
                                 providerStatuses={providerStatuses as ServerProvider[]}

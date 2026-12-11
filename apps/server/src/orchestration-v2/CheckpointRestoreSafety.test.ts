@@ -317,12 +317,31 @@ it.effect("counts a task folder's repository worktrees as part of what a restore
 );
 
 it.effect.each([
-  { sideChat: "answering questions", running: false, toolItems: 0, isolated: true },
-  { sideChat: "running", running: true, toolItems: 0, isolated: false },
-  { sideChat: "after running tools", running: false, toolItems: 1, isolated: false },
+  {
+    label: "side chat answering questions",
+    kind: "sideChat",
+    running: false,
+    toolItems: 0,
+    isolated: true,
+  },
+  {
+    label: "read-only delegated thread answering questions",
+    kind: "readOnlyWorkspace",
+    running: false,
+    toolItems: 0,
+    isolated: true,
+  },
+  { label: "side chat running", kind: "sideChat", running: true, toolItems: 0, isolated: false },
+  {
+    label: "side chat after running tools",
+    kind: "sideChat",
+    running: false,
+    toolItems: 1,
+    isolated: false,
+  },
 ] as const)(
-  "a side chat $sideChat shares the parent's worktree: $isolated",
-  ({ running, toolItems, isolated }) =>
+  "a $label shares the parent's worktree: $isolated",
+  ({ kind, running, toolItems, isolated }) =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -340,7 +359,7 @@ it.effect.each([
           parentThreadId: parentId,
           relationshipToParent: "fork",
           rootThreadId: parentId,
-          sideChat: true,
+          ...(kind === "sideChat" ? { sideChat: true } : { readOnlyWorkspace: true }),
         },
       };
       const result = yield* isCheckpointRestoreIsolated(

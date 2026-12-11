@@ -455,6 +455,8 @@ it("orders profile name first with initial focus, hides Use model defaults when 
 it("saves profile routing metadata and MCP delegation toggle", async () => {
   setup();
   await using screen = await render(<Editor />);
+  await expect.element(screen.getByText("MCP delegate_task", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Disabled", { exact: true })).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Actions for First" }).click();
   await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
   await userEvent.type(page.getByRole("textbox", { name: "Slug", exact: true }), "review");
@@ -480,6 +482,19 @@ it("saves profile routing metadata and MCP delegation toggle", async () => {
       },
     }),
   );
+  state.profiles = [
+    {
+      ...state.profiles[0]!,
+      slug: "review",
+      description: "Inspect patches",
+      capabilities: { mcpDelegate: false },
+    },
+  ];
+  await screen.rerender(<Editor key="disabled-profile" />);
+  await expect.element(screen.getByText("Disabled", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText("MCP delegate_task", { exact: true }))
+    .not.toBeInTheDocument();
 });
 
 it("alerts on an out-of-range max concurrent threads value", async () => {

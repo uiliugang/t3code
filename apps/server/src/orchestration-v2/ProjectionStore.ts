@@ -385,6 +385,8 @@ export interface ProjectionCheckpointCaptureContext {
   readonly preservedCheckpointOrdinals: ReadonlyArray<number>;
   /** Side chats share their parent's worktree and never snapshot it. */
   readonly sideChat: boolean;
+  /** Read-only shared delegations share their parent's worktree and never snapshot it. */
+  readonly readOnlyWorkspace: boolean;
   /** What resolves the tracked folders the thread reaches. */
   readonly thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath"> | undefined;
   /** Every repository scope the thread has recorded so far. */
@@ -7790,10 +7792,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           Effect.gen(function* () {
             const threadRows = yield* sql<{
               readonly side_chat: number | null;
+              readonly read_only_workspace: number | null;
               readonly project_id: ProjectId;
               readonly worktree_path: string | null;
             }>`
           SELECT json_extract(payload_json, '$.lineage.sideChat') AS side_chat,
+            json_extract(payload_json, '$.lineage.readOnlyWorkspace') AS read_only_workspace,
             json_extract(payload_json, '$.projectId') AS project_id,
             json_extract(payload_json, '$.worktreePath') AS worktree_path
           FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} LIMIT 1`;
@@ -7860,6 +7864,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   : yield* decodeProviderThreadPayload(providerRows[0].payload_json),
               preservedCheckpointOrdinals: preservedRows.map(({ ordinal }) => ordinal),
               sideChat: threadRows[0].side_chat === 1,
+              readOnlyWorkspace: threadRows[0].read_only_workspace === 1,
               thread: {
                 projectId: threadRows[0].project_id,
                 worktreePath: threadRows[0].worktree_path,

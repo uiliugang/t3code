@@ -582,12 +582,17 @@ describe("settings transfer", () => {
     ).toEqual(file);
     const legacyMicrophone = parseSettingsFile(
       JSON.stringify({
-        ...JSON.parse(contents),
-        clientSettings: { ...file.clientSettings, voiceMicrophone: "old-device-id" },
+        ...encoded,
+        clientSettings: {
+          ...encoded.clientSettings,
+          voiceMicrophone: "old-device-id",
+          agentStatusColors: { working: "#22c55e" },
+        },
       }),
     );
-    expect(legacyMicrophone.scope).toBe("application");
+    expect(legacyMicrophone).toEqual(file);
     expect(legacyMicrophone).not.toHaveProperty("clientSettings.voiceMicrophone");
+    expect(legacyMicrophone).not.toHaveProperty("clientSettings.agentStatusColors");
     expect(file.clientSettings.uiLanguage).toBe("zh-CN");
     expect(file.clientSettings.diffColorScheme).toBe("custom");
     expect(file.clientSettings.diffCustomColors?.conflict).toBe("#a16207");

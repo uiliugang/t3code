@@ -37,19 +37,19 @@ function trimmed(value: string | null | undefined): string | undefined {
 
 export function composeDelegatedTaskPrompt(
   profilePrompt: string | undefined,
-  message: Pick<OrchestrationV2ConversationMessage, "text" | "attachments">,
+  text: string,
 ): string {
   const rawPrompt = profilePrompt?.trim() ?? "";
   if (rawPrompt.length === 0) {
-    return message.text;
+    return text;
   }
-  const hasUltrathinkPrefix = ULTRATHINK_PREFIX.test(message.text);
+  const hasUltrathinkPrefix = ULTRATHINK_PREFIX.test(text);
   const prompt = hasUltrathinkPrefix ? rawPrompt.replace(ULTRATHINK_PREFIX, "").trim() : rawPrompt;
   if (prompt.length === 0) {
-    return message.text;
+    return text;
   }
-  const body = hasUltrathinkPrefix ? message.text.replace(ULTRATHINK_PREFIX, "") : message.text;
-  if (body.trim().length === 0 || isAttachmentOnlyBootstrapPrompt(message.text)) {
+  const body = hasUltrathinkPrefix ? text.replace(ULTRATHINK_PREFIX, "") : text;
+  if (body.trim().length === 0 || isAttachmentOnlyBootstrapPrompt(text)) {
     return hasUltrathinkPrefix ? `Ultrathink:\n${prompt}` : prompt;
   }
   // Native slash skills only trigger when `/skill` opens the prompt (including when attachments are

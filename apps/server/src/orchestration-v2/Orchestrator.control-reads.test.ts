@@ -1236,64 +1236,256 @@ it.effect("settles only the stopped run's background work, once", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("refuses direct shared-workspace delegation from a side chat", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const threadId = ThreadId.make("thread:side-chat-delegation");
-    const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
-    yield* orchestrator.dispatch({
-      ...provenance,
-      type: "thread.create",
-      commandId: CommandId.make("create-side-chat-delegation"),
-      projectId: ProjectId.make("project:delegation"),
-      title: "Side chat delegation parent",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: null,
-      worktreePath: null,
-    });
-    const thread = yield* projections.getThread(threadId);
-    yield* projections.apply({
-      id: EventId.make("event:side-chat"),
-      type: "thread.metadata-updated",
-      threadId,
-      occurredAt: yield* DateTime.now,
-      payload: {
-        ...thread,
-        lineage: { ...thread.lineage, sideChat: true },
-      },
-    });
-    yield* orchestrator.dispatch({
-      ...provenance,
-      type: "message.dispatch",
-      commandId: CommandId.make("start-side-chat-parent"),
-      messageId: MessageId.make("message:side-chat-parent"),
-      text: "Keep working",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-    });
-    const sideChat = yield* orchestrator.getThreadProjection(threadId);
-    const activeRun = sideChat.runs[0]!;
-    const rejected = yield* orchestrator
-      .dispatch({
-        type: "delegated_task.request",
-        commandId: CommandId.make("side-chat-direct-shared-delegate"),
-        createdBy: "agent",
-        creationSource: "mcp",
-        parentThreadId: threadId,
-        parentRunId: activeRun.id,
-        parentNodeId: activeRun.rootNodeId!,
-        task: "Try writing in the shared checkout",
+it.effect.each(["side-chat", "read-only-workspace"] as const)(
+  "refuses direct shared-workspace delegation from a %s thread",
+  (kind) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make(`thread:${kind}-delegation`);
+      const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "thread.create",
+        commandId: CommandId.make(`create-${kind}-delegation`),
+        projectId: ProjectId.make("project:delegation"),
+        title: "Read-only delegation parent",
         modelSelection,
         runtimeMode: "full-access",
         interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const thread = yield* projections.getThread(threadId);
+      yield* projections.apply({
+        id: EventId.make(`event:${kind}`),
+        type: "thread.metadata-updated",
+        threadId,
+        occurredAt: yield* DateTime.now,
+        payload: {
+          ...thread,
+          lineage: {
+            ...thread.lineage,
+            ...(kind === "side-chat" ? { sideChat: true } : { readOnlyWorkspace: true }),
+          },
+        },
+      });
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "message.dispatch",
+        commandId: CommandId.make(`start-${kind}-parent`),
+        messageId: MessageId.make(`message:${kind}-parent`),
+        text: "Keep working",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const readOnlyParent = yield* orchestrator.getThreadProjection(threadId);
+      const activeRun = readOnlyParent.runs[0]!;
+      const rejected = yield* orchestrator
+        .dispatch({
+          type: "delegated_task.request",
+          commandId: CommandId.make(`${kind}-direct-shared-delegate`),
+          createdBy: "agent",
+          creationSource: "mcp",
+          parentThreadId: threadId,
+          parentRunId: activeRun.id,
+          parentNodeId: activeRun.rootNodeId!,
+          task: "Try writing in the shared checkout",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          completionWake: "always",
+        })
+        .pipe(Effect.flip);
+      assert.equal(rejected._tag, "OrchestratorDispatchError");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "keeps historical completionWake=never subagents silent across completion and follow-ups",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+      const parentThreadId = ThreadId.make("thread:legacy-never-wake-parent");
+      const provenance = {
+        threadId: parentThreadId,
+        createdBy: "user",
+        creationSource: "web",
+      } as const;
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "thread.create",
+        commandId: CommandId.make("create-legacy-never-wake-parent"),
+        projectId: ProjectId.make("project:legacy-never-wake"),
+        title: "Legacy never-wake parent",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* orchestrator.dispatch({
+        ...provenance,
+        type: "message.dispatch",
+        commandId: CommandId.make("start-legacy-never-wake-parent"),
+        messageId: MessageId.make("message:legacy-never-wake-parent"),
+        text: "Keep running",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const parentBefore = yield* projections.getThreadProjection(parentThreadId);
+      const parentRun = parentBefore.runs[0]!;
+      yield* orchestrator.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("spawn-legacy-never-wake-child"),
+        createdBy: "user",
+        creationSource: "web",
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId!,
+        task: "Review diff",
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
         completionWake: "always",
-      })
-      .pipe(Effect.flip);
-    assert.equal(rejected._tag, "OrchestratorDispatchError");
-  }).pipe(Effect.provide(layerTest)),
+      });
+
+      const delegated = yield* projections.getThreadProjection(parentThreadId);
+      const createdTask = delegated.subagents[0]!;
+      const childThreadId = createdTask.childThreadId!;
+      const child = yield* projections.getThreadRecords(childThreadId, ["runs"]);
+      const childRun = child.runs[0]!;
+      const now = yield* DateTime.now;
+      const { completionDelivery: _removedDelivery, ...legacyTaskBase } = createdTask;
+      // Simulate a persisted pre-removal user-delegated subagent record.
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:legacy-never-wake:task"),
+            type: "subagent.updated",
+            threadId: parentThreadId,
+            runId: parentRun.id,
+            nodeId: createdTask.id,
+            occurredAt: now,
+            payload: {
+              ...legacyTaskBase,
+              completionWake: "never",
+            },
+          },
+        ],
+      });
+
+      // A historical completionWake="never" task cannot be upgraded back to waking its parent.
+      const wakePolicyRejected = yield* orchestrator
+        .dispatch({
+          type: "delegated_task.wake-policy",
+          commandId: CommandId.make("legacy-never-wake-policy"),
+          parentThreadId,
+          taskId: createdTask.id,
+          completionWake: "always",
+        })
+        .pipe(Effect.flip);
+      assert.equal(wakePolicyRejected._tag, "OrchestratorDispatchError");
+
+      // A pending question from the child must not wake or steer the parent either.
+      const question: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:legacy-never-wake:question"),
+        type: "runtime-request.updated",
+        threadId: childThreadId,
+        runId: childRun.id,
+        occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make("request:legacy-never-wake:question"),
+          nodeId: childRun.rootNodeId!,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      };
+      yield* eventSink.write({ events: [question] });
+      yield* reactor.handle(question);
+
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("event:legacy-never-wake:child-answer"),
+            type: "turn-item.updated",
+            threadId: childThreadId,
+            runId: childRun.id,
+            nodeId: childRun.rootNodeId!,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("item:legacy-never-wake:answer"),
+              threadId: childThreadId,
+              runId: childRun.id,
+              nodeId: childRun.rootNodeId!,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "assistant_message",
+              messageId: MessageId.make("message:legacy-never-wake:answer"),
+              text: "Read-only review findings",
+              streaming: false,
+            },
+          },
+          {
+            id: EventId.make("event:legacy-never-wake:child-completed"),
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: childRun.id,
+            occurredAt: now,
+            payload: { ...childRun, status: "completed", completedAt: now },
+          },
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks;
+
+      const finished = yield* projections.getThreadProjection(parentThreadId);
+      assert.equal(finished.subagents[0]?.status, "completed");
+      assert.equal(finished.subagents[0]?.result, "Read-only review findings");
+      assert.equal(finished.subagents[0]?.completionDelivery?.state, "disposed");
+      assert.isUndefined(finished.runs[0]?.delegatedCompletion);
+      assert.lengthOf(
+        finished.messages.filter(
+          (message) =>
+            message.delegatedCompletion !== undefined || message.notification !== undefined,
+        ),
+        0,
+      );
+
+      // A follow-up in the child thread preserves completionWake: "never".
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("follow-up-legacy-never-wake"),
+        threadId: childThreadId,
+        messageId: MessageId.make("message:legacy-never-wake:follow-up"),
+        text: "Check one more file",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const afterFollowup = yield* projections.getThreadProjection(parentThreadId);
+      const followupTask = afterFollowup.subagents.find(
+        (candidate) => candidate.id !== createdTask.id,
+      );
+      assert.equal(followupTask?.completionWake, "never");
+      assert.isUndefined(followupTask?.completionDelivery);
+    }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 
 it.effect("keeps delegated child pull-request links independent of the parent", () =>

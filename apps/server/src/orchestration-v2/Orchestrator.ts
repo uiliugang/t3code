@@ -11044,14 +11044,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const isCrossProject =
         command.projectId !== undefined && command.projectId !== parentProjection.thread.projectId;
       if (
-        parentProjection.thread.lineage.sideChat === true &&
+        (parentProjection.thread.lineage.sideChat === true ||
+          parentProjection.thread.lineage.readOnlyWorkspace === true) &&
         command.workspaceStrategy?.type !== "worktree"
       )
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
           cause:
-            "Side chats are read-only. Use worktree isolation or delegate from the parent thread.",
+            parentProjection.thread.lineage.sideChat === true
+              ? "Side chats are read-only. Use worktree isolation or delegate from the parent thread."
+              : "Read-only delegated threads cannot delegate shared-workspace tasks. Use worktree isolation or delegate from the parent thread.",
         });
       if (
         !isCrossProject &&

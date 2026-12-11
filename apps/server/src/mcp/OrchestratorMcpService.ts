@@ -3375,10 +3375,7 @@ const make = Effect.gen(function* () {
           if (matched.modelSelection === undefined) {
             input = {
               ...input,
-              task: composeDelegatedTaskPrompt(profile.prompt, {
-                text: input.task,
-                attachments: [],
-              }),
+              task: composeDelegatedTaskPrompt(profile.prompt, input.task),
               title: input.title ?? firstLineTitle(input.task),
             };
             title = firstLineTitle(input.title);
@@ -3435,10 +3432,7 @@ const make = Effect.gen(function* () {
                     : baseOptions;
             input = {
               ...input,
-              task: composeDelegatedTaskPrompt(profile.prompt, {
-                text: input.task,
-                attachments: [],
-              }),
+              task: composeDelegatedTaskPrompt(profile.prompt, input.task),
               title: input.title ?? firstLineTitle(input.task),
               target: {
                 ...input.target,
