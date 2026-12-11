@@ -204,8 +204,8 @@ describe("TypographySection", () => {
     expect(isFontFamilyAvailable(`"${installedSans}" "${installedMono}"`)).toBe(false);
     expect(isFontFamilyAvailable("inherit")).toBe(false);
     expect(isFontFamilyAvailable('"Foo"bar"')).toBe(false);
-    expect(isFontFamilyAvailable('"Foo\\\\"')).toBe(false);
-    expect(isFontFamilyAvailable("Foo\\\\")).toBe(false);
+    expect(isFontFamilyAvailable('"Foo\\"')).toBe(false);
+    expect(isFontFamilyAvailable("Foo\\")).toBe(false);
     expect(isFontFamilyAvailable(`"${installedSans}"`)).toBe(true);
     expect(isFontFamilyAvailable(`"${installedMono}"`)).toBe(true);
     expect(multiWordFamily).toBeDefined();
@@ -216,6 +216,11 @@ describe("TypographySection", () => {
     expect(isMonospaceFamily(`NoSuchFont_T3Test_XYZ, ${installedSans}`)).toBe(false);
     expect(isFontFamilyAvailable(`NoSuchFont_T3Test_XYZ, ${installedMono}`)).toBe(true);
     expect(isMonospaceFamily(`NoSuchFont_T3Test_XYZ, ${installedMono}`)).toBe(true);
+    expect(isFontFamilyAvailable(`Foo\\, ${installedSans}`)).toBe(true);
+    expect(isFontFamilyAvailable(`"Foo\\", ${installedSans}`)).toBe(true);
+    expect(isFontFamilyAvailable("Foo\nBar")).toBe(false);
+    expect(isFontFamilyAvailable(`${installedSans}, Foo\nBar`)).toBe(true);
+    expect(isMonospaceFamily(`${installedSans}, Foo\nBar`)).toBe(false);
     expect(isMonospaceFamily(installedMono)).toBe(true);
     expect(isMonospaceFamily(installedSans)).toBe(false);
     expect(isMonospaceFamily(`${installedSans}, monospace`)).toBe(false);
@@ -264,6 +269,8 @@ describe("TypographySection", () => {
     expect(isMonospaceFamily(installedMono)).toBe(true);
     expect(isMonospaceFamily(installedSans)).toBe(false);
     expect(isMonospaceFamily(`NoSuchFont_T3Test_XYZ, ${installedSans}`)).toBe(false);
+    expect(isFontFamilyAvailable("Foo\nBar")).toBe(false);
+    expect(isMonospaceFamily(`${installedSans}, Foo\nBar`)).toBe(false);
     expect(_getContext).toHaveBeenCalledWith("2d");
   });
 });

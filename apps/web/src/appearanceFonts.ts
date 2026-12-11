@@ -46,7 +46,12 @@ function quoteFontFamilyName(name: string): string {
   if (bare.length === 0 || bare === '""' || bare === "''") return "";
   if (QUOTED_FONT_FAMILY_RE.test(bare)) return bare;
   if (UNQUOTED_FONT_IDENT_RE.test(bare) && !CSS_RESERVED_FONT_KEYWORD_RE.test(bare)) return bare;
-  return `"${bare.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+  return `"${bare
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', '\\"')
+    .replaceAll("\n", "\\a ")
+    .replaceAll("\r", "\\d ")
+    .replaceAll("\f", "\\c ")}"`;
 }
 
 function parseCssFontFamilies(input: string): string[] {
@@ -165,9 +170,14 @@ function getFontProbeContext(): CanvasRenderingContext2D | null {
   return fontProbeContext;
 }
 
-function probeWidth(fontList: string, text = FONT_PROBE_TEXT): number | null {
+function probeWidth(
+  fontList: string,
+  text = FONT_PROBE_TEXT,
+  fallbackGeneric = "sans-serif",
+): number | null {
   const context = getFontProbeContext();
   if (context === null) return null;
+  context.font = `${PROBE_FONT_SIZE}px ${fallbackGeneric}`;
   context.font = `${PROBE_FONT_SIZE}px ${fontList}`;
   return context.measureText(text).width;
 }
@@ -218,8 +228,8 @@ function widthsMatch(left: number, right: number): boolean {
 
 function isFontFamilyAvailableInCanvas(families: string): boolean {
   for (const generic of GENERIC_PROBE_FAMILIES) {
-    const baseline = probeWidth(generic);
-    const candidate = probeWidth(`${families}, ${generic}`);
+    const baseline = probeWidth(generic, FONT_PROBE_TEXT, generic);
+    const candidate = probeWidth(`${families}, ${generic}`, FONT_PROBE_TEXT, generic);
     if (baseline === null || candidate === null) return false;
     if (candidate !== baseline) return true;
   }
