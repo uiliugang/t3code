@@ -1155,8 +1155,8 @@ export function EnvironmentProviderSettings({
           <div data-provider-detail className="min-w-0 @min-[48rem]/providers:min-h-0">
             {selectedRow ? (
               <ScrollArea scrollFade chainVerticalScroll className="@min-[48rem]/providers:h-full">
-                {/* Flat sections run dividers edge to edge and inset text like the list beside them. */}
-                <div className="space-y-6 py-4">
+                {/* Flat sections separate major groups with one hairline and keep inner rows airy. */}
+                <div data-provider-detail-sections className="divide-y divide-border/50 pb-6">
                   {renderProviderInstance(selectedRow, "editor")}
                 </div>
               </ScrollArea>
@@ -1618,7 +1618,10 @@ function ProviderInstanceRow({
           !readOnly &&
           liveProvider &&
           (liveProvider.setup?.canAuthenticate ||
-            (liveProvider.driver === "acpRegistry" && liveProvider.installed)) ? (
+            (liveProvider.driver === "acpRegistry" &&
+              liveProvider.installed &&
+              (liveProvider.nativeSessions === undefined ||
+                Boolean(liveProvider.setup?.documentationUrl)))) ? (
           <ProviderAuthenticationSection
             key={`${environmentId}:${instanceId}`}
             environmentId={environmentId}

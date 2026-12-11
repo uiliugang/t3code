@@ -347,7 +347,7 @@ function ProviderEnvironmentFieldRow(props: {
       description={props.field.description}
       managed={props.managedReason}
       control={
-        <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-56">
+        <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-72">
           {props.field.sensitive === false ? (
             <DraftInput
               id={inputId}
@@ -1011,7 +1011,7 @@ export function ProviderInstanceCard({
 
   const updateConfig = (nextConfig: Record<string, unknown> | undefined) => {
     const { config: _omit, ...rest } = instance;
-    onUpdate(
+    return onUpdate(
       nextConfig !== undefined
         ? ({ ...rest, config: nextConfig } as ProviderInstanceConfig)
         : (rest as ProviderInstanceConfig),
@@ -1499,22 +1499,31 @@ export function ProviderInstanceCard({
 
   return (
     <>
-      <SettingsSection
-        title={displayName}
-        icon={titleIconNode}
-        titleAction={
-          <div className="ms-2 shrink-0">
-            <ProviderUsageBadge
-              environmentId={environmentId ?? null}
-              instanceId={instanceId}
-              displayName={displayName}
-              limits={liveProvider?.usageLimits}
-            />
-          </div>
-        }
-        headerAction={editorHeaderAction}
+      <header
+        data-provider-detail-header
+        className="flex flex-col gap-2 px-4 pt-5 pb-4 sm:px-6 sm:pt-6 sm:pb-5"
       >
-        <SettingsRow title={t("Status")} status={statusContent} />
+        <div className="flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {titleIconNode}
+            <h2 className="truncate text-lg font-semibold tracking-tight text-foreground">
+              {displayName}
+            </h2>
+            <div className="ms-1 shrink-0 empty:hidden">
+              <ProviderUsageBadge
+                environmentId={environmentId ?? null}
+                instanceId={instanceId}
+                displayName={displayName}
+                limits={liveProvider?.usageLimits}
+                hideWhenUnavailable={!readsUsage}
+              />
+            </div>
+          </div>
+          {editorHeaderAction}
+        </div>
+        <div className="flex flex-col gap-2 text-xs text-muted-foreground">{statusContent}</div>
+      </header>
+      <SettingsSection title={t("Display name")} hideTitle>
         <SettingsRow
           title={t("Display name")}
           control={
@@ -1535,7 +1544,7 @@ export function ProviderInstanceCard({
               <DraftInput
                 id={`provider-instance-${instanceId}-display-name`}
                 size="sm"
-                className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
+                className="min-w-0 flex-1 @min-[32rem]/settings-row:w-72 @min-[32rem]/settings-row:flex-none"
                 value={instance.displayName ?? ""}
                 onCommit={updateDisplayName}
                 placeholder={driverOption?.label ?? gt`Instance label`}
@@ -1694,7 +1703,7 @@ export function ProviderInstanceCard({
 
       {driverOption !== undefined ? (
         <SettingsSection title={t("Models")}>
-          <div className="px-3 py-3 sm:px-4">
+          <div className="px-4 py-3 sm:px-6">
             <p className="mb-3 text-xs text-muted-foreground">
               {t(
                 "Model preferences and custom models are saved on the selected environment and shared across connected devices.",
