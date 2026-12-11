@@ -48,6 +48,7 @@ import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionMana
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { makeTreeWritable } from "../vcs/worktreeContentsWorker.ts";
 import { makeWorktreeFileInspection } from "../vcs/worktreeFileInspection.ts";
 import { removeLinkedWorktree } from "../vcs/worktreeRemoval.ts";
 import {
@@ -165,6 +166,68 @@ const make = Effect.gen(function* () {
       (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
     );
   };
+  const cleanUntrackedCheckout = (checkoutRoot: string) =>
+    git
+      .execute({
+        operation: "ManagedWorktrees.cleanUntracked",
+        cwd: checkoutRoot,
+        args: ["clean", "-ffdx"],
+      })
+      .pipe(
+        Effect.catch((firstError) =>
+          Effect.gen(function* () {
+            const listed = yield* git
+              .execute({
+                operation: "ManagedWorktrees.listUntrackedForChmod",
+                cwd: checkoutRoot,
+                args: ["status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=normal"],
+                allowNonZeroExit: true,
+              })
+              .pipe(Effect.option);
+            if (Option.isNone(listed) || listed.value.exitCode !== 0) {
+              return yield* firstError;
+            }
+            const resolvedRoot = path.resolve(checkoutRoot);
+            const entries = listed.value.stdout.split("\0");
+            const targets: string[] = [];
+            for (let index = 0; index < entries.length; index += 1) {
+              const entry = entries[index]!;
+              if (entry.length < 4) continue;
+              const status = entry.slice(0, 2);
+              if (
+                status[0] === "R" ||
+                status[0] === "C" ||
+                status[1] === "R" ||
+                status[1] === "C"
+              ) {
+                index += 1;
+                continue;
+              }
+              if (status !== "??" && status !== "!!") continue;
+              const target = path.resolve(resolvedRoot, entry.slice(3));
+              if (target !== resolvedRoot && contains(resolvedRoot, target)) {
+                targets.push(target);
+              }
+            }
+            if (targets.length === 0) {
+              return yield* firstError;
+            }
+            yield* Effect.tryPromise({
+              try: async () => {
+                for (const target of targets) {
+                  await makeTreeWritable(NodeFSP, target);
+                }
+              },
+              catch: () => firstError,
+            });
+            return yield* git.execute({
+              operation: "ManagedWorktrees.cleanUntracked",
+              cwd: checkoutRoot,
+              args: ["clean", "-ffdx"],
+            });
+          }),
+        ),
+      );
   const canonical = (target: string) =>
     fs.realPath(target).pipe(
       Effect.catchIf(
@@ -1186,11 +1249,7 @@ const make = Effect.gen(function* () {
                       detail: "Worktrees containing submodules must be cleaned manually.",
                     });
                   if (options?.keepWhen === "tracked-changes")
-                    yield* git.execute({
-                      operation: "ManagedWorktrees.cleanUntracked",
-                      cwd: resource.identity.checkoutRoot,
-                      args: ["clean", "-ffdx"],
-                    });
+                    yield* cleanUntrackedCheckout(resource.identity.checkoutRoot);
                   yield* removeLinkedWorktree({
                     stopWorktreeIndexRefresh: git.stopWorktreeIndexRefresh,
                     operation: "ManagedWorktrees.remove",
@@ -1773,7 +1832,15 @@ const make = Effect.gen(function* () {
                   Effect.provideService(Path.Path, path),
                   Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 );
-              } else yield* fs.remove(checked.path, { recursive: true });
+              } else
+                yield* fs.remove(checked.path, { recursive: true }).pipe(
+                  Effect.catch((firstError) =>
+                    Effect.tryPromise({
+                      try: () => makeTreeWritable(NodeFSP, checked.path),
+                      catch: () => firstError,
+                    }).pipe(Effect.andThen(fs.remove(checked.path, { recursive: true }))),
+                  ),
+                );
               const parent = path.dirname(checked.path);
               yield* removeEmptyWorkspaceContainer({
                 checkoutPath: checked.path,

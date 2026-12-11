@@ -17,6 +17,7 @@ import * as Queue from "effect/Queue";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Logger from "effect/Logger";
 import * as Tracer from "effect/Tracer";
 import { SCAN_CACHE_FILE_NAME } from "./usage/usageScanCache.ts";
 import { TestClock } from "effect/testing";
@@ -7461,6 +7462,115 @@ it.effect("skips branch pull request lookups for repositories without a remote",
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   ),
 );
+
+it.effect(
+  "reuses unmerged branch pull request lookups across automatic sweeps until manual refresh",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
+        // Truncated list without "feature" caches the unmerged check across sweeps, then bypasses
+        // immediately once "feature" appears in the merged PR list.
+        fixture.setPullRequestListResult({
+          ...mergedPullRequestList([{ headBranch: "other" }]),
+          truncated: true,
+        });
+        const triggerSecondSweep = yield* Deferred.make<void>();
+        const secondDelivered = yield* Deferred.make<void>();
+        const triggerThirdSweep = yield* Deferred.make<void>();
+        const thirdDelivered = yield* Deferred.make<void>();
+        const deleted = (id: string) =>
+          ({
+            id: EventId.make(id),
+            type: "thread.deleted",
+            threadId: ThreadId.make(id),
+            occurredAt: at(1_000),
+            payload: shell({ id: ThreadId.make(id) }),
+          }) as unknown as OrchestrationV2DomainEvent;
+        yield* fixture.activate(
+          Stream.fromEffect(Deferred.await(triggerSecondSweep)).pipe(
+            Stream.flatMap(() => Stream.make(deleted("event:cache-second-sweep"))),
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(secondDelivered, undefined)).pipe(Stream.drain),
+            ),
+            Stream.concat(
+              Stream.fromEffect(Deferred.await(triggerThirdSweep)).pipe(
+                Stream.flatMap(() => Stream.make(deleted("event:cache-third-sweep"))),
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(thirdDelivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(1);
+
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.succeed(triggerSecondSweep, undefined);
+        yield* Deferred.await(secondDelivered);
+        yield* fixture.service.drain;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+
+        fixture.setPullRequestListResult(mergedPullRequestList([{ headBranch: "feature" }]));
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.succeed(triggerThirdSweep, undefined);
+        yield* Deferred.await(thirdDelivered);
+        yield* fixture.service.drain;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(1);
+
+        fixture.clearBranchPullRequestCalls();
+        yield* fixture.service.runNow;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(1);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect("skips post-merge base synchronization for non-git project roots without failing", () => {
+  const warnings: string[] = [];
+  const captureWarnings = Logger.layer([
+    Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn" || logLevel === "Error") {
+        warnings.push(String(message));
+      }
+    }),
+  ]);
+  return runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture();
+      fixture.disable();
+      const nonGitRoot = yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-non-git-" });
+      fixture.setProjectRoots([nonGitRoot]);
+      yield* fixture.activate(
+        Stream.empty,
+        Stream.make({
+          projectId: ProjectId.make("project-1"),
+          repository: "owner/repo",
+          url: "https://github.com/owner/repo/pull/99",
+          number: 99,
+          baseBranch: "main",
+          mergedAt: DateTime.formatIso(at(0)),
+        }),
+      );
+      yield* fixture.service.drain;
+      expect(warnings).toEqual([]);
+    }).pipe(Effect.provide(Layer.mergeAll(cleanupTestLayer, captureWarnings)), Effect.scoped),
+  );
+});
 
 it.effect("reclaims the oldest provider logs above the total quota while keeping recent ones", () =>
   runCleanupTest(

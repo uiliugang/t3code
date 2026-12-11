@@ -28,6 +28,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -302,9 +303,10 @@ const scopeRef = Effect.fnUntraced(function* (scopeId: CheckpointScopeId, name: 
   return CheckpointRef.make(`${CHECKPOINT_REFS_PREFIX}/${Base64Url.encode(scopeKey)}/${name}`);
 });
 
-export const checkpointRefForScopeOrdinal = Effect.fn("checkpointRefForScopeOrdinal")(
-  (input: { readonly scopeId: CheckpointScopeId; readonly ordinalWithinScope: number }) =>
-    scopeRef(input.scopeId, `ordinal/${input.ordinalWithinScope}`),
+export const checkpointRefForScopeOrdinal = Effect.fn("checkpointRefForScopeOrdinal", {
+  attributes: routineSpan,
+})((input: { readonly scopeId: CheckpointScopeId; readonly ordinalWithinScope: number }) =>
+  scopeRef(input.scopeId, `ordinal/${input.ordinalWithinScope}`),
 );
 
 function checkpointIdForScopeOrdinal(

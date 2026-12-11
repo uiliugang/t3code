@@ -9,6 +9,7 @@ import type {
   ThreadGroup,
 } from "@t3tools/contracts";
 import { canManuallyContinueRun } from "@t3tools/shared/orchestrationV2ManualContinuation";
+import { routineSpan } from "@t3tools/shared/observability";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -19806,11 +19807,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           Effect.map(Effect.mapError(shellProjectionError)),
         );
     }),
-    getThreadShell: Effect.fn("OrchestratorV2.getThreadShell")(function (threadId) {
-      return projectionStore
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-    }),
+    getThreadShell: Effect.fn("OrchestratorV2.getThreadShell", { attributes: routineSpan })(
+      function (threadId) {
+        return projectionStore
+          .getThreadShell(threadId)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      },
+    ),
     findGuestShareThreadId: Effect.fn("OrchestratorV2.findGuestShareThreadId")(function (shareId) {
       return projectionStore
         .findGuestShareThreadId(shareId)

@@ -673,6 +673,8 @@ it.live("stops the background index refresh before removing each managed checkou
 
 it.live.each([
   { keepWhen: "tracked-changes", files: "untracked", removed: true },
+  { keepWhen: "tracked-changes", files: "readonly-untracked", removed: true },
+  { keepWhen: "uncommitted-changes", files: "readonly-ignored", removed: true },
   { keepWhen: "uncommitted-changes", files: "untracked", removed: false },
   { keepWhen: "any-local-files", files: "dependencies", removed: true },
   { keepWhen: "any-local-files", files: "ignored", removed: false },
@@ -718,14 +720,22 @@ it.live.each([
         checkout,
         files === "dependencies"
           ? "node_modules/package/index.js"
-          : files === "ignored"
-            ? ".env"
-            : files === "tracked"
-              ? "file.txt"
-              : "notes.txt",
+          : files === "readonly-ignored"
+            ? "node_modules/cache/bin"
+            : files === "readonly-untracked"
+              ? ".t3/tools/cache/bin"
+              : files === "ignored"
+                ? ".env"
+                : files === "tracked"
+                  ? "file.txt"
+                  : "notes.txt",
       );
       yield* fs.makeDirectory(path.dirname(target), { recursive: true });
       yield* fs.writeFileString(target, "preserve according to policy");
+      if (files === "readonly-untracked" || files === "readonly-ignored") {
+        yield* fs.chmod(target, 0o400);
+        yield* fs.chmod(path.dirname(target), 0o500);
+      }
       if (files === "dependencies")
         yield* Effect.forEach(
           Array.from({ length: 5_000 }, (_, index) =>

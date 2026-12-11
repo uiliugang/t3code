@@ -977,3 +977,120 @@ it.effect(
       assert.equal(untouched?.type === "command_execution" ? untouched.output : null, hugeOutput);
     }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "compacts 6 KB cold commands and strips inline screenshots older than the last two per thread",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+
+      const initialNow = yield* DateTime.now;
+      const thread = makeThread(ThreadId.make("thread:cold-images"), initialNow);
+      const makeShot = (ordinal: number, tag: string): OrchestrationV2DomainEvent => ({
+        id: EventId.make(`event:shot:${ordinal}`),
+        type: "turn-item.updated",
+        threadId: thread.id,
+        occurredAt: initialNow,
+        payload: {
+          id: TurnItemId.make(`turn-item:shot:${ordinal}`),
+          threadId: thread.id,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "completed",
+          title: `shot ${ordinal}`,
+          type: "dynamic_tool",
+          toolName: "t3-code.preview_snapshot",
+          input: {},
+          output: {
+            content: [
+              { type: "text", text: `shot-meta-${tag}` },
+              { type: "image", mimeType: "image/png", data: tag.repeat(20_000) },
+            ],
+          },
+          startedAt: initialNow,
+          completedAt: initialNow,
+          updatedAt: initialNow,
+        },
+      });
+      const mediumCommand: OrchestrationV2DomainEvent = {
+        id: EventId.make("event:medium-cmd"),
+        type: "turn-item.updated",
+        threadId: thread.id,
+        occurredAt: initialNow,
+        payload: {
+          id: TurnItemId.make("turn-item:medium-cmd"),
+          threadId: thread.id,
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 5,
+          status: "completed",
+          title: "medium command",
+          type: "command_execution",
+          input: "git status",
+          output: `HEAD_6KB\n${"x".repeat(6_000)}\nTAIL_6KB`,
+          startedAt: initialNow,
+          completedAt: initialNow,
+          updatedAt: initialNow,
+        },
+      };
+
+      yield* sink.write({
+        events: [
+          { ...threadCreated(thread, initialNow), id: EventId.make("event:cold-images:created") },
+          makeShot(1, "A"),
+          makeShot(2, "B"),
+          makeShot(3, "C"),
+          makeShot(4, "D"),
+          mediumCommand,
+        ],
+      });
+
+      yield* TestClock.adjust("8 days");
+      const firstPass = yield* maintenance.pruneEventStore();
+      assert.equal(firstPass.compactedTurnItemCount, 3);
+
+      const items = (yield* projections.getThreadProjection(thread.id)).turnItems;
+      const byOrdinal = new Map(items.map((item) => [item.ordinal, item]));
+      for (const oldOrdinal of [1, 2]) {
+        const item = byOrdinal.get(oldOrdinal);
+        assert.equal(item?.type, "dynamic_tool");
+        if (item?.type === "dynamic_tool") {
+          assert.include(JSON.stringify(item.output), "image compacted from history");
+          assert.isBelow(Buffer.byteLength(JSON.stringify(item.output), "utf8"), 2_200);
+        }
+      }
+      for (const [keptOrdinal, tag] of [
+        [3, "C"],
+        [4, "D"],
+      ] as const) {
+        const item = byOrdinal.get(keptOrdinal);
+        assert.equal(item?.type, "dynamic_tool");
+        if (item?.type === "dynamic_tool") {
+          assert.include(JSON.stringify(item.output), tag.repeat(100));
+        }
+      }
+      const cmd = byOrdinal.get(5);
+      assert.equal(cmd?.type, "command_execution");
+      if (cmd?.type === "command_execution") {
+        assert.include(cmd.output ?? "", "HEAD_6KB");
+        assert.include(cmd.output ?? "", "output compacted from history");
+        assert.include(cmd.output ?? "", "TAIL_6KB");
+        assert.isAtMost(Buffer.byteLength(cmd.output ?? "", "utf8"), 2_048);
+      }
+
+      // Repeated maintenance passes keep the last two screenshots intact and do no duplicate work.
+      const secondPass = yield* maintenance.pruneEventStore();
+      assert.equal(secondPass.compactedTurnItemCount, 0);
+    }).pipe(Effect.provide(layerTest)),
+);

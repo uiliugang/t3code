@@ -764,8 +764,8 @@ it.effect("leaves a small write below the checkpoint threshold and only idles", 
     yield* Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const checkpointer = checkpointWorkers.at(-1)!;
-      assert.equal(workerConfigs.get(checkpointer)?.workerData?.frames, 1_000);
-      assert.equal(workerConfigs.get(checkpointer)?.workerData?.idleMs, 2_000);
+      assert.equal(workerConfigs.get(checkpointer)?.workerData?.frames, 4_000);
+      assert.equal(workerConfigs.get(checkpointer)?.workerData?.idleMs, 30_000);
       const checked = Effect.callback<{ readonly log: number; readonly checkpointed: number }>(
         (resume) => {
           const onMessage = (message: {

@@ -146,6 +146,8 @@ const PROVIDER_LOGS_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 const PROVIDER_LOGS_RECENT_GRACE_MS = 60 * 60 * 1_000;
 /** A truncated merged-PR listing cannot prove absence for this long before re-querying. */
 const UNMERGED_BRANCH_PR_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
+/** Unmerged per-branch PR lookups stay cached across rapid automatic sweeps until SHA/merge/manual refresh. */
+const RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS = 15 * 60 * 1_000;
 const MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES = 2_048;
 const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} days`);
 // Give settle scripts time to open terminals that protect the worktree.
@@ -477,8 +479,15 @@ const make = Effect.gen(function* () {
   const orphanSizes = new Map<string, number | null>();
   // Pull request lookups shared by worktree and branch cleanup within one sweep.
   const sweepPullRequests = new Map<string, GitManager.GitBranchPullRequest | null>();
-  // Branches a truncated merged-PR listing did not cover, kept across automatic sweeps.
-  const unmergedBranchPrCache = new Map<string, number>();
+  // Unmerged (repo, branch, sha) PR proofs reused across automatic sweeps until TTL, merge, or manual run.
+  const unmergedBranchPrCache = new Map<
+    string,
+    {
+      readonly checkedAt: number;
+      readonly expiresAt: number;
+      readonly seenInMergedPrList: boolean;
+    }
+  >();
 
   const pathKey = (target: string) => path.resolve(target);
   const inside = (root: string, target: string) => {
@@ -3623,18 +3632,21 @@ const make = Effect.gen(function* () {
                 pr.headSha === branch.sha;
               yield* loadMergedPrBranches();
               const branchKey = `${common}\0${branch.name}\0${branch.sha}`;
+              const seenInMergedPrList = mergedPrBranches?.has(branch.name) === true;
+              const absentFromTruncatedMergedList =
+                mergedPrBranches !== null && mergedPrListTruncated && !seenInMergedPrList;
               let queryBranch = true;
-              if (mergedPrBranches !== null) {
-                if (!mergedPrBranches.has(branch.name)) {
-                  if (!mergedPrListTruncated) queryBranch = false;
-                  else {
-                    const checkedAt = unmergedBranchPrCache.get(branchKey);
-                    if (
-                      checkedAt !== undefined &&
-                      now - checkedAt < UNMERGED_BRANCH_PR_CACHE_TTL_MS
-                    )
-                      queryBranch = false;
-                  }
+              if (mergedPrBranches !== null && !seenInMergedPrList && !mergedPrListTruncated) {
+                queryBranch = false;
+              } else if (trigger !== "manual") {
+                const cached = unmergedBranchPrCache.get(branchKey);
+                if (
+                  cached !== undefined &&
+                  cached.checkedAt <= now &&
+                  now < cached.expiresAt &&
+                  (!seenInMergedPrList || cached.seenInMergedPrList)
+                ) {
+                  queryBranch = false;
                 }
               }
               if (queryBranch) {
@@ -3667,19 +3679,21 @@ const make = Effect.gen(function* () {
                     merged = mergedMatches(confirmed);
                   }
                 }
-                if (
-                  !merged &&
-                  mergedPrBranches !== null &&
-                  mergedPrListTruncated &&
-                  !mergedPrBranches.has(branch.name)
-                ) {
+                if (!merged) {
+                  const ttlMs = absentFromTruncatedMergedList
+                    ? UNMERGED_BRANCH_PR_CACHE_TTL_MS
+                    : RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS;
                   // Re-insert to keep the entry newest, and evict the oldest when full.
                   unmergedBranchPrCache.delete(branchKey);
                   if (unmergedBranchPrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
                     const oldest = unmergedBranchPrCache.keys().next().value;
                     if (oldest !== undefined) unmergedBranchPrCache.delete(oldest);
                   }
-                  unmergedBranchPrCache.set(branchKey, now);
+                  unmergedBranchPrCache.set(branchKey, {
+                    checkedAt: now,
+                    expiresAt: now + ttlMs,
+                    seenInMergedPrList,
+                  });
                 }
               }
             }
@@ -4103,10 +4117,9 @@ const make = Effect.gen(function* () {
     // cross-sweep negative cache so the user sees fresh answers.
     sweepPullRequests.clear();
     if (trigger === "manual") unmergedBranchPrCache.clear();
-    for (const [key, checkedAt] of unmergedBranchPrCache)
+    for (const [key, entry] of unmergedBranchPrCache)
       // A backwards wall-clock jump would otherwise keep the entry forever.
-      if (checkedAt > now || now - checkedAt >= UNMERGED_BRANCH_PR_CACHE_TTL_MS)
-        unmergedBranchPrCache.delete(key);
+      if (entry.checkedAt > now || now >= entry.expiresAt) unmergedBranchPrCache.delete(key);
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
@@ -4275,6 +4288,14 @@ const make = Effect.gen(function* () {
       const repository = GitManager.pullRequestRepositoryKey(merge.url);
       if (project === undefined || repository === null) return;
       const cwd = project.workspaceRoot;
+      if (!(yield* fs.exists(cwd))) return;
+      const repositoryCheck = yield* git.execute({
+        operation: "StorageCleanup.synchronizeMergedBase",
+        cwd,
+        args: ["rev-parse", "--is-inside-work-tree"],
+        allowNonZeroExit: true,
+      });
+      if (repositoryCheck.exitCode !== 0 || repositoryCheck.stdout.trim() !== "true") return;
       const execute = (args: string[], directory = cwd) =>
         git.execute({
           operation: "StorageCleanup.synchronizeMergedBase",
