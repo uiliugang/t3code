@@ -55,6 +55,9 @@ export function SettingsProjectGroupingRouteScreen() {
   const boringSidebarEnabled =
     AsyncResult.isSuccess(preferencesResult) &&
     preferencesResult.value.boringSidebarEnabled === true;
+  const boringSidebarMultilineRows =
+    !AsyncResult.isSuccess(preferencesResult) ||
+    preferencesResult.value.boringSidebarMultilineRows !== false;
 
   return (
     <SettingsScreen title={t("General")}>
@@ -92,6 +95,18 @@ export function SettingsProjectGroupingRouteScreen() {
               void savePreferences({ boringSidebarEnabled: value });
             }}
           />
+          {boringSidebarEnabled ? (
+            <SettingsSwitchRow
+              icon="text.alignleft"
+              label={gt`Use Thread rows layout in folders`}
+              subtitle={gt`Show folder threads with the items you arrange in Thread rows instead of a single line.`}
+              value={boringSidebarMultilineRows}
+              disabled={!preferencesReady}
+              onValueChange={(value) => {
+                void savePreferences({ boringSidebarMultilineRows: value });
+              }}
+            />
+          ) : null}
         </SettingsSection>
         <WorkingSectionSettings />
         <NewThreadSettingsSection />

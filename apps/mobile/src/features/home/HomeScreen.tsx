@@ -495,6 +495,7 @@ export function HomeScreen(props: HomeScreenProps) {
     workingShelfEnabled,
     workingShelfExpanded,
     boringSidebarEnabled,
+    boringSidebarMultilineRows,
     collapsedProjectFolderKeys,
     toggleSettledShelf,
     toggleSnoozedShelf,
@@ -768,6 +769,7 @@ export function HomeScreen(props: HomeScreenProps) {
     return (
       <ThreadListV2Row
         rowLayout={rowLayout}
+        folderRowsMultiline={boringSidebarMultilineRows}
         pane={sidebarSurface ? "sidebar" : "screen"}
         selected={threadKey === selectedThreadKey}
         selectionMode={selectionMode}
@@ -876,6 +878,7 @@ export function HomeScreen(props: HomeScreenProps) {
     folderScopeByKey,
     threadSearchMatchByKey,
     rowLayout,
+    boringSidebarMultilineRows,
   };
 
   // A hidden list gets no layout, so it never reports its rows as laid out.
@@ -1048,7 +1051,9 @@ export function HomeScreen(props: HomeScreenProps) {
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}
                 getItemType={(item) =>
-                  item.type === "v2-thread" ? `v2-thread:${item.item.variant}` : item.type
+                  item.type === "v2-thread"
+                    ? `v2-thread:${item.item.variant}${item.item.variant === "folder" && boringSidebarMultilineRows ? "-multiline" : ""}`
+                    : item.type
                 }
                 itemsAreEqual={homeItemsAreEqual}
                 estimatedItemSize={ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT}

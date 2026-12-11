@@ -8979,6 +8979,8 @@
   "6274c9c302ffafc6": "Sidebar",
   "62cddbc449120348": "Group threads into project folders",
   "a715e112ad63332b": "Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
+  "b47dfec8b154a071": "Use Thread rows layout in folders",
+  "d014632d87c73079": "Show folder threads with the items you arrange in Thread rows instead of a single line.",
   "29a061fbe49d10e2": "Failed to update project",
   "968bcc4426330d6d": "This connection can no longer change it.",
   "0a024541e6199e37": ["Failed to update \"", ["project"], "\""],

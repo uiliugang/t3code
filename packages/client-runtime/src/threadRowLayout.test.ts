@@ -4,6 +4,7 @@ import {
   insertSidebarRowSpacer,
   MOBILE_DEFAULT_STORED_LAYOUT,
   moveSidebarRowToken,
+  resolveFolderSidebarRowLayout,
   resolveSidebarRowLayout,
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
@@ -90,5 +91,60 @@ describe.each([
         );
       }
     }
+  });
+});
+
+describe("resolveFolderSidebarRowLayout", () => {
+  it("hides project tokens from mobile's default layout while preserving title wrap, bottom items, and keepLines", () => {
+    const mobileDefault = withoutSidebarRowItem(
+      resolveSidebarRowLayout({}, MOBILE_DEFAULT_STORED_LAYOUT),
+      "terminals",
+    );
+    const folderLayout = resolveFolderSidebarRowLayout(mobileDefault);
+    expect(ids(folderLayout.top)).toEqual(["title", "time"]);
+    expect(folderLayout.top[0]?.form).toBe("wrap");
+    expect(ids(folderLayout.middle)).toEqual([]);
+    expect(ids(folderLayout.bottom)).toEqual(["environment", "spacer", "pullRequest", "agents"]);
+    expect(ids(folderLayout.hidden)).toContain("projectIcon");
+    expect(ids(folderLayout.hidden)).toContain("projectName");
+    expect(folderLayout.keepLines).toEqual(["middle", "bottom"]);
+  });
+
+  it("promotes the middle line when removing project tokens leaves only time and spacer on top", () => {
+    const webDefault = resolveSidebarRowLayout({});
+    const folderLayout = resolveFolderSidebarRowLayout(webDefault);
+    expect(ids(folderLayout.top)).toEqual(["title", "time"]);
+    expect(ids(folderLayout.middle)).toEqual([]);
+    expect(ids(folderLayout.bottom)).toEqual([
+      "environment",
+      "spacer",
+      "terminals",
+      "subagents",
+      "pullRequest",
+      "issues",
+      "agents",
+    ]);
+    expect(ids(folderLayout.hidden)).toContain("projectIcon");
+    expect(ids(folderLayout.hidden)).toContain("projectName");
+  });
+
+  it("preserves custom three-line layouts and removes trailing spacers left by removed project items", () => {
+    const custom = resolveSidebarRowLayout(
+      {
+        top: ["title:truncate", "spacer", "projectIcon"],
+        middle: ["branch:compact"],
+        bottom: ["projectName", "spacer", "agents", "time"],
+        hidden: ["environment:wide", "pullRequest", "terminals", "subagents", "issues"],
+        keep: [],
+      },
+      MOBILE_DEFAULT_STORED_LAYOUT,
+    );
+    const folderLayout = resolveFolderSidebarRowLayout(custom);
+    expect(ids(folderLayout.top)).toEqual(["title"]);
+    expect(folderLayout.top[0]?.form).toBe("truncate");
+    expect(ids(folderLayout.middle)).toEqual(["branch"]);
+    expect(folderLayout.middle[0]?.form).toBe("compact");
+    expect(ids(folderLayout.bottom)).toEqual(["spacer", "agents", "time"]);
+    expect(folderLayout.keepLines).toEqual([]);
   });
 });
