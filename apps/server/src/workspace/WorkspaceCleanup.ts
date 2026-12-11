@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
 import { ThreadId, ThreadWorkspaceRevision, WorkspaceRevisionId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -10,6 +12,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { makeWorktreeFileInspection } from "../vcs/worktreeFileInspection.ts";
 import { removeLinkedWorktree } from "../vcs/worktreeRemoval.ts";
+import { isGeneratedWorkspaceContainer } from "../worktreesDirectory.ts";
 import * as WorkspaceRepositoryResolver from "./WorkspaceRepositoryResolver.ts";
 import { withWorkspaceLeases } from "./workspaceLease.ts";
 
@@ -206,6 +209,27 @@ export const layer = Layer.effect(
                     Effect.provideService(Path.Path, path),
                     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                   );
+                  const parent = path.dirname(resource.checkoutRoot);
+                  if (
+                    isGeneratedWorkspaceContainer(path.basename(parent)) &&
+                    input.managedRoots.some(
+                      (root) => path.resolve(root) === path.resolve(path.dirname(parent)),
+                    ) &&
+                    (yield* fs.readDirectory(parent).pipe(
+                      Effect.map((entries) => entries.length === 0),
+                      Effect.orElseSucceed(() => false),
+                    ))
+                  ) {
+                    const occupied = yield* input
+                      .isOccupied(parent)
+                      .pipe(Effect.orElseSucceed(() => true));
+                    if (!occupied) {
+                      yield* Effect.tryPromise({
+                        try: () => NodeFSP.rmdir(parent),
+                        catch: () => undefined,
+                      }).pipe(Effect.ignore);
+                    }
+                  }
                   yield* sql`UPDATE workspace_cleanup_resources SET stage = 'removed' WHERE revision_id = ${workspace.id} AND resource_id = ${resource.id}`;
                 }
               }),

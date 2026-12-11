@@ -188,6 +188,7 @@ describe("scoped settings writes", () => {
           rules: {
             worktreeAfterDays: 12,
             worktreeSettledAfterDays: null,
+            worktreeSubagentSettledAfterDays: null,
             worktreeOnDelete: true,
             worktreeOnMerge: true,
             worktreeUnchanged: false,
@@ -213,6 +214,7 @@ describe("scoped settings writes", () => {
       {
         worktreeAfterDays: 12,
         worktreeSettledAfterDays: null,
+        worktreeSubagentSettledAfterDays: null,
         worktreeOnDelete: false,
         worktreeOnMerge: true,
         worktreeUnchanged: false,
@@ -221,6 +223,7 @@ describe("scoped settings writes", () => {
       {
         worktreeAfterDays: null,
         worktreeSettledAfterDays: null,
+        worktreeSubagentSettledAfterDays: null,
         worktreeOnDelete: false,
         worktreeOnMerge: false,
         worktreeUnchanged: false,
@@ -419,6 +422,7 @@ describe("scoped settings writes", () => {
               rules: {
                 worktreeAfterDays: 8,
                 worktreeSettledAfterDays: null,
+                worktreeSubagentSettledAfterDays: null,
                 worktreeOnDelete: false,
                 worktreeOnMerge: true,
                 worktreeUnchanged: false,
@@ -471,6 +475,7 @@ describe("scoped settings writes", () => {
             rules: {
               worktreeAfterDays: 8,
               worktreeSettledAfterDays: null,
+              worktreeSubagentSettledAfterDays: null,
               worktreeOnDelete: true,
               worktreeOnMerge: true,
               worktreeUnchanged: false,
@@ -487,6 +492,8 @@ describe("scoped settings writes", () => {
               worktreeAfterDays: 30,
               worktreeSettledAfterDays:
                 DEFAULT_SERVER_SETTINGS.storageCleanup.worktreeSettledAfterDays,
+              worktreeSubagentSettledAfterDays:
+                DEFAULT_SERVER_SETTINGS.storageCleanup.worktreeSubagentSettledAfterDays,
               worktreeOnDelete: true,
               worktreeOnMerge: false,
               worktreeUnchanged: false,

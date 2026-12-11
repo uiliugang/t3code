@@ -103,19 +103,6 @@ const failure = (cause: unknown) =>
         cause,
       });
 
-const hasProtectedFiles = (
-  entries: ReadonlyArray<string>,
-  keepWhen: WorktreeKeepWhen | undefined,
-  allowIgnoredFiles: boolean,
-) =>
-  entries.some((entry) => {
-    if (entry.startsWith("!! ")) {
-      if (keepWhen === "any-local-files") return !/(^|\/)node_modules\//.test(entry.slice(3));
-      return keepWhen === undefined && !allowIgnoredFiles;
-    }
-    return keepWhen !== "tracked-changes" || !entry.startsWith("?? ");
-  });
-
 /** `threadIds` narrows the expensive per-group inspection to the given threads. */
 export type ManagedWorktreesListOptions = ManagedWorktreesListInput & {
   readonly threadIds?: ReadonlySet<ThreadId>;
@@ -683,7 +670,55 @@ const make = Effect.gen(function* () {
       managedRoots: yield* roots(resolveCanonical),
     };
   });
-  const { hasSubmoduleFiles } = yield* makeWorktreeFileInspection;
+  const removeEmptyWorkspaceContainer = Effect.fn("ManagedWorktrees.removeEmptyWorkspaceContainer")(
+    function* (input: {
+      readonly checkoutPath: string;
+      readonly managedRoots: ReadonlyArray<string>;
+      readonly projectPaths: ReadonlyArray<string>;
+      readonly otherRegisteredInsideParent: boolean;
+      readonly idleTarget: Pick<Group, "id" | "threads">;
+    }) {
+      const parent = path.dirname(input.checkoutPath);
+      if (
+        !isGeneratedWorkspaceContainer(path.basename(parent)) ||
+        !input.managedRoots.includes(path.dirname(parent)) ||
+        input.managedRoots.some((root) => contains(parent, root)) ||
+        input.projectPaths.some((root) => contains(parent, root)) ||
+        input.otherRegisteredInsideParent
+      )
+        return;
+      const empty = yield* fs.readDirectory(parent).pipe(
+        Effect.map((entries) => entries.length === 0),
+        Effect.orElseSucceed(() => false),
+      );
+      if (!empty) return;
+      // An open terminal or provider session can be using the now-empty container.
+      yield* assertIdle({ ...input.idleTarget, paths: [parent] }).pipe(
+        Effect.andThen(Effect.tryPromise({ try: () => NodeFSP.rmdir(parent), catch: failure })),
+        Effect.ignore,
+      );
+    },
+  );
+  const { hasSubmoduleFiles, isDisposableIgnoredEntry } = yield* makeWorktreeFileInspection;
+  const hasProtectedWorktreeFiles = Effect.fn("ManagedWorktrees.hasProtectedFiles")(function* (
+    cwd: string,
+    entries: ReadonlyArray<string>,
+    keepWhen: WorktreeKeepWhen | undefined,
+    allowIgnoredFiles: boolean,
+  ) {
+    for (const entry of entries) {
+      if (entry.startsWith("!! ")) {
+        if (keepWhen === "any-local-files") {
+          if (!(yield* isDisposableIgnoredEntry(cwd, entry.slice(3)))) return true;
+          continue;
+        }
+        if (keepWhen === undefined && !allowIgnoredFiles) return true;
+        continue;
+      }
+      if (keepWhen !== "tracked-changes" || !entry.startsWith("?? ")) return true;
+    }
+    return false;
+  });
   const inspect = Effect.fn("ManagedWorktrees.inspect")(function* (
     group: Group,
     context: Effect.Success<ReturnType<typeof inspectionContext>>,
@@ -819,7 +854,7 @@ const make = Effect.gen(function* () {
             reason ??= "The status output was truncated; this worktree was retained.";
           const entries = status.stdout.split("\0").filter(Boolean);
           resource.ignoredFiles = entries.some((entry) => entry.startsWith("!! "));
-          if (hasProtectedFiles(entries, keepWhen, true))
+          if (yield* hasProtectedWorktreeFiles(checkout, entries, keepWhen, true))
             reason ??= "This worktree has local changes or untracked files.";
           const ref = yield* git.execute({
             operation: "ManagedWorktrees.branch",
@@ -1119,11 +1154,12 @@ const make = Effect.gen(function* () {
                   });
                   if (
                     status.stdoutTruncated ||
-                    hasProtectedFiles(
+                    (yield* hasProtectedWorktreeFiles(
+                      resource.identity.checkoutRoot,
                       status.stdout.split("\0").filter(Boolean),
                       options?.keepWhen,
                       input.deleteIgnoredFiles,
-                    )
+                    ))
                   )
                     return yield* new ManagedWorktreeError({
                       detail:
@@ -1174,28 +1210,18 @@ const make = Effect.gen(function* () {
                     Effect.provideService(Path.Path, path),
                     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                   );
-                  const parent = path.dirname(resource.identity.checkoutRoot);
-                  if (
-                    isGeneratedWorkspaceContainer(path.basename(parent)) &&
-                    checkedContext.registrationsComplete &&
-                    checkedContext.managedRoots.includes(path.dirname(parent)) &&
-                    !checkedContext.managedRoots.some((root) => contains(parent, root)) &&
-                    !checkedContext.projectPaths.some((root) => contains(parent, root)) &&
-                    ![...checkedContext.registeredPaths].some(
-                      (checkout) => contains(parent, checkout) && !current.paths.includes(checkout),
-                    ) &&
-                    (yield* fs.readDirectory(parent).pipe(
-                      Effect.map((entries) => entries.length === 0),
-                      Effect.orElseSucceed(() => false),
-                    ))
-                  ) {
-                    // An open terminal or provider session can be using the now-empty container.
-                    yield* assertIdle({ ...current, paths: [parent] }).pipe(
-                      Effect.andThen(
-                        Effect.tryPromise({ try: () => NodeFSP.rmdir(parent), catch: failure }),
+                  if (checkedContext.registrationsComplete) {
+                    const parent = path.dirname(resource.identity.checkoutRoot);
+                    yield* removeEmptyWorkspaceContainer({
+                      checkoutPath: resource.identity.checkoutRoot,
+                      managedRoots: checkedContext.managedRoots,
+                      projectPaths: checkedContext.projectPaths,
+                      otherRegisteredInsideParent: [...checkedContext.registeredPaths].some(
+                        (checkout) =>
+                          contains(parent, checkout) && !current.paths.includes(checkout),
                       ),
-                      Effect.ignore,
-                    );
+                      idleTarget: current,
+                    });
                   }
                   snapshot = Object.assign({}, snapshot, {
                     resources: snapshot.resources.map((entry) =>
@@ -1415,8 +1441,28 @@ const make = Effect.gen(function* () {
     );
     const preparing = yield* sql<{ path: string }>`
       SELECT json_extract(r.value, '$.path') AS path
-      FROM workspace_preparations, json_each(payload_json, '$.resources') r
+      FROM workspace_preparations p, json_each(p.payload_json, '$.resources') r
       WHERE json_extract(r.value, '$.path') IS NOT NULL
+        AND (
+          json_extract(r.value, '$.ready') IS NOT 1
+          OR EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs run
+            WHERE run.thread_id = p.thread_id
+              AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_restores wr
+            WHERE wr.thread_id = p.thread_id AND wr.stage != 'complete'
+          )
+          OR NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads t
+            WHERE t.thread_id = p.thread_id
+              AND (
+                t.deleted_at IS NOT NULL
+                OR (json_valid(t.payload_json) AND json_extract(t.payload_json, '$.workspace') IS NOT NULL)
+              )
+          )
+        )
     `;
     const pendingPaths = yield* Effect.forEach(preparing, (row) => canonical(row.path));
     const sources = [
@@ -1490,9 +1536,26 @@ const make = Effect.gen(function* () {
       )
     )
       reason ??= "This directory is used by a project checkout.";
+    const damagedSettledWorktree =
+      marker === null &&
+      context.managedRoots.some((root) => root !== target && contains(root, target)) &&
+      members.some(({ paths }) => paths.includes(target)) &&
+      members.every(
+        ({ thread }) =>
+          thread.deletedAt !== null ||
+          ((thread.workspace !== undefined || thread.branch !== null) &&
+            thread.pinnedAt == null &&
+            thread.settledOverride !== "active" &&
+            (thread.settledAt !== null || thread.archivedAt !== null)),
+      );
+    const foreignScope = context.scopes.some(
+      (scope) =>
+        scope.paths.some(overlaps) &&
+        (!damagedSettledWorktree || !members.some(({ thread }) => thread.id === scope.threadId)),
+    );
     if (
-      members.some(({ thread }) => thread.deletedAt === null) ||
-      context.scopes.some((scope) => scope.paths.some(overlaps))
+      (!damagedSettledWorktree && members.some(({ thread }) => thread.deletedAt === null)) ||
+      foreignScope
     )
       reason ??= "This directory is still referenced by a thread or its history.";
     if (
@@ -1615,7 +1678,7 @@ const make = Effect.gen(function* () {
         threads,
       ]),
     };
-    return { checked, identity, nestedRepositories };
+    return { checked, identity, nestedRepositories, damagedSettledWorktree };
   });
   const residualResults = yield* Ref.make<ReadonlyArray<ManagedWorktreeResult>>([]);
   const listResiduals = Effect.gen(function* () {
@@ -1638,10 +1701,15 @@ const make = Effect.gen(function* () {
         });
         continue;
       }
-      const { checked, nestedRepositories } = inspected.success;
+      const { checked, nestedRepositories, damagedSettledWorktree } = inspected.success;
       for (const repository of nestedRepositories) pending.add(repository);
-      // Live worktrees already have their own management list.
-      if (checked.threads.length > 0 && checked.threads.every((thread) => !thread.deleted))
+      // Live worktrees already have their own management list, except damaged worktrees
+      // whose `.git` metadata is gone and whose threads have settled.
+      if (
+        !(damagedSettledWorktree && nestedRepositories.length === 0) &&
+        checked.threads.length > 0 &&
+        checked.threads.every((thread) => !thread.deleted)
+      )
         continue;
       rows.push({
         ...checked,
@@ -1706,6 +1774,19 @@ const make = Effect.gen(function* () {
                   Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 );
               } else yield* fs.remove(checked.path, { recursive: true });
+              const parent = path.dirname(checked.path);
+              yield* removeEmptyWorkspaceContainer({
+                checkoutPath: checked.path,
+                managedRoots: context.managedRoots,
+                projectPaths: context.projectPaths,
+                otherRegisteredInsideParent: context.registered.some(
+                  (entry) =>
+                    entry.path !== null &&
+                    contains(parent, entry.path) &&
+                    entry.path !== checked.path,
+                ),
+                idleTarget: { id: parent, threads: [] },
+              });
               return "removed" as const;
             }),
           ),

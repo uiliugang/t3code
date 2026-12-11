@@ -769,6 +769,8 @@ export function applyServerSettingsPatch(
                     worktreeKeepWhen: next.storageCleanup.worktreeKeepWhen,
                     worktreeAfterDays: next.storageCleanup.worktreeAfterDays,
                     worktreeSettledAfterDays: next.storageCleanup.worktreeSettledAfterDays,
+                    worktreeSubagentSettledAfterDays:
+                      next.storageCleanup.worktreeSubagentSettledAfterDays,
                     worktreeOnMerge: next.storageCleanup.worktreeOnMerge,
                     worktreeOnDelete: next.storageCleanup.worktreeOnDelete,
                     worktreeUnchanged: next.storageCleanup.worktreeUnchanged,
