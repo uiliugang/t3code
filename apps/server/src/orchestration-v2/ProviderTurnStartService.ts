@@ -3269,7 +3269,7 @@ export const layer: Layer.Layer<
               fileSystem,
               path,
               roots,
-              thread.lineage.sideChat === true
+              thread.lineage.sideChat === true || thread.lineage.readOnlyWorkspace === true
                 ? turn
                 : withWorkspaceLeases(
                     roots.map((root) => `checkout:${root}`),

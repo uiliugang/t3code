@@ -555,21 +555,35 @@ export function parseSettingsFile(contents: string): SettingsFile {
   assertSettingsFileSize(new TextEncoder().encode(contents).byteLength);
   try {
     const raw: unknown = JSON.parse(contents);
-    const file = decodeSettingsFile(
+    const normalized =
+      Predicate.isObject(raw) &&
+      !Array.isArray(raw) &&
       Predicate.hasProperty(raw, "scope") &&
-        raw.scope === "application" &&
-        Predicate.hasProperty(raw, "server") &&
-        Predicate.isObject(raw.server) &&
-        !Array.isArray(raw.server)
+      raw.scope === "application"
         ? {
             ...raw,
-            server: Struct.omit(raw.server, ["workItemDiscoveryEnabled", "workItemDiscoveryLimit"]),
+            ...(Predicate.hasProperty(raw, "server") &&
+            Predicate.isObject(raw.server) &&
+            !Array.isArray(raw.server)
+              ? {
+                  server: Struct.omit(raw.server, [
+                    "workItemDiscoveryEnabled",
+                    "workItemDiscoveryLimit",
+                  ]),
+                }
+              : {}),
+            ...(Predicate.hasProperty(raw, "clientSettings") &&
+            Predicate.isObject(raw.clientSettings) &&
+            !Array.isArray(raw.clientSettings)
+              ? {
+                  clientSettings: Struct.omit(raw.clientSettings, ["agentStatusColors"]),
+                }
+              : {}),
           }
-        : raw,
-      {
-        onExcessProperty: "error",
-      },
-    );
+        : raw;
+    const file = decodeSettingsFile(normalized, {
+      onExcessProperty: "error",
+    });
     if (
       file.scope === "application" &&
       file.keybindings.some((rule) => !compileResolvedKeybindingRule(rule))
