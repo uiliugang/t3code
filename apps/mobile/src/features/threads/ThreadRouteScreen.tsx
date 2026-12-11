@@ -183,6 +183,10 @@ export interface BotTabChromeProps {
   readonly subtitle?: string | null;
   readonly actions: ReadonlyArray<AppBarAction>;
   readonly menus?: ReadonlyArray<AppBarMenu>;
+  /** In-stream Bot decision cards; the thread feed renders it at the end of the conversation. */
+  readonly feedFooter?: ReactNode;
+  /** The queue dock drawn directly above the composer. */
+  readonly composerAccessory?: ReactNode;
 }
 
 const BotTabChromeContext = createContext<BotTabChromeProps | null>(null);
@@ -1610,6 +1614,8 @@ function ThreadRouteContent(
       />
       <ThreadScreenBinding
         botTab={props.botTab !== undefined}
+        botFeedFooter={props.botTab?.feedFooter ?? null}
+        botComposerAccessory={props.botTab?.composerAccessory ?? null}
         header={
           props.inspectorPresentation ? null : props.botTab ? (
             <AppBar

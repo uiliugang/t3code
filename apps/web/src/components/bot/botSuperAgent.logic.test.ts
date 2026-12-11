@@ -2,13 +2,10 @@ import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  contextUsagePercent,
   contractLinePreview,
   countOpenCircuits,
   countWatchdogAttention,
   formatRecoveryCount,
-  formatTokenCount,
-  formatTokenUsage,
   parseLaneContract,
   rankInboxItems,
   rankWatchdogTargets,
@@ -39,33 +36,6 @@ const target = (
     confirmationReason: null,
     ...overrides,
   }) as Parameters<typeof rankWatchdogTargets>[0][number];
-
-describe("token formatting", () => {
-  it("formats compact counts", () => {
-    expect(formatTokenCount(0)).toBe("0");
-    expect(formatTokenCount(912)).toBe("912");
-    expect(formatTokenCount(18_400)).toBe("18.4k");
-    expect(formatTokenCount(200_000)).toBe("200k");
-    expect(formatTokenCount(1_250_000)).toBe("1.3M");
-    expect(formatTokenCount(null)).toBe("—");
-    expect(formatTokenCount(Number.NaN)).toBe("—");
-  });
-
-  it("formats a usage pair", () => {
-    expect(formatTokenUsage(18_400, 200_000)).toBe("18.4k / 200k");
-    expect(formatTokenUsage(null, 200_000)).toBe("0 / 200k");
-    expect(formatTokenUsage(18_400, null)).toBe("18.4k");
-    expect(formatTokenUsage(null, null)).toBe("—");
-  });
-
-  it("clamps context usage percent", () => {
-    expect(contextUsagePercent(50, 200)).toBe(25);
-    expect(contextUsagePercent(500, 200)).toBe(100);
-    expect(contextUsagePercent(-10, 200)).toBe(0);
-    expect(contextUsagePercent(10, 0)).toBe(0);
-    expect(contextUsagePercent(null, 200)).toBe(0);
-  });
-});
 
 describe("lane contract parsing", () => {
   it("extracts summary fields", () => {

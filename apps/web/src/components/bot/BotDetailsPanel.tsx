@@ -20,7 +20,6 @@ import {
 import { Menu, MenuPopup } from "../ui/menu";
 import { BotDetailsItemsMenuItems } from "./BotDetailsItemsMenu";
 import { BotSupervisedThreadsPanel } from "./BotSupervisedThreadsPanel";
-import { BotWatchdogSummary } from "./BotWatchdogSummary";
 import {
   BOT_DETAILS_BLOCKS,
   BOT_DETAILS_ITEMS,
@@ -88,9 +87,6 @@ export function BotDetailsPanel(props: BotDetailsPanelProps) {
           ) : null,
           supervisedThreads: visible.supervisedThreads ? (
             <BotSupervisedThreadsPanel environmentId={props.environmentId} />
-          ) : null,
-          watchdog: visible.watchdog ? (
-            <BotWatchdogSummary environmentId={props.environmentId} />
           ) : null,
           tasks:
             visible.tasks && props.taskList ? (

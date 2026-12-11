@@ -206,10 +206,25 @@ vi.mock("./components/SettingsScreen", () => ({
 }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
 vi.mock("./components/SettingsSwitchRow", () => ({
-  SettingsSwitchRow: ({ label, value }: { label: ReactNode; value?: boolean }) => (
-    <div data-row="switch" data-value={String(value)}>
+  SettingsSwitchRow: ({
+    label,
+    value,
+    disabled,
+    onValueChange,
+  }: {
+    label: ReactNode;
+    value?: boolean;
+    disabled?: boolean;
+    onValueChange?: (value: boolean) => void;
+  }) => (
+    <button
+      data-row="switch"
+      data-value={String(value)}
+      data-disabled={String(disabled)}
+      onClick={() => onValueChange?.(!value)}
+    >
       {label}
-    </div>
+    </button>
   ),
 }));
 vi.mock("./settings-environment-filter", () => ({
@@ -293,6 +308,10 @@ const listRowButton = (label: string) =>
 const sheetTitles = () =>
   [...container.querySelectorAll<HTMLElement>("[data-sheet-title]")].map(
     (element) => element.dataset.sheetTitle,
+  );
+const switchRow = (label: string) =>
+  [...container.querySelectorAll<HTMLButtonElement>('[data-row="switch"]')].find(
+    (button) => button.textContent?.trim() === label,
   );
 const writes = () => mocks.writeSettings.mock.calls.map((call) => call[1]);
 const typeInto = async (input: HTMLInputElement, value: string) =>
@@ -537,5 +556,64 @@ describe("SettingsBotRouteScreen", () => {
       (candidate) => candidate.textContent?.trim() === "Semantic stall inspection",
     );
     expect(row?.dataset.value).toBe("false");
+  });
+
+  it("keeps the name field editable and rolls an unapplied toggle back to the server value", async () => {
+    mocks.availableTargets = [machineA];
+    mocks.selectedTargets = [machineA];
+    let resolveWrite: () => void = () => {};
+    mocks.writeSettings.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolveWrite = () => resolve(undefined);
+        }),
+    );
+    renderScreen("a");
+
+    const input = nameInput();
+    expect(input?.disabled).toBe(false);
+
+    await act(async () => switchRow("Automatically fix issues before reporting")!.click());
+
+    expect(writes()).toEqual([[{ environmentId: id("a"), patch: { botAutoRemediate: false } }]]);
+    // The in-flight write must not flip the name field to read-only (Android would jump the
+    // ScrollView to it) and the switch must show its new value immediately.
+    expect(nameInput()?.disabled).toBe(false);
+    expect(switchRow("Automatically fix issues before reporting")?.dataset.value).toBe("false");
+
+    await act(async () => resolveWrite());
+    // The write settled but the server never adopted the value, so the switch rolls back instead
+    // of staying stuck on an override that no longer has a pending write.
+    expect(nameInput()?.disabled).toBe(false);
+    expect(switchRow("Automatically fix issues before reporting")?.dataset.value).toBe("true");
+  });
+
+  it("keeps a rapid true -> false -> true toggle on true while the queued write finishes", async () => {
+    mocks.availableTargets = [machineA];
+    mocks.selectedTargets = [machineA];
+    const resolvers: Array<() => void> = [];
+    mocks.writeSettings.mockImplementation(
+      () =>
+        new Promise<undefined>((resolve) => {
+          resolvers.push(() => resolve(undefined));
+        }),
+    );
+    renderScreen("a");
+
+    const toggle = () => switchRow("Automatically fix issues before reporting")!.click();
+    await act(async () => toggle());
+    expect(switchRow("Automatically fix issues before reporting")?.dataset.value).toBe("false");
+    await act(async () => toggle());
+    // The second patch is queued behind the first instead of starting a parallel write.
+    expect(writes()).toHaveLength(1);
+    expect(switchRow("Automatically fix issues before reporting")?.dataset.value).toBe("true");
+
+    // Write 1 settles while write 2 starts: the override must not flicker back to false.
+    await act(async () => resolvers[0]!());
+    expect(writes()).toHaveLength(2);
+    expect(switchRow("Automatically fix issues before reporting")?.dataset.value).toBe("true");
+
+    await act(async () => resolvers[1]!());
+    expect(switchRow("Automatically fix issues before reporting")?.dataset.value).toBe("true");
   });
 });

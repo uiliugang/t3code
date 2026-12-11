@@ -493,6 +493,8 @@ export interface ComposerDraft {
   readonly interactionMode?: ProviderInteractionMode;
   /** `/clear` armed this draft: its next message starts a fresh provider session. */
   readonly freshContext?: boolean;
+  /** Explicit Bot supervision for the new thread; absent inherits the environment default. */
+  readonly botSupervision?: boolean;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
   readonly project?: ComposerDraftProject;
 }
@@ -567,6 +569,7 @@ export type ComposerDraftSettingsUpdate = Pick<
   | "runtimeMode"
   | "interactionMode"
   | "freshContext"
+  | "botSupervision"
   | "workspaceSelection"
   | "project"
 >;
@@ -602,6 +605,7 @@ const ComposerDraftSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
   freshContext: Schema.optional(Schema.Boolean),
+  botSupervision: Schema.optional(Schema.Boolean),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
 });
@@ -786,6 +790,7 @@ function isEmptyDraft(draft: ComposerDraft): boolean {
     draft.runtimeMode === undefined &&
     draft.interactionMode === undefined &&
     draft.freshContext !== true &&
+    draft.botSupervision === undefined &&
     draft.workspaceSelection === undefined
   );
 }
@@ -852,6 +857,7 @@ export function decodePersistedComposerState(value: unknown): {
               draft.attachments.length === 0 &&
               draft.runtimeMode === undefined &&
               draft.interactionMode === undefined &&
+              draft.botSupervision === undefined &&
               draft.workspaceSelection === undefined
               ? { ...draft, modelSelection: undefined }
               : draft,
@@ -1724,9 +1730,17 @@ export function updateComposerDraftSettings(
   settings: Partial<ComposerDraftSettingsUpdate>,
 ): void {
   updateComposerDrafts((current) => {
+    const existing = normalizeDraft(current[draftKey]);
+    // A supervision override belongs to the environment it was chosen on; retargeting the draft
+    // to another machine clears it unless the caller supplies a new value.
+    const retargeted =
+      settings.project !== undefined &&
+      existing.project !== undefined &&
+      settings.project.environmentId !== existing.project.environmentId;
     const draft = {
-      ...normalizeDraft(current[draftKey]),
+      ...existing,
       ...settings,
+      ...(retargeted && settings.botSupervision === undefined ? { botSupervision: undefined } : {}),
     };
     return withComposerDraft(current, draftKey, draft);
   });
@@ -1839,6 +1853,7 @@ export function clearComposerDraftContentState(
     modelSelection,
     workspaceSelection,
     project: _project,
+    botSupervision: _botSupervision,
     ...retained
   } = existing;
   const draft = {
@@ -2004,6 +2019,7 @@ export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): bool
     a.runtimeMode === b.runtimeMode &&
     a.interactionMode === b.interactionMode &&
     a.freshContext === b.freshContext &&
+    a.botSupervision === b.botSupervision &&
     a.workspaceSelection === b.workspaceSelection
   );
 }
@@ -2034,6 +2050,7 @@ export function undoComposerDraftMergeState(
       | "runtimeMode"
       | "interactionMode"
       | "freshContext"
+      | "botSupervision"
       | "workspaceSelection",
   >(
     key: K,
@@ -2055,6 +2072,7 @@ export function undoComposerDraftMergeState(
     runtimeMode: undoSetting("runtimeMode"),
     interactionMode: undoSetting("interactionMode"),
     freshContext: undoSetting("freshContext"),
+    botSupervision: undoSetting("botSupervision"),
     workspaceSelection: undoSetting("workspaceSelection"),
   };
   return withComposerDraft(current, draftKey, draft);
@@ -2176,7 +2194,7 @@ export function retargetNewTaskDraft(
     ) {
       return current;
     }
-    const { workspaceSelection, ...retained } = normalizeDraft(existing);
+    const { workspaceSelection, botSupervision, ...retained } = normalizeDraft(existing);
     // The PR checkout is recreated on the target machine, so only the old local path is dropped.
     const base = options?.keepWorktreeBase ? newWorktreeBase(workspaceSelection) : null;
     const keptWorkspaceSelection =
@@ -2205,6 +2223,11 @@ export function retargetNewTaskDraft(
       [draftKey]: {
         ...retained,
         ...(keptWorkspaceSelection ? { workspaceSelection: keptWorkspaceSelection } : {}),
+        // A supervision override belongs to the machine it was chosen on.
+        ...(botSupervision !== undefined &&
+        (stamp === undefined || stamp.environmentId === project.environmentId)
+          ? { botSupervision }
+          : {}),
         attachments,
         project: {
           environmentId: project.environmentId,

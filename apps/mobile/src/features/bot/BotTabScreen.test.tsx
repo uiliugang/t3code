@@ -1,4 +1,10 @@
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  WorkItemId,
+} from "@t3tools/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -16,14 +22,40 @@ const { Children, mocks } = vi.hoisted(() => ({
     preferredEnvironmentId: null as string | null,
     workspaceEnvironmentId: undefined as string | null | undefined,
     setPreferredBotEnvironmentId: vi.fn(),
+    overview: null as unknown,
+    threadRoute: null as {
+      readonly botTab?: {
+        readonly composerAccessory?: ReactNode;
+        readonly feedFooter?: ReactNode;
+      };
+    } | null,
+    appendDraft: vi.fn(),
+    commands: {} as Record<string, ReturnType<typeof vi.fn>>,
   },
 }));
 
 vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Pressable: ({
+    children,
+    onPress,
+    disabled,
+    accessibilityState,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityState?: { readonly expanded?: boolean };
+  }) => (
+    <button disabled={disabled} aria-expanded={accessibilityState?.expanded} onClick={onPress}>
+      {children}
+    </button>
+  ),
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("@effect/atom-react", () => ({
-  useAtomValue: () => false,
+  useAtomValue: () => true,
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ dispatch: mocks.dispatch, navigate: mocks.navigate }),
@@ -95,20 +127,45 @@ vi.mock("../../state/bot", () => {
     },
   };
 });
-vi.mock("../../state/server", () => ({
-  serverEnvironment: {
-    ensureBot: { permissionAtom: () => "ensure-bot" },
-    mutateWechat: { permissionAtom: () => "mutate-wechat" },
-    wechat: () => "wechat",
-  },
-}));
+vi.mock("../../state/server", () => {
+  const token = (kind: string) => ({ kind, permissionAtom: () => ({ kind }) });
+  return {
+    serverEnvironment: {
+      ensureBot: token("ensureBot"),
+      mutateWechat: token("mutateWechat"),
+      wechat: () => token("wechat"),
+      botWatchdogAction: token("botWatchdogAction"),
+      botRouterDismissInboxItem: token("dismissInboxItem"),
+      mutateWorkItem: token("mutateWorkItem"),
+      refreshWorkItemDelivery: token("refreshWorkItemDelivery"),
+      botRouterConfirmIssueCreate: token("confirmIssueCreate"),
+      botRouterActOnTriage: token("actOnTriage"),
+      botRouterOverview: () => token("overview"),
+    },
+  };
+});
 vi.mock("../../state/entities", () => ({ useQuietThreadShell: () => null }));
-vi.mock("../../state/query", () => ({ useEnvironmentQuery: () => ({ data: null }) }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../state/use-composer-drafts", () => ({
+  appendComposerDraftText: mocks.appendDraft,
+  getComposerDraftSnapshot: () => ({ text: "" }),
+}));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: () => ({ data: mocks.overview, refresh: vi.fn() }),
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (resource: { readonly kind?: string }) =>
+    mocks.commands[resource.kind ?? ""] ?? vi.fn(),
+}));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "uuid" }));
 vi.mock("../layout/workspace/useAndroidWorkspaceNavigation", () => ({
   useAndroidWorkspaceBack: () => () => {},
 }));
-vi.mock("../threads/ThreadRouteScreen", () => ({ ThreadRouteScreen: () => null }));
+vi.mock("../threads/ThreadRouteScreen", () => ({
+  ThreadRouteScreen: (props: typeof mocks.threadRoute) => {
+    mocks.threadRoute = props;
+    return null;
+  },
+}));
 vi.mock("../../components/LoadingScreen", () => ({ LoadingScreen: () => null }));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: ({
@@ -167,7 +224,7 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 
-import { BotRouteScreen } from "./BotTabScreen";
+import { BotRouteScreen, BotTabThreadScreen } from "./BotTabScreen";
 
 const renderScreen = (environmentId?: string) =>
   act(() =>
@@ -194,6 +251,10 @@ beforeEach(() => {
   mocks.workspaceEnvironmentId = undefined;
   mocks.environments = [];
   mocks.serverConfigs.clear();
+  mocks.overview = null;
+  mocks.threadRoute = null;
+  mocks.appendDraft.mockClear();
+  mocks.commands = {};
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -355,4 +416,254 @@ it("opens on the explicitly requested Bot environment even if it is temporarily 
 
   renderScreen("env-b");
   expect(container.querySelector('[data-testid="appbar-title"]')?.textContent).toBe("七喜");
+});
+
+const THREAD_ENV = EnvironmentId.make("env:bot");
+const BOT_THREAD = ThreadId.make("thread:bot");
+
+const deliveryItem = {
+  id: "delivery:1",
+  kind: "delivery_attention" as const,
+  targetThreadId: null,
+  targetTitle: "Ship the card",
+  laneThreadId: null,
+  summary: "",
+  detail: null,
+  requestId: null,
+  createdAt: "2026-01-01T00:00:00Z",
+  resolvedAt: null,
+  delivery: {
+    workItemId: WorkItemId.make("wi:1"),
+    projectId: ProjectId.make("proj:1"),
+    workItemVersion: 1,
+    scopeRevision: 1,
+    provider: "meituan" as const,
+    issueId: "42",
+    issueUrl: "https://ones.example/42",
+    repository: "repo",
+    reason: "needs_confirmation" as const,
+    progress: "needs_confirmation" as const,
+    requiredPullRequests: 1,
+    mergedPullRequests: 0,
+    changedServices: 1,
+    releasedServices: 0,
+    canConfirmScope: false,
+    canRefreshDelivery: false,
+  },
+};
+
+const triageItem = {
+  id: "triage:1",
+  kind: "triage_proposal" as const,
+  targetThreadId: null,
+  targetTitle: "Fix the card",
+  laneThreadId: null,
+  summary: "",
+  detail: null,
+  requestId: null,
+  createdAt: "2026-01-01T00:00:00Z",
+  resolvedAt: null,
+  triage: {
+    projectId: ProjectId.make("proj:1"),
+    projectTitle: "Business",
+    tracker: "meituan" as const,
+    host: "ones.example",
+    scope: "repo",
+    issueKey: "2048001",
+    displayKey: "#2048001",
+    issueUrl: "https://ones.example/2048001",
+    title: "Fix the card",
+    problemSummary: "It overflows.",
+    suspectedFiles: ["BotInboxCard.tsx"],
+    missingInfo: "None.",
+    clarificationPrompt: "",
+  },
+};
+
+const overviewWith = (inboxItems: ReadonlyArray<unknown>, lanes: ReadonlyArray<unknown> = []) => ({
+  botThreadId: BOT_THREAD,
+  inboxItems,
+  lanes,
+  routerContextTokens: null,
+  routerContextWindowTokens: null,
+  totalBypassedEventCount: 0,
+});
+
+const TARGET_THREAD = ThreadId.make("thread:target");
+const TARGET_LANE = ThreadId.make("bot:lane:thread:target");
+
+const laneFor = (laneExists: boolean) => ({
+  targetThreadId: TARGET_THREAD,
+  laneThreadId: TARGET_LANE,
+  targetTitle: "Lane work",
+  laneStatus: null,
+  laneExists,
+  bypassedEventCount: 0,
+  escalatedEventCount: 0,
+  lastEventAt: null,
+  lastEventSummary: null,
+  lanePath: null,
+});
+
+const approvalItem = {
+  id: "approval:1",
+  kind: "approval" as const,
+  targetThreadId: TARGET_THREAD,
+  targetTitle: "Approve the command",
+  laneThreadId: TARGET_LANE,
+  summary: "",
+  detail: null,
+  requestId: null,
+  createdAt: "2026-01-01T00:00:00Z",
+  resolvedAt: null,
+};
+
+const renderThreadScreen = () =>
+  act(() =>
+    root.render(
+      <BotTabThreadScreen
+        environmentId={THREAD_ENV}
+        threadId={BOT_THREAD}
+        botName="Bot"
+        active
+        botChrome={{ title: "Bot", actions: [] }}
+        routeParams={{ environmentId: "env:bot", threadId: String(BOT_THREAD) }}
+      />,
+    ),
+  );
+
+const renderSlot = (node: ReactNode) => {
+  const host = document.createElement("div");
+  const slotRoot = createRoot(host);
+  act(() => slotRoot.render(<>{node}</>));
+  return {
+    host,
+    dispose: () => act(() => slotRoot.unmount()),
+  };
+};
+
+const buttonByLabelIn = (host: HTMLElement, label: string) =>
+  [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+    (candidate) => candidate.textContent?.trim() === label,
+  );
+
+const clickButtonIn = (host: HTMLElement, label: string) => {
+  const button = buttonByLabelIn(host, label);
+  expect(button).toBeDefined();
+  button!.click();
+};
+
+it("mounts no composer accessory when the inbox is empty", () => {
+  mocks.overview = null;
+  renderThreadScreen();
+  expect(mocks.threadRoute?.botTab?.composerAccessory).toBeNull();
+  expect(mocks.threadRoute?.botTab?.feedFooter).toBeNull();
+});
+
+it("mounts the dock for a pending decision and opens the ledger tab from a delivery card", () => {
+  mocks.overview = overviewWith([deliveryItem]);
+  renderThreadScreen();
+
+  expect(mocks.threadRoute?.botTab?.composerAccessory).not.toBeNull();
+  const footer = mocks.threadRoute?.botTab?.feedFooter;
+  expect(footer).not.toBeNull();
+
+  const slot = renderSlot(footer);
+  act(() => clickButtonIn(slot.host, "Open ledger"));
+  slot.dispose();
+
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: {
+      name: "BotSupervision",
+      params: { environmentId: THREAD_ENV, botName: "Bot", initialTab: "ledger" },
+    },
+  });
+});
+
+it("opens the target thread instead of a lane the server never created", () => {
+  mocks.overview = overviewWith([approvalItem], [laneFor(false)]);
+  renderThreadScreen();
+  const slot = renderSlot(mocks.threadRoute?.botTab?.feedFooter);
+
+  expect(buttonByLabelIn(slot.host, "Open thread")).not.toBeUndefined();
+  expect(buttonByLabelIn(slot.host, "Open lane")).toBeUndefined();
+  act(() => clickButtonIn(slot.host, "Open thread"));
+  slot.dispose();
+
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: {
+      name: "Thread",
+      params: { environmentId: THREAD_ENV, threadId: TARGET_THREAD },
+    },
+  });
+});
+
+it("keeps Open thread reachable when an escalated approval also has an existing lane", () => {
+  mocks.overview = overviewWith([approvalItem], [laneFor(true)]);
+  renderThreadScreen();
+  const slot = renderSlot(mocks.threadRoute?.botTab?.feedFooter);
+
+  expect(buttonByLabelIn(slot.host, "Open thread")).not.toBeUndefined();
+  expect(buttonByLabelIn(slot.host, "Open lane")).not.toBeUndefined();
+  act(() => clickButtonIn(slot.host, "Open thread"));
+  slot.dispose();
+
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: {
+      name: "Thread",
+      params: { environmentId: THREAD_ENV, threadId: TARGET_THREAD },
+    },
+  });
+});
+
+it("opens the lane row's target thread when the lane does not exist", () => {
+  mocks.overview = overviewWith([], [laneFor(false)]);
+  renderThreadScreen();
+  const slot = renderSlot(mocks.threadRoute?.botTab?.composerAccessory);
+
+  act(() => {
+    const trigger = slot.host.querySelector("button[aria-expanded]");
+    expect(trigger).not.toBeNull();
+    trigger!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  act(() => clickButtonIn(slot.host, "View"));
+  slot.dispose();
+
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: {
+      name: "Thread",
+      params: { environmentId: THREAD_ENV, threadId: TARGET_THREAD },
+    },
+  });
+});
+
+it("clarifies into the visible Bot thread without pushing a duplicate route", async () => {
+  mocks.overview = overviewWith([triageItem]);
+  mocks.commands.actOnTriage = vi.fn(async () => ({
+    _tag: "Success",
+    value: {
+      ok: true,
+      action: "clarify",
+      threadId: BOT_THREAD,
+      laneThreadId: null,
+      workItemId: null,
+      clarificationPrompt: "Why does it overflow?",
+      message: null,
+    },
+  }));
+
+  renderThreadScreen();
+  const slot = renderSlot(mocks.threadRoute?.botTab?.feedFooter);
+  await act(async () => clickButtonIn(slot.host, "Clarify"));
+  slot.dispose();
+
+  expect(mocks.appendDraft).toHaveBeenCalledWith(expect.any(String), "Why does it overflow?");
+  expect(mocks.dispatch).not.toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: expect.objectContaining({ name: "Thread" }),
+  });
 });

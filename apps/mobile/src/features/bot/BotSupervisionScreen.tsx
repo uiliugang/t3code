@@ -1,22 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  BOT_ROUTER_INBOX_KIND_LABELS,
-  BOT_SUPERVISION_VIEWS,
-  type BotSupervisionView,
-} from "@t3tools/client-runtime/bot-inbox";
+import { BOT_SUPERVISION_VIEWS, type BotSupervisionView } from "@t3tools/client-runtime/bot-inbox";
 import {
   partitionBotLedgerItems,
   type BotLedgerDelivery,
 } from "@t3tools/client-runtime/bot-ledger";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  type BotRouterInboxItem,
-  type BotRouterTriageAction,
   type BotSupervisionLaneSummary,
   type BotWatchdogTargetSnapshot,
   type EnvironmentId,
@@ -39,24 +32,25 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
-import { useProjects } from "../../state/entities";
+import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
-import { appendComposerDraftText, getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { BotInboxCard, BotSettledReceiptRow } from "./BotInboxCard";
 import {
   countMobileOpenCircuits,
   countMobileWatchdogAttention,
+  filterMobileNonBotProjects,
   formatMobileTokenUsage,
   mobileContextUsagePercent,
   mobileContractLinePreview,
   mobileWatchdogTone,
   parseMobileLaneContract,
-  rankMobileInboxItems,
   rankMobileWatchdogTargets,
   withMobileBotTarget,
   type MobileWatchdogTone,
 } from "./bot.logic";
+import { useMobileBotInboxActions } from "./useMobileBotInboxActions";
 
 const TAB_LABELS: Readonly<Record<BotSupervisionView, string | Msg>> = {
   router: msg`Router`,
@@ -85,8 +79,8 @@ const WATCHDOG_STATUS_LABELS: Readonly<Record<string, string | Msg>> = {
 const TONE_DOT_CLASS: Readonly<Record<MobileWatchdogTone, string>> = {
   healthy: "bg-foreground-muted/50",
   muted: "bg-foreground-muted/30",
-  attention: "bg-warning",
-  danger: "bg-danger",
+  attention: "bg-warning-foreground",
+  danger: "bg-danger-foreground",
 };
 
 function StatusDot({ tone }: { readonly tone: MobileWatchdogTone }) {
@@ -102,10 +96,11 @@ export function BotSupervisionRouteScreen({
 }: StaticScreenProps<{
   readonly environmentId: EnvironmentId;
   readonly botName?: string;
+  readonly initialTab?: BotSupervisionView;
 }>) {
   const gt = useGT();
   const navigation = useNavigation();
-  const { environmentId, botName } = route.params;
+  const { environmentId, botName, initialTab } = route.params;
   return (
     <View className="flex-1 bg-screen">
       <AppBar
@@ -117,6 +112,7 @@ export function BotSupervisionRouteScreen({
           embedded
           environmentId={environmentId}
           botName={botName ?? ""}
+          initialTab={initialTab}
           onClose={() => navigation.goBack()}
           onOpenThread={(threadId) =>
             navigation.dispatch(StackActions.push("Thread", { environmentId, threadId }))
@@ -130,12 +126,14 @@ export function BotSupervisionRouteScreen({
 export function BotSupervisionScreen({
   environmentId,
   botName,
+  initialTab = "router",
   onClose,
   onOpenThread,
   embedded = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly botName: string;
+  readonly initialTab?: BotSupervisionView;
   readonly onClose: () => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
   /** The route screen draws the AppBar (and its safe area), so the panel does not repeat it. */
@@ -143,7 +141,7 @@ export function BotSupervisionScreen({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const [tab, setTab] = useState<BotSupervisionView>("router");
+  const [tab, setTab] = useState<BotSupervisionView>(initialTab);
   const overviewQuery = useEnvironmentQuery(
     serverEnvironment.botRouterOverview({ environmentId, input: {} }),
   );
@@ -151,13 +149,7 @@ export function BotSupervisionScreen({
     serverEnvironment.botWatchdogSnapshot({ environmentId, input: {} }),
   );
   const canAct = useAtomValue(serverEnvironment.botWatchdogAction.permissionAtom(environmentId));
-  const canDismiss = useAtomValue(
-    serverEnvironment.botRouterDismissInboxItem.permissionAtom(environmentId),
-  );
   const runAction = useAtomCommand(serverEnvironment.botWatchdogAction, { reportFailure: false });
-  const dismissItem = useAtomCommand(serverEnvironment.botRouterDismissInboxItem, {
-    reportFailure: false,
-  });
   const ensureLane = useAtomCommand(serverEnvironment.botLaneEnsure, { reportFailure: false });
   const canEnsureLane = useAtomValue(serverEnvironment.botLaneEnsure.permissionAtom(environmentId));
   const mutateWorkItem = useAtomCommand(serverEnvironment.mutateWorkItem, {
@@ -172,18 +164,6 @@ export function BotSupervisionScreen({
   const canRefreshDelivery = useAtomValue(
     serverEnvironment.refreshWorkItemDelivery.permissionAtom(environmentId),
   );
-  const confirmIssueCreate = useAtomCommand(serverEnvironment.botRouterConfirmIssueCreate, {
-    reportFailure: false,
-  });
-  const canConfirmIssueCreate = useAtomValue(
-    serverEnvironment.botRouterConfirmIssueCreate.permissionAtom(environmentId),
-  );
-  const actOnTriage = useAtomCommand(serverEnvironment.botRouterActOnTriage, {
-    reportFailure: false,
-  });
-  const canActOnTriage = useAtomValue(
-    serverEnvironment.botRouterActOnTriage.permissionAtom(environmentId),
-  );
   const canCreateWorkItem = useAtomValue(
     serverEnvironment.mutateWorkItem.permissionAtom(environmentId),
   );
@@ -193,13 +173,20 @@ export function BotSupervisionScreen({
       ? serverEnvironment.workItemsLive({ environmentId, input: { limit: 100 } })
       : null,
   );
-  const ledgerProjects = useProjects().filter(
+  const projects = useProjects();
+  const threadShells = useThreadShells();
+  const serverConfigs = useServerConfigs();
+  const environmentProjects = projects.filter(
+    (project) =>
+      project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
+  );
+  // The Todo picker only offers real business repositories, never the Bot's own workspace.
+  const ledgerProjects = filterMobileNonBotProjects(projects, threadShells, serverConfigs).filter(
     (project) =>
       project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
   );
   const [busyId, setBusyId] = useState<string | null>(null);
-  // One in-flight action per card: card A never blocks card B, while one card stays single-flight.
-  const [triageBusy, setTriageBusy] = useState<Record<string, BotRouterTriageAction>>({});
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [includeHistory, setIncludeHistory] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const [todoTitle, setTodoTitle] = useState("");
@@ -217,7 +204,6 @@ export function BotSupervisionScreen({
 
   const overview = overviewQuery.data;
   const watchdog = watchdogQuery.data;
-  const inboxItems = rankMobileInboxItems(overview?.inboxItems ?? []);
   const lanes = overview?.lanes ?? [];
   const targets = rankMobileWatchdogTargets(watchdog?.targets ?? []);
   const botTarget = watchdog?.botTarget ?? null;
@@ -257,133 +243,15 @@ export function BotSupervisionScreen({
       fail(gt`Watchdog action failed`, squashAtomCommandFailure(result));
   };
 
-  const dismiss = async (item: BotRouterInboxItem) => {
-    if (!canDismiss || busyId !== null) return;
-    setBusyId(item.id);
-    const result = await dismissItem({ environmentId, input: { itemId: item.id } });
-    setBusyId(null);
-    if (result._tag === "Success") refresh();
-    else if (!isAtomCommandInterrupted(result))
-      fail(gt`Could not dismiss`, squashAtomCommandFailure(result));
-  };
-
-  const confirmScope = async (item: BotRouterInboxItem) => {
-    if (!canMutateWorkItem || busyId !== null || item.delivery === undefined) return;
-    setBusyId(item.id);
-    const result = await mutateWorkItem({
-      environmentId,
-      input: {
-        type: "confirm_scope",
-        commandId: CommandId.make(uuidv4()),
-        id: item.delivery.workItemId,
-        expectedVersion: item.delivery.workItemVersion,
-        scopeRevision: item.delivery.scopeRevision,
-      },
-    });
-    setBusyId(null);
-    if (result._tag === "Success") refresh();
-    else if (!isAtomCommandInterrupted(result))
-      fail(gt`Could not confirm the delivery scope`, squashAtomCommandFailure(result));
-  };
-
-  const refreshDeliveryStatus = async (item: BotRouterInboxItem) => {
-    if (!canRefreshDelivery || busyId !== null || item.delivery === undefined) return;
-    setBusyId(item.id);
-    const result = await refreshDelivery({
-      environmentId,
-      input: { id: item.delivery.workItemId },
-    });
-    setBusyId(null);
-    if (result._tag === "Success") refresh();
-    else if (!isAtomCommandInterrupted(result))
-      fail(gt`Could not refresh delivery`, squashAtomCommandFailure(result));
-  };
-
-  const confirmCreate = async (item: BotRouterInboxItem) => {
-    if (!canConfirmIssueCreate || busyId !== null) return;
-    setBusyId(item.id);
-    const result = await confirmIssueCreate({ environmentId, input: { itemId: item.id } });
-    setBusyId(null);
-    if (result._tag === "Success") {
+  const inbox = useMobileBotInboxActions({
+    environmentId,
+    overview,
+    onRefresh: () => {
       refresh();
-      if (result.value.ok === false) {
-        fail(
-          gt`Could not create the issue`,
-          new Error(result.value.message ?? "Could not create the issue."),
-        );
-        return;
-      }
-      const issueUrl = result.value.issueUrl;
-      const message = result.value.message;
-      if (issueUrl === null) {
-        Dialog.alert(
-          gt`Issue creation started`,
-          message ?? gt`The issue creation session was started.`,
-        );
-      } else if (message !== null && message.trim() !== "") {
-        Dialog.alert(gt`Issue created`, `${message}\n${issueUrl}`);
-      }
-      const openedThreadId = result.value.sideChatThreadId ?? result.value.threadId;
-      if (openedThreadId !== null) onOpenThread(openedThreadId);
-      return;
-    }
-    if (!isAtomCommandInterrupted(result))
-      fail(gt`Could not create the issue`, squashAtomCommandFailure(result));
-  };
-
-  const runTriageAction = async (item: BotRouterInboxItem, action: BotRouterTriageAction) => {
-    if (!canActOnTriage || triageBusy[item.id] !== undefined) return;
-    setTriageBusy((current) => ({ ...current, [item.id]: action }));
-    const result = await actOnTriage({
-      environmentId,
-      input: { itemId: item.id, action },
-    });
-    setTriageBusy((current) => {
-      const next = { ...current };
-      delete next[item.id];
-      return next;
-    });
-    if (result._tag === "Success") {
-      refresh();
-      if (result.value.ok === false) {
-        fail(
-          gt`Could not handle the issue proposal`,
-          new Error(result.value.message ?? gt`Could not handle the issue proposal.`),
-        );
-        return;
-      }
-      if (action === "start_lane") {
-        const openedThreadId = result.value.threadId ?? result.value.laneThreadId;
-        if (openedThreadId !== null) onOpenThread(openedThreadId);
-        else Dialog.alert(gt`Thread started`, result.value.message ?? gt`The thread was started.`);
-        return;
-      }
-      if (action === "clarify") {
-        const prompt = result.value.clarificationPrompt;
-        // Prefer the thread the server just answered with: the overview may be one refresh behind.
-        const botThreadId = result.value.threadId ?? overview?.botThreadId ?? null;
-        if (prompt === null || prompt.trim() === "") return;
-        if (botThreadId === null) {
-          Dialog.alert(gt`Ask the Bot to clarify`, prompt);
-          return;
-        }
-        const draftKey = scopedThreadKey({ environmentId, threadId: botThreadId });
-        const existing = getComposerDraftSnapshot(draftKey).text;
-        appendComposerDraftText(draftKey, existing.trim() === "" ? prompt : `\n\n${prompt}`);
-        onOpenThread(botThreadId);
-        return;
-      }
-      if (action === "add_todo") {
-        overviewQuery.refresh();
-        workItemsQuery.refresh();
-        Dialog.alert(gt`Added to the Todo list`, result.value.message ?? gt`The Todo was added.`);
-        return;
-      }
-      // Ignore is permanent; the refresh above removes the card from the inbox.
-    } else if (!isAtomCommandInterrupted(result)) {
-      fail(gt`Could not handle the issue proposal`, squashAtomCommandFailure(result));
-    }
-  };
+      workItemsQuery.refresh();
+    },
+    onOpenThread,
+  });
 
   const confirmLedgerScope = async (delivery: BotLedgerDelivery) => {
     const summary = delivery.item.deliverySummary;
@@ -548,247 +416,24 @@ export function BotSupervisionScreen({
 
       <ScrollView contentContainerStyle={{ paddingBottom: 32 }}>
         {tab === "router" ? (
-          <View className="px-4 pt-3">
-            <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
-              <Text className="text-xs text-foreground-muted">
-                {gt`Context`}{" "}
-                {formatMobileTokenUsage(
-                  overview?.routerContextTokens ?? null,
-                  overview?.routerContextWindowTokens ?? null,
-                )}
-              </Text>
-              <Text className="text-xs text-foreground-muted">
-                {gt`Bypassed`} {overview?.totalBypassedEventCount ?? 0}
-              </Text>
-              <Text className="text-xs text-foreground-muted">
-                {gt`Needs a person`} {inboxItems.length}
-              </Text>
-            </View>
-            <View className="mt-1 h-0.5 w-40 overflow-hidden rounded-full bg-foreground-muted/15">
-              <View
-                className="h-full rounded-full bg-foreground/50"
-                style={{
-                  width: `${mobileContextUsagePercent(
-                    overview?.routerContextTokens ?? null,
-                    overview?.routerContextWindowTokens ?? null,
-                  )}%`,
-                }}
+          <View className="gap-5 px-4 pt-3">
+            {inbox.items.map((item) => (
+              <BotInboxCard
+                key={item.id}
+                item={item}
+                inbox={inbox}
+                onOpenThread={onOpenThread}
+                onOpenLedger={() => setTab("ledger")}
               />
-            </View>
-
-            <View className="mt-4 border-t border-border/60">
-              {inboxItems.length === 0 ? (
-                <Text className="py-3 text-sm text-foreground-muted">
-                  {gt`Nothing needs your attention.`}
-                </Text>
-              ) : (
-                inboxItems.map((item) => {
-                  const busy = busyId === item.id;
-                  const laneThreadId = item.laneThreadId;
-                  const targetThreadId = item.targetThreadId;
-                  return (
-                    <View key={item.id} className="gap-1 border-b border-border/60 py-3">
-                      <Text className="text-2xs font-t3-medium text-foreground-muted">
-                        {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
-                      </Text>
-                      <Text className="text-sm font-t3-medium" data-privacy="title">
-                        {item.targetTitle}
-                      </Text>
-                      {item.triage === undefined ? (
-                        <Text className="text-xs text-foreground-muted" data-privacy="title">
-                          {item.summary}
-                        </Text>
-                      ) : (
-                        <>
-                          <View className="flex-row flex-wrap items-center gap-2">
-                            <Text className="rounded-full bg-secondary px-2 text-2xs text-foreground-muted">
-                              {item.triage.tracker === "meituan"
-                                ? gt`ONES`
-                                : item.triage.tracker === "github"
-                                  ? gt`GitHub`
-                                  : item.triage.tracker}
-                            </Text>
-                            <Text className="text-2xs text-foreground-muted">
-                              {item.triage.projectTitle}
-                            </Text>
-                            <Text className="text-2xs font-t3-medium text-foreground">
-                              {item.triage.displayKey}
-                            </Text>
-                          </View>
-                          <View className="mt-1 gap-1">
-                            <View className="flex-row gap-2">
-                              <Text className="w-14 text-2xs font-t3-medium text-foreground-muted">
-                                {gt`Problem`}
-                              </Text>
-                              <Text className="min-w-0 flex-1 text-2xs text-foreground">
-                                {item.triage.problemSummary}
-                              </Text>
-                            </View>
-                            <View className="flex-row gap-2">
-                              <Text className="w-14 text-2xs font-t3-medium text-foreground-muted">
-                                {gt({
-                                  context: "triage summary label for suspected code files",
-                                })`Files`}
-                              </Text>
-                              <Text className="min-w-0 flex-1 text-2xs text-foreground">
-                                {item.triage.suspectedFiles.length === 0
-                                  ? gt`No files inferred yet`
-                                  : item.triage.suspectedFiles.join(", ")}
-                              </Text>
-                            </View>
-                            <View className="flex-row gap-2">
-                              <Text className="w-14 text-2xs font-t3-medium text-foreground-muted">
-                                {gt({
-                                  context: "triage summary label for missing information",
-                                })`Missing`}
-                              </Text>
-                              <Text className="min-w-0 flex-1 text-2xs text-foreground">
-                                {item.triage.missingInfo}
-                              </Text>
-                            </View>
-                          </View>
-                        </>
-                      )}
-                      <View className="mt-1 flex-row flex-wrap gap-2">
-                        {targetThreadId !== null &&
-                        item.kind === "watchdog_circuit_open" &&
-                        canAct ? (
-                          <Button
-                            label={gt`Reset circuit`}
-                            size="compact"
-                            tone="secondary"
-                            loading={busy}
-                            onPress={() =>
-                              void watchdogAction(targetThreadId, item.id, "reset_circuit")
-                            }
-                          />
-                        ) : null}
-                        {targetThreadId !== null &&
-                        item.kind === "watchdog_confirmation" &&
-                        canAct ? (
-                          <Button
-                            label={gt`Confirm recovery`}
-                            size="compact"
-                            tone="secondary"
-                            loading={busy}
-                            onPress={() =>
-                              void watchdogAction(targetThreadId, item.id, "recover_now", true)
-                            }
-                          />
-                        ) : null}
-                        {item.kind === "delivery_attention" && item.delivery !== undefined ? (
-                          <>
-                            <Text className="text-2xs text-foreground-muted">
-                              {item.delivery.provider === "meituan" ? gt`ONES` : gt`GitHub`}
-                            </Text>
-                            {item.delivery.canConfirmScope && canMutateWorkItem ? (
-                              <Button
-                                label={gt`Confirm scope`}
-                                size="compact"
-                                tone="secondary"
-                                loading={busy}
-                                onPress={() => void confirmScope(item)}
-                              />
-                            ) : null}
-                            {item.delivery.canRefreshDelivery && canRefreshDelivery ? (
-                              <Button
-                                label={gt`Refresh delivery`}
-                                size="compact"
-                                tone="secondary"
-                                loading={busy}
-                                onPress={() => void refreshDeliveryStatus(item)}
-                              />
-                            ) : null}
-                            <Button
-                              label={gt`Open ledger`}
-                              size="compact"
-                              tone="text"
-                              onPress={() => setTab("ledger")}
-                            />
-                          </>
-                        ) : null}
-                        {item.kind === "issue_create_confirm" && canConfirmIssueCreate ? (
-                          <Button
-                            label={gt`Confirm create`}
-                            size="compact"
-                            tone="secondary"
-                            loading={busy}
-                            onPress={() => void confirmCreate(item)}
-                          />
-                        ) : null}
-                        {item.kind === "triage_proposal" &&
-                        item.triage !== undefined &&
-                        canActOnTriage ? (
-                          <>
-                            <Button
-                              label={gt({
-                                context: "start a coding thread for a triaged issue",
-                              })`Start lane`}
-                              size="compact"
-                              tone="secondary"
-                              loading={triageBusy[item.id] === "start_lane"}
-                              disabled={triageBusy[item.id] !== undefined}
-                              onPress={() => void runTriageAction(item, "start_lane")}
-                            />
-                            <Button
-                              label={gt`Clarify`}
-                              size="compact"
-                              tone="secondary"
-                              loading={triageBusy[item.id] === "clarify"}
-                              disabled={triageBusy[item.id] !== undefined}
-                              onPress={() => void runTriageAction(item, "clarify")}
-                            />
-                            <Button
-                              label={gt`Add to Todo`}
-                              size="compact"
-                              tone="secondary"
-                              loading={triageBusy[item.id] === "add_todo"}
-                              disabled={triageBusy[item.id] !== undefined}
-                              onPress={() => void runTriageAction(item, "add_todo")}
-                            />
-                            <Button
-                              label={gt`Ignore`}
-                              size="compact"
-                              tone="text"
-                              loading={triageBusy[item.id] === "ignore"}
-                              disabled={triageBusy[item.id] !== undefined}
-                              onPress={() => void runTriageAction(item, "ignore")}
-                            />
-                          </>
-                        ) : null}
-                        {laneThreadId !== null ? (
-                          <Button
-                            label={gt`Open lane`}
-                            size="compact"
-                            tone="secondary"
-                            onPress={() => onOpenThread(laneThreadId)}
-                          />
-                        ) : null}
-                        {targetThreadId !== null ? (
-                          <Button
-                            label={gt`Open thread`}
-                            size="compact"
-                            tone="secondary"
-                            onPress={() => onOpenThread(targetThreadId)}
-                          />
-                        ) : null}
-                        {canDismiss &&
-                        item.kind !== "delivery_attention" &&
-                        item.kind !== "triage_proposal" ? (
-                          <Button
-                            label={gt`Dismiss`}
-                            size="compact"
-                            tone="text"
-                            loading={busy}
-                            onPress={() => void dismiss(item)}
-                          />
-                        ) : null}
-                      </View>
-                    </View>
-                  );
-                })
-              )}
-            </View>
+            ))}
+            {inbox.settledReceipts.map((receipt) => (
+              <BotSettledReceiptRow key={receipt.id} receipt={receipt} />
+            ))}
+            {inbox.items.length === 0 && inbox.settledReceipts.length === 0 ? (
+              <Text className="py-3 text-sm text-foreground-muted">
+                {gt`Nothing needs your attention.`}
+              </Text>
+            ) : null}
           </View>
         ) : null}
 
@@ -851,9 +496,7 @@ export function BotSupervisionScreen({
                       <Text className="rounded-full bg-secondary px-2 text-2xs text-foreground-muted">
                         {delivery.track === "meituan" ? gt`ONES` : gt`GitHub`}
                       </Text>
-                      <Text className="font-t3-mono text-xs text-foreground-muted">
-                        #{issue.id}
-                      </Text>
+                      <Text className="font-mono text-xs text-foreground-muted">#{issue.id}</Text>
                       <Text
                         className="min-w-0 flex-1 text-sm font-t3-medium"
                         data-privacy="title"
@@ -872,7 +515,7 @@ export function BotSupervisionScreen({
                         : ""}
                     </Text>
                     {summary.error !== null ? (
-                      <Text className="text-xs text-danger">{gt`Needs refresh`}</Text>
+                      <Text className="text-xs text-danger-foreground">{gt`Needs refresh`}</Text>
                     ) : null}
                     {(needsConfirmation && canMutateWorkItem) ||
                     (refreshable && canRefreshDelivery) ? (
@@ -962,7 +605,7 @@ export function BotSupervisionScreen({
             ) : (
               ledger.todos.map((item) => {
                 const projectTitle =
-                  ledgerProjects.find((project) => project.id === item.projectId)?.title ??
+                  environmentProjects.find((project) => project.id === item.projectId)?.title ??
                   item.projectId;
                 return (
                   <View
@@ -1042,6 +685,46 @@ export function BotSupervisionScreen({
 
         {tab === "watchdog" ? (
           <View className="px-4 pt-3">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: diagnosticsOpen }}
+              onPress={() => setDiagnosticsOpen((value) => !value)}
+              className="mb-2 self-start py-1"
+            >
+              <Text className="text-xs font-t3-semibold text-foreground-muted">
+                {gt`Diagnostics`}
+              </Text>
+            </Pressable>
+            {diagnosticsOpen ? (
+              <View className="mb-4 gap-2 border-b border-border/60 pb-3">
+                <View className="flex-row flex-wrap items-center gap-x-4 gap-y-1">
+                  <Text className="text-xs text-foreground-muted">
+                    {gt`Context`}{" "}
+                    {formatMobileTokenUsage(
+                      overview?.routerContextTokens ?? null,
+                      overview?.routerContextWindowTokens ?? null,
+                    )}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {gt`Bypassed`} {overview?.totalBypassedEventCount ?? 0}
+                  </Text>
+                  <Text className="text-xs text-foreground-muted">
+                    {gt`Needs a person`} {inbox.items.length}
+                  </Text>
+                </View>
+                <View className="h-0.5 w-40 overflow-hidden rounded-full bg-foreground-muted/15">
+                  <View
+                    className="h-full rounded-full bg-foreground/50"
+                    style={{
+                      width: `${mobileContextUsagePercent(
+                        overview?.routerContextTokens ?? null,
+                        overview?.routerContextWindowTokens ?? null,
+                      )}%`,
+                    }}
+                  />
+                </View>
+              </View>
+            ) : null}
             <Text className="text-xs text-foreground-muted">
               {attentionCount === 1
                 ? gt`1 needs attention`

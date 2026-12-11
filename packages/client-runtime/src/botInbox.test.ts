@@ -1,10 +1,20 @@
-import type { BotRouterInboxItem, BotRouterInboxItemKind, IsoDateTime } from "@t3tools/contracts";
+import {
+  ThreadId,
+  type BotRouterInboxItem,
+  type BotRouterInboxItemKind,
+  type IsoDateTime,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   BOT_ROUTER_INBOX_KIND_LABELS,
   BOT_SUPERVISION_VIEWS,
+  formatBotInboxSubject,
+  hasQueueDockContent,
   rankBotRouterInboxItems,
+  resolveBotInboxPrimaryKind,
+  upsertSettledReceipt,
+  visibleSettledReceipts,
 } from "./botInbox.ts";
 
 const CREATED_AT = "2026-08-20T00:00:00.000Z" as IsoDateTime;
@@ -81,5 +91,133 @@ describe("bot inbox", () => {
       "newer",
       "older",
     ]);
+  });
+});
+
+const allPermissions = {
+  canAct: true,
+  canMutateWorkItem: true,
+  canRefreshDelivery: true,
+  canConfirmIssueCreate: true,
+  canActOnTriage: true,
+};
+
+const triageItem = (tracker: "meituan" | "github", displayKey: string) =>
+  ({
+    ...item("triage", "triage_proposal"),
+    targetTitle: "Fix the card",
+    triage: { tracker, displayKey },
+  }) as unknown as BotRouterInboxItem;
+
+const deliveryItem = (overrides: { canConfirmScope: boolean; canRefreshDelivery: boolean }) =>
+  ({
+    ...item("delivery", "delivery_attention"),
+    targetTitle: "Ship it",
+    delivery: {
+      provider: "meituan",
+      issueId: "42",
+      canConfirmScope: overrides.canConfirmScope,
+      canRefreshDelivery: overrides.canRefreshDelivery,
+    },
+  }) as unknown as BotRouterInboxItem;
+
+describe("bot inbox primary action", () => {
+  it("picks the one primary decision each card offers", () => {
+    expect(
+      resolveBotInboxPrimaryKind(
+        {
+          ...item("circuit", "watchdog_circuit_open"),
+          targetThreadId: ThreadId.make("thread:1"),
+        },
+        allPermissions,
+      ),
+    ).toBe("reset_circuit");
+    expect(
+      resolveBotInboxPrimaryKind(
+        {
+          ...item("confirm", "watchdog_confirmation"),
+          targetThreadId: ThreadId.make("thread:1"),
+        },
+        allPermissions,
+      ),
+    ).toBe("recover_now");
+    expect(resolveBotInboxPrimaryKind(triageItem("meituan", "#2048001"), allPermissions)).toBe(
+      "start_lane",
+    );
+    expect(
+      resolveBotInboxPrimaryKind(
+        deliveryItem({ canConfirmScope: true, canRefreshDelivery: true }),
+        allPermissions,
+      ),
+    ).toBe("confirm_scope");
+    expect(
+      resolveBotInboxPrimaryKind(
+        deliveryItem({ canConfirmScope: false, canRefreshDelivery: true }),
+        allPermissions,
+      ),
+    ).toBe("refresh_delivery");
+    expect(resolveBotInboxPrimaryKind(item("create", "issue_create_confirm"), allPermissions)).toBe(
+      "confirm_create",
+    );
+    expect(resolveBotInboxPrimaryKind(item("approval", "approval"), allPermissions)).toBeNull();
+  });
+
+  it("falls back to no primary action when the reader lacks permission", () => {
+    expect(
+      resolveBotInboxPrimaryKind(triageItem("meituan", "#1"), {
+        ...allPermissions,
+        canActOnTriage: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveBotInboxPrimaryKind(
+        deliveryItem({ canConfirmScope: true, canRefreshDelivery: true }),
+        {
+          ...allPermissions,
+          canMutateWorkItem: false,
+          canRefreshDelivery: false,
+        },
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("bot inbox subject", () => {
+  it("names the tracker and key without translating user content", () => {
+    expect(formatBotInboxSubject(triageItem("meituan", "#2048001"))).toBe(
+      "ONES #2048001 · Fix the card",
+    );
+    expect(formatBotInboxSubject(triageItem("github", "#77"))).toBe("GitHub #77 · Fix the card");
+    expect(
+      formatBotInboxSubject(deliveryItem({ canConfirmScope: true, canRefreshDelivery: true })),
+    ).toBe("ONES #42 · Ship it");
+    expect(formatBotInboxSubject(item("plain", "approval"))).toBe("plain");
+  });
+});
+
+describe("settled receipts", () => {
+  it("keeps one receipt per item, newest first, and caps the session", () => {
+    const receipt = (itemId: string) => ({ itemId });
+    let receipts = upsertSettledReceipt<{ readonly itemId: string }>([], receipt("a"), 3);
+    receipts = upsertSettledReceipt(receipts, receipt("b"), 3);
+    receipts = upsertSettledReceipt(receipts, receipt("a"), 3);
+    expect(receipts.map((entry) => entry.itemId)).toEqual(["a", "b"]);
+
+    receipts = upsertSettledReceipt(receipts, receipt("c"), 3);
+    receipts = upsertSettledReceipt(receipts, receipt("d"), 3);
+    expect(receipts.map((entry) => entry.itemId)).toEqual(["d", "c", "a"]);
+  });
+
+  it("hides a receipt while its item is still pending", () => {
+    const receipts = [{ itemId: "a" }, { itemId: "b" }];
+    expect(visibleSettledReceipts(receipts, new Set(["b"])).map((entry) => entry.itemId)).toEqual([
+      "a",
+    ]);
+  });
+
+  it("draws the queue dock only when there is a decision or a lane", () => {
+    expect(hasQueueDockContent({ items: 0, lanes: 0 })).toBe(false);
+    expect(hasQueueDockContent({ items: 1, lanes: 0 })).toBe(true);
+    expect(hasQueueDockContent({ items: 0, lanes: 1 })).toBe(true);
   });
 });

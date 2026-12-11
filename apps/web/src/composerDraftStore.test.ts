@@ -684,6 +684,53 @@ describe("composerDraftStore project draft thread mapping", () => {
     resetComposerDraftStore();
   });
 
+  it("persists a draft's Bot supervision override and drops it on an environment change", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { botSupervision: false });
+
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision).toBe(false);
+    const persisted = partializeComposerDraftStoreState(useComposerDraftStore.getState());
+    expect(persisted.draftThreadsByThreadKey[draftId]?.botSupervision).toBe(false);
+
+    // Moving to another machine without a new choice clears the old machine's override.
+    store.setDraftThreadContext(draftId, { projectRef: remoteProjectRef });
+    expect(
+      useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision,
+    ).toBeUndefined();
+
+    // A choice made together with the retarget is kept.
+    store.setDraftThreadContext(draftId, {
+      projectRef: projectRef,
+      botSupervision: true,
+    });
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision).toBe(true);
+  });
+
+  it("keeps Bot supervision across same-environment project changes and clears it across machines", () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setDraftThreadContext(draftId, { botSupervision: false });
+
+    // Same machine, another project (an ad-hoc group's project materialization).
+    store.setDraftThreadContext(draftId, { projectRef: otherProjectRef });
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision).toBe(false);
+
+    // Same machine via the logical project mapping as well.
+    store.setLogicalProjectDraftThreadId(
+      scopedProjectKey(otherProjectRef),
+      otherProjectRef,
+      draftId,
+    );
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision).toBe(false);
+
+    // Another machine drops the override.
+    store.setDraftThreadContext(draftId, { projectRef: remoteProjectRef });
+    expect(
+      useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision,
+    ).toBeUndefined();
+  });
+
   it("clears composer data for one environment without touching another", () => {
     const store = useComposerDraftStore.getState();
     const localThreadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);

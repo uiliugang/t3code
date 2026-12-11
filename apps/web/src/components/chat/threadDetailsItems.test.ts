@@ -104,7 +104,6 @@ describe("bot details items", () => {
     expect(defaults).toEqual({
       lineage: true,
       supervisedThreads: true,
-      watchdog: true,
       tasks: true,
       machineLoad: true,
     });
@@ -121,11 +120,11 @@ describe("bot details items", () => {
       resolveBotDetailsOrder({
         botDetailsOrder: ["machineLoad", "retired", "lineage", "machineLoad"],
       }),
-    ).toEqual(["machineLoad", "lineage", "supervisedThreads", "watchdog", "tasks"]);
+    ).toEqual(["machineLoad", "lineage", "supervisedThreads", "tasks"]);
 
     const order = resolveBotDetailsOrder({ botDetailsOrder: [] });
     const moved = moveBotDetailsBlock(order, "machineLoad", "lineage");
-    expect(moved).toEqual(["machineLoad", "lineage", "supervisedThreads", "watchdog", "tasks"]);
+    expect(moved).toEqual(["machineLoad", "lineage", "supervisedThreads", "tasks"]);
     expect(
       moveBotDetailsBlock(
         resolveBotDetailsOrder({ botDetailsOrder: moved }),

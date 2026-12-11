@@ -1,0 +1,273 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const { Children, mocks } = vi.hoisted(() => ({
+  Children: ({ children }: { children?: ReactNode }) => children,
+  mocks: {
+    alert: vi.fn(),
+    actOnTriage: vi.fn(async () => ({
+      _tag: "Success" as const,
+      value: {
+        ok: true,
+        action: "add_todo",
+        threadId: null,
+        laneThreadId: null,
+        workItemId: null,
+        clarificationPrompt: null,
+        message: "Added to the Todo list.",
+      },
+    })),
+    refresh: vi.fn(),
+    overview: null as unknown,
+    projects: [] as ReadonlyArray<unknown>,
+  },
+}));
+
+vi.mock("react-native", () => ({
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  TextInput: () => <input />,
+  Pressable: ({
+    children,
+    onPress,
+    disabled,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button disabled={disabled} onClick={onPress}>
+      {children}
+    </button>
+  ),
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
+vi.mock("@react-navigation/native", () => ({
+  useNavigation: () => ({ goBack: vi.fn(), dispatch: vi.fn() }),
+  StackActions: { push: (...args: unknown[]) => ({ type: "PUSH", args }) },
+}));
+vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: () => <input />,
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({
+    label,
+    tone,
+    onPress,
+    disabled,
+  }: {
+    label: ReactNode;
+    tone?: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button data-tone={tone ?? "secondary"} disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
+vi.mock("../../components/ui/ScreenContent", () => ({ ScreenContent: Children }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
+vi.mock("../../lib/cn", () => ({ cn: (...values: unknown[]) => values.filter(Boolean).join(" ") }));
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "receipt-1" }));
+vi.mock("../../state/entities", () => ({
+  useProjects: () => mocks.projects,
+  useThreadShells: () => [],
+  useServerConfigs: () => new Map(),
+}));
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (atom: { readonly kind?: string } | null) => {
+    if (atom?.kind === "overview") {
+      return { data: mocks.overview, refresh: mocks.refresh };
+    }
+    if (atom?.kind === "workItems") {
+      return { data: { items: [] }, refresh: mocks.refresh };
+    }
+    return { data: null, refresh: mocks.refresh };
+  },
+}));
+vi.mock("../../state/use-composer-drafts", () => ({
+  appendComposerDraftText: vi.fn(),
+  getComposerDraftSnapshot: () => ({ text: "" }),
+}));
+vi.mock("../../state/server", () => {
+  const token = (kind: string) => ({ kind, permissionAtom: () => ({ kind }) });
+  return {
+    serverEnvironment: {
+      botWatchdogAction: token("watchdogAction"),
+      botRouterDismissInboxItem: token("dismiss"),
+      mutateWorkItem: token("mutateWorkItem"),
+      refreshWorkItemDelivery: token("refreshDelivery"),
+      botRouterConfirmIssueCreate: token("confirmIssueCreate"),
+      botRouterActOnTriage: token("actOnTriage"),
+      botLaneEnsure: token("laneEnsure"),
+      botRouterOverview: () => token("overview"),
+      botWatchdogSnapshot: () => token("watchdog"),
+      workItemsLive: () => token("workItems"),
+      botLaneRead: () => token("laneRead"),
+    },
+  };
+});
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (resource: { readonly kind?: string }) =>
+    resource.kind === "actOnTriage" ? mocks.actOnTriage : vi.fn(async () => ({ _tag: "Success" })),
+}));
+
+import { BotSupervisionScreen } from "./BotSupervisionScreen";
+
+const ENV = EnvironmentId.make("env:1");
+
+const triageItem = {
+  id: "triage:1",
+  kind: "triage_proposal" as const,
+  targetThreadId: null,
+  targetTitle: "Fix the narrow card",
+  laneThreadId: null,
+  summary: "",
+  detail: null,
+  requestId: null,
+  createdAt: "2026-01-01T00:00:00Z",
+  resolvedAt: null,
+  triage: {
+    projectId: ProjectId.make("proj:1"),
+    projectTitle: "Business A",
+    tracker: "meituan" as const,
+    host: "ones.example",
+    scope: "repo",
+    issueKey: "2048001",
+    displayKey: "#2048001",
+    issueUrl: "https://ones.example/issues/2048001",
+    title: "Fix the narrow card",
+    problemSummary: "The card overflows on narrow screens.",
+    suspectedFiles: ["BotInboxCard.tsx"],
+    missingInfo: "None.",
+    clarificationPrompt: "",
+  },
+};
+
+const overview = {
+  botThreadId: ThreadId.make("thread:bot"),
+  routerContextTokens: 1200,
+  routerContextWindowTokens: 200000,
+  totalBypassedEventCount: 7,
+  inboxItems: [triageItem],
+  lanes: [],
+};
+
+let root: Root;
+let container: HTMLDivElement;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement("div");
+  root = createRoot(container);
+  mocks.alert.mockClear();
+  mocks.actOnTriage.mockClear();
+  mocks.refresh.mockClear();
+  mocks.overview = overview;
+  mocks.projects = [];
+});
+afterEach(() => {
+  act(() => root.unmount());
+});
+
+const renderScreen = () =>
+  act(() =>
+    root.render(
+      <BotSupervisionScreen
+        embedded
+        environmentId={ENV}
+        botName="Bot"
+        onClose={() => {}}
+        onOpenThread={() => {}}
+      />,
+    ),
+  );
+
+const buttonByLabel = (label: string) =>
+  [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent?.trim() === label,
+  );
+
+describe("BotSupervisionScreen", () => {
+  it("keeps engineering telemetry out of the Router tab and settles a decision in place", async () => {
+    renderScreen();
+
+    expect(container.textContent).not.toContain("Bypassed");
+    // Exactly one primary button on the triage card; the rest are secondary or text.
+    expect(container.querySelectorAll('[data-tone="primary"]')).toHaveLength(1);
+    expect(buttonByLabel("Start lane")).not.toBeNull();
+    expect(buttonByLabel("Clarify")).not.toBeNull();
+    expect(buttonByLabel("Add to Todo")).not.toBeNull();
+    expect(buttonByLabel("Ignore")).not.toBeNull();
+
+    await act(async () => buttonByLabel("Add to Todo")!.click());
+
+    // The server's English message must never leak into the dialog.
+    expect(mocks.alert).toHaveBeenCalledWith(
+      "Added to the Todo list",
+      "Saved to the Delivery ledger Todo list.",
+    );
+    // While the card is still pending the receipt stays hidden; once the item leaves the inbox
+    // the settled row replaces it in place.
+    expect(container.textContent).not.toContain("Added to the Todo list ·");
+    mocks.overview = { ...overview, inboxItems: [] };
+    renderScreen();
+    expect(container.textContent).toContain(
+      "Added to the Todo list · ONES #2048001 · Fix the narrow card",
+    );
+  });
+
+  it("omits the Missing row when a triage has nothing missing", () => {
+    mocks.overview = {
+      ...overview,
+      inboxItems: [{ ...triageItem, triage: { ...triageItem.triage, missingInfo: "  " } }],
+    };
+    renderScreen();
+
+    expect(container.textContent).toContain("Problem");
+    expect(container.textContent).not.toContain("Missing");
+  });
+
+  it("offers only business projects in the Todo picker", () => {
+    mocks.overview = { ...overview, inboxItems: [] };
+    mocks.projects = [
+      {
+        environmentId: ENV,
+        id: ProjectId.make("proj:1"),
+        title: "Business A",
+        workspaceRoot: "/work/business-a",
+        isScratch: false,
+        archivedAt: null,
+      },
+      {
+        environmentId: ENV,
+        id: ProjectId.make("proj:2"),
+        title: "Business B",
+        workspaceRoot: "/work/business-b",
+        isScratch: false,
+        archivedAt: null,
+      },
+      {
+        environmentId: ENV,
+        id: ProjectId.make("proj:bot"),
+        title: "Bot workspace",
+        workspaceRoot: "/work/bot",
+        isScratch: false,
+        archivedAt: null,
+      },
+    ];
+    renderScreen();
+
+    act(() => buttonByLabel("Ledger")!.click());
+
+    expect(container.textContent).toContain("Business A");
+    expect(container.textContent).toContain("Business B");
+    expect(container.textContent).not.toContain("Bot workspace");
+  });
+});

@@ -18,6 +18,7 @@ import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
@@ -65,6 +66,8 @@ import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { uploadComposerAttachmentShared } from "./composer-attachment-uploads";
 import { gitEnvironment } from "./git";
 import { environmentSession, readEnvironmentScope, sessionHasScope } from "./session";
+import { isMobileThreadSupervisedByBot } from "../features/bot/bot.logic";
+import { updateMobileBotSupervision } from "../features/bot/botSupervisionUpdates";
 import {
   confirmThreadOutboxMessageQueued,
   threadOutboxManager,
@@ -549,6 +552,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           ? { interactionMode: queuedMessage.interactionMode }
           : {}),
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        ...(queuedMessage.creation?.botSupervision !== undefined
+          ? { botSupervision: queuedMessage.creation.botSupervision }
+          : {}),
         ...(queuedMessage.creation
           ? {
               workspaceSelection: {
@@ -1207,6 +1213,38 @@ export function createThreadOutboxDelivery(): {
       };
     }
     launchedCreations.set(persistedMessage.messageId, { revision: deliveryRevision, workspace });
+    if (
+      creation.botSupervision !== undefined &&
+      currentConfig.settings.botEnabled &&
+      readEnvironmentScope(queuedMessage.environmentId, AuthSettingsWriteScope) &&
+      isMobileThreadSupervisedByBot(queuedMessage.threadId, currentConfig.settings) !==
+        creation.botSupervision
+    ) {
+      const desired = creation.botSupervision;
+      // Supervision is a preference, not a delivery gate: a failed write must never crash or
+      // block the turn that carries the user's message.
+      yield* Effect.interruptible(
+        Effect.promise(async () => {
+          try {
+            await updateMobileBotSupervision(
+              queuedMessage.environmentId,
+              queuedMessage.threadId,
+              desired ? "resume" : "pause",
+            );
+          } catch {
+            // Deliberately swallowed; see above.
+          }
+        }),
+      );
+      // The write is an await: the message may have been edited, withdrawn or replaced by then.
+      if (!isQueuedMessagePayloadCurrent(persistedMessage, deliveryRevision) || !hasAccess()) {
+        return;
+      }
+      if (isEditingQueuedMessage(queuedMessage.messageId)) {
+        yield* preserveUploadedAttachmentsForEditor(queuedMessage, persistedMessage);
+        return;
+      }
+    }
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
       input: buildProjectThreadStartTurnInput({

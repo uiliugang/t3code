@@ -573,6 +573,10 @@ type ChatViewProps =
       /** Dedicated clean `/bot` page mode: hides right panels, branch controls, and renders Bot header utilities. */
       botPage?: boolean;
       botHeaderAddon?: ReactNode;
+      botHeaderTrailing?: ReactNode;
+      botSubHeader?: ReactNode;
+      botTimelineFooter?: ReactNode;
+      botComposerAccessory?: ReactNode;
       routeKind: "server";
       draftId?: never;
     }
@@ -585,6 +589,10 @@ type ChatViewProps =
       embedded?: never;
       botPage?: never;
       botHeaderAddon?: never;
+      botHeaderTrailing?: never;
+      botSubHeader?: never;
+      botTimelineFooter?: never;
+      botComposerAccessory?: never;
       routeKind: "draft";
       draftId: DraftId;
     };
@@ -668,6 +676,10 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
     botPage = false,
     botHeaderAddon,
+    botHeaderTrailing,
+    botSubHeader,
+    botTimelineFooter,
+    botComposerAccessory,
   } = props;
   const embedded = parentPanel !== undefined;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
@@ -4050,7 +4062,7 @@ export default function ChatView(props: ChatViewProps) {
       .join(" · ") || null;
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
-  const timelineFooter =
+  const baseTimelineFooter =
     pendingHandoff === null &&
     !hasThreadNow &&
     threadStatusLine === null &&
@@ -4085,6 +4097,20 @@ export default function ChatView(props: ChatViewProps) {
             checking={workspaceRecovery.isPending}
             onCheck={workspaceRecovery.refresh}
           />
+        ) : null}
+      </>
+    );
+  // Bot decisions are drawn as messages in the reader's own column; they share the timeline footer
+  // so the empty state disappears as soon as a pending card or a settled receipt exists.
+  const hasBotTimelineFooter = botTimelineFooter !== null && botTimelineFooter !== undefined;
+  const timelineFooter =
+    baseTimelineFooter === null && !hasBotTimelineFooter ? null : (
+      <>
+        {baseTimelineFooter}
+        {hasBotTimelineFooter ? (
+          <div className="messages-timeline-row-frame">
+            <div className="chat-content-lane">{botTimelineFooter}</div>
+          </div>
         ) : null}
       </>
     );
@@ -4369,7 +4395,7 @@ export default function ChatView(props: ChatViewProps) {
                       "wco:pr-(--workspace-native-controls-inset)",
                   )
                 : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-(--workspace-gutter-start) pr-3",
-              !botPage && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+              COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
             {botPage ? (
@@ -4393,6 +4419,7 @@ export default function ChatView(props: ChatViewProps) {
                   {botHeaderAddon}
                 </div>
                 <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+                  {botHeaderTrailing}
                   {settings.threadPopoutWindowsEnabled && threadPopoutsSupported ? (
                     <SharedTooltipTrigger
                       render={<span className="flex shrink-0" />}
@@ -4446,6 +4473,7 @@ export default function ChatView(props: ChatViewProps) {
             )}
           </header>
         )}
+        {botSubHeader === null || botSubHeader === undefined ? null : botSubHeader}
 
         <div
           ref={botSupervisionDropRef}
@@ -4720,6 +4748,9 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {botComposerAccessory === null || botComposerAccessory === undefined
+                      ? null
+                      : botComposerAccessory}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>

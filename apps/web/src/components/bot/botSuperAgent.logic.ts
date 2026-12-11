@@ -5,53 +5,6 @@ import type {
   BotWatchdogTargetSnapshot,
 } from "@t3tools/contracts";
 
-// oxlint-disable-next-line t3code/no-em-dash-copy -- A dash is the conventional empty-value placeholder, not prose.
-const EM_DASH = "—";
-
-/** Compact token counts for the Router strip: `18.4k`, `200k`, `912`, or `—`. */
-export function formatTokenCount(value: number | null | undefined): string {
-  if (value === null || value === undefined || !Number.isFinite(value) || value < 0) {
-    return EM_DASH;
-  }
-  if (value < 1_000) return String(Math.round(value));
-  if (value < 1_000_000) {
-    const scaled = value / 1_000;
-    const digits = scaled >= 100 ? 0 : 1;
-    return `${trimTrailingZero(scaled.toFixed(digits))}k`;
-  }
-  const scaled = value / 1_000_000;
-  const digits = scaled >= 100 ? 0 : 1;
-  return `${trimTrailingZero(scaled.toFixed(digits))}M`;
-}
-
-function trimTrailingZero(value: string): string {
-  return value.endsWith(".0") ? value.slice(0, -2) : value;
-}
-
-/** `18.4k / 200k`, or `—` when the window is unknown. */
-export function formatTokenUsage(
-  used: number | null | undefined,
-  total: number | null | undefined,
-): string {
-  if (total === null || total === undefined || total <= 0) {
-    return used === null || used === undefined ? EM_DASH : formatTokenCount(used);
-  }
-  return `${formatTokenCount(used ?? 0)} / ${formatTokenCount(total)}`;
-}
-
-/** Clamped 0–100 share of a context window; unknown inputs read as 0. */
-export function contextUsagePercent(
-  used: number | null | undefined,
-  total: number | null | undefined,
-): number {
-  if (used === null || used === undefined || total === null || total === undefined || total <= 0) {
-    return 0;
-  }
-  const percent = (used / total) * 100;
-  if (!Number.isFinite(percent)) return 0;
-  return Math.min(100, Math.max(0, Math.round(percent)));
-}
-
 export interface LaneContractSummary {
   readonly title: string | null;
   readonly branch: string | null;

@@ -1,0 +1,451 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  formatBotInboxSubject,
+  resolveBotInboxPrimaryKind,
+  upsertSettledReceipt,
+  visibleSettledReceipts,
+  type BotInboxActionKind,
+  type BotInboxPrimaryActionKind,
+} from "@t3tools/client-runtime/bot-inbox";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  CommandId,
+  type BotRouterInboxItem,
+  type BotRouterOverviewSnapshot,
+  type BotRouterTriageAction,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { msg, useGT, useMessages } from "gt-react-native";
+import { useRef, useState } from "react";
+
+import * as Dialog from "../../components/ui/Dialog";
+import { uuidv4 } from "../../lib/uuid";
+import { serverEnvironment } from "../../state/server";
+import { appendComposerDraftText, getComposerDraftSnapshot } from "../../state/use-composer-drafts";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { rankMobileInboxItems } from "./bot.logic";
+
+/** One in-place confirmation left in the stream after a decision is taken. */
+export interface MobileBotSettledReceipt {
+  readonly id: string;
+  readonly itemId: string;
+  readonly actionLabel: string;
+  readonly subject: string;
+  readonly settledAt: number;
+}
+
+export interface MobileBotPrimaryInboxAction {
+  readonly kind: BotInboxPrimaryActionKind;
+  readonly label: string;
+  /** Spins only when this exact primary action is the one running. */
+  readonly busy: boolean;
+  /** Disables every button on the card while any action on that card is running. */
+  readonly disabled: boolean;
+  readonly run: () => void;
+}
+
+const MAX_SETTLED_RECEIPTS = 20;
+
+interface ReceiptState {
+  readonly environmentId: EnvironmentId;
+  readonly receipts: ReadonlyArray<MobileBotSettledReceipt>;
+}
+
+function primaryActionLabel(kind: BotInboxPrimaryActionKind, gt: ReturnType<typeof useGT>): string {
+  switch (kind) {
+    case "reset_circuit":
+      return gt`Reset circuit`;
+    case "recover_now":
+      return gt`Confirm recovery`;
+    case "confirm_scope":
+      return gt`Confirm scope`;
+    case "refresh_delivery":
+      return gt`Refresh delivery`;
+    case "confirm_create":
+      return gt`Confirm create`;
+    case "start_lane":
+      return gt({ context: "start a coding thread for a triaged issue" })`Start lane`;
+    case "clarify":
+      return gt`Clarify`;
+    case "add_todo":
+      return gt`Add to Todo`;
+    case "ignore":
+      return gt`Ignore`;
+  }
+}
+
+function settledActionLabel(kind: BotInboxActionKind, gt: ReturnType<typeof useGT>): string {
+  switch (kind) {
+    case "reset_circuit":
+      return gt`Reset circuit`;
+    case "recover_now":
+      return gt`Confirmed recovery`;
+    case "confirm_scope":
+      return gt`Confirmed scope`;
+    case "refresh_delivery":
+      return gt`Refreshed delivery`;
+    case "confirm_create":
+      return gt`Created issue`;
+    case "start_lane":
+      return gt`Started lane`;
+    case "clarify":
+      return gt`Clarification queued`;
+    case "add_todo":
+      return gt`Added to the Todo list`;
+    case "ignore":
+      return gt`Ignored`;
+    case "dismiss":
+      return gt`Dismissed`;
+  }
+}
+
+/**
+ * Every Router inbox mutation plus its permission atom, shared by the Bot tab's stream cards, the
+ * queue dock, and the supervision dashboard. Successful decisions leave a one-line receipt.
+ */
+export function useMobileBotInboxActions({
+  environmentId,
+  overview,
+  onRefresh,
+  onOpenThread,
+  currentThreadId = null,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly overview: BotRouterOverviewSnapshot | null | undefined;
+  readonly onRefresh: () => void;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+  /** The thread already on screen; clarifying into it must not push a duplicate route. */
+  readonly currentThreadId?: ThreadId | null;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+
+  const canAct = useAtomValue(serverEnvironment.botWatchdogAction.permissionAtom(environmentId));
+  const canDismiss = useAtomValue(
+    serverEnvironment.botRouterDismissInboxItem.permissionAtom(environmentId),
+  );
+  const canMutateWorkItem = useAtomValue(
+    serverEnvironment.mutateWorkItem.permissionAtom(environmentId, { type: "confirm_scope" }),
+  );
+  const canRefreshDelivery = useAtomValue(
+    serverEnvironment.refreshWorkItemDelivery.permissionAtom(environmentId),
+  );
+  const canConfirmIssueCreate = useAtomValue(
+    serverEnvironment.botRouterConfirmIssueCreate.permissionAtom(environmentId),
+  );
+  const canActOnTriage = useAtomValue(
+    serverEnvironment.botRouterActOnTriage.permissionAtom(environmentId),
+  );
+
+  const runAction = useAtomCommand(serverEnvironment.botWatchdogAction, { reportFailure: false });
+  const dismissItem = useAtomCommand(serverEnvironment.botRouterDismissInboxItem, {
+    reportFailure: false,
+  });
+  const mutateWorkItem = useAtomCommand(serverEnvironment.mutateWorkItem, {
+    reportFailure: false,
+  });
+  const refreshDelivery = useAtomCommand(serverEnvironment.refreshWorkItemDelivery, {
+    reportFailure: false,
+  });
+  const confirmIssueCreate = useAtomCommand(serverEnvironment.botRouterConfirmIssueCreate, {
+    reportFailure: false,
+  });
+  const actOnTriage = useAtomCommand(serverEnvironment.botRouterActOnTriage, {
+    reportFailure: false,
+  });
+
+  // A synchronous guard stops same-tick duplicate RPCs (a stream card and the queue dock both
+  // tapped), while the state map drives spinners and per-card disabling.
+  const inFlightByItemId = useRef<Set<string>>(new Set());
+  const [busyByItemId, setBusyByItemId] = useState<Record<string, BotInboxActionKind>>({});
+  const [receiptState, setReceiptState] = useState<ReceiptState>(() => ({
+    environmentId,
+    receipts: [],
+  }));
+  if (receiptState.environmentId !== environmentId) {
+    setReceiptState({ environmentId, receipts: [] });
+  }
+
+  const items =
+    overview === null || overview === undefined ? [] : rankMobileInboxItems(overview.inboxItems);
+  const activeItemIds = new Set(items.map((item) => item.id));
+  const rawReceipts = receiptState.environmentId === environmentId ? receiptState.receipts : [];
+  const settledReceipts = visibleSettledReceipts(rawReceipts, activeItemIds);
+
+  const begin = (itemId: string, kind: BotInboxActionKind): boolean => {
+    if (inFlightByItemId.current.has(itemId)) return false;
+    inFlightByItemId.current.add(itemId);
+    setBusyByItemId((current) => ({ ...current, [itemId]: kind }));
+    return true;
+  };
+  const end = (itemId: string) => {
+    inFlightByItemId.current.delete(itemId);
+    setBusyByItemId((current) => {
+      const next = { ...current };
+      delete next[itemId];
+      return next;
+    });
+  };
+
+  const recordReceipt = (item: BotRouterInboxItem, kind: BotInboxActionKind) => {
+    const receipt: MobileBotSettledReceipt = {
+      id: uuidv4(),
+      itemId: item.id,
+      actionLabel: settledActionLabel(kind, gt),
+      subject: formatBotInboxSubject(item),
+      settledAt: Date.now(),
+    };
+    setReceiptState((current) => {
+      if (current.environmentId !== environmentId) {
+        return { environmentId, receipts: [receipt] };
+      }
+      return {
+        environmentId,
+        receipts: upsertSettledReceipt(current.receipts, receipt, MAX_SETTLED_RECEIPTS),
+      };
+    });
+  };
+
+  const fail = (title: string, error: unknown) => {
+    Dialog.alert(title, errorDisplayMessage(error, m) ?? m(msg("An error occurred.")));
+  };
+
+  const performWatchdogAction = async (
+    item: BotRouterInboxItem,
+    action: "recover_now" | "reset_circuit",
+    force = false,
+  ) => {
+    if (!canAct || item.targetThreadId === null || !begin(item.id, action)) return;
+    const result = await runAction({
+      environmentId,
+      input: {
+        threadId: item.targetThreadId,
+        action,
+        ...(force ? { force: true } : {}),
+      },
+    });
+    end(item.id);
+    if (result._tag === "Success") {
+      recordReceipt(item, action);
+      onRefresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result))
+      fail(gt`Watchdog action failed`, squashAtomCommandFailure(result));
+  };
+
+  const dismiss = async (item: BotRouterInboxItem) => {
+    if (!canDismiss || !begin(item.id, "dismiss")) return;
+    const result = await dismissItem({ environmentId, input: { itemId: item.id } });
+    end(item.id);
+    if (result._tag === "Success") {
+      recordReceipt(item, "dismiss");
+      onRefresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not dismiss`, squashAtomCommandFailure(result));
+  };
+
+  const confirmScope = async (item: BotRouterInboxItem) => {
+    if (!canMutateWorkItem || item.delivery === undefined || !begin(item.id, "confirm_scope")) {
+      return;
+    }
+    const result = await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "confirm_scope",
+        commandId: CommandId.make(uuidv4()),
+        id: item.delivery.workItemId,
+        expectedVersion: item.delivery.workItemVersion,
+        scopeRevision: item.delivery.scopeRevision,
+      },
+    });
+    end(item.id);
+    if (result._tag === "Success") {
+      recordReceipt(item, "confirm_scope");
+      onRefresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not confirm the delivery scope`, squashAtomCommandFailure(result));
+  };
+
+  const refreshDeliveryStatus = async (item: BotRouterInboxItem) => {
+    if (!canRefreshDelivery || item.delivery === undefined || !begin(item.id, "refresh_delivery")) {
+      return;
+    }
+    const result = await refreshDelivery({
+      environmentId,
+      input: { id: item.delivery.workItemId },
+    });
+    end(item.id);
+    if (result._tag === "Success") {
+      recordReceipt(item, "refresh_delivery");
+      onRefresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not refresh delivery`, squashAtomCommandFailure(result));
+  };
+
+  const confirmCreate = async (item: BotRouterInboxItem) => {
+    if (!canConfirmIssueCreate || !begin(item.id, "confirm_create")) return;
+    const result = await confirmIssueCreate({ environmentId, input: { itemId: item.id } });
+    end(item.id);
+    if (result._tag === "Success") {
+      onRefresh();
+      if (result.value.ok === false) {
+        fail(
+          gt`Could not create the issue`,
+          new Error(result.value.message ?? m(msg("An error occurred."))),
+        );
+        return;
+      }
+      recordReceipt(item, "confirm_create");
+      const issueUrl = result.value.issueUrl;
+      const message = result.value.message;
+      if (issueUrl === null) {
+        Dialog.alert(
+          gt`Issue creation started`,
+          message ?? gt`The issue creation session was started.`,
+        );
+      } else if (message !== null && message.trim() !== "") {
+        Dialog.alert(gt`Issue created`, `${message}\n${issueUrl}`);
+      }
+      const openedThreadId = result.value.sideChatThreadId ?? result.value.threadId;
+      if (openedThreadId !== null) onOpenThread(openedThreadId);
+      return;
+    }
+    if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not create the issue`, squashAtomCommandFailure(result));
+  };
+
+  const runTriageAction = async (item: BotRouterInboxItem, action: BotRouterTriageAction) => {
+    if (!canActOnTriage || !begin(item.id, action)) return;
+    const result = await actOnTriage({
+      environmentId,
+      input: { itemId: item.id, action },
+    });
+    end(item.id);
+    if (result._tag === "Success") {
+      onRefresh();
+      if (result.value.ok === false) {
+        fail(
+          gt`Could not handle the issue proposal`,
+          new Error(result.value.message ?? m(msg("An error occurred."))),
+        );
+        return;
+      }
+      if (action === "start_lane") {
+        recordReceipt(item, "start_lane");
+        const openedThreadId = result.value.threadId ?? result.value.laneThreadId;
+        if (openedThreadId !== null) onOpenThread(openedThreadId);
+        else Dialog.alert(gt`Thread started`, result.value.message ?? gt`The thread was started.`);
+        return;
+      }
+      if (action === "clarify") {
+        recordReceipt(item, "clarify");
+        const prompt = result.value.clarificationPrompt;
+        const botThreadId = result.value.threadId ?? overview?.botThreadId ?? null;
+        if (prompt === null || prompt.trim() === "") return;
+        if (botThreadId === null) {
+          Dialog.alert(gt`Ask the Bot to clarify`, prompt);
+          return;
+        }
+        const draftKey = scopedThreadKey({ environmentId, threadId: botThreadId });
+        const existing = getComposerDraftSnapshot(draftKey).text;
+        appendComposerDraftText(draftKey, existing.trim() === "" ? prompt : `\n\n${prompt}`);
+        // The Bot tab already shows this thread; pushing it again would stack a duplicate route.
+        if (currentThreadId !== botThreadId) onOpenThread(botThreadId);
+        return;
+      }
+      if (action === "add_todo") {
+        recordReceipt(item, "add_todo");
+        // Server copy is English; keep the visible dialog localized.
+        Dialog.alert(gt`Added to the Todo list`, gt`Saved to the Delivery ledger Todo list.`);
+        return;
+      }
+      recordReceipt(item, "ignore");
+      return;
+    }
+    if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not handle the issue proposal`, squashAtomCommandFailure(result));
+  };
+
+  const permissions = {
+    canAct,
+    canDismiss,
+    canMutateWorkItem,
+    canRefreshDelivery,
+    canConfirmIssueCreate,
+    canActOnTriage,
+  };
+
+  const resolvePrimaryAction = (item: BotRouterInboxItem): MobileBotPrimaryInboxAction | null => {
+    const kind = resolveBotInboxPrimaryKind(item, permissions);
+    if (kind === null) return null;
+    const activeKind = busyByItemId[item.id];
+    const run = () => {
+      switch (kind) {
+        case "reset_circuit":
+          void performWatchdogAction(item, "reset_circuit");
+          return;
+        case "recover_now":
+          void performWatchdogAction(item, "recover_now", true);
+          return;
+        case "confirm_scope":
+          void confirmScope(item);
+          return;
+        case "refresh_delivery":
+          void refreshDeliveryStatus(item);
+          return;
+        case "confirm_create":
+          void confirmCreate(item);
+          return;
+        case "start_lane":
+        case "clarify":
+        case "add_todo":
+        case "ignore":
+          void runTriageAction(item, kind);
+          return;
+      }
+    };
+    return {
+      kind,
+      label: primaryActionLabel(kind, gt),
+      busy: activeKind === kind,
+      disabled: activeKind !== undefined,
+      run,
+    };
+  };
+
+  const lanes = overview?.lanes ?? [];
+  const existingLaneIds = new Set(
+    lanes.filter((lane) => lane.laneExists).map((lane) => String(lane.laneThreadId)),
+  );
+
+  return {
+    items,
+    lanes,
+    existingLaneIds,
+    settledReceipts,
+    busyByItemId,
+    permissions,
+    performWatchdogAction,
+    dismiss,
+    confirmScope,
+    refreshDeliveryStatus,
+    confirmCreate,
+    runTriageAction,
+    resolvePrimaryAction,
+  };
+}
+
+export type MobileBotInboxActions = ReturnType<typeof useMobileBotInboxActions>;

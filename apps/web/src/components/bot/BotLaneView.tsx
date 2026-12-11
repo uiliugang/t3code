@@ -4,12 +4,20 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { botLaneThreadIdFor, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import {
+  botLaneThreadIdFor,
+  type BotSupervisionLaneSummary,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronDownIcon } from "lucide-react";
 import { useState } from "react";
+
+import { cn } from "../../lib/utils";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 
 import { useThreadPopout } from "../../threadPopoutStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -24,17 +32,22 @@ import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { BotLaneContractBar } from "./BotLaneContractBar";
+import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 
 export function BotLaneView({
   environmentId,
   targetThreadId,
   laneExists,
+  lanes,
+  onSwitchLane,
   onBack,
   onOverviewChanged,
 }: {
   readonly environmentId: EnvironmentId;
   readonly targetThreadId: ThreadId;
   readonly laneExists: boolean;
+  readonly lanes: ReadonlyArray<BotSupervisionLaneSummary>;
+  readonly onSwitchLane: (targetThreadId: ThreadId) => void;
   readonly onBack: () => void;
   readonly onOverviewChanged: () => void;
 }) {
@@ -119,42 +132,91 @@ export function BotLaneView({
   const backButton = (
     <Button size="xs" variant="ghost" onClick={onBack}>
       <ArrowLeftIcon aria-hidden strokeWidth={1.5} />
-      {gt`Router`}
+      {gt`Back`}
     </Button>
+  );
+  const laneSwitcher =
+    lanes.length > 1 ? (
+      <Menu>
+        <MenuTrigger render={<Button size="xs" variant="ghost" className="shrink-0" />}>
+          <span data-privacy="title" className="max-w-40 truncate">
+            {lanes.find((lane) => String(lane.targetThreadId) === String(targetThreadId))
+              ?.targetTitle ?? targetThreadId}
+          </span>
+          <ChevronDownIcon aria-hidden strokeWidth={1.5} />
+        </MenuTrigger>
+        <MenuPopup align="start" width="content">
+          {lanes.map((lane) => (
+            <MenuItem
+              key={String(lane.targetThreadId)}
+              onClick={() => onSwitchLane(lane.targetThreadId)}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  lane.laneStatus === "failed" ? "bg-destructive" : "bg-success",
+                )}
+              />
+              <span data-privacy="title" className="min-w-0 truncate">
+                {lane.targetTitle}
+              </span>
+            </MenuItem>
+          ))}
+        </MenuPopup>
+      </Menu>
+    ) : null;
+  const headerAddon = (
+    <span className="flex min-w-0 items-center gap-1">
+      {backButton}
+      {laneSwitcher}
+    </span>
   );
 
   if (activeLaneThreadId !== null && activeLaneThreadRef !== null) {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <BotLaneContractBar
-          environmentId={environmentId}
-          targetThreadId={targetThreadId}
-          onOpenTargetThread={openTargetThread}
-        />
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          {poppedOut ? (
+    const contractBar = (
+      <BotLaneContractBar
+        environmentId={environmentId}
+        targetThreadId={targetThreadId}
+        onOpenTargetThread={openTargetThread}
+      />
+    );
+    if (poppedOut) {
+      return (
+        <div className="flex h-full min-h-0 flex-col">
+          <header className={cn(BOT_TOPBAR_ROW_CLASS, "border-b border-border/60")}>
+            {headerAddon}
+          </header>
+          {contractBar}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <PoppedOutThreadState threadRef={activeLaneThreadRef} />
-          ) : (
-            <ChatView
-              key={`lane:${environmentId}:${activeLaneThreadId}`}
-              environmentId={environmentId}
-              threadId={activeLaneThreadId}
-              routeKind="server"
-              botPage
-              botHeaderAddon={backButton}
-            />
-          )}
+          </div>
         </div>
-      </div>
+      );
+    }
+    return (
+      <ChatView
+        key={`lane:${environmentId}:${activeLaneThreadId}`}
+        environmentId={environmentId}
+        threadId={activeLaneThreadId}
+        routeKind="server"
+        botPage
+        botHeaderAddon={headerAddon}
+        botSubHeader={contractBar}
+      />
     );
   }
 
   const errorMessage = laneQuery.error;
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-2 border-b border-border/60 px-4 py-2 md:px-6">
+      <div className={cn(BOT_TOPBAR_ROW_CLASS, "border-b border-border/60")}>
         {backButton}
-        <span className="text-xs text-muted-foreground">
+        {laneSwitcher}
+        <Button size="xs" variant="ghost" onClick={openTargetThread}>
+          {gt`Open thread`}
+        </Button>
+        <span className="min-w-0 truncate text-xs text-muted-foreground">
           {gt`This supervision lane has not started yet.`}
         </span>
       </div>

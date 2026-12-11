@@ -2175,6 +2175,9 @@ export function createServerEnvironmentAtoms<R, E>(
     botWatchdogSnapshot: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:bot:watchdog-snapshot",
       tag: WS_METHODS.botWatchdogGetSnapshot,
+      // Router actions (reset circuit, recover, mute) change this snapshot too; refetch on the
+      // same bump that refreshes the overview instead of waiting for a manual reload.
+      refreshTrigger: ({ environmentId }) => botRouterRefreshVersion(environmentId),
     }),
     /** Global Router overview: context usage, bypassed event totals, inbox items and lanes. */
     botRouterOverview: createEnvironmentRpcQueryAtomFamily(runtime, {

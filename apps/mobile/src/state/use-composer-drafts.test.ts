@@ -1562,6 +1562,16 @@ describe("mobile composer drafts", () => {
     expect(getComposerDraftSnapshot(second).text).toBe("second idea");
   });
 
+  it("deletes a cleared draft that only keeps a Bot supervision choice", () => {
+    const draftKey = "environment-1:thread-1";
+    const next = clearComposerDraftContentState(
+      { [draftKey]: { text: "sent", attachments: [], botSupervision: false } },
+      draftKey,
+      { clearModelSelection: true, clearWorkspaceSelection: true },
+    );
+    expect(next[draftKey]).toBeUndefined();
+  });
+
   it("retargets a new-task draft to another project, keeping only a pull request workspace", () => {
     const from = {
       environmentId: EnvironmentId.make("environment-1"),
@@ -1639,6 +1649,38 @@ describe("mobile composer drafts", () => {
       worktreePath: null,
       startFromOrigin: true,
     });
+  });
+
+  it("keeps Bot supervision on same-machine retargets and drops it across machines", () => {
+    const from = {
+      environmentId: EnvironmentId.make("environment-1"),
+      projectId: ProjectId.make("project-1"),
+    };
+    const sameMachine = {
+      environmentId: EnvironmentId.make("environment-1"),
+      projectId: ProjectId.make("project-2"),
+    };
+    const otherMachine = {
+      environmentId: EnvironmentId.make("environment-2"),
+      projectId: ProjectId.make("project-1"),
+    };
+    const key = createNewTaskDraft(from);
+    updateComposerDraftSettings(key, { botSupervision: false });
+
+    retargetNewTaskDraft(key, sameMachine);
+    expect(getComposerDraftSnapshot(key).botSupervision).toBe(false);
+
+    retargetNewTaskDraft(key, otherMachine);
+    expect(getComposerDraftSnapshot(key).botSupervision).toBeUndefined();
+  });
+
+  it("persists and decodes a draft whose only content is a Bot supervision choice", () => {
+    const document = {
+      schemaVersion: 1,
+      drafts: { "plain:key": { text: "", attachments: [], botSupervision: false } },
+    };
+    const decoded = decodePersistedComposerState(document);
+    expect(decoded.drafts["plain:key"]?.botSupervision).toBe(false);
   });
 
   it("flush waits for pending hydration instead of clobbering disk", async () => {
@@ -1925,6 +1967,27 @@ describe("mobile composer drafts", () => {
         merged,
       ),
     ).toEqual({});
+  });
+
+  it("rolls a rejected Bot supervision choice back and keeps a concurrent toggle", () => {
+    const draftKey = "environment-1:thread-1";
+    const snapshot: ComposerDraft = { text: "typed before", attachments: [] };
+    const merged: ComposerDraft = {
+      text: "typed before\n\nqueued text",
+      attachments: [],
+      botSupervision: true,
+    };
+
+    // Untouched since the merge: rolling back drops the rejected override too.
+    expect(undoComposerDraftMergeState({ [draftKey]: merged }, draftKey, snapshot, merged)).toEqual(
+      { [draftKey]: snapshot },
+    );
+
+    // The user toggled supervision during the merge: their newer value wins.
+    const edited: ComposerDraft = { ...merged, botSupervision: false };
+    expect(undoComposerDraftMergeState({ [draftKey]: edited }, draftKey, snapshot, merged)).toEqual(
+      { [draftKey]: { ...edited, text: "typed before" } },
+    );
   });
 
   it("takes out only what the merge inserted when the user edited during it", () => {

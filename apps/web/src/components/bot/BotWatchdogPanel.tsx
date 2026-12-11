@@ -33,6 +33,7 @@ import {
   watchdogTone,
   withBotTarget,
 } from "./botSuperAgent.logic";
+import { BOT_TOPBAR_WRAP_CLASS } from "./botTopbar";
 
 const HEALTH_LABELS: Readonly<Record<BotWatchdogHealthStatus, string | Msg>> = {
   healthy: msg`Healthy`,
@@ -299,12 +300,12 @@ export function BotWatchdogPanel({
   };
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col overflow-y-auto px-4 py-4 md:px-6">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border/60 pb-3">
+    <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
+      <div className={cn(BOT_TOPBAR_WRAP_CLASS, "gap-x-4 gap-y-2 border-b border-border/60 py-2")}>
         {onBack !== undefined ? (
           <Button size="xs" variant="ghost" onClick={onBack}>
             <ArrowLeftIcon aria-hidden strokeWidth={1.5} />
-            {gt`Router`}
+            {gt`Back`}
           </Button>
         ) : null}
         <div className="flex items-center gap-2 text-sm">
@@ -352,82 +353,84 @@ export function BotWatchdogPanel({
         </div>
       </div>
 
-      {snapshotQuery.error !== null ? (
-        <p className="mt-3 text-sm text-destructive-foreground">{snapshotQuery.error}</p>
-      ) : null}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 md:px-6">
+        {snapshotQuery.error !== null ? (
+          <p className="mb-3 text-sm text-destructive-foreground">{snapshotQuery.error}</p>
+        ) : null}
 
-      <div>
-        {botTarget !== null ? (
+        <div>
+          {botTarget !== null ? (
+            <ul className="divide-y divide-border/60">
+              <li className="pt-2 pb-0.5 text-2xs font-medium text-muted-foreground">
+                {gt`Bot self-check`}
+              </li>
+              {renderRow(botTarget)}
+            </ul>
+          ) : null}
           <ul className="divide-y divide-border/60">
-            <li className="pt-2 pb-0.5 text-2xs font-medium text-muted-foreground">
-              {gt`Bot self-check`}
+            <li className="pt-3 pb-0.5 text-2xs font-medium text-muted-foreground">
+              {gt`Supervised targets`}
             </li>
-            {renderRow(botTarget)}
+            {targets.length === 0 ? (
+              <li className="py-2 text-sm text-muted-foreground">{gt`No supervised threads yet.`}</li>
+            ) : (
+              targets.map(renderRow)
+            )}
           </ul>
-        ) : null}
-        <ul className="divide-y divide-border/60">
-          <li className="pt-3 pb-0.5 text-2xs font-medium text-muted-foreground">
-            {gt`Supervised targets`}
-          </li>
-          {targets.length === 0 ? (
-            <li className="py-2 text-sm text-muted-foreground">{gt`No supervised threads yet.`}</li>
-          ) : (
-            targets.map(renderRow)
-          )}
-        </ul>
-      </div>
+        </div>
 
-      <div className="mt-4 border-t border-border/60 pt-2">
-        <button
-          type="button"
-          aria-expanded={logsExpanded}
-          onClick={() => setLogsExpanded((value) => !value)}
-          className="flex w-full cursor-pointer items-center gap-1.5 rounded-md py-1.5 text-left text-2xs font-medium text-muted-foreground hover:text-foreground"
-        >
-          <ChevronDownIcon
-            aria-hidden
-            strokeWidth={1.5}
-            className={cn("size-3.5 transition-transform", !logsExpanded && "-rotate-90")}
-          />
-          {gt`Recent watchdog actions`}
-          <span className="tabular-nums">{snapshot?.logs.length ?? 0}</span>
-        </button>
-        {logsExpanded ? (
-          <ul className="divide-y divide-border/60">
-            {[...(snapshot?.logs ?? [])]
-              .reverse()
-              .slice(0, 40)
-              .map((log) => (
-                <li
-                  key={log.id}
-                  className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 py-1.5"
-                >
-                  <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
-                    {formatDateTimeTimestamp(log.at, timestampFormat)}
-                  </span>
-                  <span className="text-2xs font-medium">
-                    {m(LOG_ACTION_LABELS[log.action] ?? log.action)}
-                  </span>
-                  {log.faultKind !== null ? (
-                    <span className="text-2xs text-muted-foreground">
-                      {m(FAULT_KIND_LABELS[log.faultKind] ?? log.faultKind)}
-                    </span>
-                  ) : null}
-                  {log.fingerprint !== null ? (
-                    <span className="max-w-full break-all font-mono text-2xs text-muted-foreground">
-                      {log.fingerprint}
-                    </span>
-                  ) : null}
-                  <span
-                    data-privacy="title"
-                    className="min-w-0 max-w-full flex-1 break-words text-2xs"
+        <div className="mt-4 border-t border-border/60 pt-2">
+          <button
+            type="button"
+            aria-expanded={logsExpanded}
+            onClick={() => setLogsExpanded((value) => !value)}
+            className="flex w-full cursor-pointer items-center gap-1.5 rounded-md py-1.5 text-left text-2xs font-medium text-muted-foreground hover:text-foreground"
+          >
+            <ChevronDownIcon
+              aria-hidden
+              strokeWidth={1.5}
+              className={cn("size-3.5 transition-transform", !logsExpanded && "-rotate-90")}
+            />
+            {gt`Recent watchdog actions`}
+            <span className="tabular-nums">{snapshot?.logs.length ?? 0}</span>
+          </button>
+          {logsExpanded ? (
+            <ul className="divide-y divide-border/60">
+              {[...(snapshot?.logs ?? [])]
+                .reverse()
+                .slice(0, 40)
+                .map((log) => (
+                  <li
+                    key={log.id}
+                    className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 py-1.5"
                   >
-                    {log.message}
-                  </span>
-                </li>
-              ))}
-          </ul>
-        ) : null}
+                    <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                      {formatDateTimeTimestamp(log.at, timestampFormat)}
+                    </span>
+                    <span className="text-2xs font-medium">
+                      {m(LOG_ACTION_LABELS[log.action] ?? log.action)}
+                    </span>
+                    {log.faultKind !== null ? (
+                      <span className="text-2xs text-muted-foreground">
+                        {m(FAULT_KIND_LABELS[log.faultKind] ?? log.faultKind)}
+                      </span>
+                    ) : null}
+                    {log.fingerprint !== null ? (
+                      <span className="max-w-full break-all font-mono text-2xs text-muted-foreground">
+                        {log.fingerprint}
+                      </span>
+                    ) : null}
+                    <span
+                      data-privacy="title"
+                      className="min-w-0 max-w-full flex-1 break-words text-2xs"
+                    >
+                      {log.message}
+                    </span>
+                  </li>
+                ))}
+            </ul>
+          ) : null}
+        </div>
       </div>
     </div>
   );

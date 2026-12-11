@@ -7,9 +7,14 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
-import { effectiveBotName, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import {
+  effectiveBotName,
+  type BotWatchdogHealthStatus,
+  type EnvironmentId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
   ChevronDownIcon,
   EyeIcon,
@@ -17,6 +22,7 @@ import {
   LayersIcon,
   MessageSquareIcon,
   PlusIcon,
+  ShieldAlertIcon,
 } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -55,13 +61,31 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
-import { watchdogTone, type WatchdogTone } from "./botSuperAgent.logic";
+import { BotPetIcon } from "./BotPetIcon";
+import {
+  countOpenCircuits,
+  countWatchdogAttention,
+  formatRecoveryCount,
+  watchdogTone,
+  withBotTarget,
+  type WatchdogTone,
+} from "./botSuperAgent.logic";
 
 const TONE_DOT: Readonly<Record<WatchdogTone, string>> = {
   healthy: "bg-muted-foreground/50",
   muted: "bg-muted-foreground/30",
   attention: "bg-warning-foreground",
   danger: "bg-destructive",
+};
+
+const HEALTH_LABELS: Readonly<Record<BotWatchdogHealthStatus, string | Msg>> = {
+  healthy: msg`Healthy`,
+  awaiting_input: msg`Awaiting input`,
+  degraded: msg`Degraded`,
+  stalled: msg`Stalled`,
+  awaiting_confirmation: msg`Needs confirmation`,
+  circuit_open: msg`Circuit open`,
+  muted: msg({ context: "watchdog target muted state" })`Muted`,
 };
 
 const INITIAL_VISIBLE_COUNT = 6;
@@ -79,6 +103,7 @@ function supervisedThreadStatus(
 function SupervisedThreadsList(props: {
   readonly ariaLabel: string;
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly leading?: React.ReactNode;
   readonly renderRow: (thread: EnvironmentThreadShell) => React.ReactNode;
 }) {
   const gt = useGT();
@@ -101,6 +126,7 @@ function SupervisedThreadsList(props: {
         aria-label={props.ariaLabel}
         className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
+        {props.leading}
         {visibleThreads.map((thread) => props.renderRow(thread))}
       </ul>
       {hiddenCount > 0 ? (
@@ -143,8 +169,13 @@ export function BotSupervisedThreadsPanel({
   const overviewQuery = useEnvironmentQuery(
     serverEnvironment.botRouterOverview({ environmentId, input: {} }),
   );
+  const watchdogTargets = watchdogQuery.data?.targets ?? [];
+  const botTarget = watchdogQuery.data?.botTarget ?? null;
+  const allWatchdogTargets = withBotTarget(botTarget, watchdogTargets);
+  const attentionCount = countWatchdogAttention(allWatchdogTargets);
+  const openCircuits = countOpenCircuits(allWatchdogTargets);
   const watchdogByThread = new Map(
-    (watchdogQuery.data?.targets ?? []).map((target) => [String(target.threadId), target]),
+    watchdogTargets.map((target) => [String(target.threadId), target]),
   );
   const laneByTarget = new Map(
     (overviewQuery.data?.lanes ?? []).map((lane) => [String(lane.targetThreadId), lane]),
@@ -179,6 +210,11 @@ export function BotSupervisedThreadsPanel({
   const openLane = (threadId: ThreadId) => {
     void navigate({ to: "/bot", search: { env: environmentId, view: "lanes", lane: threadId } });
   };
+
+  const openWatchdog = () => {
+    void navigate({ to: "/bot", search: { env: environmentId, view: "watchdog" } });
+  };
+  const supervisedCount = supervised.length + (botTarget !== null ? 1 : 0);
 
   const toggleSupervision = async (threadId: ThreadId, action: "pause" | "resume") => {
     if (!canManage || busyThreadId !== null) return;
@@ -341,6 +377,56 @@ export function BotSupervisedThreadsPanel({
     );
   };
 
+  const botRow =
+    botTarget === null ? null : (
+      <li className="group relative flex h-8 items-center rounded-lg">
+        <Tooltip>
+          <TooltipTrigger
+            delay={200}
+            render={
+              <ThreadDetailsControl
+                size="sm"
+                variant="ghost"
+                part="row"
+                aria-label={`${botName} ${m(HEALTH_LABELS[botTarget.healthStatus])}`}
+                onClick={openWatchdog}
+              />
+            }
+          >
+            <span className="flex size-4 shrink-0 items-center justify-center">
+              <BotPetIcon icon={settings.botIcon} />
+            </span>
+            <span
+              data-privacy="title"
+              className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}
+            >
+              {botName}
+            </span>
+            <span className="flex shrink-0 items-center gap-1 text-2xs tabular-nums text-muted-foreground">
+              <span>{m(HEALTH_LABELS[botTarget.healthStatus])}</span>
+              <span>
+                {formatRecoveryCount(botTarget.recoveryCount, botTarget.maxRecoveryAttempts)}
+              </span>
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  TONE_DOT[watchdogTone(botTarget.healthStatus)],
+                )}
+              />
+            </span>
+          </TooltipTrigger>
+          <TooltipPopup side="left" className="max-w-72">
+            <span data-privacy="title" className="block font-medium">
+              {botName}
+            </span>
+            <span className="block text-muted-foreground">{gt`Bot self-check`}</span>
+            <span className="block text-muted-foreground">{gt`Watchdog`}</span>
+          </TooltipPopup>
+        </Tooltip>
+      </li>
+    );
+
   return (
     <TooltipProvider>
       <ThreadDetailsSection
@@ -348,26 +434,67 @@ export function BotSupervisedThreadsPanel({
         title={gt`Supervised threads`}
         data-bot-supervised-threads-panel
         actions={
-          supervised.length > 0 ? (
-            <span className="text-2xs font-medium tabular-nums text-muted-foreground">
-              {supervised.length}
-            </span>
-          ) : null
+          <div className="flex items-center gap-2">
+            {supervisedCount > 0 ? (
+              <span className="text-2xs font-medium tabular-nums text-muted-foreground">
+                {supervisedCount}
+              </span>
+            ) : null}
+            <SharedTooltipTrigger
+              label={gt`Watchdog`}
+              side="left"
+              render={
+                <ThreadDetailsControl
+                  size="icon-xs"
+                  variant="ghost"
+                  part="icon"
+                  aria-label={gt`Watchdog`}
+                  onClick={openWatchdog}
+                >
+                  <span className="relative flex items-center justify-center">
+                    <ShieldAlertIcon
+                      className={cn(
+                        "size-3.5",
+                        openCircuits > 0
+                          ? "text-destructive-foreground"
+                          : attentionCount > 0
+                            ? "text-warning-foreground"
+                            : "text-muted-foreground",
+                      )}
+                      aria-hidden
+                      strokeWidth={1.5}
+                    />
+                    {openCircuits > 0 || attentionCount > 0 ? (
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "absolute -right-0.5 -top-0.5 size-1.5 rounded-full",
+                          openCircuits > 0 ? "bg-destructive" : "bg-warning-foreground",
+                        )}
+                      />
+                    ) : null}
+                  </span>
+                </ThreadDetailsControl>
+              }
+            />
+          </div>
         }
       >
-        {supervised.length > 0 ? (
+        {botRow !== null || supervised.length > 0 ? (
           <SupervisedThreadsList
             ariaLabel={gt`Supervised threads`}
             threads={supervised}
+            leading={botRow}
             renderRow={(thread) => renderRow(thread, "pause")}
           />
-        ) : (
+        ) : null}
+        {supervised.length === 0 ? (
           <p className="px-2.5 py-1 text-xs text-muted-foreground">
             {settings.botGlobalSupervision
               ? gt`No active threads to supervise.`
               : gt`No supervised threads yet. Mention @${{ name: botName }} in a thread to supervise it.`}
           </p>
-        )}
+        ) : null}
         {paused.length > 0 ? (
           <div>
             <ThreadDetailsControl

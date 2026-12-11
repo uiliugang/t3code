@@ -37,6 +37,7 @@ import { Suspense, lazy, useEffect, useState } from "react";
 
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { m } from "../../i18n/messages";
+import { filterNonBotProjects } from "../../lib/bot";
 import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
 import {
   resolveBotLedgerIssueUrlTarget,
@@ -53,7 +54,7 @@ import {
   useRightPanelStore,
   type RightPanelSurface,
 } from "../../rightPanelStore";
-import { useProjects } from "../../state/entities";
+import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
 import { useConnectedEnvironmentIds, useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
@@ -73,6 +74,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { WorkItemDetailPanel } from "../work-items/WorkItemsPage";
+import { BOT_TOPBAR_WRAP_CLASS } from "./botTopbar";
 import type { BotSearch, BotSearchPatch } from "../../routes/_chat.bot";
 import type { RequirementsSearch } from "../../routes/_chat.requirements";
 
@@ -128,6 +130,8 @@ export function BotLedgerView({
   const navigate = useNavigate();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const projects = useProjects();
+  const threadShells = useThreadShells();
+  const serverConfigs = useServerConfigs();
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const { environments: allEnvironments } = useEnvironments();
   const narrow = useMediaQuery("max-sm");
@@ -169,7 +173,7 @@ export function BotLedgerView({
     if (!open) updateSearch({ create: undefined });
   };
 
-  const environmentProjects = projects.filter(
+  const environmentProjects = filterNonBotProjects(projects, threadShells, serverConfigs).filter(
     (project) =>
       project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
   );
@@ -525,10 +529,10 @@ export function BotLedgerView({
           panelOpen ? "max-sm:hidden" : null,
         )}
       >
-        <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 md:px-6">
+        <div className={cn(BOT_TOPBAR_WRAP_CLASS, "border-b border-border/60 py-2")}>
           <Button size="xs" variant="ghost" onClick={onBack}>
             <ArrowLeftIcon aria-hidden strokeWidth={1.5} />
-            {gt`Back to Bot`}
+            {gt`Back`}
           </Button>
           <Button
             size="xs"

@@ -1087,12 +1087,25 @@ export function NewTaskDraftScreen(props: {
     },
     m,
   );
+  const draftBotSupervision =
+    selectedEnvironmentServerConfig?.settings.botEnabled === true
+      ? {
+          supervised:
+            flow.botSupervision ?? selectedEnvironmentServerConfig.settings.botGlobalSupervision,
+          onChange: flow.setBotSupervision,
+        }
+      : undefined;
   return (
     <>
       <ThreadScreenBinding
         environmentId={selectedProject.environmentId}
         header={
-          <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} />
+          <DraftThreadHeader
+            thread={thread}
+            project={selectedProject}
+            cwd={flow.workspaceCwd}
+            draftBotSupervision={draftBotSupervision}
+          />
         }
         draftMode={{
           content: heroViewport,

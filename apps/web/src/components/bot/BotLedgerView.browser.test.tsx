@@ -22,6 +22,8 @@ vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   useProjects: (() => []) as never,
+  useThreadShells: (() => []) as never,
+  useServerConfigs: (() => new Map()) as never,
 }));
 vi.mock(import("../../state/environments"), async (importOriginal) => ({
   ...(await importOriginal()),
