@@ -48,6 +48,9 @@ import {
   type ServerProvider,
   type ServerSettings as ServerSettingsType,
   type ThreadPullRequestLink,
+  type WorkItem,
+  type WorkItemDelivery,
+  IssueTrackerKind,
 } from "@t3tools/contracts";
 import {
   formatComposerContextReference,
@@ -80,6 +83,9 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as WorkItems from "../work-items/WorkItemService.ts";
+import * as DeliveryAutomation from "../work-items/DeliveryAutomationService.ts";
+import * as RequirementIssues from "../sourceControl/IssueService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -218,6 +224,98 @@ function makeThreadShell(input: {
     ...(input.lastErrorCode !== undefined ? { lastErrorCode: input.lastErrorCode } : {}),
     ...(input.snoozedUntil !== undefined ? { snoozedUntil: input.snoozedUntil } : {}),
   } as unknown as OrchestrationV2ThreadShell;
+}
+
+const DELIVERY_PR_URL = "https://github.com/acme/app/pull/1";
+
+function makeDeliveryWorkItem(input: {
+  readonly id?: string;
+  readonly threadId: ThreadId;
+  readonly confirmed?: boolean;
+  readonly merged?: boolean;
+  readonly synced?: boolean;
+  readonly archived?: boolean;
+  readonly provider?: "github" | "meituan";
+}): WorkItem {
+  const provider = input.provider ?? "github";
+  const delivery: WorkItemDelivery = {
+    issue:
+      provider === "meituan"
+        ? {
+            provider,
+            id: "123",
+            url: "https://mep.example/issues/123",
+            repository: "123",
+          }
+        : {
+            provider,
+            id: "17",
+            url: "https://github.com/acme/app/issues/17",
+            repository: "acme/app",
+          },
+    scope: {
+      revision: 1,
+      confirmedRevision: input.confirmed === true ? 1 : null,
+      requiredPullRequests: [DELIVERY_PR_URL],
+      changedServices: [],
+    },
+    evidence: {
+      pullRequests: input.merged === true ? [{ url: DELIVERY_PR_URL, merged: true }] : [],
+      releases: [],
+      planIds: [],
+      anomaly: null,
+    },
+    ...(input.synced === true ? { syncedRevision: 1 } : {}),
+  };
+  return {
+    id: input.id ?? "item",
+    projectId: ProjectId.make("project:app"),
+    title: "Ship the app",
+    description: "",
+    constraints: [],
+    acceptanceCriteria: [],
+    specRevision: 1,
+    version: 1,
+    status: "in_progress",
+    priority: "P2",
+    archived: input.archived ?? false,
+    sources: [{ threadId: input.threadId, title: "Source thread" }],
+    executions: [],
+    submission: null,
+    acceptedAt: null,
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+    delivery,
+  } as unknown as WorkItem;
+}
+
+function makeTodoWorkItem(input: {
+  readonly id?: string;
+  readonly projectId?: ProjectId;
+  readonly title?: string;
+  readonly status?: WorkItem["status"];
+  readonly archived?: boolean;
+  readonly sources?: WorkItem["sources"];
+}): WorkItem {
+  return {
+    id: input.id ?? "todo-item",
+    projectId: input.projectId ?? ProjectId.make("project:app"),
+    title: input.title ?? "Write the docs",
+    description: "",
+    constraints: [],
+    acceptanceCriteria: [],
+    specRevision: 1,
+    version: 1,
+    status: input.status ?? "todo",
+    priority: "P3",
+    archived: input.archived ?? false,
+    sources: input.sources ?? [],
+    executions: [],
+    submission: null,
+    acceptedAt: null,
+    createdAt: NOW_ISO,
+    updatedAt: NOW_ISO,
+  } as unknown as WorkItem;
 }
 
 function makePullRequestLink(
@@ -2601,9 +2699,16 @@ describe("t3_bot_status MCP tool", () => {
         getClient: Effect.die("unused"),
       });
 
+      const deliveryBlocker = makeDeliveryWorkItem({ threadId: runningThreadId });
+      const todoItem = makeTodoWorkItem({ id: "todo-status" });
       const layer = McpHttpServer.layerThreadToolkit.pipe(
         Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
         Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+        Layer.provide(
+          Layer.mock(WorkItems.WorkItemService)({
+            listActiveFull: () => Effect.succeed([deliveryBlocker, todoItem]),
+          }),
+        ),
         Layer.provide(
           ServerSettings.layerTest({
             botEnabled: true,
@@ -2670,6 +2775,16 @@ describe("t3_bot_status MCP tool", () => {
             readonly exists: boolean;
             readonly content: string | null;
           };
+          readonly deliveryBlockers?: ReadonlyArray<{
+            readonly workItemId: string;
+            readonly provider: string;
+            readonly reason: string;
+            readonly changedServices: number;
+          }>;
+          readonly todos?: ReadonlyArray<{
+            readonly workItemId: string;
+            readonly status: string;
+          }>;
         };
 
         assert.isTrue(parsed.enabled);
@@ -2695,6 +2810,19 @@ describe("t3_bot_status MCP tool", () => {
         assert.isTrue(parsed.memory.exists);
         assert.equal(parsed.memory.content?.length, 8_192);
         assert.isTrue(parsed.memory.content?.startsWith("# Memory\n"));
+        assert.deepEqual(
+          parsed.deliveryBlockers?.map((blocker) => [
+            blocker.workItemId,
+            blocker.provider,
+            blocker.reason,
+          ]),
+          [["item", "github", "needs_confirmation"]],
+        );
+        assert.equal(parsed.deliveryBlockers?.[0]?.changedServices, 0);
+        assert.deepEqual(
+          parsed.todos?.map((todo) => [todo.workItemId, todo.status]),
+          [["todo-status", "todo"]],
+        );
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -4816,6 +4944,10 @@ function makeLaneMock(input: {
     resolveInboxItems: (resolution) =>
       Ref.update(input.resolvedRef, (items) => [...items, resolution]).pipe(Effect.asVoid),
     dismissInboxItem: () => Effect.succeed({ ok: false }),
+    proposeIssueCreate: () => Effect.die("proposeIssueCreate is not used by this mock"),
+    confirmIssueCreate: () => Effect.die("confirmIssueCreate is not used by this mock"),
+    executeIssueCreateProposal: () =>
+      Effect.die("executeIssueCreateProposal is not used by this mock"),
     getRouterOverview: () =>
       Effect.gen(function* () {
         const total = yield* Ref.get(input.bypassRef);
@@ -6601,6 +6733,334 @@ describe("Bot production layer wiring", () => {
         const stagnant = snapshot.targets.find((target) => target.threadId === stagnantThreadId);
         assert.equal(stagnant?.tier2Status, "idle");
         assert.include(stagnant?.tier2Summary ?? "", "No enabled text generator");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("Bot delivery blockers and zero-form Todos", () => {
+  it.effect("derives blockers live from persisted tasks and hides them once resolved", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-delivery-" });
+      const botThreadId = ThreadId.make("bot:delivery");
+      const projectId = ProjectId.make("project:app");
+      const targetThreadId = ThreadId.make("thread:delivery");
+      const shells = [
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Router",
+          worktreePath: `${baseDir}/scratch/bot`,
+          activeRunId: RunId.make("run:bot"),
+        }),
+        makeThreadShell({
+          id: targetThreadId,
+          projectId,
+          title: "Ship",
+          status: "running",
+          activeRunId: RunId.make("run:target"),
+        }),
+      ];
+      const settings: ServerSettingsType = {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+      };
+      let items: ReadonlyArray<WorkItem> = [makeDeliveryWorkItem({ threadId: targetThreadId })];
+      const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
+      const layer = fixture.layer.pipe(
+        Layer.provide(
+          Layer.mock(WorkItems.WorkItemService)({
+            listActiveFull: () => Effect.succeed(items),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const first = yield* lane.getRouterOverview();
+        const firstBlockers = first.inboxItems.filter((item) => item.kind === "delivery_attention");
+        assert.equal(firstBlockers.length, 1);
+        assert.equal(firstBlockers[0]?.delivery?.reason, "needs_confirmation");
+        assert.equal(firstBlockers[0]?.targetThreadId, targetThreadId);
+        assert.equal(firstBlockers[0]?.delivery?.changedServices, 0);
+        assert.equal(firstBlockers[0]?.laneThreadId, botLaneThreadIdFor(targetThreadId));
+
+        items = [
+          makeDeliveryWorkItem({
+            threadId: targetThreadId,
+            confirmed: true,
+            merged: true,
+            synced: true,
+          }),
+        ];
+        const second = yield* lane.getRouterOverview();
+        assert.equal(
+          second.inboxItems.filter((item) => item.kind === "delivery_attention").length,
+          0,
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("creates, starts, archives, and unarchives a zero-form Todo through the Bot tool", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-todo-" });
+      const botThreadId = ThreadId.make("bot:todo");
+      const botProjectId = ProjectId.make("project:bot");
+      const codeProjectId = ProjectId.make("project:app");
+      const launchedThreadId = ThreadId.make("thread:todo-launched");
+      const botShell = makeThreadShell({
+        id: botThreadId,
+        projectId: botProjectId,
+        title: "Router",
+        worktreePath: `${baseDir}/scratch/bot`,
+        activeRunId: RunId.make("run:bot"),
+      });
+      const store = new Map<string, WorkItem>();
+      let sequence = 0;
+      const workItems = Layer.mock(WorkItems.WorkItemService)({
+        mutate: (input) =>
+          Effect.sync(() => {
+            if (input.type !== "create") throw new Error("unexpected mutation");
+            sequence += 1;
+            const item = makeTodoWorkItem({
+              id: `todo-${sequence}`,
+              projectId: input.projectId as never,
+              title: input.title,
+            });
+            store.set(item.id, item);
+            return { item };
+          }) as never,
+        get: (id) =>
+          store.has(id) ? Effect.succeed(store.get(id)!) : Effect.die(new Error(`missing ${id}`)),
+        listActiveFull: () => Effect.succeed([...store.values()].filter((item) => !item.archived)),
+        attachTodoThread: (input) =>
+          Effect.sync(() => {
+            const current = store.get(input.id)!;
+            const next = {
+              ...current,
+              projectId: input.projectId,
+              status: "in_progress" as const,
+              sources: [...current.sources, { threadId: input.threadId, title: input.title }],
+              version: current.version + 1,
+            };
+            store.set(input.id, next);
+            return next;
+          }),
+        archiveTodo: (input) =>
+          Effect.sync(() => {
+            const current = store.get(input.id)!;
+            const next = { ...current, archived: input.archived };
+            store.set(input.id, next);
+            return next;
+          }),
+      });
+      const layer = McpHttpServer.layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+        Layer.provide(
+          ServerSettings.layerTest({
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: () =>
+              Effect.succeed({
+                threadId: launchedThreadId,
+                projection: {},
+                resumed: false,
+              } as never),
+          }),
+        ),
+        Layer.provide(workItems),
+        Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+        Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
+        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(
+          Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const scope: McpInvocationScope = {
+        environmentId: ENV_ID,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+        requestNamespace: "bot-todo-test",
+        thread: {
+          threadId: botThreadId,
+          providerSessionId: "sess:bot",
+          providerInstanceId: CODEX_INSTANCE_ID,
+        },
+        client: undefined,
+        botThreadId,
+      };
+      const mcpClient = McpSchema.McpServerClient.of({
+        clientId: 1,
+        protocolVersion: "2025-06-18",
+        clientCapabilities: {},
+        clientInfo: { name: "bot-test", version: "1" },
+        initializePayload: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "bot-test", version: "1" },
+        },
+        getClient: Effect.die("unused"),
+      });
+      const call = (args: Record<string, unknown>) =>
+        Effect.gen(function* () {
+          const server = yield* McpServer.McpServer;
+          const result = yield* server
+            .callTool({ name: "t3_bot_todo", arguments: args })
+            .pipe(
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+              Effect.provideService(McpSchema.McpServerClient, mcpClient),
+            );
+          return { result, text: result.content[0]?.type === "text" ? result.content[0].text : "" };
+        }).pipe(Effect.provide(layer));
+
+      yield* Effect.gen(function* () {
+        const created = yield* call({ action: "create", title: "Write docs" });
+        assert.notEqual(created.result.isError, true, created.text);
+        const createdItem = (JSON.parse(created.text) as { item: WorkItem }).item;
+        assert.equal(createdItem.projectId, botProjectId);
+
+        const listed = yield* call({ action: "list" });
+        assert.equal(
+          (JSON.parse(listed.text) as { items: ReadonlyArray<WorkItem> }).items.length,
+          1,
+        );
+
+        const started = yield* call({
+          action: "start",
+          id: createdItem.id,
+          projectId: codeProjectId,
+          prompt: "Implement it",
+        });
+        assert.notEqual(started.result.isError, true, started.text);
+        const startedPayload = JSON.parse(started.text) as {
+          item: WorkItem;
+          threadId: string;
+          link: string;
+        };
+        assert.equal(startedPayload.threadId, launchedThreadId);
+        assert.equal(startedPayload.item.projectId, codeProjectId);
+        assert.equal(startedPayload.item.status, "in_progress");
+        assert.match(startedPayload.link, /t3-thread:\/\//u);
+
+        const refused = yield* call({
+          action: "start",
+          id: createdItem.id,
+          projectId: botProjectId,
+        });
+        assert.equal(refused.result.isError, true);
+        assert.match(refused.text, /coordination project/u);
+
+        const archived = yield* call({ action: "archive", id: createdItem.id });
+        assert.notEqual(archived.result.isError, true, archived.text);
+        assert.equal((JSON.parse(archived.text) as { item: WorkItem }).item.archived, true);
+        const empty = yield* call({ action: "list" });
+        assert.equal(
+          (JSON.parse(empty.text) as { items: ReadonlyArray<WorkItem> }).items.length,
+          0,
+        );
+
+        const unarchived = yield* call({ action: "unarchive", id: createdItem.id });
+        assert.equal((JSON.parse(unarchived.text) as { item: WorkItem }).item.archived, false);
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("proposes an ONES issue without filing it and confirms it exactly once", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-propose-" });
+      const botThreadId = ThreadId.make("bot:propose");
+      const projectId = ProjectId.make("project:app");
+      const targetThreadId = ThreadId.make("thread:propose");
+      const shells = [
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Router",
+          worktreePath: `${baseDir}/scratch/bot`,
+          activeRunId: RunId.make("run:bot"),
+        }),
+        makeThreadShell({ id: targetThreadId, projectId, title: "Ship" }),
+      ];
+      const settings: ServerSettingsType = {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+      };
+      const createCalls: Array<{ readonly title: string }> = [];
+      const createdItem = makeDeliveryWorkItem({
+        threadId: targetThreadId,
+        provider: "meituan",
+      });
+      const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
+      const layer = fixture.layer.pipe(
+        Layer.provide(
+          Layer.mock(DeliveryAutomation.DeliveryAutomationService)({
+            createIssueFromProposal: (input) =>
+              Effect.sync(() => {
+                createCalls.push({ title: input.title });
+                return { item: createdItem, threadId: ThreadId.make("side-chat") };
+              }) as never,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(RequirementIssues.IssueService)({
+            sources: () =>
+              Effect.succeed([
+                {
+                  projectId,
+                  repository: "123",
+                  sources: [{ provider: "meituan", scope: "123", host: "mep.example" }],
+                  manual: true,
+                },
+              ]),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const card = yield* lane.proposeIssueCreate({
+          projectId,
+          tracker: IssueTrackerKind.make("meituan"),
+          title: "Create the release ticket",
+        });
+        assert.equal(card.kind, "issue_create_confirm");
+        assert.isNull(card.targetThreadId);
+        assert.equal(createCalls.length, 0);
+
+        const results = yield* Effect.all(
+          [lane.confirmIssueCreate(card.id), lane.confirmIssueCreate(card.id)],
+          { concurrency: "unbounded" },
+        );
+        assert.equal(createCalls.length, 1);
+        assert.equal(results.filter((result) => result.ok).length, 1);
+        const ok = results.find((result) => result.ok)!;
+        assert.equal(ok.sideChatThreadId, ThreadId.make("side-chat"));
+        assert.equal(ok.workItemId, createdItem.id);
+
+        const again = yield* lane.confirmIssueCreate(card.id);
+        assert.isFalse(again.ok);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );

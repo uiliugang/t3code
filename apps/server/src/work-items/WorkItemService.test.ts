@@ -51,6 +51,7 @@ import { workspaceThreadFixture } from "../orchestration-v2/testkit/workspaceFix
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Providers from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -134,6 +135,9 @@ function setup(
   };
   const draftRequests: Array<{ readonly projectId: ProjectId; readonly context: string }> = [];
   const dependencies = Layer.mergeAll(
+    Layer.mock(ProviderRegistry.ProviderRegistry)({
+      getProviders: Effect.succeed([]),
+    }),
     Layer.mock(Providers.ProviderInstanceRegistry)({
       getInstance: () =>
         Effect.succeed({
@@ -2249,3 +2253,41 @@ it.effect("keeps the conversation title and the transcript tail within the conte
     assert.isTrue(context.endsWith("Additional context:\nExtra user note"));
   }).pipe(Effect.provide(test.layer), Effect.scoped);
 });
+
+it.effect("binds a zero-form Todo to a launched thread and archives it reversibly", () =>
+  Effect.gen(function* () {
+    const test = setup();
+    const threadId = ThreadId.make("todo-thread");
+    test.projections.set(threadId, projection(threadId));
+    yield* Effect.gen(function* () {
+      const service = yield* WorkItems.WorkItemService;
+      const todo = (yield* create(service, "todo")).item;
+      assert.equal(todo.status, "todo");
+      assert.isUndefined(todo.delivery);
+
+      const attached = yield* service.attachTodoThread({
+        id: todo.id,
+        projectId,
+        threadId,
+        title: "Todo thread",
+      });
+      assert.equal(attached.status, "in_progress");
+      assert.equal(attached.projectId, projectId);
+      assert.deepEqual(
+        attached.sources.map((source) => source.threadId),
+        [threadId],
+      );
+
+      const active = yield* service.listActiveFull(100);
+      assert.isTrue(active.some((item) => item.id === todo.id));
+
+      const archived = yield* service.archiveTodo({ id: todo.id, archived: true });
+      assert.isTrue(archived.archived);
+      assert.isFalse((yield* service.listActiveFull(100)).some((item) => item.id === todo.id));
+
+      const unarchived = yield* service.archiveTodo({ id: todo.id, archived: false });
+      assert.isFalse(unarchived.archived);
+      assert.isTrue((yield* service.listActiveFull(100)).some((item) => item.id === todo.id));
+    }).pipe(Effect.provide(test.layer), Effect.scoped);
+  }),
+);

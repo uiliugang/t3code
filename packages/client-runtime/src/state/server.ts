@@ -2020,6 +2020,45 @@ export function createServerEnvironmentAtoms<R, E>(
     });
   });
 
+  // Bumped by every command that can change Router inbox items, so the overview refetches on
+  // success instead of waiting for its low-frequency safety poll.
+  const botRouterRefreshVersion = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(0).pipe(
+      Atom.keepAlive,
+      Atom.withLabel(`environment-data:bot:router-refresh-version:${environmentId}`),
+    ),
+  );
+  const bumpBotRouterRefresh = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) =>
+    Effect.sync(() => {
+      const atom = botRouterRefreshVersion(environmentId);
+      registry.set(atom, registry.get(atom) + 1);
+    });
+  // A compact fingerprint of the live task list, so a new or changed item re-derives delivery
+  // blockers; skipped entirely unless this server advertises the work-items feature.
+  const botRouterRefreshInputs = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const version = get(botRouterRefreshVersion(environmentId));
+      if (get(configValueAtom(environmentId))?.workItems !== true) return `v:${version}`;
+      const result = AsyncResult.getOrElse(
+        get(workItemsLive({ environmentId, input: { limit: 50 } })),
+        () => null,
+      );
+      const fingerprint =
+        result === null
+          ? ""
+          : result.items
+              .map(
+                (item) =>
+                  `${item.id}:${item.version}:${item.updatedAt}:${item.issue?.url ?? ""}:${item.deliverySummary?.progress ?? ""}:${item.deliverySummary?.error ?? ""}`,
+              )
+              .join("|");
+      return `${version}:${fingerprint}`;
+    }).pipe(Atom.withLabel(`environment-data:bot:router-refresh-inputs:${environmentId}`)),
+  );
+
   return {
     issueWorkItems: (environmentId: EnvironmentId | null, urls: ReadonlyArray<string>) =>
       issueWorkItemsFamily(JSON.stringify([environmentId, [...new Set(urls)].sort()])),
@@ -2141,6 +2180,8 @@ export function createServerEnvironmentAtoms<R, E>(
     botRouterOverview: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:bot:router-overview",
       tag: WS_METHODS.botRouterGetOverview,
+      refreshTrigger: ({ environmentId }) => botRouterRefreshInputs(environmentId),
+      refreshIntervalMs: 15_000,
     }),
     /** One supervision lane's external task contract (`lanes/<id>.md`). */
     botLaneRead: createEnvironmentRpcQueryAtomFamily(runtime, {
@@ -2155,6 +2196,7 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) => `${environmentId}:${input.threadId}`,
       },
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
     }),
     /** Lazily create a supervision lane and start its task contract. */
     botLaneEnsure: createEnvironmentRpcCommand(runtime, {
@@ -2164,11 +2206,23 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId, input }) => `${environmentId}:${input.targetThreadId}`,
       },
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
     }),
     /** Dismiss a high-signal Router inbox item without acting on its thread. */
     botRouterDismissInboxItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:bot:router-dismiss-inbox-item",
       tag: WS_METHODS.botRouterDismissInboxItem,
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
+    }),
+    /** Confirm one proposed external issue from the Router inbox. */
+    botRouterConfirmIssueCreate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:bot:router-confirm-issue-create",
+      tag: WS_METHODS.botRouterConfirmIssueCreate,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.itemId}`,
+      },
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
     }),
     databaseStorage,
     databaseCompactionRecommendations,
@@ -2762,6 +2816,7 @@ export function createServerEnvironmentAtoms<R, E>(
     mutateWorkItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:work-items:mutate",
       tag: WS_METHODS.workItemsMutate,
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
     }),
     generateWorkItemDraft: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:work-items:generate-draft",
@@ -2770,14 +2825,17 @@ export function createServerEnvironmentAtoms<R, E>(
     createWorkItemIssue: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:work-items:create-issue",
       tag: WS_METHODS.workItemsCreateIssue,
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
     }),
     associateWorkItemIssue: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:work-items:associate-issue",
       tag: WS_METHODS.workItemsAssociateIssue,
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
     }),
     refreshWorkItemDelivery: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:work-items:refresh-delivery",
       tag: WS_METHODS.workItemsRefreshDelivery,
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
     }),
     upsertScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:upsert",

@@ -295,6 +295,16 @@ export const botCallersOnly = (): boolean => {
   );
 };
 
+/**
+ * True when the caller is the Bot thread or one of its supervision lanes. The Bot coordinates
+ * work in every project, so its task tools are not confined to one project; coding threads stay
+ * confined exactly as before.
+ */
+export const isBotCaller = (scope: McpInvocationScope): boolean =>
+  scope.botThreadId != null &&
+  scope.thread !== undefined &&
+  (scope.thread.threadId === scope.botThreadId || isBotLaneThreadId(scope.thread.threadId));
+
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError
   : McpCapabilityUnavailableError;

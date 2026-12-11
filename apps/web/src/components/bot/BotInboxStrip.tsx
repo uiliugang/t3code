@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { BOT_ROUTER_INBOX_KIND_LABELS } from "@t3tools/client-runtime/bot-inbox";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -7,15 +8,16 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   type BotRouterInboxItem,
-  type BotRouterInboxItemKind,
   type BotRouterOverviewSnapshot,
   type EnvironmentId,
+  CommandId,
   type ThreadId,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { msg, useGT, useMessages, type Msg } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import {
   ChevronDownIcon,
+  ExternalLinkIcon,
   ShieldAlertIcon,
   SquarePenIcon,
   TimerResetIcon,
@@ -24,7 +26,7 @@ import {
 import { useState } from "react";
 
 import { useHandleNewThread } from "../../hooks/useHandleNewThread";
-import { cn } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -32,15 +34,6 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { contextUsagePercent, formatTokenUsage, rankInboxItems } from "./botSuperAgent.logic";
-
-const INBOX_KIND_LABELS: Readonly<Record<BotRouterInboxItemKind, string | Msg>> = {
-  approval: msg`Approval`,
-  user_input: msg`Question`,
-  milestone_ready: msg`Milestone ready`,
-  watchdog_circuit_open: msg`Circuit open`,
-  watchdog_confirmation: msg`Watchdog confirmation`,
-  mention: msg`Mention`,
-};
 
 const COLLAPSED_ITEM_COUNT = 4;
 
@@ -69,6 +62,24 @@ export function BotInboxStrip({
   const dismissItem = useAtomCommand(serverEnvironment.botRouterDismissInboxItem, {
     reportFailure: false,
   });
+  const canMutateWorkItem = useAtomValue(
+    serverEnvironment.mutateWorkItem.permissionAtom(environmentId),
+  );
+  const canRefreshDelivery = useAtomValue(
+    serverEnvironment.refreshWorkItemDelivery.permissionAtom(environmentId),
+  );
+  const canConfirmIssueCreate = useAtomValue(
+    serverEnvironment.botRouterConfirmIssueCreate.permissionAtom(environmentId),
+  );
+  const mutateWorkItem = useAtomCommand(serverEnvironment.mutateWorkItem, {
+    reportFailure: false,
+  });
+  const refreshDelivery = useAtomCommand(serverEnvironment.refreshWorkItemDelivery, {
+    reportFailure: false,
+  });
+  const confirmIssueCreate = useAtomCommand(serverEnvironment.botRouterConfirmIssueCreate, {
+    reportFailure: false,
+  });
   const [expanded, setExpanded] = useState(true);
   const [showAll, setShowAll] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -92,7 +103,7 @@ export function BotInboxStrip({
     action: "recover_now" | "reset_circuit",
     force = false,
   ) => {
-    if (!canAct || busyId !== null) return;
+    if (!canAct || busyId !== null || item.targetThreadId === null) return;
     setBusyId(item.id);
     const result = await runAction({
       environmentId,
@@ -136,6 +147,113 @@ export function BotInboxStrip({
         }),
       );
     }
+  };
+
+  const confirmScope = async (item: BotRouterInboxItem) => {
+    if (!canMutateWorkItem || busyId !== null || item.delivery === undefined) return;
+    setBusyId(item.id);
+    const result = await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "confirm_scope",
+        commandId: CommandId.make(randomUUID()),
+        id: item.delivery.workItemId,
+        expectedVersion: item.delivery.workItemVersion,
+        scopeRevision: item.delivery.scopeRevision,
+      },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") {
+      onRefresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not confirm the delivery scope`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        }),
+      );
+    }
+  };
+
+  const refreshDeliveryStatus = async (item: BotRouterInboxItem) => {
+    if (!canRefreshDelivery || busyId !== null || item.delivery === undefined) return;
+    setBusyId(item.id);
+    const result = await refreshDelivery({
+      environmentId,
+      input: { id: item.delivery.workItemId },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") {
+      onRefresh();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not refresh delivery`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        }),
+      );
+    }
+  };
+
+  const confirmCreate = async (item: BotRouterInboxItem) => {
+    if (!canConfirmIssueCreate || busyId !== null) return;
+    setBusyId(item.id);
+    const result = await confirmIssueCreate({ environmentId, input: { itemId: item.id } });
+    setBusyId(null);
+    if (result._tag === "Success") {
+      onRefresh();
+      if (result.value.ok === false) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not create the issue`,
+            description: result.value.message ?? gt`Try again.`,
+          }),
+        );
+        return;
+      }
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt`Issue created`,
+          description: result.value.issueUrl ?? gt`The issue was created.`,
+        }),
+      );
+      const openedThreadId = result.value.sideChatThreadId ?? result.value.threadId;
+      if (openedThreadId !== null) openThread(openedThreadId);
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not create the issue`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        }),
+      );
+    }
+  };
+
+  const viewRequirement = (item: BotRouterInboxItem) => {
+    if (item.delivery === undefined) return;
+    void navigate({
+      to: "/requirements",
+      search: {
+        environmentId,
+        provider: item.delivery.provider,
+        issueProvider: item.delivery.provider,
+        issueId: item.delivery.issueId,
+        issueUrl: item.delivery.issueUrl,
+        issueProjectId: item.delivery.projectId,
+        issueScope: item.delivery.repository,
+      },
+    });
   };
 
   return (
@@ -211,12 +329,18 @@ export function BotInboxStrip({
               {visibleItems.map((item) => {
                 const busy = busyId === item.id;
                 const laneThreadId = item.laneThreadId;
+                const targetThreadId = item.targetThreadId;
                 return (
                   <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
                     <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                       <span className="shrink-0 text-2xs font-medium text-muted-foreground">
-                        {m(INBOX_KIND_LABELS[item.kind])}
+                        {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
                       </span>
+                      {item.delivery !== undefined ? (
+                        <span className="shrink-0 rounded-full bg-secondary px-1.5 text-2xs text-muted-foreground">
+                          {item.delivery.provider === "meituan" ? gt`ONES` : gt`GitHub`}
+                        </span>
+                      ) : null}
                       <span data-privacy="title" className="shrink-0 text-xs font-medium">
                         {item.targetTitle}
                       </span>
@@ -254,19 +378,62 @@ export function BotInboxStrip({
                           {gt`Confirm recovery`}
                         </Button>
                       ) : null}
+                      {item.kind === "delivery_attention" && item.delivery !== undefined ? (
+                        <>
+                          {item.delivery.canConfirmScope && canMutateWorkItem ? (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => void confirmScope(item)}
+                            >
+                              {busy ? <Spinner size="xs" /> : null}
+                              {gt`Confirm scope`}
+                            </Button>
+                          ) : null}
+                          {item.delivery.canRefreshDelivery && canRefreshDelivery ? (
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => void refreshDeliveryStatus(item)}
+                            >
+                              {busy ? <Spinner size="xs" /> : null}
+                              {gt`Refresh delivery`}
+                            </Button>
+                          ) : null}
+                          <Button size="xs" variant="ghost" onClick={() => viewRequirement(item)}>
+                            <ExternalLinkIcon aria-hidden strokeWidth={1.5} />
+                            {gt`View requirement`}
+                          </Button>
+                        </>
+                      ) : null}
+                      {item.kind === "issue_create_confirm" && canConfirmIssueCreate ? (
+                        <Button
+                          size="xs"
+                          variant="warning-outline"
+                          disabled={busy}
+                          onClick={() => void confirmCreate(item)}
+                        >
+                          {busy ? <Spinner size="xs" /> : null}
+                          {gt`Confirm create`}
+                        </Button>
+                      ) : null}
                       {laneThreadId !== null ? (
                         <Button size="xs" variant="ghost" onClick={() => onOpenLane(laneThreadId)}>
                           {gt`Open lane`}
                         </Button>
                       ) : null}
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => openThread(item.targetThreadId)}
-                      >
-                        {gt`Open thread`}
-                      </Button>
-                      {canDismiss ? (
+                      {targetThreadId !== null ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => openThread(targetThreadId)}
+                        >
+                          {gt`Open thread`}
+                        </Button>
+                      ) : null}
+                      {canDismiss && item.kind !== "delivery_attention" ? (
                         <Button
                           size="icon-xs"
                           variant="ghost"

@@ -8,6 +8,7 @@ import {
   WorkItemIssueInput,
   WorkItemIssueResult,
   BranchIssueRef,
+  ProjectId,
   RequirementIssueError,
   ThreadId,
   parseBranchIssueUrl,
@@ -24,7 +25,9 @@ import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Issues from "../sourceControl/IssueService.ts";
 import * as WorkItems from "./WorkItemService.ts";
 import * as Providers from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Settings from "../serverSettings.ts";
+import { resolveBotModelSelection } from "../assistant/BotService.ts";
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 
 const decodeItemJson = Schema.decodeEffect(Schema.fromJsonString(WorkItem));
@@ -44,6 +47,18 @@ export class DeliveryAutomationService extends Context.Service<
     readonly createIssue: (
       input: WorkItemCreateIssueInput,
     ) => Effect.Effect<WorkItemMutationResult, WorkItemError>;
+    /** Create one external issue from a proposal, with or without a source conversation. */
+    readonly createIssueFromProposal: (input: {
+      readonly commandId: CommandId;
+      readonly projectId: ProjectId;
+      readonly source: IssueSource;
+      readonly title: string;
+      readonly body?: string | undefined;
+      readonly sourceThreadId?: ThreadId | undefined;
+    }) => Effect.Effect<
+      { readonly item: WorkItem; readonly threadId: ThreadId | null },
+      WorkItemError
+    >;
     readonly issueAction: (
       input: WorkItemIssueInput,
       callerThreadId: ThreadId,
@@ -59,7 +74,27 @@ export const layer = Layer.effect(
     const issues = yield* Issues.IssueService;
     const sql = yield* SqlClient.SqlClient;
     const providers = yield* Providers.ProviderInstanceRegistry;
+    const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
     const settings = yield* Settings.ServerSettingsService;
+    const mepGuidanceFor = Effect.fnUntraced(function* (source: IssueSource) {
+      if (source.provider !== "meituan") return "";
+      const mis = yield* settings.getSettings.pipe(
+        Effect.map((saved) => readMis(saved.sourceControlHosts.meituan)),
+        Effect.orElseSucceed(() => ""),
+      );
+      const today = DateTime.setZone(yield* DateTime.now, mepTimeZone);
+      const weekday = DateTime.toParts(today).weekDay || 7;
+      const friday = DateTime.formatIsoDate(DateTime.add(today, { days: 5 - weekday }));
+      return [
+        "For a Meituan REQUIREMENT, preserve any explicit assignee or expected development end date from the conversation.",
+        mis
+          ? `The destination environment's Meituan integration identifies the user as MIS "${mis}". Use it in action.assignees when the user says "assign to me" or gives no assignee; do not also send fields.assigned.`
+          : 'If the assignee is omitted or the user says "assign to me", ask for the MIS because the destination environment has no available Meituan MIS. Do not guess from local usernames or messages.',
+        `In Asia/Shanghai, today is ${DateTime.formatIsoDate(today)} and this Friday is ${friday}. For the expected development end date (预计开发结束), use action.fields.customField13642 with a YYYY-MM-DD value, not the task's expectClose or the release date. Use this Friday when no date is specified; if it has passed, ask for a date rather than submitting a past default.`,
+      ].join(" ");
+    });
+    const issueCreationAssignment = (itemId: string, sourceJson: string) =>
+      `Create one external issue for this request using ONLY ${sourceJson}. Use work_item_issue with id ${itemId}: metadata reads the required subtype and fields; create submits the draft and links it automatically. Ask only for missing required fields unless the guidance below requires clarification. If creation is uncertain, check the platform and use recover with its canonical URL; never blindly retry. This side chat remains read-only for code. Do not use a CLI, modify code, start development, or create another task.`;
     const createIssue = Effect.fn("DeliveryAutomationService.createIssue")(
       function* (input: WorkItemCreateIssueInput) {
         const thread = yield* threads.getThreadShell(input.threadId);
@@ -141,23 +176,7 @@ export const layer = Layer.effect(
           })).item;
         }
         const sourceJson = yield* encodeSourceJson(input.source);
-        let mepGuidance = "";
-        if (input.source.provider === "meituan") {
-          const mis = yield* settings.getSettings.pipe(
-            Effect.map((saved) => readMis(saved.sourceControlHosts.meituan)),
-            Effect.orElseSucceed(() => ""),
-          );
-          const today = DateTime.setZone(yield* DateTime.now, mepTimeZone);
-          const weekday = DateTime.toParts(today).weekDay || 7;
-          const friday = DateTime.formatIsoDate(DateTime.add(today, { days: 5 - weekday }));
-          mepGuidance = [
-            "For a Meituan REQUIREMENT, preserve any explicit assignee or expected development end date from the conversation.",
-            mis
-              ? `The destination environment's Meituan integration identifies the user as MIS "${mis}". Use it in action.assignees when the user says "assign to me" or gives no assignee; do not also send fields.assigned.`
-              : 'If the assignee is omitted or the user says "assign to me", ask for the MIS because the destination environment has no available Meituan MIS. Do not guess from local usernames or messages.',
-            `In Asia/Shanghai, today is ${DateTime.formatIsoDate(today)} and this Friday is ${friday}. For the expected development end date (预计开发结束), use action.fields.customField13642 with a YYYY-MM-DD value, not the task's expectClose or the release date. Use this Friday when no date is specified; if it has passed, ask for a date rather than submitting a past default.`,
-          ].join(" ");
-        }
+        const mepGuidance = yield* mepGuidanceFor(input.source);
         const start: WorkItemCommandInput = {
           type: "start",
           commandId: CommandId.make(`${creationKey}:start`),
@@ -172,10 +191,7 @@ export const layer = Layer.effect(
               sideChatOf: thread.lineage.sideChat
                 ? (thread.lineage.parentThreadId ?? thread.id)
                 : thread.id,
-              assignment: [
-                `Create one external issue for this conversation using ONLY ${sourceJson}. Use work_item_issue with id ${item.id}: metadata reads the required subtype and fields; create submits the draft and links it automatically. Ask only for missing required fields unless the guidance below requires clarification. If creation is uncertain, check the platform and use recover with its canonical URL; never blindly retry. This side chat remains read-only for code. Do not use a CLI, modify code, start development, or create another task.`,
-                mepGuidance,
-              ]
+              assignment: [issueCreationAssignment(item.id, sourceJson), mepGuidance]
                 .filter(Boolean)
                 .join("\n\n"),
             },
@@ -218,10 +234,137 @@ export const layer = Layer.effect(
             }),
       ),
     );
+    const createIssueFromProposal = Effect.fn("DeliveryAutomationService.createIssueFromProposal")(
+      function* (input: {
+        commandId: CommandId;
+        projectId: ProjectId;
+        source: IssueSource;
+        title: string;
+        body?: string | undefined;
+        sourceThreadId?: ThreadId | undefined;
+      }) {
+        if (input.sourceThreadId !== undefined) {
+          const thread = yield* threads.getThreadShell(input.sourceThreadId);
+          const eligible =
+            thread !== null &&
+            thread.deletedAt === null &&
+            thread.archivedAt === null &&
+            thread.projectId === input.projectId &&
+            thread.lineage.sideChat !== true &&
+            thread.lineage.relationshipToParent !== "subagent" &&
+            thread.delegatedFrom === undefined;
+          if (eligible) {
+            const instance = yield* providers.getInstance(thread.modelSelection.instanceId);
+            const capabilities = instance
+              ? yield* instance.orchestrationAdapter.getCapabilities()
+              : undefined;
+            if (capabilities?.runtimePolicy.supportsReadOnly === true) {
+              const result = yield* createIssue({
+                commandId: input.commandId,
+                threadId: input.sourceThreadId,
+                source: input.source,
+              });
+              const item = yield* items.get(result.item.id);
+              return { item, threadId: item.executions.at(-1)?.threadId ?? null };
+            }
+          }
+        }
+
+        const configured = yield* issues.sources({ projectIds: [input.projectId] });
+        if (
+          !configured[0]?.sources.some(
+            (source) =>
+              source.provider === input.source.provider &&
+              source.scope === input.source.scope &&
+              source.host === input.source.host,
+          )
+        )
+          return yield* new WorkItemError({
+            code: "invalid_request",
+            message: "Choose an issue source configured for this project.",
+          });
+
+        const providersList = yield* providerRegistry.getProviders;
+        const modelSelection = resolveBotModelSelection({
+          settings: yield* settings.getSettings,
+          providers: providersList,
+          projectId: input.projectId,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        });
+        if (modelSelection === null)
+          return yield* new WorkItemError({
+            code: "invalid_request",
+            message: "No provider or model is available to create this issue.",
+          });
+        if (
+          providersList.find((provider) => provider.instanceId === modelSelection.instanceId)
+            ?.supportsReadOnly !== true
+        )
+          return yield* new WorkItemError({
+            code: "invalid_request",
+            message: "Choose a provider that supports read-only side chats, then try again.",
+          });
+
+        const item = (yield* items.mutate({
+          type: "create",
+          commandId: CommandId.make(`${input.commandId}:proposal:create`),
+          projectId: input.projectId,
+          title: input.title,
+          description: input.body ?? "",
+          constraints: [],
+          acceptanceCriteria: [],
+          priority: "P2",
+          sources: [],
+        })).item;
+        const sourceJson = yield* encodeSourceJson(input.source);
+        const mepGuidance = yield* mepGuidanceFor(input.source);
+        const start: WorkItemCommandInput = {
+          type: "start",
+          commandId: CommandId.make(`${input.commandId}:proposal:start`),
+          id: item.id,
+          specRevision: item.specRevision,
+          participants: [
+            {
+              modelSelection,
+              runtimeMode: "approval-required",
+              interactionMode: "plan",
+              workspaceStrategy: { type: "root" },
+              assignment: [issueCreationAssignment(item.id, sourceJson), mepGuidance]
+                .filter(Boolean)
+                .join("\n\n"),
+            },
+          ],
+        };
+        yield* sql`INSERT OR IGNORE INTO work_item_delivery_actions (work_item_id, scope_revision, kind, payload_json) VALUES (${item.id}, 0, 'issue_source', ${sourceJson})`;
+        yield* sql`INSERT OR IGNORE INTO work_item_delivery_actions (work_item_id, scope_revision, kind, payload_json) VALUES (${item.id}, 0, 'create_issue', ${yield* encodeCommandJson(start)})`;
+        if ((yield* items.get(item.id)).delivery === undefined) yield* items.mutate(start);
+        const current = yield* items.get(item.id);
+        return { item: current, threadId: current.executions.at(-1)?.threadId ?? null };
+      },
+      Effect.mapError((cause) =>
+        isWorkItemError(cause)
+          ? cause
+          : new WorkItemError({
+              code: "execution",
+              message: "Could not create the issue. Check the project source and provider.",
+              cause,
+            }),
+      ),
+    );
+
     const issueAction = Effect.fn("DeliveryAutomationService.issueAction")(
       function* (input: WorkItemIssueInput, callerThreadId: ThreadId) {
         const item = yield* items.get(input.id);
-        if (!item.executions.some((entry) => entry.threadId === callerThreadId && entry.sideChatOf))
+        const createAction = yield* sql<{
+          work_item_id: string;
+        }>`SELECT work_item_id FROM work_item_delivery_actions WHERE work_item_id = ${item.id} AND kind = 'create_issue' LIMIT 1`;
+        if (
+          !item.executions.some(
+            (entry) =>
+              entry.threadId === callerThreadId &&
+              (entry.sideChatOf !== undefined || createAction[0] !== undefined),
+          )
+        )
           return yield* new WorkItemError({
             code: "invalid_request",
             message: "Use the issue creation side chat assigned to this task.",
@@ -313,6 +456,6 @@ export const layer = Layer.effect(
             }),
       ),
     );
-    return { createIssue, issueAction };
+    return { createIssue, createIssueFromProposal, issueAction };
   }),
 );

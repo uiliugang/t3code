@@ -132,6 +132,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.botRouterGetOverview]: "server",
   [WS_METHODS.botLaneEnsure]: "server",
   [WS_METHODS.botRouterDismissInboxItem]: "server",
+  [WS_METHODS.botRouterConfirmIssueCreate]: "server",
   [WS_METHODS.serverGetUsageSummary]: "server",
   [WS_METHODS.serverRefreshUsageRates]: "server",
   [WS_METHODS.serverSignalProcess]: "server",

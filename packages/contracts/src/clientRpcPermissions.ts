@@ -126,6 +126,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // still authorizes it, but it needs no client pre-flight guard to mount the query atom.
   [WS_METHODS.botLaneEnsure]: AuthOrchestrationOperateScope,
   [WS_METHODS.botRouterDismissInboxItem]: AuthOrchestrationOperateScope,
+  // Confirming a proposal creates an external issue, as `workItems.createIssue` does.
+  [WS_METHODS.botRouterConfirmIssueCreate]: AuthSourceControlWriteScope,
   [WS_METHODS.workItemsGenerateDraft]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsMutate]: AuthOrchestrationOperateScope,
   [WS_METHODS.workItemsCreateIssue]: AuthSourceControlWriteScope,
@@ -177,6 +179,8 @@ export function clientRpcRequiredScopes(
       AuthPreviewOperateScope,
     ];
   if (method === WS_METHODS.workItemsCreateIssue || method === WS_METHODS.workItemsRefreshDelivery)
+    return [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
+  if (method === WS_METHODS.botRouterConfirmIssueCreate)
     return [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
   if (
     method === WS_METHODS.workItemsMutate &&

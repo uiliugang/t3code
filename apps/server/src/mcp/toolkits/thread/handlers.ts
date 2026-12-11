@@ -1,7 +1,11 @@
 import {
   type CommandId,
   type RuntimeRequestId,
+  MessageId,
   ThreadId,
+  IssueTrackerKind,
+  type ProjectId,
+  type WorkItemId,
   type OrchestrationV2ThreadProjection,
   type RunId,
   OrchestratorMcpFailure,
@@ -25,7 +29,13 @@ import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedT
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
+import * as WorkItems from "../../../work-items/WorkItemService.ts";
+import * as BotSupervisionLaneService from "../../../assistant/BotSupervisionLaneService.ts";
+import * as TrackerIssues from "../../../issue/IssueService.ts";
+import * as RequirementIssues from "../../../sourceControl/IssueService.ts";
+import * as Option from "effect/Option";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { readBotStatus } from "../../../assistant/botStatus.ts";
@@ -110,6 +120,129 @@ const required = <A>(value: A | undefined, name: string) =>
         }),
       )
     : Effect.succeed(value);
+const workItemFailure = (error: { readonly message: string }) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message: error.message });
+
+const botEnabled = Effect.gen(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.botThreadId === null)
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Bot is turned off on this machine.",
+    });
+  if (scope.thread !== undefined && !McpInvocationContext.isBotCaller(scope))
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Only the Bot or its supervision lanes can manage Bot work.",
+    });
+});
+
+const requireWorkItems = Effect.gen(function* () {
+  const service = yield* Effect.serviceOption(WorkItems.WorkItemService);
+  if (Option.isNone(service))
+    return yield* new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: "Task storage is unavailable.",
+    });
+  return service.value;
+});
+
+const proposalFromInput = Effect.fn("mcp.botProposalFromInput")(function* (input: {
+  projectId: ProjectId;
+  title: string;
+  body?: string | undefined;
+  tracker?: IssueTrackerKind | undefined;
+  scope?: string | undefined;
+  host?: string | undefined;
+  labels?: ReadonlyArray<string> | undefined;
+  assignees?: ReadonlyArray<string> | undefined;
+  sourceThreadId?: ThreadId | undefined;
+  workItemId?: WorkItemId | undefined;
+}) {
+  const trackerIssues = yield* Effect.serviceOption(TrackerIssues.IssueService);
+  const requirementIssues = yield* Effect.serviceOption(RequirementIssues.IssueService);
+  const projectId = input.projectId;
+  let tracker = input.tracker;
+  if (tracker === undefined) {
+    // A git-host tracker resolves through its binding; a Meituan-only project falls back to its
+    // requirement source.
+    if (Option.isSome(trackerIssues)) {
+      const resolved = yield* Effect.result(trackerIssues.value.projectScope(projectId));
+      if (resolved._tag === "Success") tracker = resolved.success.tracker;
+    }
+    if (tracker === undefined && Option.isSome(requirementIssues)) {
+      const resolved = yield* requirementIssues.value
+        .sources({ projectIds: [projectId] })
+        .pipe(Effect.mapError(unavailable));
+      const first = resolved[0]?.sources[0];
+      if (first !== undefined) tracker = IssueTrackerKind.make(first.provider);
+    }
+  }
+  if (tracker === undefined)
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "This project has no issue tracker configured. Pass `tracker` and its scope.",
+    });
+
+  const common = {
+    projectId,
+    title: input.title,
+    ...(input.body === undefined ? {} : { body: input.body }),
+    ...(input.labels === undefined ? {} : { labels: [...input.labels] }),
+    ...(input.assignees === undefined ? {} : { assignees: [...input.assignees] }),
+    ...(input.sourceThreadId === undefined ? {} : { sourceThreadId: input.sourceThreadId }),
+    ...(input.workItemId === undefined ? {} : { workItemId: input.workItemId }),
+  } as const;
+
+  if (tracker === "meituan") {
+    if (Option.isNone(requirementIssues))
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Meituan issue sources are unavailable in this environment.",
+      });
+    const resolved = yield* requirementIssues.value
+      .sources({ projectIds: [projectId] })
+      .pipe(Effect.mapError(unavailable));
+    const source = (resolved[0]?.sources ?? []).find(
+      (candidate) =>
+        candidate.provider === "meituan" &&
+        (input.scope === undefined || candidate.scope === input.scope) &&
+        (input.host === undefined || candidate.host === input.host),
+    );
+    if (source === undefined)
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "Choose a Meituan issue source configured for this project.",
+      });
+    return {
+      ...common,
+      tracker: IssueTrackerKind.make("meituan"),
+      scope: source.scope,
+      host: source.host,
+    };
+  }
+
+  if (Option.isNone(trackerIssues))
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "Issue trackers are unavailable in this environment.",
+    });
+  const resolved = yield* trackerIssues.value
+    .projectScope(projectId, input.scope === undefined ? undefined : { scope: input.scope })
+    .pipe(Effect.mapError(unavailable));
+  if (resolved.tracker !== tracker)
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: `This project is not bound to the ${tracker} tracker.`,
+    });
+  return {
+    ...common,
+    tracker: IssueTrackerKind.make(tracker),
+    scope: resolved.scope,
+    host: resolved.host,
+  };
+});
+
 const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
 ) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
@@ -479,6 +612,188 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       return yield* readBotStatus(scope).pipe(Effect.mapError(unavailable));
     }),
+  ),
+  t3_bot_todo: McpToolAccess.either(
+    (input) => input.action === "list",
+    McpToolAccess.readsHistory((input) =>
+      Effect.gen(function* () {
+        const service = yield* requireWorkItems;
+        const all = yield* service
+          .listActiveFull(input.limit ?? 100)
+          .pipe(Effect.mapError(unavailable));
+        const projectId = input.projectId;
+        const items = all
+          .filter(
+            (item) =>
+              item.delivery === undefined &&
+              (projectId === undefined || item.projectId === projectId) &&
+              (input.includeDone === true || item.status !== "done"),
+          )
+          .slice(0, input.limit ?? 50);
+        return { items };
+      }),
+    ),
+    McpToolAccess.either(
+      (input) => input.action === "start",
+      McpToolAccess.startsThreads(
+        () => ({ runtimeMode: undefined, interactionMode: undefined }),
+        (input, modes) =>
+          Effect.gen(function* () {
+            yield* botEnabled;
+            const service = yield* requireWorkItems;
+            const launches = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
+            if (Option.isNone(launches)) return yield* unavailable();
+            const context = yield* readCaller();
+            const id = yield* required(input.id, "id");
+            const item = yield* service.get(id).pipe(Effect.mapError(unavailable));
+            if (item.delivery !== undefined)
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "This task tracks an external delivery and is not a simple Todo.",
+              });
+            if (item.archived || item.status === "done")
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "Start a conversation from an open Todo.",
+              });
+            const projectId = input.projectId ?? item.projectId;
+            const botThreadId = context.scope.botThreadId ?? null;
+            const botShell =
+              botThreadId === null
+                ? null
+                : yield* context.threads
+                    .getThreadShell(botThreadId)
+                    .pipe(Effect.orElseSucceed(() => null));
+            if (botShell !== null && botShell.projectId === projectId)
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message:
+                  "The Bot coordination project is not a development target. Pass the code project's projectId.",
+              });
+            if (context.caller === undefined) return yield* unavailable();
+            const commandId = yield* newCommandId();
+            const text =
+              input.prompt ??
+              [`Work on this Todo: ${item.title}`, item.description].filter(Boolean).join("\n\n");
+            const launched = yield* launches.value
+              .launch({
+                commandId,
+                projectId,
+                title: item.title,
+                modelSelection: context.caller.modelSelection,
+                runtimeMode: modes.runtimeMode,
+                interactionMode: modes.interactionMode,
+                workspaceStrategy: input.workspaceStrategy ?? { type: "root" },
+                initialMessage: {
+                  messageId: MessageId.make(`mcp:todo:${commandId}`),
+                  text,
+                  attachments: [],
+                },
+                createdBy: "agent",
+                creationSource: "mcp",
+              })
+              .pipe(Effect.mapError(unavailable));
+            const updated = yield* service
+              .attachTodoThread({
+                id: item.id,
+                projectId,
+                threadId: launched.threadId,
+                title: item.title,
+              })
+              .pipe(Effect.mapError(workItemFailure));
+            return {
+              item: updated,
+              threadId: launched.threadId,
+              link: McpInvocationContext.threadLinkFor(
+                context.scope,
+                launched.threadId,
+                item.title,
+              ),
+            };
+          }),
+        { refused: "start a development thread" },
+      ),
+      McpToolAccess.writes((input) =>
+        Effect.gen(function* () {
+          yield* botEnabled;
+          const service = yield* requireWorkItems;
+          if (input.action === "create") {
+            const title = yield* required(input.title, "title");
+            const context = yield* readCaller();
+            const projectId = input.projectId ?? context.caller?.projectId;
+            if (projectId === undefined)
+              return yield* new OrchestratorMcpFailure({
+                code: "target_required",
+                message: "Pass projectId: this MCP client is not running inside a Bot thread.",
+              });
+            const result = yield* service
+              .mutate({
+                type: "create",
+                commandId: yield* newCommandId(),
+                projectId,
+                title,
+                description: input.description ?? "",
+                constraints: [],
+                acceptanceCriteria: [],
+                priority: input.priority ?? "P3",
+                sources: [],
+              })
+              .pipe(Effect.mapError(workItemFailure));
+            return { item: result.item };
+          }
+          const id = yield* required(input.id, "id");
+          if (input.action === "archive" || input.action === "unarchive") {
+            const item = yield* service
+              .archiveTodo({ id, archived: input.action === "archive" })
+              .pipe(Effect.mapError(workItemFailure));
+            return { item };
+          }
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Use `start` to launch a Todo's conversation.",
+          });
+        }),
+      ),
+    ),
+  ),
+  t3_bot_propose_issue: McpToolAccess.either(
+    (input) => input.confirmed !== true,
+    McpToolAccess.writes((input) =>
+      Effect.gen(function* () {
+        yield* botEnabled;
+        const lane = yield* Effect.serviceOption(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+        );
+        if (Option.isNone(lane)) return yield* unavailable();
+        const proposal = yield* proposalFromInput(input);
+        const item = yield* lane.value.proposeIssueCreate(proposal);
+        return { status: "pending_confirmation" as const, inboxItemId: item.id, proposal };
+      }),
+    ),
+    McpToolAccess.issueCreation((input) =>
+      Effect.gen(function* () {
+        yield* botEnabled;
+        const lane = yield* Effect.serviceOption(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+        );
+        if (Option.isNone(lane)) return yield* unavailable();
+        const proposal = yield* proposalFromInput(input);
+        const result = yield* lane.value.executeIssueCreateProposal(proposal);
+        if (!result.ok)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: result.message ?? "Could not create the issue.",
+          });
+        return {
+          status: "created" as const,
+          workItemId: result.workItemId,
+          issueUrl: result.issueUrl,
+          threadId: result.threadId,
+          sideChatThreadId: result.sideChatThreadId,
+          message: result.message,
+        };
+      }),
+    ),
   ),
   t3_thread_watch: McpToolAccess.either(
     (input) => input.action === "list",

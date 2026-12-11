@@ -211,3 +211,12 @@ describe("WebSocket RPC contracts", () => {
     expect(Exit.isFailure(decode({ ...request, path: "/repo/.git/hooks" }))).toBe(true);
   });
 });
+
+describe("Bot router issue-create RPC", () => {
+  it("requires a source-control write and orchestration for a confirmed proposal", () => {
+    expect(WsRpcGroup.requests.get(WS_METHODS.botRouterConfirmIssueCreate)).toBeDefined();
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.botRouterConfirmIssueCreate, { itemId: "inbox-1" }),
+    ).toEqual([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]);
+  });
+});

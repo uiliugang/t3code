@@ -1,6 +1,8 @@
 import {
+  BotRouterInboxIssueCreatePayload,
   BotRouterOverviewSnapshot,
   BotWatchdogSnapshot,
+  DeliverySummary,
   OrchestratorMcpEnvironmentTarget,
   ScheduledTaskId,
   ScheduledTask,
@@ -23,6 +25,11 @@ import {
   RunId,
   NonNegativeInt,
   ProjectId,
+  WorkItem,
+  WorkItemId,
+  WorkItemPriority,
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  IssueTrackerKind,
   clampedPositiveInt,
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -305,7 +312,7 @@ const ThreadWatchTool = Tool.make("t3_thread_watch", {
 const ThreadBotStatusTool = Tool.make("t3_bot_status", {
   ...commandTool,
   description:
-    "Return Bot settings, up to 50 prioritized supervised threads (attention, active, failed, watched PRs), and MEMORY.md.",
+    "Return Bot settings, up to 50 prioritized supervised threads (attention, active, failed, watched PRs), MEMORY.md, live delivery blockers, and open zero-form Todos. Do not poll; call when you need the current state.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
   }),
@@ -345,6 +352,50 @@ const ThreadBotStatusTool = Tool.make("t3_bot_status", {
     watchdog: Schema.NullOr(BotWatchdogSnapshot),
     /** Absent on older servers that predate supervision lanes. */
     routerOverview: Schema.optional(Schema.NullOr(BotRouterOverviewSnapshot)),
+    /** Absent on older servers that predate delivery blockers. */
+    deliveryBlockers: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          workItemId: Schema.String,
+          projectId: ProjectId,
+          title: Schema.String,
+          provider: Schema.Literals(["github", "meituan"]),
+          issueId: Schema.String,
+          issueUrl: Schema.String,
+          reason: Schema.Literals([
+            "needs_confirmation",
+            "awaiting_plan",
+            "missing_completion_state",
+            "sync_error",
+            "delivery_exception",
+          ]),
+          progress: DeliverySummary.fields.progress,
+          summary: Schema.String,
+          version: Schema.Int,
+          scopeRevision: Schema.Int,
+          requiredPullRequests: Schema.Int,
+          mergedPullRequests: Schema.Int,
+          changedServices: Schema.Int,
+          releasedServices: Schema.Int,
+          threadIds: Schema.Array(ThreadId),
+          updatedAt: IsoDateTime,
+        }),
+      ),
+    ),
+    /** Absent on older servers that predate zero-form Todos. */
+    todos: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          workItemId: Schema.String,
+          projectId: ProjectId,
+          title: Schema.String,
+          status: Schema.Literals(["todo", "in_progress", "in_review", "done"]),
+          priority: Schema.Literals(["P0", "P1", "P2", "P3"]),
+          threadIds: Schema.Array(ThreadId),
+          updatedAt: IsoDateTime,
+        }),
+      ),
+    ),
   }),
   dependencies: [
     ...commandTool.dependencies,
@@ -359,6 +410,73 @@ const ThreadBotStatusTool = Tool.make("t3_bot_status", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
 
+const BotTodoTool = Tool.make("t3_bot_todo", {
+  ...commandTool,
+  description:
+    "The Bot's zero-form Todo list. create: `{ title, projectId?, description?, priority? }`. list: open Todos without external delivery. start: launch a top-level development thread from `{ id, projectId?, prompt?, workspaceStrategy? }` and move it to in_progress. archive/unarchive: `{ id }`. Omit `projectId` to use the Bot thread's project.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    action: Schema.Literals(["create", "list", "start", "archive", "unarchive"]),
+    id: Schema.optional(WorkItemId),
+    projectId: Schema.optional(ProjectId),
+    title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(300))),
+    description: Schema.optional(Schema.String.check(Schema.isMaxLength(16_000))),
+    priority: Schema.optional(WorkItemPriority),
+    prompt: Schema.optional(Schema.String.check(Schema.isMaxLength(100_000))),
+    workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    includeDone: Schema.optional(Schema.Boolean),
+    limit: Schema.optional(clampedPositiveInt(100)),
+  }),
+  success: Schema.Union([
+    // Most specific first: an encoded union keeps only the first matching shape's fields.
+    Schema.Struct({ item: WorkItem, threadId: ThreadId, link: Schema.String }),
+    Schema.Struct({ items: Schema.Array(WorkItem) }),
+    Schema.Struct({ item: WorkItem }),
+  ]),
+})
+  .annotate(Tool.Title, "Manage Bot Todos")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
+
+const BotProposeIssueTool = Tool.make("t3_bot_propose_issue", {
+  ...commandTool,
+  description:
+    "Propose or create one external issue for a project. Without `confirmed: true` this only creates an `issue_create_confirm` card in the Router inbox and never files anything; after the user confirms, call again with `confirmed: true` (or let the inbox's Confirm create button run it). Supports Meituan ONES and GitHub/GitLab/Linear.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    projectId: ProjectId,
+    title: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+    body: Schema.optional(Schema.String.check(Schema.isMaxLength(16_000))),
+    tracker: Schema.optional(IssueTrackerKind),
+    scope: Schema.optional(TrimmedNonEmptyString),
+    host: Schema.optional(TrimmedNonEmptyString),
+    labels: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(50))),
+    assignees: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(25))),
+    sourceThreadId: Schema.optional(ThreadId),
+    workItemId: Schema.optional(WorkItemId),
+    confirmed: Schema.optional(Schema.Boolean),
+  }),
+  success: Schema.Union([
+    Schema.Struct({
+      status: Schema.Literal("pending_confirmation"),
+      inboxItemId: Schema.String,
+      proposal: BotRouterInboxIssueCreatePayload,
+    }),
+    Schema.Struct({
+      status: Schema.Literal("created"),
+      workItemId: Schema.NullOr(Schema.String),
+      issueUrl: Schema.NullOr(Schema.String),
+      threadId: Schema.NullOr(ThreadId),
+      sideChatThreadId: Schema.NullOr(ThreadId),
+      message: Schema.NullOr(Schema.String),
+    }),
+  ]),
+})
+  .annotate(Tool.Title, "Propose an external issue")
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.botCallersOnly);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -367,6 +485,8 @@ export const ThreadToolkit = Toolkit.make(
   ThreadOrganizeTool,
   ThreadWatchTool,
   ThreadBotStatusTool,
+  BotTodoTool,
+  BotProposeIssueTool,
 
   ThreadGroupTool,
   PendingRequestTool,

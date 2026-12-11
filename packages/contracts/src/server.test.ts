@@ -12,6 +12,10 @@ import {
   applyServerProviderCheckStamps,
   applyServerProviderDeltas,
   applyUsageLimitSourceCheckStamps,
+  BOT_ROUTER_INBOX_KIND_PRIORITY,
+  BotRouterConfirmIssueCreateResult,
+  BotRouterInboxItem,
+  BotRouterInboxItemKind,
   compactProviderModelCapabilities,
   expandCompactServerConfig,
   expandProviderModelCapabilities,
@@ -39,6 +43,11 @@ import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 const decodeServerProviders = Schema.decodeUnknownSync(ServerProviders);
+const decodeBotRouterInboxItem = Schema.decodeSync(BotRouterInboxItem);
+const encodeBotRouterInboxItem = Schema.encodeSync(BotRouterInboxItem);
+const decodeBotRouterConfirmIssueCreateResult = Schema.decodeSync(
+  BotRouterConfirmIssueCreateResult,
+);
 const decodeUsageLimitSourceSnapshots = Schema.decodeSync(UsageLimitSourceSnapshots);
 const serverConfigStreamEventJson = Schema.toCodecJson(ServerConfigStreamEvent);
 const decodeServerConfigStreamEvent = Schema.decodeUnknownSync(serverConfigStreamEventJson);
@@ -960,5 +969,78 @@ describe("sparse ServerSettings wire encoding", () => {
     if (fullSettings.type === "compactSnapshot") {
       expect(expandCompactServerConfig(fullSettings.config).settings.defaultAutoPull).toBe(true);
     }
+  });
+});
+
+describe("Bot router delivery and issue-create contracts", () => {
+  it("gives every inbox kind exactly one priority rank", () => {
+    expect(Object.keys(BOT_ROUTER_INBOX_KIND_PRIORITY).sort()).toEqual(
+      [...BotRouterInboxItemKind.literals].sort(),
+    );
+    expect(new Set(Object.values(BOT_ROUTER_INBOX_KIND_PRIORITY)).size).toBe(
+      BotRouterInboxItemKind.literals.length,
+    );
+  });
+
+  it("round-trips a derived delivery blocker and a chat proposal with a null thread", () => {
+    const createdAt = "2026-08-20T00:00:00.000Z";
+    const blocker = decodeBotRouterInboxItem({
+      id: "delivery:item:v3:needs_confirmation",
+      kind: "delivery_attention",
+      targetThreadId: null,
+      targetTitle: "Ship it",
+      laneThreadId: null,
+      summary: "Confirm the delivery scope",
+      detail: null,
+      requestId: null,
+      createdAt,
+      resolvedAt: null,
+      delivery: {
+        workItemId: "item",
+        projectId: "project",
+        workItemVersion: 3,
+        scopeRevision: 2,
+        provider: "github",
+        issueId: "17",
+        issueUrl: "https://github.com/acme/app/issues/17",
+        repository: "acme/app",
+        reason: "needs_confirmation",
+        progress: "needs_confirmation",
+        requiredPullRequests: 1,
+        mergedPullRequests: 0,
+        changedServices: 0,
+        releasedServices: 0,
+        canConfirmScope: true,
+        canRefreshDelivery: false,
+      },
+    });
+    expect(decodeBotRouterInboxItem(encodeBotRouterInboxItem(blocker))).toEqual(blocker);
+
+    const proposal = decodeBotRouterInboxItem({
+      id: "bot-router-inbox:1",
+      kind: "issue_create_confirm",
+      targetThreadId: null,
+      targetTitle: "Create a bug",
+      laneThreadId: null,
+      summary: "Create github issue",
+      detail: null,
+      requestId: null,
+      createdAt,
+      resolvedAt: null,
+      issueCreate: { projectId: "project", tracker: "github", title: "Create a bug" },
+    });
+    expect(decodeBotRouterInboxItem(encodeBotRouterInboxItem(proposal))).toEqual(proposal);
+  });
+
+  it("keeps a failed confirm result decodable", () => {
+    const failed = decodeBotRouterConfirmIssueCreateResult({
+      ok: false,
+      workItemId: null,
+      issueUrl: null,
+      threadId: null,
+      sideChatThreadId: null,
+      message: "No tracker",
+    });
+    expect(failed.ok).toBe(false);
   });
 });

@@ -1,6 +1,12 @@
 import {
+  type BotDeliveryAttentionReason,
   type BotRouterOverviewSnapshot,
   type BotWatchdogSnapshot,
+  type DeliverySummary,
+  type IssueProvider,
+  type WorkItem,
+  type WorkItemPriority,
+  type WorkItemStatus,
   IsoDateTime,
   type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadShell,
@@ -20,6 +26,8 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as WorkItems from "../work-items/WorkItemService.ts";
+import { deriveDeliveryAttention } from "./botDeliveryDerivation.ts";
 import { threadPullRequestsOf } from "../sourceControl/threadPullRequests.ts";
 import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
@@ -55,6 +63,36 @@ export interface BotSupervisedThreadSummary {
   readonly updatedAt: IsoDateTime;
 }
 
+export interface BotDeliveryBlockerSummary {
+  readonly workItemId: string;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly provider: IssueProvider;
+  readonly issueId: string;
+  readonly issueUrl: string;
+  readonly reason: BotDeliveryAttentionReason;
+  readonly progress: DeliverySummary["progress"];
+  readonly summary: string;
+  readonly version: number;
+  readonly scopeRevision: number;
+  readonly requiredPullRequests: number;
+  readonly mergedPullRequests: number;
+  readonly changedServices: number;
+  readonly releasedServices: number;
+  readonly threadIds: ReadonlyArray<ThreadId>;
+  readonly updatedAt: IsoDateTime;
+}
+
+export interface BotTodoSummary {
+  readonly workItemId: string;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly status: WorkItemStatus;
+  readonly priority: WorkItemPriority;
+  readonly threadIds: ReadonlyArray<ThreadId>;
+  readonly updatedAt: IsoDateTime;
+}
+
 export interface BotStatusSnapshot {
   readonly enabled: boolean;
   readonly botName: string;
@@ -72,6 +110,17 @@ export interface BotStatusSnapshot {
   readonly watchdog: BotWatchdogSnapshot | null;
   /** Supervision-lane and router inbox snapshot, when the lane service is available. */
   readonly routerOverview: BotRouterOverviewSnapshot | null;
+  /** Up to 20 live delivery blockers, read from persisted tasks. */
+  readonly deliveryBlockers: ReadonlyArray<BotDeliveryBlockerSummary>;
+  /** Up to 30 open zero-form Todos that track no external delivery. */
+  readonly todos: ReadonlyArray<BotTodoSummary>;
+}
+
+const MAX_DELIVERY_BLOCKERS = 20;
+const MAX_TODOS = 30;
+
+function threadIdsOf(item: WorkItem): ReadonlyArray<ThreadId> {
+  return [...new Set(item.sources.map((source) => source.threadId))];
 }
 
 function priorityTier(entry: {
@@ -135,6 +184,7 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
   const laneService = yield* Effect.serviceOption(
     BotSupervisionLaneService.BotSupervisionLaneService,
   );
+  const workItems = yield* Effect.serviceOption(WorkItems.WorkItemService);
 
   const settings = yield* serverSettings.getSettings;
   const snapshot = yield* threads.getShellSnapshot({ location: "active" });
@@ -183,6 +233,50 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
     }
   }
 
+  const persisted = Option.isSome(workItems)
+    ? yield* workItems.value.listActiveFull(100).pipe(Effect.orElseSucceed(() => []))
+    : [];
+  const deliveryBlockers: Array<BotDeliveryBlockerSummary> = [];
+  const todos: Array<BotTodoSummary> = [];
+  for (const item of persisted) {
+    if (item.archived) continue;
+    if (item.delivery === undefined) {
+      if (todos.length < MAX_TODOS && item.status !== "done")
+        todos.push({
+          workItemId: item.id,
+          projectId: item.projectId,
+          title: item.title,
+          status: item.status,
+          priority: item.priority,
+          threadIds: threadIdsOf(item),
+          updatedAt: item.updatedAt,
+        });
+      continue;
+    }
+    if (deliveryBlockers.length >= MAX_DELIVERY_BLOCKERS) continue;
+    const attention = deriveDeliveryAttention(item);
+    if (attention === null) continue;
+    deliveryBlockers.push({
+      workItemId: item.id,
+      projectId: item.projectId,
+      title: item.title,
+      provider: item.delivery.issue.provider,
+      issueId: item.delivery.issue.id,
+      issueUrl: item.delivery.issue.url,
+      reason: attention.reason,
+      progress: attention.progress,
+      summary: attention.summary,
+      version: item.version,
+      scopeRevision: item.delivery.scope.revision,
+      requiredPullRequests: attention.requiredPullRequests,
+      mergedPullRequests: attention.mergedPullRequests,
+      changedServices: attention.changedServices,
+      releasedServices: attention.releasedServices,
+      threadIds: threadIdsOf(item),
+      updatedAt: item.updatedAt,
+    });
+  }
+
   return {
     enabled: settings.botEnabled,
     botName: effectiveBotName(settings.botName),
@@ -203,5 +297,7 @@ export const readBotStatus = Effect.fn("Bot.readStatus")(function* (
     routerOverview: Option.isSome(laneService)
       ? yield* laneService.value.getRouterOverview().pipe(Effect.orElseSucceed(() => null))
       : null,
+    deliveryBlockers,
+    todos,
   } satisfies BotStatusSnapshot;
 });

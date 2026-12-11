@@ -23,6 +23,10 @@ import {
   KeybindingWhen,
   ResolvedKeybindingsConfig,
 } from "./keybindings.ts";
+import { DeliverySummary } from "./workItemDelivery.ts";
+import { WorkItemId } from "./workItem.ts";
+import { IssueProvider } from "./issues.ts";
+import { IssueTrackerKind } from "./issue.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
@@ -1042,13 +1046,76 @@ export const BotRouterInboxItemKind = Schema.Literals([
   "watchdog_circuit_open",
   "watchdog_confirmation",
   "mention",
+  "delivery_attention",
+  "issue_create_confirm",
 ]);
 export type BotRouterInboxItemKind = typeof BotRouterInboxItemKind.Type;
+
+/** One fixed ordering for every surface: lower ranks draw attention first. */
+export const BOT_ROUTER_INBOX_KIND_PRIORITY: Readonly<Record<BotRouterInboxItemKind, number>> = {
+  watchdog_circuit_open: 0,
+  watchdog_confirmation: 1,
+  approval: 2,
+  user_input: 3,
+  issue_create_confirm: 4,
+  delivery_attention: 5,
+  milestone_ready: 6,
+  mention: 7,
+};
+
+export const BotDeliveryAttentionReason = Schema.Literals([
+  "needs_confirmation",
+  "awaiting_plan",
+  "missing_completion_state",
+  "sync_error",
+  "delivery_exception",
+]);
+export type BotDeliveryAttentionReason = typeof BotDeliveryAttentionReason.Type;
+
+/**
+ * A derived delivery blocker for one tracked issue. `meituan` items can carry services and a
+ * completion state; `github` items never do, so their service counts stay zero.
+ */
+export const BotRouterInboxDeliveryPayload = Schema.Struct({
+  workItemId: WorkItemId,
+  projectId: ProjectId,
+  workItemVersion: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  scopeRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  provider: IssueProvider,
+  issueId: TrimmedNonEmptyString,
+  issueUrl: TrimmedNonEmptyString,
+  repository: TrimmedNonEmptyString,
+  reason: BotDeliveryAttentionReason,
+  progress: DeliverySummary.fields.progress,
+  requiredPullRequests: NonNegativeInt,
+  mergedPullRequests: NonNegativeInt,
+  changedServices: NonNegativeInt,
+  releasedServices: NonNegativeInt,
+  canConfirmScope: Schema.Boolean,
+  canRefreshDelivery: Schema.Boolean,
+});
+export type BotRouterInboxDeliveryPayload = typeof BotRouterInboxDeliveryPayload.Type;
+
+/** A proposed external issue the user has not yet confirmed creating. */
+export const BotRouterInboxIssueCreatePayload = Schema.Struct({
+  projectId: ProjectId,
+  tracker: IssueTrackerKind,
+  scope: Schema.optional(TrimmedNonEmptyString),
+  host: Schema.optional(TrimmedNonEmptyString),
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+  body: Schema.optional(Schema.String.check(Schema.isMaxLength(16_000))),
+  labels: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(50))),
+  assignees: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(25))),
+  sourceThreadId: Schema.optional(ThreadId),
+  workItemId: Schema.optional(WorkItemId),
+});
+export type BotRouterInboxIssueCreatePayload = typeof BotRouterInboxIssueCreatePayload.Type;
 
 export const BotRouterInboxItem = Schema.Struct({
   id: Schema.String,
   kind: BotRouterInboxItemKind,
-  targetThreadId: ThreadId,
+  /** Null for a delivery blocker or a plain chat proposal with no thread of its own. */
+  targetThreadId: Schema.NullOr(ThreadId),
   targetTitle: Schema.String,
   laneThreadId: Schema.NullOr(ThreadId),
   summary: Schema.String,
@@ -1056,6 +1123,8 @@ export const BotRouterInboxItem = Schema.Struct({
   requestId: Schema.NullOr(RuntimeRequestId),
   createdAt: IsoDateTime,
   resolvedAt: Schema.NullOr(IsoDateTime),
+  delivery: Schema.optional(BotRouterInboxDeliveryPayload),
+  issueCreate: Schema.optional(BotRouterInboxIssueCreatePayload),
 });
 export type BotRouterInboxItem = typeof BotRouterInboxItem.Type;
 
@@ -1125,6 +1194,21 @@ export const BotRouterDismissInboxItemResult = Schema.Struct({
   ok: Schema.Boolean,
 });
 export type BotRouterDismissInboxItemResult = typeof BotRouterDismissInboxItemResult.Type;
+
+export const BotRouterConfirmIssueCreateInput = Schema.Struct({
+  itemId: TrimmedNonEmptyString,
+});
+export type BotRouterConfirmIssueCreateInput = typeof BotRouterConfirmIssueCreateInput.Type;
+
+export const BotRouterConfirmIssueCreateResult = Schema.Struct({
+  ok: Schema.Boolean,
+  workItemId: Schema.NullOr(WorkItemId),
+  issueUrl: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(ThreadId),
+  sideChatThreadId: Schema.NullOr(ThreadId),
+  message: Schema.NullOr(Schema.String),
+});
+export type BotRouterConfirmIssueCreateResult = typeof BotRouterConfirmIssueCreateResult.Type;
 
 export const ServerTraceDiagnosticsErrorKind = Schema.Literals([
   "trace-file-not-found",

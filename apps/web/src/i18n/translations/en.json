@@ -16878,5 +16878,18 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "3cfb8bf4deb0d26b": "Delivery",
+  "cf52c8d1ae0fb151": "Create issue",
+  "1158ccee433d49e4": "Could not confirm the delivery scope",
+  "b08cb9566845b8b2": "Could not refresh delivery",
+  "e1f56be642be4aaa": "Could not create the issue",
+  "d571aa91aca8f59f": "Issue created",
+  "9e24eb2fb0baea21": "The issue was created.",
+  "e6720d8d5c524542": "ONES",
+  "0438e13b334d9ae7": "GitHub",
+  "703f8a045112e432": "Confirm scope",
+  "10f964b2a88b228d": "Refresh delivery",
+  "b9c9d152dd18f43c": "View requirement",
+  "97562471783d3efa": "Confirm create"
 }

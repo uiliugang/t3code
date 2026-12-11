@@ -1,4 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  BOT_ROUTER_INBOX_KIND_LABELS,
+  BOT_SUPERVISION_VIEWS,
+  type BotSupervisionView,
+} from "@t3tools/client-runtime/bot-inbox";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -10,6 +15,7 @@ import {
   type BotWatchdogTargetSnapshot,
   type EnvironmentId,
   type ThreadId,
+  CommandId,
 } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
@@ -23,6 +29,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
+import { uuidv4 } from "../../lib/uuid";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -40,21 +47,10 @@ import {
   type MobileWatchdogTone,
 } from "./bot.logic";
 
-type SupervisionTab = "router" | "lanes" | "watchdog";
-
-const TAB_LABELS: Readonly<Record<SupervisionTab, string | Msg>> = {
+const TAB_LABELS: Readonly<Record<BotSupervisionView, string | Msg>> = {
   router: msg`Router`,
   lanes: msg`Lanes`,
   watchdog: msg`Watchdog`,
-};
-
-const INBOX_KIND_LABELS: Readonly<Record<BotRouterInboxItem["kind"], string | Msg>> = {
-  approval: msg`Approval`,
-  user_input: msg`Question`,
-  milestone_ready: msg`Milestone ready`,
-  watchdog_circuit_open: msg`Circuit open`,
-  watchdog_confirmation: msg`Watchdog confirmation`,
-  mention: msg`Mention`,
 };
 
 const WATCHDOG_STATUS_LABELS: Readonly<Record<string, string | Msg>> = {
@@ -128,7 +124,7 @@ export function BotSupervisionScreen({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const [tab, setTab] = useState<SupervisionTab>("router");
+  const [tab, setTab] = useState<BotSupervisionView>("router");
   const overviewQuery = useEnvironmentQuery(
     serverEnvironment.botRouterOverview({ environmentId, input: {} }),
   );
@@ -145,6 +141,24 @@ export function BotSupervisionScreen({
   });
   const ensureLane = useAtomCommand(serverEnvironment.botLaneEnsure, { reportFailure: false });
   const canEnsureLane = useAtomValue(serverEnvironment.botLaneEnsure.permissionAtom(environmentId));
+  const mutateWorkItem = useAtomCommand(serverEnvironment.mutateWorkItem, {
+    reportFailure: false,
+  });
+  const canMutateWorkItem = useAtomValue(
+    serverEnvironment.mutateWorkItem.permissionAtom(environmentId),
+  );
+  const refreshDelivery = useAtomCommand(serverEnvironment.refreshWorkItemDelivery, {
+    reportFailure: false,
+  });
+  const canRefreshDelivery = useAtomValue(
+    serverEnvironment.refreshWorkItemDelivery.permissionAtom(environmentId),
+  );
+  const confirmIssueCreate = useAtomCommand(serverEnvironment.botRouterConfirmIssueCreate, {
+    reportFailure: false,
+  });
+  const canConfirmIssueCreate = useAtomValue(
+    serverEnvironment.botRouterConfirmIssueCreate.permissionAtom(environmentId),
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const overview = overviewQuery.data;
@@ -199,6 +213,60 @@ export function BotSupervisionScreen({
       fail(gt`Could not dismiss`, squashAtomCommandFailure(result));
   };
 
+  const confirmScope = async (item: BotRouterInboxItem) => {
+    if (!canMutateWorkItem || busyId !== null || item.delivery === undefined) return;
+    setBusyId(item.id);
+    const result = await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "confirm_scope",
+        commandId: CommandId.make(uuidv4()),
+        id: item.delivery.workItemId,
+        expectedVersion: item.delivery.workItemVersion,
+        scopeRevision: item.delivery.scopeRevision,
+      },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") refresh();
+    else if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not confirm the delivery scope`, squashAtomCommandFailure(result));
+  };
+
+  const refreshDeliveryStatus = async (item: BotRouterInboxItem) => {
+    if (!canRefreshDelivery || busyId !== null || item.delivery === undefined) return;
+    setBusyId(item.id);
+    const result = await refreshDelivery({
+      environmentId,
+      input: { id: item.delivery.workItemId },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") refresh();
+    else if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not refresh delivery`, squashAtomCommandFailure(result));
+  };
+
+  const confirmCreate = async (item: BotRouterInboxItem) => {
+    if (!canConfirmIssueCreate || busyId !== null) return;
+    setBusyId(item.id);
+    const result = await confirmIssueCreate({ environmentId, input: { itemId: item.id } });
+    setBusyId(null);
+    if (result._tag === "Success") {
+      refresh();
+      if (result.value.ok === false) {
+        fail(
+          gt`Could not create the issue`,
+          new Error(result.value.message ?? "Could not create the issue."),
+        );
+        return;
+      }
+      const openedThreadId = result.value.sideChatThreadId ?? result.value.threadId;
+      if (openedThreadId !== null) onOpenThread(openedThreadId);
+      return;
+    }
+    if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not create the issue`, squashAtomCommandFailure(result));
+  };
+
   const openLane = async (lane: BotSupervisionLaneSummary) => {
     if (busyId !== null) return;
     if (lane.laneExists) {
@@ -237,7 +305,7 @@ export function BotSupervisionScreen({
       )}
 
       <View className="flex-row gap-1 border-b border-border/60 px-4 py-2">
-        {(["router", "lanes", "watchdog"] as const).map((candidate) => (
+        {BOT_SUPERVISION_VIEWS.map((candidate) => (
           <Pressable
             key={candidate}
             accessibilityRole="button"
@@ -299,10 +367,11 @@ export function BotSupervisionScreen({
                 inboxItems.map((item) => {
                   const busy = busyId === item.id;
                   const laneThreadId = item.laneThreadId;
+                  const targetThreadId = item.targetThreadId;
                   return (
                     <View key={item.id} className="gap-1 border-b border-border/60 py-3">
                       <Text className="text-2xs font-t3-medium text-foreground-muted">
-                        {m(INBOX_KIND_LABELS[item.kind])}
+                        {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
                       </Text>
                       <Text className="text-sm font-t3-medium" data-privacy="title">
                         {item.targetTitle}
@@ -311,26 +380,64 @@ export function BotSupervisionScreen({
                         {item.summary}
                       </Text>
                       <View className="mt-1 flex-row flex-wrap gap-2">
-                        {item.kind === "watchdog_circuit_open" && canAct ? (
+                        {targetThreadId !== null &&
+                        item.kind === "watchdog_circuit_open" &&
+                        canAct ? (
                           <Button
                             label={gt`Reset circuit`}
                             size="compact"
                             tone="secondary"
                             loading={busy}
                             onPress={() =>
-                              void watchdogAction(item.targetThreadId, item.id, "reset_circuit")
+                              void watchdogAction(targetThreadId, item.id, "reset_circuit")
                             }
                           />
                         ) : null}
-                        {item.kind === "watchdog_confirmation" && canAct ? (
+                        {targetThreadId !== null &&
+                        item.kind === "watchdog_confirmation" &&
+                        canAct ? (
                           <Button
                             label={gt`Confirm recovery`}
                             size="compact"
                             tone="secondary"
                             loading={busy}
                             onPress={() =>
-                              void watchdogAction(item.targetThreadId, item.id, "recover_now", true)
+                              void watchdogAction(targetThreadId, item.id, "recover_now", true)
                             }
+                          />
+                        ) : null}
+                        {item.kind === "delivery_attention" && item.delivery !== undefined ? (
+                          <>
+                            <Text className="text-2xs text-foreground-muted">
+                              {item.delivery.provider === "meituan" ? gt`ONES` : gt`GitHub`}
+                            </Text>
+                            {item.delivery.canConfirmScope && canMutateWorkItem ? (
+                              <Button
+                                label={gt`Confirm scope`}
+                                size="compact"
+                                tone="secondary"
+                                loading={busy}
+                                onPress={() => void confirmScope(item)}
+                              />
+                            ) : null}
+                            {item.delivery.canRefreshDelivery && canRefreshDelivery ? (
+                              <Button
+                                label={gt`Refresh delivery`}
+                                size="compact"
+                                tone="secondary"
+                                loading={busy}
+                                onPress={() => void refreshDeliveryStatus(item)}
+                              />
+                            ) : null}
+                          </>
+                        ) : null}
+                        {item.kind === "issue_create_confirm" && canConfirmIssueCreate ? (
+                          <Button
+                            label={gt`Confirm create`}
+                            size="compact"
+                            tone="secondary"
+                            loading={busy}
+                            onPress={() => void confirmCreate(item)}
                           />
                         ) : null}
                         {laneThreadId !== null ? (
@@ -341,13 +448,15 @@ export function BotSupervisionScreen({
                             onPress={() => onOpenThread(laneThreadId)}
                           />
                         ) : null}
-                        <Button
-                          label={gt`Open thread`}
-                          size="compact"
-                          tone="secondary"
-                          onPress={() => onOpenThread(item.targetThreadId)}
-                        />
-                        {canDismiss ? (
+                        {targetThreadId !== null ? (
+                          <Button
+                            label={gt`Open thread`}
+                            size="compact"
+                            tone="secondary"
+                            onPress={() => onOpenThread(targetThreadId)}
+                          />
+                        ) : null}
+                        {canDismiss && item.kind !== "delivery_attention" ? (
                           <Button
                             label={gt`Dismiss`}
                             size="compact"
