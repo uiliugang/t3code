@@ -220,3 +220,21 @@ describe("Bot router issue-create RPC", () => {
     ).toEqual([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]);
   });
 });
+
+describe("Bot router pre-triage RPC", () => {
+  it("needs only orchestration, because every triage action stays local", () => {
+    const rpc = WsRpcGroup.requests.get(WS_METHODS.botRouterActOnTriage);
+    expect(rpc).toBeDefined();
+    expect(rpc?.payloadSchema).toBeDefined();
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.botRouterActOnTriage, {
+        itemId: "triage:1",
+        action: "start_lane",
+      }),
+    ).toEqual([AuthOrchestrationOperateScope]);
+    if (rpc === undefined) return;
+    const decode = Schema.decodeUnknownExit(rpc.payloadSchema);
+    expect(Exit.isSuccess(decode({ itemId: "triage:1", action: "clarify" }))).toBe(true);
+    expect(Exit.isSuccess(decode({ itemId: "triage:1", action: "publish" }))).toBe(false);
+  });
+});

@@ -106,6 +106,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { BotIssueTriageService } from "./BotIssueTriageService.ts";
 import * as BotLaneStateStore from "./BotLaneStateStore.ts";
 import * as BotSemanticInspector from "./BotSemanticInspector.ts";
 import * as BotService from "./BotService.ts";
@@ -4831,6 +4832,7 @@ function makeSupervisionLaneTestLayer(input: {
   readonly baseDir: string;
   readonly settings: ServerSettingsType;
   readonly shells: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly triage?: BotIssueTriageService["Service"];
 }) {
   const shells = new Map(input.shells.map((shell) => [shell.id, shell]));
   const launchCalls: Array<ThreadLaunchService.ThreadLaunchInput> = [];
@@ -4908,10 +4910,121 @@ function makeSupervisionLaneTestLayer(input: {
         },
       }),
     ),
+    Layer.provide(
+      input.triage === undefined
+        ? Layer.empty
+        : Layer.succeed(BotIssueTriageService, BotIssueTriageService.of(input.triage)),
+    ),
     Layer.provide(NodeCrypto.layer),
   );
   return { layer, launchCalls, dispatches, commands, shells };
 }
+
+describe("BotSupervisionLaneService triage forwarding", () => {
+  it.effect("forwards a triage card dismissal to the permanent ignore", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-lane-triage-" });
+      yield* TestClock.setTime(WATCHDOG_NOW_MS);
+      const botThreadId = ThreadId.make("bot:router");
+      const ignored: Array<string> = [];
+      const fixture = makeSupervisionLaneTestLayer({
+        baseDir,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+        },
+        shells: [
+          makeThreadShell({
+            id: botThreadId,
+            projectId: ProjectId.make("project:app"),
+            title: "Router",
+            worktreePath: `${baseDir}/scratch/bot`,
+          }),
+        ],
+        triage: {
+          syncSettings: () => Effect.void,
+          sweepNewIssues: () => Effect.void,
+          listPendingInboxItems: () => Effect.succeed([]),
+          ignoreProposal: (itemId) =>
+            Effect.sync(() => {
+              ignored.push(itemId);
+              return { ok: true };
+            }),
+          actOnProposal: () => Effect.die("actOnProposal is not used by this test"),
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const result = yield* lane.dismissInboxItem("triage:abc");
+        assert.isTrue(result.ok);
+        assert.deepEqual(ignored, ["triage:abc"]);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("binds a supervision lane after a triage start_lane", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-lane-start-" });
+      yield* TestClock.setTime(WATCHDOG_NOW_MS);
+      const botThreadId = ThreadId.make("bot:router");
+      const target = ThreadId.make("thread:triage-target");
+      const projectId = ProjectId.make("project:app");
+      const fixture = makeSupervisionLaneTestLayer({
+        baseDir,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+        },
+        shells: [
+          makeThreadShell({
+            id: botThreadId,
+            projectId,
+            title: "Router",
+            worktreePath: `${baseDir}/scratch/bot`,
+          }),
+          makeThreadShell({ id: target, projectId, title: "Triaged task" }),
+        ],
+        triage: {
+          syncSettings: () => Effect.void,
+          sweepNewIssues: () => Effect.void,
+          listPendingInboxItems: () => Effect.succeed([]),
+          ignoreProposal: () => Effect.succeed({ ok: false }),
+          actOnProposal: () =>
+            Effect.succeed({
+              ok: true,
+              action: "start_lane",
+              threadId: target,
+              laneThreadId: null,
+              workItemId: null,
+              clarificationPrompt: null,
+              message: null,
+            }),
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const result = yield* lane.actOnTriageProposal({
+          itemId: TrimmedNonEmptyString.make("triage:xyz"),
+          action: "start_lane",
+        });
+        assert.isTrue(result.ok);
+        assert.equal(result.laneThreadId, botLaneThreadIdFor(target));
+        assert.deepEqual(
+          fixture.launchCalls.map((call) => String(call.threadId)),
+          [String(botLaneThreadIdFor(target))],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
 
 function makeLaneMock(input: {
   readonly bypassRef: Ref.Ref<number>;
@@ -4952,6 +5065,7 @@ function makeLaneMock(input: {
     confirmIssueCreate: () => Effect.die("confirmIssueCreate is not used by this mock"),
     executeIssueCreateProposal: () =>
       Effect.die("executeIssueCreateProposal is not used by this mock"),
+    actOnTriageProposal: () => Effect.die("actOnTriageProposal is not used by this mock"),
     getRouterOverview: () =>
       Effect.gen(function* () {
         const total = yield* Ref.get(input.bypassRef);

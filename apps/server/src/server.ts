@@ -258,6 +258,7 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
+import * as BotIssueTriageService from "./assistant/BotIssueTriageService.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotSemanticInspector from "./assistant/BotSemanticInspector.ts";
 import * as BotService from "./assistant/BotService.ts";
@@ -736,12 +737,21 @@ const layerIssueServiceWithSourceControl = layerIssueService.pipe(
   Layer.provide(layerSourceControlRepositoryService),
 );
 
+// One memoized instance serves the lane overview and the sweeper. It provides the tracker and
+// thread-issue services under itself so both see the same `Option.some` triage service, and so the
+// dependency graph stays acyclic: triage never asks the lane service for anything.
+const layerBotIssueTriage = BotIssueTriageService.layer.pipe(
+  Layer.provide(layerIssueServiceWithSourceControl),
+  Layer.provide(layerThreadIssueService),
+);
+
 const layerBotLaneServices = Layer.mergeAll(
   BotSemanticInspector.layer,
   BotSupervisionLaneService.layer,
 ).pipe(
   Layer.provideMerge(BotLaneStateStore.layer),
   Layer.provideMerge(BotService.layer),
+  Layer.provideMerge(layerBotIssueTriage),
   Layer.provide(layerDeliveryAutomation),
   Layer.provide(layerIssueServiceWithSourceControl),
   Layer.provide(layerSourceControlRepositoryService),

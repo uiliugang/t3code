@@ -609,6 +609,24 @@ function BotAgentSettingsSection({
 
         <SettingsRow
           serverScoped
+          {...searchableSetting("bot-auto-triage-new-issues")}
+          title={gt`Pre-triage newly assigned issues`}
+          settingKeys={["botAutoTriageNewIssues"]}
+          description={gt`When enabled, only the moment you turn it on is recorded as a watermark and existing issues are never replayed. After that, each newly opened or newly assigned requirement gets a read-only three-line pre-triage card in the Router inbox. It never edits code, posts tracker comments, or opens a pull request.`}
+          control={
+            <Switch
+              checked={settings.botAutoTriageNewIssues}
+              disabled={saving || !permitted}
+              onCheckedChange={(checked) =>
+                void patchSettings({ botAutoTriageNewIssues: Boolean(checked) })
+              }
+              aria-label={gt`Pre-triage newly assigned issues`}
+            />
+          }
+        />
+
+        <SettingsRow
+          serverScoped
           {...searchableSetting("bot-custom-instructions")}
           title={gt`Custom instructions`}
           settingKeys={["botCustomInstructions"]}

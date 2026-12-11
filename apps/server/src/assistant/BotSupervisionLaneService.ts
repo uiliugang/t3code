@@ -3,6 +3,8 @@ import {
   BotLaneEnsureError,
   type BotLaneEnsureInput,
   type BotLaneEnsureResult,
+  type BotRouterActOnTriageInput,
+  type BotRouterActOnTriageResult,
   type BotRouterConfirmIssueCreateResult,
   type BotRouterDismissInboxItemResult,
   type BotRouterInboxDeliveryPayload,
@@ -56,6 +58,7 @@ import * as TrackerIssues from "../issue/IssueService.ts";
 import * as RequirementIssues from "../sourceControl/IssueService.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as WorkItems from "../work-items/WorkItemService.ts";
+import { BotIssueTriageService, canonicalizeIssueUrl } from "./BotIssueTriageService.ts";
 import { BotLaneStateStore } from "./BotLaneStateStore.ts";
 import { deriveDeliveryAttention } from "./botDeliveryDerivation.ts";
 import { resolveBotModelSelection, resolveRuntimeModeForProvider } from "./BotService.ts";
@@ -144,6 +147,10 @@ export class BotSupervisionLaneService extends Context.Service<
     readonly executeIssueCreateProposal: (
       payload: BotRouterInboxIssueCreatePayload,
     ) => Effect.Effect<BotRouterConfirmIssueCreateResult>;
+    /** Act on one read-only pre-triage card; `start_lane` also binds that thread's lane. */
+    readonly actOnTriageProposal: (
+      input: BotRouterActOnTriageInput,
+    ) => Effect.Effect<BotRouterActOnTriageResult>;
   }
 >()("t3/assistant/BotSupervisionLaneService") {}
 
@@ -198,6 +205,7 @@ const make = Effect.gen(function* () {
   const trackerIssues = yield* Effect.serviceOption(TrackerIssues.IssueService);
   const requirementIssues = yield* Effect.serviceOption(RequirementIssues.IssueService);
   const threadIssues = yield* Effect.serviceOption(ThreadIssueService.ThreadIssueService);
+  const triage = yield* Effect.serviceOption(BotIssueTriageService);
 
   const mutex = yield* Semaphore.make(1);
   const lanes = new Map<ThreadId, LaneState>();
@@ -1094,6 +1102,13 @@ const make = Effect.gen(function* () {
   const dismissInboxItem: BotSupervisionLaneService["Service"]["dismissInboxItem"] = Effect.fn(
     "BotSupervisionLaneService.dismissInboxItem",
   )(function* (itemId) {
+    // A triage card lives in the persisted triage state, so dismissing it must be as permanent as
+    // its Ignore button; otherwise the next sweep would put the same card back.
+    if (itemId.startsWith("triage:")) {
+      return Option.isSome(triage)
+        ? yield* triage.value.ignoreProposal(itemId)
+        : ({ ok: false } satisfies BotRouterDismissInboxItemResult);
+    }
     const atMs = yield* nowMs();
     return yield* mutex.withPermit(
       Effect.sync(() => {
@@ -1106,6 +1121,32 @@ const make = Effect.gen(function* () {
       }),
     );
   });
+
+  const actOnTriageProposal: BotSupervisionLaneService["Service"]["actOnTriageProposal"] =
+    Effect.fn("BotSupervisionLaneService.actOnTriageProposal")(function* (input) {
+      if (Option.isNone(triage)) {
+        return {
+          ok: false,
+          action: input.action,
+          threadId: null,
+          laneThreadId: null,
+          workItemId: null,
+          clarificationPrompt: null,
+          message: "Issue triage is unavailable in this environment.",
+        } satisfies BotRouterActOnTriageResult;
+      }
+      const result = yield* triage.value.actOnProposal(input.itemId, input.action);
+      if (!result.ok || result.action !== "start_lane" || result.threadId === null) return result;
+      const ensured = yield* ensureLane({ targetThreadId: result.threadId }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Bot triage lane ensure failed", {
+            threadId: result.threadId,
+            reason: error.reason,
+          }).pipe(Effect.as(null)),
+        ),
+      );
+      return ensured === null ? result : { ...result, laneThreadId: ensured.laneThreadId };
+    });
 
   const toInboxItemOf = (entry: InboxEntry): BotRouterInboxItem => ({
     id: entry.id,
@@ -1207,10 +1248,15 @@ const make = Effect.gen(function* () {
     // Delivery blockers are derived live from persisted tasks rather than held in memory, so a
     // restart, a confirmation, or a sync never leaves a stale card behind.
     const deliveryItems: Array<BotRouterInboxItem> = [];
+    const trackedDeliveryUrls = new Set<string>();
     if (Option.isSome(workItems) && settings !== null) {
       const persisted = yield* workItems.value
         .listActiveFull(100)
         .pipe(Effect.orElseSucceed(() => []));
+      for (const item of persisted) {
+        const issueUrl = item.delivery?.issue.url;
+        if (issueUrl !== undefined) trackedDeliveryUrls.add(canonicalizeIssueUrl(issueUrl));
+      }
       for (const item of persisted) {
         if (deliveryItems.length >= MAX_DELIVERY_BLOCKERS) break;
         const attention = deriveDeliveryAttention(item);
@@ -1249,9 +1295,19 @@ const make = Effect.gen(function* () {
       }
     }
 
+    // Pre-triage cards are persisted, so they survive a restart. A proposal whose issue has since
+    // entered an active delivery is dropped rather than shown beside its delivery card.
+    const triageItems =
+      Option.isSome(triage) && settings !== null
+        ? yield* triage.value
+            .listPendingInboxItems(trackedDeliveryUrls)
+            .pipe(Effect.orElseSucceed(() => []))
+        : [];
+
     const inboxItems = [
       ...inbox.filter((entry) => entry.resolvedAtMs === null).map(toInboxItemOf),
       ...deliveryItems,
+      ...triageItems,
     ].toSorted(
       (left, right) =>
         BOT_ROUTER_INBOX_KIND_PRIORITY[left.kind] - BOT_ROUTER_INBOX_KIND_PRIORITY[right.kind] ||
@@ -1284,6 +1340,7 @@ const make = Effect.gen(function* () {
     proposeIssueCreate,
     confirmIssueCreate,
     executeIssueCreateProposal,
+    actOnTriageProposal,
   });
 });
 

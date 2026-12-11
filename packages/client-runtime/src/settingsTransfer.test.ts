@@ -522,6 +522,7 @@ describe("settings transfer", () => {
       server: {
         ...source,
         botWatchdogSemanticInspection: true,
+        botAutoTriageNewIssues: true,
         requireConnectDeviceApproval: true,
         enablePreviewTunnel: false,
         zenCookieAutoSync: {
@@ -560,6 +561,7 @@ describe("settings transfer", () => {
     const parsed = parseSettingsFile(contents);
     expect(parsed).toEqual(file);
     expect(parsed).toHaveProperty("server.botWatchdogSemanticInspection", true);
+    expect(parsed).toHaveProperty("server.botAutoTriageNewIssues", true);
     expect(contents).not.toContain("must-not-export");
     expect(contents).not.toContain("/private/path");
     expect(contents).not.toContain("privatePath");

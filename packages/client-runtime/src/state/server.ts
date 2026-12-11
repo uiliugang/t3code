@@ -2224,6 +2224,16 @@ export function createServerEnvironmentAtoms<R, E>(
       },
       onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
     }),
+    /** One click on a pre-triage proposal: start a lane, clarify, add a Todo, or ignore it. */
+    botRouterActOnTriage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:bot:router-act-on-triage",
+      tag: WS_METHODS.botRouterActOnTriage,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.itemId}`,
+      },
+      onSuccess: ({ environmentId }, registry) => bumpBotRouterRefresh(registry, environmentId),
+    }),
     databaseStorage,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {
