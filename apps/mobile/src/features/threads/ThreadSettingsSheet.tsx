@@ -1767,10 +1767,7 @@ export function ExistingThreadSettingsRouteScreen({
         updateModelSelection({ ...modelSelection, options });
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
-      readOnlySideChat={
-        selectedThread.lineage.sideChat === true ||
-        selectedThread.lineage.readOnlyWorkspace === true
-      }
+      readOnlySideChat={selectedThread.lineage.sideChat === true}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
       onClose={() => navigation.goBack()}
     />

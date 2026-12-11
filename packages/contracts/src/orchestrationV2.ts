@@ -263,7 +263,6 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
   sideChat: Schema.optional(Schema.Boolean),
-  readOnlyWorkspace: Schema.optional(Schema.Boolean),
   isolatedWorkspace: Schema.optional(Schema.Boolean),
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
   workflowStep: Schema.optional(Schema.Boolean),
@@ -1211,6 +1210,7 @@ export const OrchestrationV2Subagent = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   delegationProfileName: Schema.optionalKey(TrimmedNonEmptyString),
   executedModel: Schema.optional(Schema.String),
+  // Retained "never" for decoding historical user-delegated subagent records.
   completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
   completionDelivery: Schema.optional(OrchestrationV2DelegatedCompletionTaskDelivery),
   // The run whose unfinished task was cancelled, committed with its Stop.
@@ -3752,15 +3752,6 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
 ]);
 export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJson.Type;
 
-const QueuedRunDelegationCommand = Schema.Struct({
-  type: Schema.Literal("queued-run.delegate"),
-  ...OrchestrationV2CreationFields,
-  commandId: CommandId,
-  threadId: ThreadId,
-  runId: RunId,
-  profileId: Schema.optionalKey(TrimmedNonEmptyString),
-});
-
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("thread.stop"),
@@ -4199,7 +4190,6 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     runId: RunId,
   }),
-  QueuedRunDelegationCommand,
   Schema.Struct({
     type: Schema.Literal("queued-run.reorder"),
     commandId: CommandId,
@@ -4289,7 +4279,7 @@ export const OrchestrationV2Command = Schema.Union([
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
     // Defaults to settled_only; fire-and-forget wakes require always.
-    completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
+    completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({
@@ -4480,7 +4470,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     driver: ProviderDriverKind,
     modelSelection: ModelSelection,
     remoteChild: OrchestrationV2RemoteTaskChild,
-    completionWake: Schema.optional(Schema.Literals(["always", "settled_only", "never"])),
+    completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
     queued: Schema.optional(Schema.Boolean),
   }),
@@ -4646,7 +4636,6 @@ export type OrchestrationV2ServerCommand = OrchestrationV2Command | Orchestratio
 
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
-  delegateQueuedRun: "orchestration.delegateQueuedRun",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   searchThreads: "orchestration.searchThreads",
@@ -4778,7 +4767,6 @@ export type OrchestrationV2ThreadLaunchResult = typeof OrchestrationV2ThreadLaun
 
 export const OrchestrationV2DispatchCommandResult = Schema.Struct({
   sequence: NonNegativeInt,
-  childThreadId: Schema.optionalKey(ThreadId),
 });
 export type OrchestrationV2DispatchCommandResult = typeof OrchestrationV2DispatchCommandResult.Type;
 
@@ -5464,10 +5452,6 @@ export const OrchestrationV2RpcSchemas = {
   },
   dispatchCommand: {
     input: OrchestrationV2Command,
-    output: OrchestrationV2DispatchCommandResult,
-  },
-  delegateQueuedRun: {
-    input: QueuedRunDelegationCommand,
     output: OrchestrationV2DispatchCommandResult,
   },
   getTurnDiff: {

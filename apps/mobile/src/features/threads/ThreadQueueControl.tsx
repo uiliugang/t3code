@@ -1,5 +1,5 @@
 import { useUiTranslation } from "../../lib/useUiTranslation";
-import { StackActions, type StaticScreenProps, useNavigation } from "@react-navigation/native";
+import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -13,13 +13,11 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
-  CommandId,
   type ChatAttachment,
   type EnvironmentId,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { isDelegatableQueuedMessage } from "@t3tools/shared/composerTrigger";
 import { Atom } from "effect/reactivity";
 import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
@@ -44,7 +42,6 @@ import { Menu } from "../../components/ui/Menu";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { cn } from "../../lib/cn";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { uuidv4 } from "../../lib/uuid";
 import { useAssetUrl } from "../../state/assets";
 import { useMissingWorkspace } from "./useThreadWorkspace";
 import { useQuietThreadShell } from "../../state/entities";
@@ -161,37 +158,6 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun, "promote queued message");
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun, "remove queued message");
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue, "resume queue");
-  const delegate = useAtomCommand(threadEnvironment.delegateQueuedRun, { reportFailure: false });
-  const canDelegate = useAtomValue(
-    threadEnvironment.delegateQueuedRun.permissionAtom(target.environmentId),
-  );
-  const config = useAtomValue(serverEnvironment.configValueAtom(target.environmentId));
-  const threadModelSelection = useAtomValue(environmentThreadDetails.quietThreadAtom(target))
-    ?.projection.thread.modelSelection;
-  const profileOptions = (config?.settings.delegationProfiles ?? []).filter(
-    (profile) =>
-      profile.providerInstanceId === undefined && profile.capabilities?.queuedDelegate !== false,
-  );
-  const delegationModelLabel = (
-    selection:
-      | {
-          readonly instanceId: string;
-          readonly model: string;
-          readonly options?: ReadonlyArray<{ readonly value: string | boolean }>;
-        }
-      | undefined,
-  ) => {
-    if (!selection) return undefined;
-    const provider = config?.providers?.find((entry) => entry.instanceId === selection.instanceId);
-    return [
-      provider?.displayName ?? selection.instanceId,
-      selection.model,
-      ...(selection.options?.map(({ value }) => String(value)) ?? []),
-    ].join(" · ");
-  };
-  const currentThreadModelLabel = delegationModelLabel(threadModelSelection);
-  const [profileIds, setProfileIds] = useState<ReadonlyMap<RunId, string>>(new Map());
-  const [delegatedChild, setDelegatedChild] = useState<ThreadId | null>(null);
   const resumeHeldQueue = useAtomCommand(threadEnvironment.resumeThreadQueue, {
     label: "resume queue",
     reportFailure: false,
@@ -199,7 +165,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const [resuming, setResuming] = useState(false);
   const [busyAction, setBusyAction] = useState<{
     readonly runId: RunId;
-    readonly kind: QueueAction | "delegate";
+    readonly kind: QueueAction;
   } | null>(null);
   const busyRunId = busyAction?.runId ?? null;
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
@@ -213,41 +179,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       hadQueuedRuns.current = true;
       return;
     }
-    if (hadQueuedRuns.current && busyRunId === null && delegatedChild === null) navigation.goBack();
-  }, [navigation, queuedRuns.length, busyRunId, delegatedChild]);
-
-  const delegateMessage = async (runId: RunId, profileId: string | undefined) => {
-    if (busyRef.current) return;
-    if (profileId !== undefined && !profileOptions.some((profile) => profile.id === profileId)) {
-      return;
-    }
-    busyRef.current = true;
-    setBusyAction({ runId, kind: "delegate" });
-    void Haptics.selectionAsync();
-    const result = await delegate({
-      environmentId: target.environmentId,
-      input: {
-        type: "queued-run.delegate",
-        commandId: CommandId.make(uuidv4()),
-        createdBy: "user",
-        creationSource: "mobile",
-        threadId: target.threadId,
-        runId,
-        ...(profileId === undefined ? {} : { profileId }),
-      },
-    }).finally(() => {
-      busyRef.current = false;
-      setBusyAction(null);
-    });
-    if (result._tag === "Success") {
-      setDelegatedChild(result.value.childThreadId ?? null);
-    } else if (!isAtomCommandInterrupted(result)) {
-      Dialog.alert(
-        gt`Could not delegate queued message`,
-        errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
-      );
-    }
-  };
+    if (hadQueuedRuns.current && busyRunId === null) navigation.goBack();
+  }, [navigation, queuedRuns.length, busyRunId]);
 
   const act = async (runId: RunId, action: QueueAction) => {
     if (busyRef.current) return;
@@ -354,38 +287,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       {editBlockedReason !== null && queuedRuns.length > 0 ? (
         <Text className="px-5 py-3 text-sm text-foreground-muted">{editBlockedReason}</Text>
       ) : null}
-      {delegatedChild === null ? null : (
-        <View className="mx-5 mt-2 mb-1 flex-row items-center justify-between gap-3 rounded-2xl border border-border bg-subtle px-3.5 py-2.5">
-          <View className="min-w-0 flex-1 flex-row items-center gap-2">
-            <SymbolView
-              name="checkmark.circle.fill"
-              size={16}
-              tintColorClassName="accent-primary"
-            />
-            <Text className="min-w-0 shrink font-t3-medium text-sm text-foreground">
-              {gt`Message delegated`}
-            </Text>
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`View messages`}
-            onPress={() => {
-              navigation.dispatch(
-                StackActions.replace("Thread", {
-                  environmentId: target.environmentId,
-                  threadId: delegatedChild,
-                }),
-              );
-            }}
-            className="min-h-9 shrink-0 flex-row items-center justify-center rounded-full bg-primary px-3.5 active:opacity-70"
-          >
-            <Text className="font-t3-medium text-sm text-primary-foreground">
-              {gt`View messages`}
-            </Text>
-          </Pressable>
-        </View>
-      )}
-      {queuedRuns.length === 0 && delegatedChild === null ? (
+      {queuedRuns.length === 0 ? (
         <Text className="px-5 pt-6 text-center text-sm text-foreground-muted">
           {t("No messages waiting in this queue.")}
         </Text>
@@ -406,32 +308,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         });
         const title =
           controls.displayText || (attachments.length > 0 ? gt`Attachments` : gt`Queued message`);
-        const profileId = profileIds.get(run.id);
-        const selectedProfile = profileOptions.find((profile) => profile.id === profileId);
-        const unavailableProfile = profileId !== undefined && selectedProfile === undefined;
         const showSendNow = workflow?.canPromoteToSteer === true || workflow?.canSendNow === true;
-        const showDelegation =
-          canDelegate &&
-          config?.environment.capabilities.queuedRunDelegation === true &&
-          workflow?.canDelegate === true &&
-          !controls.isEditing &&
-          message !== undefined &&
-          isDelegatableQueuedMessage(message);
-        const hasProfileMenu = profileOptions.length > 0 || profileId !== undefined;
-        const delegationLabelText = selectedProfile
-          ? gt`Delegate · ${{ name: selectedProfile.name }}`
-          : unavailableProfile
-            ? gt`Unavailable agent`
-            : hasProfileMenu
-              ? gt`Delegate`
-              : gt`Delegate to new agent`;
-        const delegationAccessibilityLabel =
-          profileId === undefined ? gt`Delegate to new agent` : delegationLabelText;
         const isSteeringRun = busyAction?.runId === run.id && busyAction.kind === "steer";
-        const isDelegatingRun = busyAction?.runId === run.id && busyAction.kind === "delegate";
-        const delegateDisabled = busyRunId !== null || unavailableProfile;
-        const menuDisabled = busyRunId !== null;
-        const showActionRow = showSendNow || showDelegation;
+        const showActionRow = showSendNow;
         return (
           <View key={run.id} className="bg-sheet">
             <QueueRowSwipeable
@@ -454,18 +333,6 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                           },
                         ]
                       : []),
-                    ...(showDelegation
-                      ? [
-                          {
-                            id: "delegate",
-                            title: selectedProfile
-                              ? gt`Delegate · ${{ name: selectedProfile.name }}`
-                              : gt`Delegate to new agent`,
-                            attributes: { disabled: delegateDisabled },
-                            image: "arrow.triangle.branch",
-                          },
-                        ]
-                      : []),
                     {
                       id: "edit",
                       title: t("Edit"),
@@ -479,10 +346,6 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                     },
                   ]}
                   onPressAction={({ nativeEvent }) => {
-                    if (nativeEvent.event === "delegate") {
-                      void delegateMessage(run.id, profileId);
-                      return;
-                    }
                     void act(run.id, nativeEvent.event as QueueAction);
                   }}
                 >
@@ -561,128 +424,6 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                           {t("Send now")}
                         </Text>
                       </Pressable>
-                    ) : null}
-                    {showDelegation ? (
-                      <View
-                        className={cn(
-                          "max-w-full flex-row items-center overflow-hidden rounded-full border border-secondary-border",
-                          delegateDisabled && !hasProfileMenu ? "bg-subtle-strong" : "bg-secondary",
-                        )}
-                      >
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={delegationAccessibilityLabel}
-                          accessibilityState={{
-                            disabled: delegateDisabled,
-                            busy: isDelegatingRun,
-                          }}
-                          disabled={delegateDisabled}
-                          hitSlop={{ top: 4, bottom: 4 }}
-                          onPress={() => void delegateMessage(run.id, profileId)}
-                          className={cn(
-                            "min-h-9 min-w-0 shrink flex-row items-center gap-1.5 py-1.5 active:opacity-70",
-                            hasProfileMenu ? "pl-3.5 pr-2.5" : "px-3.5",
-                            delegateDisabled && "opacity-50",
-                          )}
-                        >
-                          {isDelegatingRun ? (
-                            <AppActivityIndicator
-                              size="small"
-                              colorClassName="accent-secondary-foreground"
-                            />
-                          ) : (
-                            <SymbolView
-                              name="arrow.triangle.branch"
-                              size={13}
-                              tintColorClassName={
-                                delegateDisabled
-                                  ? "accent-foreground-muted"
-                                  : "accent-secondary-foreground"
-                              }
-                            />
-                          )}
-                          <Text
-                            numberOfLines={1}
-                            className={cn(
-                              "min-w-0 shrink font-t3-medium text-sm",
-                              delegateDisabled
-                                ? "text-foreground-muted"
-                                : "text-secondary-foreground",
-                            )}
-                          >
-                            {delegationLabelText}
-                          </Text>
-                        </Pressable>
-                        {hasProfileMenu ? (
-                          <View
-                            pointerEvents={menuDisabled ? "none" : "auto"}
-                            className="flex-row items-center self-stretch"
-                          >
-                            <View className="my-2 w-px self-stretch bg-secondary-border" />
-                            <Menu
-                              title={gt`Delegation agent`}
-                              accessibilityLabel={gt`Delegation agent`}
-                              actions={[
-                                {
-                                  id: "current",
-                                  title: gt`Follow current thread`,
-                                  ...(currentThreadModelLabel
-                                    ? { subtitle: currentThreadModelLabel }
-                                    : {}),
-                                  state: profileId === undefined ? "on" : "off",
-                                },
-                                ...profileOptions.map((profile) => ({
-                                  id: `profile:${profile.id}`,
-                                  title: profile.name,
-                                  subtitle: delegationModelLabel(
-                                    profile.modelSelection ?? threadModelSelection,
-                                  ),
-                                  state:
-                                    profile.id === profileId ? ("on" as const) : ("off" as const),
-                                })),
-                              ]}
-                              onPressAction={({ nativeEvent }) => {
-                                if (busyRef.current) return;
-                                void Haptics.selectionAsync();
-                                setProfileIds((previous) => {
-                                  const next = new Map(previous);
-                                  if (nativeEvent.event === "current") next.delete(run.id);
-                                  else next.set(run.id, nativeEvent.event.slice("profile:".length));
-                                  return next;
-                                });
-                              }}
-                            >
-                              <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={
-                                  selectedProfile
-                                    ? `${gt`Delegation agent`}: ${selectedProfile.name}`
-                                    : unavailableProfile
-                                      ? `${gt`Delegation agent`}: ${gt`Unavailable agent`}`
-                                      : `${gt`Delegation agent`}: ${gt`Follow current thread`}`
-                                }
-                                accessibilityState={{ disabled: menuDisabled }}
-                                disabled={menuDisabled}
-                                hitSlop={{ top: 4, bottom: 4, right: 4 }}
-                                className={cn(
-                                  "min-h-9 min-w-9 items-center justify-center pl-2 pr-2.5 active:opacity-70",
-                                  menuDisabled && "opacity-50",
-                                )}
-                              >
-                                <SymbolView
-                                  name="chevron.down"
-                                  size={12}
-                                  tintColorClassName={
-                                    menuDisabled
-                                      ? "accent-foreground-muted"
-                                      : "accent-secondary-foreground"
-                                  }
-                                />
-                              </Pressable>
-                            </Menu>
-                          </View>
-                        ) : null}
-                      </View>
                     ) : null}
                   </View>
                 ) : null}

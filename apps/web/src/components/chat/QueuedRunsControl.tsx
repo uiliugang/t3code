@@ -1,5 +1,4 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { useAtomValue } from "@effect/atom-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
   isAtomCommandInterrupted,
@@ -10,7 +9,7 @@ import {
   assistantCitationsToPlainText,
   collectAssistantCitations,
 } from "@t3tools/shared/assistantCitations";
-import { isDelegatableQueuedMessage, isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   isAttachmentOnlyBootstrapPrompt,
   replaceComposerContextReferences,
@@ -18,7 +17,6 @@ import {
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
 import {
   parseGoalCommand,
-  CommandId,
   type ChatAttachment as ContractChatAttachment,
   type EnvironmentId,
   type KeybindingShortcut,
@@ -35,7 +33,6 @@ import {
   Clock3Icon,
   MessagesSquareIcon,
   PencilIcon,
-  GitForkIcon,
   XIcon,
 } from "lucide-react";
 import * as DateTime from "effect/DateTime";
@@ -46,12 +43,11 @@ import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { threadEnvironment } from "../../state/threads";
-import { serverEnvironment } from "../../state/server";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
-import { cn, randomUUID } from "~/lib/utils";
+import { cn } from "~/lib/utils";
 import { markdownProseDirection } from "~/textDirection";
 import { trimMessageText } from "@t3tools/shared/model";
 import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
@@ -66,16 +62,6 @@ import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
-import {
-  Menu,
-  MenuTrigger,
-  MenuPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuRadioItemIndicator,
-  MenuSeparator,
-  MenuItem,
-} from "../ui/menu";
 
 export interface EditQueuedRunRequest {
   readonly runId: RunId;
@@ -144,12 +130,6 @@ export function QueuedRunsControl({
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun);
-  const delegate = useAtomCommand(threadEnvironment.delegateQueuedRun, { reportFailure: false });
-  const canDelegate = useAtomValue(
-    threadEnvironment.delegateQueuedRun.permissionAtom(props.environmentId),
-  );
-  const config = useAtomValue(serverEnvironment.configValueAtom(props.environmentId));
-  const [profileIds, setProfileIds] = useState<ReadonlyMap<RunId, string>>(new Map());
   const [showAll, setShowAll] = useState(false);
   const queueListId = useId();
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
@@ -164,22 +144,6 @@ export function QueuedRunsControl({
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
   const queued = workflow?.queuedRuns ?? [];
   const activeRun = workflow?.activeRun ?? null;
-  const delegationProfiles = (config?.settings.delegationProfiles ?? []).filter(
-    (profile) =>
-      profile.providerInstanceId === undefined && profile.capabilities?.queuedDelegate !== false,
-  );
-  const supportsDelegation =
-    canDelegate && config?.environment.capabilities.queuedRunDelegation === true;
-  const delegationLabel = (
-    selection: NonNullable<typeof projection>["thread"]["modelSelection"],
-  ) => {
-    const provider = config?.providers.find((entry) => entry.instanceId === selection.instanceId);
-    return [
-      provider?.displayName ?? selection.instanceId,
-      selection.model,
-      ...(selection.options?.map(({ value }) => value) ?? []),
-    ].join(" · ");
-  };
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
   const canSendRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
     !props.workspaceMissing &&
@@ -264,47 +228,6 @@ export function QueuedRunsControl({
           error instanceof Error
             ? (thrownErrorMessage(error, m) ?? error.message)
             : m(msg("An error occurred.")),
-      });
-    }
-  };
-
-  const delegateMessage = async (runId: RunId, profileId: string | undefined) => {
-    if (steerInFlightRef.current) return;
-    steerInFlightRef.current = true;
-    setBusyRunId(runId);
-    const result = await delegate({
-      environmentId: props.environmentId,
-      input: {
-        type: "queued-run.delegate",
-        commandId: CommandId.make(randomUUID()),
-        createdBy: "user",
-        creationSource: "web",
-        threadId: props.threadId,
-        runId,
-        ...(profileId === undefined ? {} : { profileId }),
-      },
-    }).finally(() => {
-      steerInFlightRef.current = false;
-      setBusyRunId(null);
-    });
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result))
-        toastManager.add({
-          type: "error",
-          title: gt`Could not delegate queued message`,
-          description: thrownErrorMessage(squashAtomCommandFailure(result)),
-        });
-      return;
-    }
-    const childThreadId = result.value.childThreadId;
-    if (childThreadId !== undefined) {
-      toastManager.add({
-        type: "success",
-        title: gt`Message delegated`,
-        actionProps: {
-          children: gt`View messages`,
-          onClick: () => props.onOpenThread(childThreadId, undefined, "primary"),
-        },
       });
     }
   };
@@ -398,23 +321,6 @@ export function QueuedRunsControl({
           // The server decides on the agent's text, and a goal command can stop the turn.
           const sentText = { text: item.message?.text ?? item.text, attachments: item.attachments };
           const movesCommandFirst = isSlashCommand(sentText) && parseGoalCommand(sentText) === null;
-          const delegationRunId = item.runId;
-          const profileId = delegationRunId === null ? undefined : profileIds.get(delegationRunId);
-          const selectedProfile = delegationProfiles.find((profile) => profile.id === profileId);
-          const unavailableProfile = profileId !== undefined && selectedProfile === undefined;
-          const delegationButtonLabel = selectedProfile
-            ? gt`Delegate · ${{ name: selectedProfile.name }}`
-            : unavailableProfile
-              ? gt`Unavailable agent`
-              : gt`Delegate`;
-          const showDelegation =
-            supportsDelegation &&
-            workflow?.canDelegate === true &&
-            projection !== undefined &&
-            delegationRunId !== null &&
-            !isEditing &&
-            item.message !== undefined &&
-            isDelegatableQueuedMessage(item.message);
           return (
             <li
               key={item.key}
@@ -495,103 +401,6 @@ export function QueuedRunsControl({
                       </Button>
                     </SharedTooltipTrigger>
                   </>
-                ) : null}
-                {showDelegation ? (
-                  <span className="flex shrink-0 items-center">
-                    <SharedTooltipTrigger
-                      label={
-                        selectedProfile?.name ??
-                        (profileId ? gt`Unavailable agent` : gt`Follow current thread`)
-                      }
-                      render={<span className="flex items-center pointer-coarse:min-h-11" />}
-                    >
-                      <Button
-                        size="xs"
-                        variant="ghost-muted"
-                        aria-label={
-                          profileId === undefined
-                            ? gt`Delegate to new agent`
-                            : delegationButtonLabel
-                        }
-                        disabled={busyRunId !== null || unavailableProfile}
-                        onClick={() => void delegateMessage(delegationRunId, profileId)}
-                      >
-                        <GitForkIcon />
-                        <span
-                          className={
-                            unavailableProfile
-                              ? undefined
-                              : "max-w-20 truncate sm:max-w-32 pointer-coarse:max-w-12"
-                          }
-                        >
-                          {delegationButtonLabel}
-                        </span>
-                      </Button>
-                    </SharedTooltipTrigger>
-                    <Menu>
-                      <span className="flex shrink-0 items-center justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11">
-                        <MenuTrigger
-                          render={<Button size="icon-xs" variant="ghost-muted" />}
-                          aria-label={gt`Delegation agent`}
-                          disabled={busyRunId !== null}
-                        >
-                          <ChevronDownIcon />
-                        </MenuTrigger>
-                      </span>
-                      <MenuPopup align="end">
-                        <MenuRadioGroup
-                          value={profileId ? `profile:${profileId}` : "current"}
-                          onValueChange={(value) => {
-                            setProfileIds((previous) => {
-                              const next = new Map(previous);
-                              if (value === "current") next.delete(delegationRunId);
-                              else next.set(delegationRunId, value.slice("profile:".length));
-                              return next;
-                            });
-                          }}
-                        >
-                          <MenuRadioItem value="current" closeOnClick>
-                            <span className="flex max-w-64 flex-col pe-4 whitespace-normal wrap-anywhere">
-                              {gt`Follow current thread`}
-                              <span className="text-xs text-muted-foreground">
-                                {delegationLabel(projection.thread.modelSelection)}
-                              </span>
-                            </span>
-                            <MenuRadioItemIndicator />
-                          </MenuRadioItem>
-                          {delegationProfiles.map((profile) => (
-                            <MenuRadioItem
-                              key={profile.id}
-                              value={`profile:${profile.id}`}
-                              closeOnClick
-                            >
-                              <span className="flex max-w-64 flex-col pe-4 whitespace-normal wrap-anywhere">
-                                <span>{profile.name}</span>
-                                <span className="text-xs text-muted-foreground">
-                                  {delegationLabel(
-                                    profile.modelSelection ?? projection.thread.modelSelection,
-                                  )}
-                                </span>
-                              </span>
-                              <MenuRadioItemIndicator />
-                            </MenuRadioItem>
-                          ))}
-                        </MenuRadioGroup>
-                        <MenuSeparator />
-                        <MenuItem
-                          render={
-                            <Link
-                              to="/settings/agents"
-                              search={{ machine: props.environmentId }}
-                              hash="delegation-profiles"
-                            />
-                          }
-                        >
-                          {gt`Manage agent profiles`}
-                        </MenuItem>
-                      </MenuPopup>
-                    </Menu>
-                  </span>
                 ) : null}
                 {item.pending ? (
                   <span className="flex items-center gap-1 px-1">

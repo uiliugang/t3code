@@ -1,4 +1,3 @@
-import { ThreadAgentWorkspace } from "./ThreadAgentWorkspace";
 import { createContext, use, type ReactNode, type ComponentProps } from "react";
 import { useThreadFind } from "./useThreadFind";
 import { ThreadFindBar } from "./ThreadFindBar";
@@ -10,21 +9,13 @@ const ThreadFindBarContext = createContext<Find["barProps"] | null>(null);
 
 export function ThreadFindCanvas({
   findOptions,
-  agentWorkspace,
   ...canvasProps
 }: ComponentProps<typeof ChatCanvas> & {
-  agentWorkspace?: Omit<ComponentProps<typeof ThreadAgentWorkspace>, "children">;
   findOptions: Parameters<typeof useThreadFind>[0];
 }) {
   return (
     <ThreadFindProvider {...findOptions}>
-      {agentWorkspace ? (
-        <ThreadAgentWorkspace {...agentWorkspace}>
-          <ChatCanvas {...canvasProps} />
-        </ThreadAgentWorkspace>
-      ) : (
-        <ChatCanvas {...canvasProps} />
-      )}
+      <ChatCanvas {...canvasProps} />
     </ThreadFindProvider>
   );
 }

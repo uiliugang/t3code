@@ -1153,14 +1153,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("queue steer running turn send default behavior composer")],
   },
   {
-    id: "agent-status-colors",
-    title: msg("Agent status colors"),
-    to: "/settings/agents",
-    searchTerms: ["agent tab dot colors 状态颜色 色点"],
-  },
-  {
     id: "side-thread-open-target",
-    title: msg("Open automatic subagents and side chats in"),
+    title: msg("Open subagents and side chats in"),
     to: "/settings/agents",
     searchTerms: [
       msg(
@@ -1196,7 +1190,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "delegation-profiles",
     title: msg("Agent profiles"),
     to: "/settings/agents",
-    searchTerms: [msg("delegate queued messages to another agent")],
+    searchTerms: [msg("named subagent profiles mcp delegate_task custom prompt model")],
   },
   {
     id: "provider-update-checks",

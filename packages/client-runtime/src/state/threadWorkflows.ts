@@ -44,7 +44,6 @@ export interface ThreadQueueWorkflowState {
   readonly queuedRuns: ReadonlyArray<QueuedThreadRun>;
   readonly isHeld: boolean;
   readonly canPromoteToSteer: boolean;
-  readonly canDelegate: boolean;
   /** The active run is a compaction, so promoting a queued message stops it instead of steering. */
   readonly promoteSkipsCompaction: boolean;
   readonly canSendNow: boolean;
@@ -231,13 +230,6 @@ export function deriveThreadQueueWorkflowState(
     activeRun,
     queuedRuns,
     isHeld: projection.runs.some((run) => run.status === "queued" && run.queueHeld === true),
-    canDelegate:
-      projection.thread.lineage?.sideChat !== true &&
-      projection.thread.lineage?.readOnlyWorkspace !== true &&
-      projection.thread.archivedAt == null &&
-      projection.thread.deletedAt == null &&
-      activeRun?.rootNodeId != null &&
-      activeRun.status !== "preparing",
     canSendNow:
       activeRun === null &&
       projection.thread.archivedAt == null &&

@@ -1,4 +1,3 @@
-import { ThreadAgentTabs } from "./ThreadAgentTabs";
 import { waitingOnSubagentsLabel } from "@t3tools/client-runtime/state/subagentRuntime";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
@@ -353,13 +352,7 @@ function ExpandedWorkGroupEntries({
 
 const workEntryKey = (entry: TimelineWorkEntry) => entry.id;
 
-export function WorkingTimelineRow({
-  row,
-  showAgentTabs,
-}: {
-  row: Extract<TimelineRow, { kind: "working" }>;
-  showAgentTabs: boolean;
-}) {
+export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const t = useUiTranslation();
   const {
     isCompacting,
@@ -375,8 +368,7 @@ export function WorkingTimelineRow({
     <CompactingLabel createdAt={row.createdAt} />
   ) : row.createdAt ? (
     <>
-      <span className={showAgentTabs ? "max-sm:sr-only" : undefined}>{t("Working for")} </span>
-      <WorkingTimer createdAt={row.createdAt} />
+      {t("Working for")} <WorkingTimer createdAt={row.createdAt} />
       {runningOutputTokensPerSecond === undefined
         ? null
         : ` · ${t("{rate} tokens/s", {
@@ -391,7 +383,7 @@ export function WorkingTimelineRow({
       <div className="flex min-h-6 min-w-0 flex-wrap items-baseline gap-x-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
         <span
           ref={shimmer ? observeVisibleAnimation : undefined}
-          className={cn("relative max-w-full overflow-hidden", showAgentTabs && "truncate")}
+          className="relative max-w-full overflow-hidden"
         >
           {label}
           {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
@@ -400,7 +392,6 @@ export function WorkingTimelineRow({
           <BackgroundWorktreeSetupChip snapshot={backgroundWorktreeSetup} />
         ) : null}
       </div>
-      {showAgentTabs ? <ThreadAgentTabs /> : null}
     </div>
   );
 }

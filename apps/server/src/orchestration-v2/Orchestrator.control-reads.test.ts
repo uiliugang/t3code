@@ -3,7 +3,6 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
-  ComposerContextId,
   MessageId,
   EventId,
   NodeId,
@@ -11,7 +10,6 @@ import {
   type OrchestrationV2Run,
   PlanId,
   ProjectId,
-  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
@@ -20,7 +18,6 @@ import {
   RunAttemptId,
   RunId,
   RuntimeRequestId,
-  type ServerProvider,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -40,7 +37,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
-import { mergeProviderSnapshot } from "../provider/ProviderRegistry.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -49,8 +45,6 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
-import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
-import { workspaceFixture } from "./testkit/workspaceFixtures.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 declare module "node:sqlite" {
@@ -1242,402 +1236,45 @@ it.effect("settles only the stopped run's background work, once", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("delegates one queued message atomically and replays its accepted receipt", () =>
+it.effect("refuses direct shared-workspace delegation from a side chat", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const threadId = ThreadId.make("thread:queued-delegation");
-    yield* orchestrator.dispatch({
-      type: "thread.create",
-      commandId: CommandId.make("create-queued-delegation"),
-      threadId,
-      projectId: ProjectId.make("project:queued-delegation"),
-      title: "Queued delegation",
-      modelSelection,
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      branch: "feature/queued-delegation",
-      worktreePath: "/repo-worktree",
-      createdBy: "user",
-      creationSource: "web",
-    });
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:side-chat-delegation");
     const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
     yield* orchestrator.dispatch({
       ...provenance,
-      type: "message.dispatch",
-      commandId: CommandId.make("start-queued-delegation"),
-      messageId: MessageId.make("message:parent-delegation"),
-      text: "Continue the implementation",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
+      type: "thread.create",
+      commandId: CommandId.make("create-side-chat-delegation"),
+      projectId: ProjectId.make("project:delegation"),
+      title: "Side chat delegation parent",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
     });
-    const text = "$review";
-    const context = {
-      version: 1,
-      records: [
-        {
-          version: 1,
-          contextId: ComposerContextId.make("ctx_review"),
-          kind: "skill",
-          label: "$review",
-          name: "review",
-        },
-      ],
-    } as const;
-    const attachments = [
-      {
-        type: "image",
-        id: "queued-delegation-image",
-        name: "review.png",
-        mimeType: "image/png",
-        sizeBytes: 512,
-      },
-    ] as const;
-    yield* orchestrator.dispatch({
-      ...provenance,
-      type: "message.dispatch",
-      commandId: CommandId.make("queue-for-delegation"),
-      messageId: MessageId.make("message:queued-delegation"),
-      text,
-      attachments,
-      context,
-      modelSelection: { ...modelSelection, model: "queued-override" },
-      dispatchMode: { type: "queue_after_active" },
-    });
-    const before = yield* orchestrator.getThreadProjection(threadId);
-    const queued = before.runs.find((run) => run.status === "queued")!;
-    const command = {
-      ...provenance,
-      type: "queued-run.delegate",
-      commandId: CommandId.make("delegate-queued-message"),
-      runId: queued.id,
-    } as const;
-    const missing = yield* orchestrator
-      .dispatch({
-        ...command,
-        commandId: CommandId.make("delegate-with-missing-profile"),
-        profileId: "deleted-profile",
-      })
-      .pipe(Effect.flip);
-    assert.equal(missing._tag, "OrchestratorDispatchError");
-    const afterRefusal = yield* orchestrator.getThreadProjection(threadId);
-    assert.equal(afterRefusal.runs.find((run) => run.id === queued.id)?.status, "queued");
-    assert.lengthOf(afterRefusal.subagents, 0);
-    const results = yield* Effect.all(
-      [
-        orchestrator.dispatch(command).pipe(Effect.exit),
-        orchestrator
-          .dispatch({ ...command, commandId: CommandId.make("delegate-from-second-device") })
-          .pipe(Effect.exit),
-      ],
-      { concurrency: "unbounded" },
-    );
-    assert.equal(results.filter(Exit.isSuccess).length, 1);
-    const parent = yield* orchestrator.getThreadProjection(threadId);
-    assert.lengthOf(parent.subagents, 1);
-    assert.equal(parent.runs.find((run) => run.id === queued.id)?.status, "cancelled");
-    assert.equal(parent.runs[0]!.status, before.runs[0]!.status);
-    const task = parent.subagents[0]!;
-    const child = yield* orchestrator.getThreadProjection(task.childThreadId!);
-    assert.equal(task.completionWake, "never");
-    assert.equal(child.thread.lineage.parentThreadId, threadId);
-    assert.equal(child.thread.lineage.readOnlyWorkspace, true);
-    assert.equal(child.thread.runtimeMode, "approval-required");
-    assert.equal(child.thread.interactionMode, "plan");
-    assert.equal(child.thread.worktreePath, parent.thread.worktreePath);
-    assert.deepEqual(child.runs[0]!.modelSelection, modelSelection);
-    assert.deepInclude(child.messages[0], { text, attachments, context });
-    const retry = yield* orchestrator.dispatch(
-      Exit.isSuccess(results[0])
-        ? command
-        : {
-            ...command,
-            commandId: CommandId.make("delegate-from-second-device"),
-          },
-    );
-    assert.equal(
-      retry.storedEvents.find(({ event }) => event.type === "thread.created")?.event.threadId,
-      task.childThreadId,
-    );
-  }).pipe(Effect.provide(layerTest)),
-);
-
-const queuedDelegationFixture = Effect.fn("test.queuedDelegationFixture")(function* (
-  kind: "side-chat" | "read-only-delegation" | "preparing-worktree" | "normal",
-) {
-  const orchestrator = yield* Orchestrator.OrchestratorV2;
-  const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const threadId = ThreadId.make(`thread:delegate-${kind}`);
-  const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
-  yield* orchestrator.dispatch({
-    ...provenance,
-    type: "thread.create",
-    commandId: CommandId.make("create-delegation-parent"),
-    projectId: ProjectId.make("project:delegation"),
-    title: "Delegation parent",
-    modelSelection,
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-  });
-  if (kind === "side-chat" || kind === "read-only-delegation") {
     const thread = yield* projections.getThread(threadId);
     yield* projections.apply({
-      id: EventId.make(`event:${kind}`),
+      id: EventId.make("event:side-chat"),
       type: "thread.metadata-updated",
       threadId,
       occurredAt: yield* DateTime.now,
       payload: {
         ...thread,
-        lineage: {
-          ...thread.lineage,
-          ...(kind === "side-chat" ? { sideChat: true } : { readOnlyWorkspace: true }),
-        },
+        lineage: { ...thread.lineage, sideChat: true },
       },
     });
-  }
-  yield* orchestrator.dispatch({
-    ...provenance,
-    type: "message.dispatch",
-    commandId: CommandId.make("start-delegation-parent"),
-    messageId: MessageId.make("message:parent"),
-    text: "Keep working",
-    attachments: [],
-    dispatchMode:
-      kind === "preparing-worktree"
-        ? { type: "defer_start", workspaceStrategy: { type: "worktree", baseRef: "main" } }
-        : { type: "start_immediately" },
-  });
-  yield* orchestrator.dispatch({
-    ...provenance,
-    type: "message.dispatch",
-    commandId: CommandId.make("queue-delegation-prompt"),
-    messageId: MessageId.make("message:queued"),
-    text: "Review the pending changes",
-    attachments: [],
-    dispatchMode: { type: "queue_after_active" },
-  });
-  const parent = yield* orchestrator.getThreadProjection(threadId);
-  const queued = parent.runs.find((run) => run.status === "queued")!;
-  return {
-    ...provenance,
-    type: "queued-run.delegate",
-    commandId: CommandId.make("delegate-queued-prompt"),
-    runId: queued.id,
-  } as const;
-});
-
-it.effect.each([
-  { kind: "side-chat", reason: "Side chats are read-only" },
-  { kind: "read-only-delegation", reason: "Read-only delegated threads" },
-  { kind: "preparing-worktree", reason: "finish preparing" },
-] as const)("preserves queued work in a $kind", ({ kind, reason }) =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const command = yield* queuedDelegationFixture(kind);
-    const rejected = yield* orchestrator.dispatch(command).pipe(Effect.flip);
-    assert.equal(rejected._tag, "OrchestratorDispatchError");
-    if (rejected._tag === "OrchestratorDispatchError") {
-      assert.include(String(rejected.cause), reason);
-    }
-    const parent = yield* orchestrator.getThreadProjection(command.threadId);
-    assert.equal(parent.runs.find((run) => run.id === command.runId)?.status, "queued");
-    assert.isEmpty(parent.subagents);
-  }).pipe(Effect.provide(layerTest)),
-);
-
-const readyDelegationProvider = {
-  instanceId,
-  driver: adapter.driver,
-  enabled: true,
-  installed: true,
-  status: "ready",
-  auth: { status: "authenticated" },
-  checkedAt: "2026-11-28T10:00:00Z",
-  version: "1.0.0",
-  models: [{ slug: modelSelection.model, name: "Codex", isCustom: false, capabilities: null }],
-  slashCommands: [],
-  skills: [],
-} satisfies ServerProvider;
-
-it.effect.each([
-  { retainCatalog: true, queued: true },
-  { retainCatalog: false, queued: true },
-  { retainCatalog: true, queued: false },
-])(
-  "delegates with a failed provider probe only while its catalog is retained (retain=$retainCatalog queued=$queued)",
-  ({ retainCatalog, queued }) => {
-    const failedProbe = {
-      ...readyDelegationProvider,
-      status: "error",
-      auth: { status: "unknown" },
-      checkedAt: "2026-11-28T10:01:00Z",
-      models: [],
-    } satisfies ServerProvider;
-    const provider = mergeProviderSnapshot(
-      retainCatalog ? readyDelegationProvider : undefined,
-      failedProbe,
-    );
-    const profiles = [
-      {
-        id: "review",
-        name: "Reviewer",
-        capabilities: { queuedDelegate: queued },
-        modelSelection,
-        prompt: "Check correctness first. ".repeat(8),
-      },
-    ];
-    const layerCatalog = Layer.mergeAll(
-      layerDatabase,
-      ProjectionStore.layer.pipe(
-        Layer.provide(NodeCrypto.layerDigest),
-        Layer.provide(layerDatabase),
-      ),
-      ProviderReplayHarness.layerWithRegistry(
-        { name: "queued-delegation-catalog" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        {
-          databaseLayer: layerDatabase,
-          runEffectWorker: false,
-          providers: [provider],
-          delegationProfiles: profiles,
-        },
-      ),
-    );
-    return Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const command = yield* queuedDelegationFixture("normal");
-      const result = yield* orchestrator
-        .dispatch({ ...command, profileId: profiles[0]!.id })
-        .pipe(Effect.exit);
-      const parent = yield* orchestrator.getThreadProjection(command.threadId);
-      assert.equal(Exit.isSuccess(result), retainCatalog && queued);
-      assert.equal(
-        parent.runs.find((run) => run.id === command.runId)?.status,
-        retainCatalog && queued ? "cancelled" : "queued",
-      );
-      if (retainCatalog && queued) {
-        assert.ok(parent.subagents[0]!.title?.includes("Review the pending changes"));
-        const child = yield* orchestrator.getThreadProjection(parent.subagents[0]!.childThreadId!);
-        assert.ok(child.thread.title.includes("Review the pending changes"));
-      }
-      assert.deepEqual(
-        parent.subagents.map((task) => task.prompt),
-        retainCatalog && queued
-          ? [`${profiles[0]!.prompt.trim()}\n\nReview the pending changes`]
-          : [],
-      );
-      assert.deepEqual(
-        parent.subagents.map((task) => task.delegationProfileName),
-        retainCatalog && queued ? ["Reviewer"] : [],
-      );
-    }).pipe(Effect.provide(layerCatalog));
-  },
-);
-
-it.effect("refuses queued delegation when the target provider cannot enforce read-only", () => {
-  const nonReadOnlyAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
-    ...adapter,
-    getCapabilities: () =>
-      Effect.succeed({
-        ...CodexProviderCapabilitiesV2,
-        runtimePolicy: {
-          ...CodexProviderCapabilitiesV2.runtimePolicy,
-          supportsReadOnly: false,
-        },
-      }),
-  };
-  const layerNonReadOnly = Layer.mergeAll(
-    layerDatabase,
-    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(layerDatabase)),
-    ProviderReplayHarness.layerWithRegistry(
-      { name: "queued-delegation-non-read-only" },
-      ProviderAdapterRegistry.layerFromAdapters([nonReadOnlyAdapter]),
-      {
-        databaseLayer: layerDatabase,
-        runEffectWorker: false,
-        providers: [readyDelegationProvider],
-      },
-    ),
-  );
-  return Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const command = yield* queuedDelegationFixture("normal");
-    const rejected = yield* orchestrator.dispatch(command).pipe(Effect.flip);
-    assert.equal(rejected._tag, "OrchestratorDispatchError");
-    if (rejected._tag === "OrchestratorDispatchError") {
-      assert.include(String(rejected.cause), "read-only");
-    }
-    const parent = yield* orchestrator.getThreadProjection(command.threadId);
-    assert.equal(parent.runs.find((run) => run.id === command.runId)?.status, "queued");
-    assert.isEmpty(parent.subagents);
-  }).pipe(Effect.provide(layerNonReadOnly));
-});
-
-it.effect(
-  "refuses queued delegation before cancelling the queued run when the target provider cannot enforce a multi-repository workspace",
-  () => {
-    const singleRootReadOnlyAdapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
-      ...adapter,
-      getCapabilities: () =>
-        Effect.succeed({
-          ...CodexProviderCapabilitiesV2,
-          runtimePolicy: {
-            ...CodexProviderCapabilitiesV2.runtimePolicy,
-            supportsReadOnly: true,
-          },
-          workspace: {
-            ...CodexProviderCapabilitiesV2.workspace,
-            multipleRoots: false,
-          },
-        }),
-    };
-    const layerSingleRoot = Layer.mergeAll(
-      layerDatabase,
-      ProjectionStore.layer.pipe(
-        Layer.provide(NodeCrypto.layerDigest),
-        Layer.provide(layerDatabase),
-      ),
-      ProviderReplayHarness.layerWithRegistry(
-        { name: "queued-delegation-single-root" },
-        ProviderAdapterRegistry.layerFromAdapters([singleRootReadOnlyAdapter]),
-        {
-          databaseLayer: layerDatabase,
-          runEffectWorker: false,
-          providers: [readyDelegationProvider],
-        },
-      ),
-    );
-    return Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const command = yield* queuedDelegationFixture("normal");
-      const thread = yield* projections.getThread(command.threadId);
-      yield* projections.apply({
-        id: EventId.make("event:queued-delegate:multi-repo-workspace"),
-        type: "thread.metadata-updated",
-        threadId: command.threadId,
-        occurredAt: yield* DateTime.now,
-        payload: { ...thread, workspace: workspaceFixture({ projectId: thread.projectId }) },
-      });
-
-      const rejected = yield* orchestrator.dispatch(command).pipe(Effect.flip);
-      assert.equal(rejected._tag, "OrchestratorDispatchError");
-      if (rejected._tag === "OrchestratorDispatchError") {
-        assert.include(String(rejected.cause), "multi-repository workspaces");
-      }
-      const parent = yield* orchestrator.getThreadProjection(command.threadId);
-      assert.equal(parent.runs.find((run) => run.id === command.runId)?.status, "queued");
-      assert.isEmpty(parent.subagents);
-    }).pipe(Effect.provide(layerSingleRoot));
-  },
-);
-
-it.effect("refuses direct shared-workspace delegation from a side chat", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const command = yield* queuedDelegationFixture("side-chat");
-    const sideChat = yield* orchestrator.getThreadProjection(command.threadId);
+    yield* orchestrator.dispatch({
+      ...provenance,
+      type: "message.dispatch",
+      commandId: CommandId.make("start-side-chat-parent"),
+      messageId: MessageId.make("message:side-chat-parent"),
+      text: "Keep working",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+    const sideChat = yield* orchestrator.getThreadProjection(threadId);
     const activeRun = sideChat.runs[0]!;
     const rejected = yield* orchestrator
       .dispatch({
@@ -1645,7 +1282,7 @@ it.effect("refuses direct shared-workspace delegation from a side chat", () =>
         commandId: CommandId.make("side-chat-direct-shared-delegate"),
         createdBy: "agent",
         creationSource: "mcp",
-        parentThreadId: command.threadId,
+        parentThreadId: threadId,
         parentRunId: activeRun.id,
         parentNodeId: activeRun.rootNodeId!,
         task: "Try writing in the shared checkout",
@@ -1657,467 +1294,6 @@ it.effect("refuses direct shared-workspace delegation from a side chat", () =>
       .pipe(Effect.flip);
     assert.equal(rejected._tag, "OrchestratorDispatchError");
   }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("records queued delegation results without waking or steering the parent session", () =>
-  Effect.gen(function* () {
-    const orchestrator = yield* Orchestrator.OrchestratorV2;
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const eventSink = yield* EventSink.EventSinkV2;
-    const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
-    const command = yield* queuedDelegationFixture("normal");
-    yield* orchestrator.dispatch(command);
-
-    const delegated = yield* projections.getThreadProjection(command.threadId);
-    const task = delegated.subagents[0]!;
-    assert.isUndefined(task.completionDelivery);
-    const childThreadId = task.childThreadId!;
-    const child = yield* projections.getThreadRecords(childThreadId, ["runs"]);
-    const childRun = child.runs[0]!;
-    const now = yield* DateTime.now;
-
-    // A queued delegation must not be upgraded back to waking its parent, nor delegate into the shared checkout.
-    const wakePolicyRejected = yield* orchestrator
-      .dispatch({
-        type: "delegated_task.wake-policy",
-        commandId: CommandId.make("queued-delegate-wake-policy"),
-        parentThreadId: command.threadId,
-        taskId: task.id,
-        completionWake: "always",
-      })
-      .pipe(Effect.flip);
-    assert.equal(wakePolicyRejected._tag, "OrchestratorDispatchError");
-    const sharedGrandchildRejected = yield* orchestrator
-      .dispatch({
-        type: "delegated_task.request",
-        commandId: CommandId.make("queued-delegate-shared-grandchild"),
-        createdBy: "agent",
-        creationSource: "mcp",
-        parentThreadId: childThreadId,
-        parentRunId: childRun.id,
-        parentNodeId: childRun.rootNodeId!,
-        task: "Try writing in the shared checkout",
-        modelSelection: childRun.modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        completionWake: "always",
-      })
-      .pipe(Effect.flip);
-    assert.equal(sharedGrandchildRejected._tag, "OrchestratorDispatchError");
-
-    // A question from a queued-delegated child must not wake or steer the parent either.
-    const question: OrchestrationV2DomainEvent = {
-      id: EventId.make("event:queued-delegate:question"),
-      type: "runtime-request.updated",
-      threadId: childThreadId,
-      runId: childRun.id,
-      occurredAt: now,
-      payload: {
-        id: RuntimeRequestId.make("request:queued-delegate:question"),
-        nodeId: childRun.rootNodeId!,
-        providerTurnId: null,
-        nativeRequestRef: null,
-        kind: "user_input",
-        status: "pending",
-        responseCapability: { type: "message" },
-        createdAt: now,
-        resolvedAt: null,
-      },
-    };
-    yield* eventSink.write({ events: [question] });
-    yield* reactor.handle(question);
-
-    // A child-local interrupt (e.g. promoting a queued command) while the parent was never stopped
-    // must not rewrite a race-completed child run to "interrupted".
-    yield* eventSink.write({
-      commandId: CommandId.make("command:runtime-reconcile:queued-delegate"),
-      events: [
-        {
-          id: EventId.make("event:queued-delegate:child-local-interrupt"),
-          type: "turn-item.updated",
-          threadId: childThreadId,
-          runId: childRun.id,
-          nodeId: childRun.rootNodeId!,
-          occurredAt: now,
-          payload: {
-            id: TurnItemId.make("item:queued-delegate:child-local-interrupt"),
-            threadId: childThreadId,
-            runId: childRun.id,
-            nodeId: childRun.rootNodeId!,
-            providerThreadId: null,
-            providerTurnId: ProviderTurnId.make("provider-turn:queued-delegate:initial"),
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 0,
-            status: "completed",
-            title: null,
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            type: "run_interrupt_request",
-            message: "Promoted queued command",
-          },
-        },
-        {
-          id: EventId.make("event:queued-delegate:child-answer"),
-          type: "turn-item.updated",
-          threadId: childThreadId,
-          runId: childRun.id,
-          nodeId: childRun.rootNodeId!,
-          occurredAt: now,
-          payload: {
-            id: TurnItemId.make("item:queued-delegate:answer"),
-            threadId: childThreadId,
-            runId: childRun.id,
-            nodeId: childRun.rootNodeId!,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 1,
-            status: "completed",
-            title: null,
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            type: "assistant_message",
-            messageId: MessageId.make("message:queued-delegate:answer"),
-            text: "Read-only review findings",
-            streaming: false,
-          },
-        },
-        {
-          id: EventId.make("event:queued-delegate:child-completed"),
-          type: "run.updated",
-          threadId: childThreadId,
-          runId: childRun.id,
-          occurredAt: now,
-          payload: { ...childRun, status: "completed", completedAt: now },
-        },
-      ],
-    });
-    yield* orchestrator.recoverDelegatedTasks;
-
-    const finished = yield* projections.getThreadProjection(command.threadId);
-    assert.equal(finished.subagents[0]?.status, "completed");
-    assert.equal(finished.subagents[0]?.result, "Read-only review findings");
-    assert.equal(finished.subagents[0]?.completionDelivery?.state, "disposed");
-    assert.isUndefined(finished.runs[0]?.delegatedCompletion);
-    assert.lengthOf(
-      finished.messages.filter(
-        (message) =>
-          message.delegatedCompletion !== undefined || message.notification !== undefined,
-      ),
-      0,
-    );
-
-    // A follow-up in the child thread also preserves completionWake: "never".
-    yield* orchestrator.dispatch({
-      type: "message.dispatch",
-      commandId: CommandId.make("follow-up-queued-delegate"),
-      threadId: childThreadId,
-      messageId: MessageId.make("message:queued-delegate:follow-up"),
-      text: "Check one more file",
-      attachments: [],
-      dispatchMode: { type: "start_immediately" },
-      createdBy: "user",
-      creationSource: "web",
-    });
-    const afterFollowup = yield* projections.getThreadProjection(command.threadId);
-    const followupTask = afterFollowup.subagents.find((candidate) => candidate.id !== task.id);
-    assert.equal(followupTask?.completionWake, "never");
-    assert.isUndefined(followupTask?.completionDelivery);
-
-    // When the parent is stopped while the queued-delegated child is active, a late completed run ends interrupted.
-    yield* orchestrator.dispatch({
-      type: "thread.stop",
-      commandId: CommandId.make("stop-parent-with-queued-delegate"),
-      threadId: command.threadId,
-    });
-    const afterParentStop = yield* projections.getThreadProjection(command.threadId);
-    assert.equal(
-      afterParentStop.subagents.find((candidate) => candidate.id === followupTask?.id)
-        ?.completionDelivery?.state,
-      "disposed",
-    );
-    const childAfterFollowup = yield* projections.getThreadRecords(childThreadId, ["runs"]);
-    const followupRun = childAfterFollowup.runs.find((candidate) => candidate.id !== childRun.id)!;
-    yield* eventSink.write({
-      commandId: CommandId.make("command:runtime-reconcile:queued-delegate-stopped"),
-      events: [
-        {
-          id: EventId.make("event:queued-delegate:followup-interrupt"),
-          type: "turn-item.updated",
-          threadId: childThreadId,
-          runId: followupRun.id,
-          nodeId: followupRun.rootNodeId!,
-          occurredAt: now,
-          payload: {
-            id: TurnItemId.make("item:queued-delegate:followup-interrupt"),
-            threadId: childThreadId,
-            runId: followupRun.id,
-            nodeId: followupRun.rootNodeId!,
-            providerThreadId: null,
-            providerTurnId: ProviderTurnId.make("provider-turn:queued-delegate:followup"),
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 2,
-            status: "completed",
-            title: null,
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            type: "run_interrupt_request",
-            message: "Stopped with parent",
-          },
-        },
-        {
-          id: EventId.make("event:queued-delegate:followup-completed"),
-          type: "run.updated",
-          threadId: childThreadId,
-          runId: followupRun.id,
-          occurredAt: now,
-          payload: { ...followupRun, status: "completed", completedAt: now },
-        },
-      ],
-    });
-    yield* orchestrator.recoverDelegatedTasks;
-    const afterStoppedFollowup = yield* projections.getThreadProjection(command.threadId);
-    const stoppedFollowupTask = afterStoppedFollowup.subagents.find(
-      (candidate) => candidate.id === followupTask?.id,
-    );
-    assert.equal(stoppedFollowupTask?.status, "interrupted");
-  }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
-);
-
-it.effect(
-  "composes profile prompts safely for attachment-only, Ultrathink, and slash skill queued messages without leaking placeholders",
-  () => {
-    const profiles = [
-      {
-        id: "review",
-        name: "Reviewer",
-        modelSelection,
-        prompt: "Inspect carefully for bugs.",
-      },
-    ];
-    const layerProfiles = Layer.mergeAll(
-      layerDatabase,
-      ProjectionStore.layer.pipe(
-        Layer.provide(NodeCrypto.layerDigest),
-        Layer.provide(layerDatabase),
-      ),
-      ProviderReplayHarness.layerWithRegistry(
-        { name: "queued-delegation-prompt-edge-cases" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        {
-          databaseLayer: layerDatabase,
-          runEffectWorker: false,
-          providers: [readyDelegationProvider],
-          delegationProfiles: profiles,
-        },
-      ),
-    );
-    return Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("thread:delegate-prompt-cases");
-      const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
-      yield* orchestrator.dispatch({
-        ...provenance,
-        type: "thread.create",
-        commandId: CommandId.make("create-prompt-cases-parent"),
-        projectId: ProjectId.make("project:prompt-cases"),
-        title: "Prompt Cases",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      yield* orchestrator.dispatch({
-        ...provenance,
-        type: "message.dispatch",
-        commandId: CommandId.make("start-prompt-cases-parent"),
-        messageId: MessageId.make("message:prompt-cases-parent"),
-        text: "Keep running",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-      });
-
-      const attachment = {
-        type: "file" as const,
-        id: "att_prompt_case",
-        name: "spec.txt",
-        mimeType: "text/plain",
-        sizeBytes: 32,
-      };
-      const cases = [
-        {
-          id: "attach-only",
-          text: ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
-          attachments: [attachment],
-          context: undefined,
-          expectedPrompt: "Inspect carefully for bugs.",
-          expectedTitle: "Prompt Cases subagent 1",
-        },
-        {
-          id: "attach-ultrathink",
-          text: `Ultrathink:\n${ATTACHMENT_ONLY_BOOTSTRAP_PROMPT}`,
-          attachments: [{ ...attachment, id: "att_prompt_case_2" }],
-          context: undefined,
-          expectedPrompt: "Ultrathink:\nInspect carefully for bugs.",
-          expectedTitle: "Prompt Cases subagent 2",
-        },
-        {
-          id: "slash-skill",
-          text: "/review check auth.ts",
-          attachments: [],
-          context: {
-            version: 1 as const,
-            records: [
-              {
-                version: 1 as const,
-                kind: "skill" as const,
-                contextId: ComposerContextId.make("skill_review"),
-                label: "/review",
-                name: "review",
-              },
-            ],
-          },
-          expectedPrompt: "/review check auth.ts\n\nInspect carefully for bugs.",
-          expectedTitle: "/review check auth.ts",
-        },
-      ] as const;
-
-      for (const testCase of cases) {
-        yield* orchestrator.dispatch({
-          ...provenance,
-          type: "message.dispatch",
-          commandId: CommandId.make(`queue-${testCase.id}`),
-          messageId: MessageId.make(`message:${testCase.id}`),
-          text: testCase.text,
-          attachments: testCase.attachments,
-          ...(testCase.context === undefined ? {} : { context: testCase.context }),
-          dispatchMode: { type: "queue_after_active" },
-        });
-        const before = yield* orchestrator.getThreadProjection(threadId);
-        const queued = before.runs.findLast((run) => run.status === "queued")!;
-        yield* orchestrator.dispatch({
-          ...provenance,
-          type: "queued-run.delegate",
-          commandId: CommandId.make(`delegate-${testCase.id}`),
-          runId: queued.id,
-          profileId: "review",
-        });
-        const parent = yield* orchestrator.getThreadProjection(threadId);
-        const task = parent.subagents.at(-1)!;
-        const child = yield* orchestrator.getThreadProjection(task.childThreadId!);
-        assert.equal(task.prompt, testCase.expectedPrompt);
-        assert.equal(task.title, testCase.expectedTitle);
-        assert.equal(child.thread.title, testCase.expectedTitle);
-        assert.equal(child.messages[0]?.text, testCase.expectedPrompt);
-        assert.notInclude(child.messages[0]?.text ?? "", ATTACHMENT_ONLY_BOOTSTRAP_PROMPT);
-        assert.deepEqual(child.messages[0]?.attachments, testCase.attachments);
-      }
-    }).pipe(Effect.provide(layerProfiles));
-  },
-);
-
-it.effect(
-  "refuses queued delegation when the composed prompt exceeds the 120,000-character limit and preserves the queued message and attachments",
-  () => {
-    const profiles = [
-      {
-        id: "long-profile",
-        name: "Verbose",
-        modelSelection,
-        prompt: "p".repeat(100),
-      },
-    ];
-    const layerLimit = Layer.mergeAll(
-      layerDatabase,
-      ProjectionStore.layer.pipe(
-        Layer.provide(NodeCrypto.layerDigest),
-        Layer.provide(layerDatabase),
-      ),
-      ProviderReplayHarness.layerWithRegistry(
-        { name: "queued-delegation-length-limit" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        {
-          databaseLayer: layerDatabase,
-          runEffectWorker: false,
-          providers: [readyDelegationProvider],
-          delegationProfiles: profiles,
-        },
-      ),
-    );
-    return Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const threadId = ThreadId.make("thread:delegate-length-limit");
-      const provenance = { threadId, createdBy: "user", creationSource: "web" } as const;
-      const attachments = [
-        {
-          type: "file" as const,
-          id: "att_preserved",
-          name: "evidence.log",
-          mimeType: "text/plain",
-          sizeBytes: 64,
-        },
-      ] as const;
-      yield* orchestrator.dispatch({
-        ...provenance,
-        type: "thread.create",
-        commandId: CommandId.make("create-limit-parent"),
-        projectId: ProjectId.make("project:limit"),
-        title: "Limit parent",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
-      });
-      yield* orchestrator.dispatch({
-        ...provenance,
-        type: "message.dispatch",
-        commandId: CommandId.make("start-limit-parent"),
-        messageId: MessageId.make("message:limit-parent"),
-        text: "Working",
-        attachments: [],
-        dispatchMode: { type: "start_immediately" },
-      });
-      yield* orchestrator.dispatch({
-        ...provenance,
-        type: "message.dispatch",
-        commandId: CommandId.make("queue-near-limit"),
-        messageId: MessageId.make("message:near-limit"),
-        text: "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS - 10),
-        attachments,
-        dispatchMode: { type: "queue_after_active" },
-      });
-      const before = yield* orchestrator.getThreadProjection(threadId);
-      const queued = before.runs.find((run) => run.status === "queued")!;
-      const rejected = yield* orchestrator
-        .dispatch({
-          ...provenance,
-          type: "queued-run.delegate",
-          commandId: CommandId.make("delegate-over-limit"),
-          runId: queued.id,
-          profileId: "long-profile",
-        })
-        .pipe(Effect.flip);
-      assert.equal(rejected._tag, "OrchestratorDispatchError");
-      if (rejected._tag === "OrchestratorDispatchError") {
-        assert.include(String(rejected.cause), "120,000");
-      }
-      const after = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(after.runs.find((run) => run.id === queued.id)?.status, "queued");
-      assert.isEmpty(after.subagents);
-      assert.deepEqual(
-        after.messages.find((message) => message.id === "message:near-limit")?.attachments,
-        attachments,
-      );
-    }).pipe(Effect.provide(layerLimit));
-  },
 );
 
 it.effect("keeps delegated child pull-request links independent of the parent", () =>

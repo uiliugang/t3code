@@ -42,7 +42,6 @@ import {
   closeGuestShare,
   resolveGuestMessage,
   cancelQueuedRun,
-  delegateQueuedRun,
   createThread,
   deleteThread,
   editQueuedRun,
@@ -582,13 +581,6 @@ export function createThreadEnvironmentAtoms<R, E>(
     cancelQueuedRun: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:cancel-queued-run",
       execute: cancelQueuedRun,
-      scheduler,
-      concurrency,
-    }),
-    delegateQueuedRun: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:commands:thread:delegate-queued-run",
-      tag: ORCHESTRATION_V2_WS_METHODS.delegateQueuedRun,
-      execute: delegateQueuedRun,
       scheduler,
       concurrency,
     }),

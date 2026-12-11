@@ -109,10 +109,6 @@ export function DelegationProfilesSettings() {
         <p className="text-sm text-muted-foreground">
           {gt`Connect an environment to manage agent profiles.`}
         </p>
-      ) : config.environment.capabilities.queuedRunDelegation !== true ? (
-        <p className="text-sm text-muted-foreground">
-          {gt`Update ${{ environment: environment.label }} to manage agent profiles.`}
-        </p>
       ) : (
         <DelegationProfilesEditor
           key={environment.environmentId}
@@ -169,14 +165,6 @@ function DelegationProfilesEditor(props: {
   const selectedProvider = entries.find(
     (entry) => entry.instanceId === draft?.modelSelection?.instanceId,
   );
-  // Only queued message delegation needs read-only providers; MCP-only profiles may use any provider.
-  const queuedDelegateEnabled = draft?.capabilities?.queuedDelegate !== false;
-  const pickerEntries = entries.filter(
-    (entry) =>
-      !queuedDelegateEnabled ||
-      entry.snapshot.supportsReadOnly !== false ||
-      entry.instanceId === draft?.modelSelection?.instanceId,
-  );
   const model = selectedProvider?.models.find(
     (model) => model.slug === draft?.modelSelection?.model,
   );
@@ -186,18 +174,12 @@ function DelegationProfilesEditor(props: {
       modelOptions.set(selectedProvider.instanceId, [model, ...options]);
     }
   }
-  const readOnlySupported =
-    selectedProvider === undefined ||
-    !queuedDelegateEnabled ||
-    selectedProvider.snapshot.supportsReadOnly !== false;
   const inheritsParentModel = draft?.modelMode === "inherit";
   const modelAvailable =
     inheritsParentModel ||
     (selectedProvider !== undefined &&
       isProviderInstancePickerReady(selectedProvider) &&
-      model !== undefined &&
-      readOnlySupported);
-  // Queued delegation only accepts non-mode select options, including on older hosts.
+      model !== undefined);
   const optionDescriptors =
     model?.capabilities?.optionDescriptors?.filter(
       (descriptor): descriptor is SelectProviderOptionDescriptor =>
@@ -237,7 +219,6 @@ function DelegationProfilesEditor(props: {
   const effort = describeComposerEffort(traits, "label", "sm", messages);
   const first = entries.find(
     (entry) =>
-      (!queuedDelegateEnabled || entry.snapshot.supportsReadOnly !== false) &&
       isProviderInstancePickerReady(entry) &&
       modelOptions.get(entry.instanceId)?.some((model) => !model.isUnavailable),
   );
@@ -328,15 +309,9 @@ function DelegationProfilesEditor(props: {
                       {profile.description}
                     </p>
                   ) : null}
-                  {profile.capabilities?.queuedDelegate !== false ||
-                  profile.capabilities?.mcpDelegate !== false ? (
+                  {profile.capabilities?.mcpDelegate !== false ? (
                     <div className="flex flex-wrap gap-2 text-xs text-muted-foreground">
-                      {profile.capabilities?.queuedDelegate !== false ? (
-                        <Badge variant="outline">{gt`Queue`}</Badge>
-                      ) : null}
-                      {profile.capabilities?.mcpDelegate !== false ? (
-                        <Badge variant="outline">{gt`MCP delegate_task`}</Badge>
-                      ) : null}
+                      <Badge variant="outline">{gt`MCP delegate_task`}</Badge>
                     </div>
                   ) : null}
                   <p className="wrap-anywhere text-sm text-muted-foreground">
@@ -478,19 +453,6 @@ function DelegationProfilesEditor(props: {
                 <div className="grid gap-3">
                   <Label className="flex items-center">
                     <Checkbox
-                      checked={draft.capabilities?.queuedDelegate !== false}
-                      disabled={saving || !permitted}
-                      onCheckedChange={(queuedDelegate) =>
-                        setDraft({
-                          ...draft,
-                          capabilities: { ...draft.capabilities, queuedDelegate },
-                        })
-                      }
-                    />
-                    {gt`Queued message delegation`}
-                  </Label>
-                  <Label className="flex items-center">
-                    <Checkbox
                       checked={draft.capabilities?.mcpDelegate !== false}
                       disabled={saving || !permitted}
                       onCheckedChange={(mcpDelegate) =>
@@ -555,7 +517,7 @@ function DelegationProfilesEditor(props: {
                       triggerAriaLabel={gt`Provider and model`}
                       triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME + " w-full sm:max-w-none"}
                       lockedProvider={null}
-                      instanceEntries={pickerEntries}
+                      instanceEntries={entries}
                       modelOptionsByInstance={modelOptions}
                       isComposerOwned={false}
                       triggerSuffix={effort.suffix}
@@ -563,13 +525,6 @@ function DelegationProfilesEditor(props: {
                       effortColumn={<ComposerEffortColumn traits={traits} />}
                       footer={<ComposerPickerFooter traits={traits} />}
                       disabled={saving || !permitted}
-                      getModelDisabledReason={(instanceId) =>
-                        queuedDelegateEnabled &&
-                        entries.find((entry) => entry.instanceId === instanceId)?.snapshot
-                          .supportsReadOnly === false
-                          ? gt`This provider does not support read-only delegation.`
-                          : null
-                      }
                       onInstanceModelChange={(instanceId, model) =>
                         setDraft({
                           ...draft,
@@ -584,9 +539,7 @@ function DelegationProfilesEditor(props: {
                   )}
                   {!inheritsParentModel && draft.modelSelection !== null && !modelAvailable ? (
                     <p role="alert" className="text-sm text-destructive">
-                      {selectedProvider !== undefined && !readOnlySupported
-                        ? gt`This provider does not support read-only delegation. Choose another model.`
-                        : gt`This model is unavailable. Choose another model.`}
+                      {gt`This model is unavailable. Choose another model.`}
                     </p>
                   ) : null}
                   {!inheritsParentModel && first === undefined ? (
