@@ -145,7 +145,7 @@ export function BotSupervisionScreen({
     reportFailure: false,
   });
   const canMutateWorkItem = useAtomValue(
-    serverEnvironment.mutateWorkItem.permissionAtom(environmentId),
+    serverEnvironment.mutateWorkItem.permissionAtom(environmentId, { type: "confirm_scope" }),
   );
   const refreshDelivery = useAtomCommand(serverEnvironment.refreshWorkItemDelivery, {
     reportFailure: false,

@@ -355,6 +355,34 @@ describe("command permissions", () => {
       expect(denied._tag).toBe("EnvironmentAuthorizationError");
     }),
   );
+  it.effect("requires source control and orchestration for a confirm_scope mutation", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const registry = yield* setup;
+        const command = createCommandPermissions(runtime, WS_METHODS.workItemsMutate);
+        registry.set(
+          sessions(env),
+          AsyncResult.success({
+            ...grant(false),
+            scopes: [AuthOrchestrationOperateScope],
+            permissions: [AuthOrchestrationOperateScope],
+          }),
+        );
+        // Checking without the payload would wrongly allow a scope confirmation.
+        expect(registry.get(command.permissionAtom(env))).toBe(true);
+        expect(registry.get(command.permissionAtom(env, { type: "confirm_scope" }))).toBe(false);
+        registry.set(
+          sessions(env),
+          AsyncResult.success({
+            ...grant(false),
+            scopes: [AuthOrchestrationOperateScope, AuthSourceControlWriteScope],
+            permissions: [AuthOrchestrationOperateScope, AuthSourceControlWriteScope],
+          }),
+        );
+        expect(registry.get(command.permissionAtom(env, { type: "confirm_scope" }))).toBe(true);
+      }),
+    ),
+  );
   it.effect("saving workflow definitions takes more than operating threads", () =>
     Effect.gen(function* () {
       const registry = yield* setup;

@@ -81,11 +81,14 @@ export function deriveDeliveryAttention(item: WorkItem): BotDeliveryAttention | 
     );
 
   if (syncError !== null) {
+    // Only a report that the completion state itself is missing may ask for one. ONES workflows
+    // that close with their default DONE state have no separate completion state, so unrelated
+    // rate-limit, auth, or network errors must stay real sync errors.
     const missingCompletionState =
       provider === "meituan" &&
       decision.progress === "delivery_complete" &&
       delivery.syncedRevision === undefined &&
-      (delivery.completionState === undefined || /completed state/iu.test(syncError));
+      /completed state/iu.test(syncError);
     if (missingCompletionState)
       return attention(
         "missing_completion_state",

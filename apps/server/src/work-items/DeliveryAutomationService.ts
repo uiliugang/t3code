@@ -39,6 +39,12 @@ const isRequirementIssueError = Schema.is(RequirementIssueError);
 const decodeSourceJson = Schema.decodeEffect(Schema.fromJsonString(IssueSource));
 const decodeIssueJson = Schema.decodeEffect(Schema.fromJsonString(BranchIssueRef));
 const encodeIssueJson = Schema.encodeEffect(Schema.fromJsonString(BranchIssueRef));
+const decodeIssueThreadAction = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ threadId: Schema.String })),
+);
+const encodeIssueThreadAction = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Struct({ threadId: Schema.String })),
+);
 const mepTimeZone = DateTime.zoneMakeNamedUnsafe("Asia/Shanghai");
 
 export class DeliveryAutomationService extends Context.Service<
@@ -243,33 +249,6 @@ export const layer = Layer.effect(
         body?: string | undefined;
         sourceThreadId?: ThreadId | undefined;
       }) {
-        if (input.sourceThreadId !== undefined) {
-          const thread = yield* threads.getThreadShell(input.sourceThreadId);
-          const eligible =
-            thread !== null &&
-            thread.deletedAt === null &&
-            thread.archivedAt === null &&
-            thread.projectId === input.projectId &&
-            thread.lineage.sideChat !== true &&
-            thread.lineage.relationshipToParent !== "subagent" &&
-            thread.delegatedFrom === undefined;
-          if (eligible) {
-            const instance = yield* providers.getInstance(thread.modelSelection.instanceId);
-            const capabilities = instance
-              ? yield* instance.orchestrationAdapter.getCapabilities()
-              : undefined;
-            if (capabilities?.runtimePolicy.supportsReadOnly === true) {
-              const result = yield* createIssue({
-                commandId: input.commandId,
-                threadId: input.sourceThreadId,
-                source: input.source,
-              });
-              const item = yield* items.get(result.item.id);
-              return { item, threadId: item.executions.at(-1)?.threadId ?? null };
-            }
-          }
-        }
-
         const configured = yield* issues.sources({ projectIds: [input.projectId] });
         if (
           !configured[0]?.sources.some(
@@ -284,51 +263,118 @@ export const layer = Layer.effect(
             message: "Choose an issue source configured for this project.",
           });
 
-        const providersList = yield* providerRegistry.getProviders;
-        const modelSelection = resolveBotModelSelection({
-          settings: yield* settings.getSettings,
-          providers: providersList,
-          projectId: input.projectId,
-          now: DateTime.toEpochMillis(yield* DateTime.now),
-        });
-        if (modelSelection === null)
-          return yield* new WorkItemError({
-            code: "invalid_request",
-            message: "No provider or model is available to create this issue.",
+        type StartParticipant = Extract<
+          WorkItemCommandInput,
+          { type: "start" }
+        >["participants"][number];
+        type ParticipantBase = Omit<StartParticipant, "assignment" | "sideChatOf">;
+        // A proposal always creates its own issue; the source conversation only lends a read-only
+        // side chat when it is a valid top-level thread with a ready worktree.
+        let sideChatOf: ThreadId | undefined;
+        let sourceThreadTitle: string | undefined;
+        let participant: ParticipantBase | undefined;
+        if (input.sourceThreadId !== undefined) {
+          const thread = yield* threads.getThreadShell(input.sourceThreadId);
+          const eligible =
+            thread !== null &&
+            thread.deletedAt === null &&
+            thread.archivedAt === null &&
+            thread.projectId === input.projectId &&
+            thread.lineage.sideChat !== true &&
+            thread.lineage.relationshipToParent !== "subagent" &&
+            thread.delegatedFrom === undefined;
+          if (eligible) {
+            const records = yield* threads
+              .getThreadRecords(input.sourceThreadId, ["runs"])
+              .pipe(Effect.orElseSucceed(() => null));
+            const instance = yield* providers.getInstance(thread.modelSelection.instanceId);
+            const capabilities = instance
+              ? yield* instance.orchestrationAdapter.getCapabilities()
+              : undefined;
+            if (
+              records !== null &&
+              !orchestrationV2WorktreePending(thread.worktreePath, records.runs) &&
+              capabilities?.runtimePolicy.supportsReadOnly === true
+            ) {
+              sideChatOf = input.sourceThreadId;
+              sourceThreadTitle = thread.title.slice(0, 300);
+              participant = {
+                modelSelection: thread.modelSelection,
+                runtimeMode: thread.runtimeMode,
+                interactionMode: "default",
+                workspaceStrategy: { type: "root" },
+              };
+            }
+          }
+        }
+
+        if (participant === undefined) {
+          const providersList = yield* providerRegistry.getProviders;
+          const modelSelection = resolveBotModelSelection({
+            settings: yield* settings.getSettings,
+            providers: providersList,
+            projectId: input.projectId,
+            now: DateTime.toEpochMillis(yield* DateTime.now),
           });
-        if (
-          providersList.find((provider) => provider.instanceId === modelSelection.instanceId)
-            ?.supportsReadOnly !== true
-        )
-          return yield* new WorkItemError({
-            code: "invalid_request",
-            message: "Choose a provider that supports read-only side chats, then try again.",
-          });
+          if (modelSelection === null)
+            return yield* new WorkItemError({
+              code: "invalid_request",
+              message: "No provider or model is available to create this issue.",
+            });
+          if (
+            providersList.find((provider) => provider.instanceId === modelSelection.instanceId)
+              ?.supportsReadOnly !== true
+          )
+            return yield* new WorkItemError({
+              code: "invalid_request",
+              message: "Choose a provider that supports read-only side chats, then try again.",
+            });
+          participant = {
+            modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "plan",
+            workspaceStrategy: { type: "root" },
+          };
+        }
+
+        let description = input.body ?? "";
+        if (description.trim() === "" && input.sourceThreadId !== undefined) {
+          const records = yield* threads
+            .getThreadRecords(input.sourceThreadId, ["messages"])
+            .pipe(Effect.orElseSucceed(() => null));
+          if (records !== null)
+            description = records.messages
+              .filter((message) => !message.streaming)
+              .map((message) => `${message.role}: ${message.text}`)
+              .join("\n\n")
+              .slice(-16000);
+        }
 
         const item = (yield* items.mutate({
           type: "create",
-          commandId: CommandId.make(`${input.commandId}:proposal:create`),
+          commandId: CommandId.make(`delivery:proposal:${input.commandId}:create`),
           projectId: input.projectId,
           title: input.title,
-          description: input.body ?? "",
+          description,
           constraints: [],
           acceptanceCriteria: [],
           priority: "P2",
-          sources: [],
+          sources:
+            sideChatOf === undefined
+              ? []
+              : [{ threadId: sideChatOf, title: sourceThreadTitle ?? input.title.slice(0, 300) }],
         })).item;
         const sourceJson = yield* encodeSourceJson(input.source);
         const mepGuidance = yield* mepGuidanceFor(input.source);
         const start: WorkItemCommandInput = {
           type: "start",
-          commandId: CommandId.make(`${input.commandId}:proposal:start`),
+          commandId: CommandId.make(`delivery:proposal:${input.commandId}:start`),
           id: item.id,
           specRevision: item.specRevision,
           participants: [
             {
-              modelSelection,
-              runtimeMode: "approval-required",
-              interactionMode: "plan",
-              workspaceStrategy: { type: "root" },
+              ...participant,
+              ...(sideChatOf === undefined ? {} : { sideChatOf }),
               assignment: [issueCreationAssignment(item.id, sourceJson), mepGuidance]
                 .filter(Boolean)
                 .join("\n\n"),
@@ -339,7 +385,14 @@ export const layer = Layer.effect(
         yield* sql`INSERT OR IGNORE INTO work_item_delivery_actions (work_item_id, scope_revision, kind, payload_json) VALUES (${item.id}, 0, 'create_issue', ${yield* encodeCommandJson(start)})`;
         if ((yield* items.get(item.id)).delivery === undefined) yield* items.mutate(start);
         const current = yield* items.get(item.id);
-        return { item: current, threadId: current.executions.at(-1)?.threadId ?? null };
+        const executionThreadId = current.executions.at(-1)?.threadId ?? null;
+        if (executionThreadId !== null) {
+          const threadPayload = yield* encodeIssueThreadAction({
+            threadId: String(executionThreadId),
+          });
+          yield* sql`INSERT OR IGNORE INTO work_item_delivery_actions (work_item_id, scope_revision, kind, payload_json) VALUES (${item.id}, 0, 'create_issue_thread', ${threadPayload})`;
+        }
+        return { item: current, threadId: executionThreadId };
       },
       Effect.mapError((cause) =>
         isWorkItemError(cause)
@@ -355,14 +408,20 @@ export const layer = Layer.effect(
     const issueAction = Effect.fn("DeliveryAutomationService.issueAction")(
       function* (input: WorkItemIssueInput, callerThreadId: ThreadId) {
         const item = yield* items.get(input.id);
-        const createAction = yield* sql<{
-          work_item_id: string;
-        }>`SELECT work_item_id FROM work_item_delivery_actions WHERE work_item_id = ${item.id} AND kind = 'create_issue' LIMIT 1`;
+        const authorizedRows = yield* sql<{
+          payload_json: string;
+        }>`SELECT payload_json FROM work_item_delivery_actions WHERE work_item_id = ${item.id} AND scope_revision = 0 AND kind = 'create_issue_thread' LIMIT 1`;
+        const authorizedThreadId = authorizedRows[0]
+          ? (yield* decodeIssueThreadAction(authorizedRows[0].payload_json)).threadId
+          : null;
+        // Only the legacy side-chat path or the exact proposal execution may create this issue.
+        // Any other execution on the same task must not be able to cross the boundary.
         if (
           !item.executions.some(
             (entry) =>
               entry.threadId === callerThreadId &&
-              (entry.sideChatOf !== undefined || createAction[0] !== undefined),
+              (entry.sideChatOf !== undefined ||
+                (authorizedThreadId !== null && String(entry.threadId) === authorizedThreadId)),
           )
         )
           return yield* new WorkItemError({

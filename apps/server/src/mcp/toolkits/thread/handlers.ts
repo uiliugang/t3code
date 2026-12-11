@@ -618,18 +618,13 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     McpToolAccess.readsHistory((input) =>
       Effect.gen(function* () {
         const service = yield* requireWorkItems;
-        const all = yield* service
-          .listActiveFull(input.limit ?? 100)
+        const items = yield* service
+          .listTodos({
+            projectId: input.projectId,
+            includeDone: input.includeDone,
+            limit: input.limit ?? 50,
+          })
           .pipe(Effect.mapError(unavailable));
-        const projectId = input.projectId;
-        const items = all
-          .filter(
-            (item) =>
-              item.delivery === undefined &&
-              (projectId === undefined || item.projectId === projectId) &&
-              (input.includeDone === true || item.status !== "done"),
-          )
-          .slice(0, input.limit ?? 50);
         return { items };
       }),
     ),
@@ -770,7 +765,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         return { status: "pending_confirmation" as const, inboxItemId: item.id, proposal };
       }),
     ),
-    McpToolAccess.issueCreation((input) =>
+    McpToolAccess.writes((input) =>
       Effect.gen(function* () {
         yield* botEnabled;
         const lane = yield* Effect.serviceOption(

@@ -17,6 +17,7 @@ import {
   RuntimeRequestId,
   RequirementIssueError,
   ServerSettingsError,
+  type ServerProvider,
   type OrchestrationV2Run,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
@@ -67,6 +68,22 @@ const participant = {
   workspaceStrategy: { type: "root" },
 } as const;
 const command = (suffix: string) => CommandId.make(`task-test:${suffix}`);
+const proposalProvider: ServerProvider = {
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  displayName: "Codex",
+  enabled: true,
+  installed: true,
+  version: "1.0.0",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: now,
+  models: [{ slug: "test", name: "test", isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+  supportedRuntimeModes: ["auto", "full-access", "approval-required"],
+  supportsReadOnly: true,
+};
 
 function projection(threadId: ThreadId): OrchestrationV2ThreadProjection {
   const at = DateTime.makeUnsafe(now);
@@ -119,6 +136,7 @@ function setup(
   events?: Queue.Queue<OrchestrationV2DomainEvent>,
   eventStream?: Stream.Stream<OrchestrationV2DomainEvent>,
   settingsLayer = ServerSettings.layerTest(),
+  providers: ReadonlyArray<ServerProvider> = [],
 ) {
   const projections = new Map<ThreadId, OrchestrationV2ThreadProjection>();
   const references: LinkThreadIssueInput[] = [];
@@ -136,7 +154,7 @@ function setup(
   const draftRequests: Array<{ readonly projectId: ProjectId; readonly context: string }> = [];
   const dependencies = Layer.mergeAll(
     Layer.mock(ProviderRegistry.ProviderRegistry)({
-      getProviders: Effect.succeed([]),
+      getProviders: Effect.succeed(providers),
     }),
     Layer.mock(Providers.ProviderInstanceRegistry)({
       getInstance: () =>
@@ -874,6 +892,137 @@ it.effect(
       if ("item" in completed) assert.equal(completed.item.delivery?.issue.id, "44");
       yield* automation.issueAction({ id: next.item.id, action }, nextSideChat);
       assert.equal(creates, 3);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "keeps a proposal's title and body and files each command as a separate issue task",
+  () => {
+    const test = setup();
+    const threadId = ThreadId.make("proposal-source");
+    test.projections.set(threadId, projection(threadId));
+    const source = { provider: "github", host: "github.com", scope: "acme/app" } as const;
+    const layer = DeliveryAutomation.layer.pipe(
+      Layer.provide(test.dependencies),
+      Layer.provide(
+        Layer.mock(Issues.IssueService)({
+          sources: () =>
+            Effect.succeed([
+              { projectId, repository: "acme/app", sources: [source], manual: true },
+            ]),
+        }),
+      ),
+      Layer.provideMerge(test.layer),
+    );
+    return Effect.gen(function* () {
+      const automation = yield* DeliveryAutomation.DeliveryAutomationService;
+      const service = yield* WorkItems.WorkItemService;
+      const sql = yield* SqlClient.SqlClient;
+      const first = yield* automation.createIssueFromProposal({
+        commandId: command("proposal-one"),
+        projectId,
+        source,
+        title: "Release checklist",
+        body: "Please file the release checklist",
+        sourceThreadId: threadId,
+      });
+      assert.equal(first.item.title, "Release checklist");
+      assert.equal(first.item.description, "Please file the release checklist");
+      assert.deepEqual(
+        first.item.sources.map((entry) => entry.threadId),
+        [threadId],
+      );
+      const sideChat = first.item.executions.at(-1)!;
+      assert.equal(sideChat.sideChatOf, threadId);
+      assert.equal(first.threadId, sideChat.threadId);
+      const actions = yield* sql<{
+        payload_json: string;
+      }>`SELECT payload_json FROM work_item_delivery_actions WHERE work_item_id = ${first.item.id} AND kind = 'create_issue_thread'`;
+      assert.equal(actions.length, 1);
+      assert.equal(JSON.parse(actions[0]!.payload_json).threadId, String(sideChat.threadId));
+
+      const second = yield* automation.createIssueFromProposal({
+        commandId: command("proposal-two"),
+        projectId,
+        source,
+        title: "Second checklist",
+        body: "A second, distinct proposal",
+        sourceThreadId: threadId,
+      });
+      assert.notEqual(second.item.id, first.item.id);
+      assert.equal(second.item.title, "Second checklist");
+      assert.equal(second.item.description, "A second, distinct proposal");
+      assert.equal((yield* service.list({ projectId })).items.length, 2);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  },
+);
+
+it.effect(
+  "files a proposal without a source thread in its own read-only execution and authorizes only it",
+  () => {
+    const test = setup(undefined, undefined, ServerSettings.layerTest(), [proposalProvider]);
+    const source = { provider: "github", host: "github.com", scope: "acme/app" } as const;
+    const layer = DeliveryAutomation.layer.pipe(
+      Layer.provide(test.dependencies),
+      Layer.provide(
+        Layer.mock(Issues.IssueService)({
+          sources: () =>
+            Effect.succeed([
+              { projectId, repository: "acme/app", sources: [source], manual: true },
+            ]),
+          metadata: () => Effect.succeed({ subtypes: [], fields: [] }),
+        }),
+      ),
+      Layer.provideMerge(test.layer),
+    );
+    return Effect.gen(function* () {
+      const automation = yield* DeliveryAutomation.DeliveryAutomationService;
+      const service = yield* WorkItems.WorkItemService;
+      const sql = yield* SqlClient.SqlClient;
+      const created = yield* automation.createIssueFromProposal({
+        commandId: command("proposal-standalone"),
+        projectId,
+        source,
+        title: "Standalone proposal",
+        body: "No source conversation is eligible",
+      });
+      const creationExecution = created.item.executions.at(-1)!;
+      assert.isUndefined(creationExecution.sideChatOf);
+      assert.equal(created.threadId, creationExecution.threadId);
+      const actions = yield* sql<{
+        payload_json: string;
+      }>`SELECT payload_json FROM work_item_delivery_actions WHERE work_item_id = ${created.item.id} AND kind = 'create_issue_thread'`;
+      assert.equal(actions.length, 1);
+      assert.equal(
+        JSON.parse(actions[0]!.payload_json).threadId,
+        String(creationExecution.threadId),
+      );
+
+      const action = {
+        operation: "metadata",
+        type: "REQUIREMENT",
+        subtype: "",
+      } as const;
+      const allowed = yield* automation.issueAction(
+        { id: created.item.id, action },
+        creationExecution.threadId,
+      );
+      assert.deepEqual(allowed, { subtypes: [], fields: [] });
+
+      const other = (yield* service.mutate({
+        type: "start",
+        commandId: command("proposal-other-execution"),
+        id: created.item.id,
+        specRevision: created.item.specRevision,
+        participants: [{ ...participant }],
+      })).item;
+      const otherThreadId = other.executions.at(-1)!.threadId;
+      assert.notEqual(otherThreadId, creationExecution.threadId);
+      const denied = yield* Effect.result(
+        automation.issueAction({ id: created.item.id, action }, otherThreadId),
+      );
+      assert.equal(denied._tag, "Failure");
     }).pipe(Effect.provide(layer), Effect.scoped);
   },
 );
@@ -2291,3 +2440,66 @@ it.effect("binds a zero-form Todo to a launched thread and archives it reversibl
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   }),
 );
+
+it.effect("synchronizes the project column when a Todo is rebound to another project", () => {
+  const test = setup();
+  const targetProjectId = ProjectId.make("project:target");
+  const threadId = ThreadId.make("todo-rebind-thread");
+  const base = projection(threadId);
+  test.projections.set(threadId, {
+    ...base,
+    thread: { ...base.thread, projectId: targetProjectId },
+  });
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    const todo = (yield* create(service, "rebind")).item;
+    const attached = yield* service.attachTodoThread({
+      id: todo.id,
+      projectId: targetProjectId,
+      threadId,
+      title: "Rebound Todo",
+    });
+    assert.equal(attached.projectId, targetProjectId);
+    const listed = yield* service.list({ projectId: targetProjectId });
+    assert.isTrue(listed.items.some((item) => item.id === todo.id));
+    const todos = yield* service.listTodos({ projectId: targetProjectId });
+    assert.deepEqual(
+      todos.map((item) => item.id),
+      [todo.id],
+    );
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});
+
+it.effect("filters Todos in SQL so newer delivery items never crowd them out", () => {
+  const test = setup();
+  return Effect.gen(function* () {
+    const service = yield* WorkItems.WorkItemService;
+    yield* TestClock.setTime(Date.parse("2026-11-09T01:00:00.000Z"));
+    const todo = (yield* create(service, "crowded-todo")).item;
+    for (const [suffix, at] of [
+      ["100", "2026-11-09T02:00:00.000Z"],
+      ["200", "2026-11-09T03:00:00.000Z"],
+      ["300", "2026-11-09T04:00:00.000Z"],
+    ] as const) {
+      yield* TestClock.setTime(Date.parse(at));
+      const { item } = yield* create(service, suffix);
+      yield* service.mutate({
+        type: "link_issue",
+        commandId: command(`${suffix}-link`),
+        id: item.id,
+        expectedVersion: item.version,
+        issue: {
+          provider: "github",
+          repository: "acme/app",
+          id: suffix,
+          url: `https://github.com/acme/app/issues/${suffix}`,
+        },
+      });
+    }
+    const todos = yield* service.listTodos({ limit: 2 });
+    assert.deepEqual(
+      todos.map((item) => item.id),
+      [todo.id],
+    );
+  }).pipe(Effect.provide(test.layer), Effect.scoped);
+});

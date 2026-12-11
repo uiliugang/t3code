@@ -213,6 +213,7 @@ const make = Effect.gen(function* () {
     return yield* random.uuidV4().pipe(Effect.orElseSucceed(() => "fallback"));
   });
 
+  /** Proposal dedupe keys whose external creation is running, so both entry points share one claim. */
   const issueCreateInFlight = new Set<string>();
 
   const issueDedupeKey = (payload: BotRouterInboxIssueCreatePayload): string =>
@@ -371,33 +372,43 @@ const make = Effect.gen(function* () {
           labels: payload.labels ?? [],
           assignees: payload.assignees ?? [],
         });
+        // The external issue already exists. Local association is best effort: failing it must
+        // never reopen the card and tempt a second, duplicate external creation.
         const parsed = parseBranchIssueUrl(created.url);
         if (parsed !== null) {
-          const workItemId = yield* attachGithubIssue(payload, parsed);
+          const attached = yield* Effect.result(attachGithubIssue(payload, parsed));
+          const warning = attached._tag === "Failure" ? failureMessage(attached.failure) : null;
           return {
             ok: true,
-            workItemId,
+            workItemId: attached._tag === "Success" ? attached.success : null,
             issueUrl: created.url,
             threadId: payload.sourceThreadId ?? null,
             sideChatThreadId: null,
-            message: `Created issue ${created.url}.`,
+            message:
+              warning === null
+                ? `Created issue ${created.url}.`
+                : `Created issue ${created.url}, but linking it locally failed: ${warning}`,
           } satisfies BotRouterConfirmIssueCreateResult;
         }
+        let warning: string | null = null;
         if (payload.sourceThreadId !== undefined && Option.isSome(threadIssues)) {
-          yield* threadIssues.value.link({
-            threadId: payload.sourceThreadId,
-            ref: {
-              projectId: payload.projectId,
-              tracker: resolved.tracker,
-              host: resolved.host,
-              scope: resolved.scope,
-              key: created.key,
-            },
-            url: created.url,
-            displayKey: created.displayKey,
-            title: payload.title,
-            source: "agent",
-          });
+          const linked = yield* Effect.result(
+            threadIssues.value.link({
+              threadId: payload.sourceThreadId,
+              ref: {
+                projectId: payload.projectId,
+                tracker: resolved.tracker,
+                host: resolved.host,
+                scope: resolved.scope,
+                key: created.key,
+              },
+              url: created.url,
+              displayKey: created.displayKey,
+              title: payload.title,
+              source: "agent",
+            }),
+          );
+          if (linked._tag === "Failure") warning = failureMessage(linked.failure);
         }
         return {
           ok: true,
@@ -405,7 +416,10 @@ const make = Effect.gen(function* () {
           issueUrl: created.url,
           threadId: payload.sourceThreadId ?? null,
           sideChatThreadId: null,
-          message: `Created issue ${created.url}.`,
+          message:
+            warning === null
+              ? `Created issue ${created.url}.`
+              : `Created issue ${created.url}, but linking it locally failed: ${warning}`,
         } satisfies BotRouterConfirmIssueCreateResult;
       }),
     ).pipe(
@@ -421,15 +435,42 @@ const make = Effect.gen(function* () {
   ) {
     const dedupeKey = issueDedupeKey(payload);
     const atMs = yield* nowMs();
-    for (const entry of inbox) {
-      if (entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null) entry.resolvedAtMs = atMs;
-    }
+    // Resolution must complete even when the creating fiber is being interrupted: otherwise a
+    // created issue could leave its card pending and invite a duplicate retry.
+    yield* Effect.uninterruptible(
+      mutex.withPermit(
+        Effect.sync(() => {
+          for (const entry of inbox) {
+            if (entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null)
+              entry.resolvedAtMs = atMs;
+          }
+        }),
+      ),
+    );
   });
+
+  const releaseIssueCreate = (dedupeKey: string) =>
+    mutex.withPermit(
+      Effect.sync(() => {
+        issueCreateInFlight.delete(dedupeKey);
+      }),
+    );
 
   const executeIssueCreateProposal: BotSupervisionLaneService["Service"]["executeIssueCreateProposal"] =
     Effect.fn("BotSupervisionLaneService.executeIssueCreateProposal")(function* (payload) {
-      const result = yield* runIssueCreateProposal(payload);
-      if (result.ok) yield* resolveIssueCreateCards(payload);
+      const dedupeKey = issueDedupeKey(payload);
+      const claimed = yield* mutex.withPermit(
+        Effect.sync(() => {
+          if (issueCreateInFlight.has(dedupeKey)) return false;
+          issueCreateInFlight.add(dedupeKey);
+          return true;
+        }),
+      );
+      if (!claimed) return failedIssueCreate("This issue proposal is already being created.");
+      const result = yield* runIssueCreateProposal(payload).pipe(
+        Effect.tap((value) => (value.ok ? resolveIssueCreateCards(payload) : Effect.void)),
+        Effect.ensuring(releaseIssueCreate(dedupeKey)),
+      );
       return result;
     });
 
@@ -437,38 +478,42 @@ const make = Effect.gen(function* () {
     "BotSupervisionLaneService.proposeIssueCreate",
   )(function* (input) {
     const dedupeKey = issueDedupeKey(input);
-    const existing = inbox.find(
-      (entry) => entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null,
-    );
-    const atMs = yield* nowMs();
-    if (existing !== undefined) {
-      existing.targetTitle = input.title;
-      existing.summary = `Create ${input.tracker} issue: ${input.title}`;
-      existing.issueCreate = input;
-      return toInboxItemOf(existing);
-    }
     const laneThreadId =
       input.sourceThreadId !== undefined && (yield* isSupervisedThread(input.sourceThreadId))
         ? botLaneThreadIdFor(input.sourceThreadId)
         : null;
-    inboxSequence += 1;
-    const entry: InboxEntry = {
-      id: `bot-router-inbox:${inboxSequence}`,
-      kind: "issue_create_confirm",
-      dedupeKey,
-      targetThreadId: input.sourceThreadId ?? null,
-      targetTitle: input.title,
-      laneThreadId,
-      summary: `Create ${input.tracker} issue: ${input.title}`,
-      detail: input.body === undefined ? null : truncate(input.body, 280),
-      requestId: null,
-      createdAtMs: atMs,
-      resolvedAtMs: null,
-      issueCreate: input,
-    };
-    inbox.push(entry);
-    trimInbox();
-    return toInboxItemOf(entry);
+    const atMs = yield* nowMs();
+    return yield* mutex.withPermit(
+      Effect.sync(() => {
+        const existing = inbox.find(
+          (entry) => entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null,
+        );
+        if (existing !== undefined) {
+          existing.targetTitle = input.title;
+          existing.summary = `Create ${input.tracker} issue: ${input.title}`;
+          existing.issueCreate = input;
+          return toInboxItemOf(existing);
+        }
+        inboxSequence += 1;
+        const entry: InboxEntry = {
+          id: `bot-router-inbox:${inboxSequence}`,
+          kind: "issue_create_confirm",
+          dedupeKey,
+          targetThreadId: input.sourceThreadId ?? null,
+          targetTitle: input.title,
+          laneThreadId,
+          summary: `Create ${input.tracker} issue: ${input.title}`,
+          detail: input.body === undefined ? null : truncate(input.body, 280),
+          requestId: null,
+          createdAtMs: atMs,
+          resolvedAtMs: null,
+          issueCreate: input,
+        };
+        inbox.push(entry);
+        trimInbox();
+        return toInboxItemOf(entry);
+      }),
+    );
   });
 
   const confirmIssueCreate: BotSupervisionLaneService["Service"]["confirmIssueCreate"] = Effect.fn(
@@ -484,9 +529,9 @@ const make = Effect.gen(function* () {
           entry.issueCreate === undefined
         )
           return { tag: "missing" as const };
-        if (issueCreateInFlight.has(itemId)) return { tag: "busy" as const };
-        issueCreateInFlight.add(itemId);
-        return { tag: "claimed" as const, entry };
+        if (issueCreateInFlight.has(entry.dedupeKey)) return { tag: "busy" as const };
+        issueCreateInFlight.add(entry.dedupeKey);
+        return { tag: "claimed" as const, dedupeKey: entry.dedupeKey, payload: entry.issueCreate };
       }),
     );
     if (claimed.tag !== "claimed")
@@ -495,14 +540,9 @@ const make = Effect.gen(function* () {
           ? "This issue proposal is already being created."
           : "This issue proposal is no longer pending.",
       );
-    const result = yield* runIssueCreateProposal(claimed.entry.issueCreate!);
-    const resolvedAtMs = yield* nowMs();
-    yield* mutex.withPermit(
-      Effect.sync(() => {
-        issueCreateInFlight.delete(itemId);
-        if (result.ok && claimed.entry.resolvedAtMs === null)
-          claimed.entry.resolvedAtMs = resolvedAtMs;
-      }),
+    const result = yield* runIssueCreateProposal(claimed.payload).pipe(
+      Effect.tap((value) => (value.ok ? resolveIssueCreateCards(claimed.payload) : Effect.void)),
+      Effect.ensuring(releaseIssueCreate(claimed.dedupeKey)),
     );
     return result;
   });
@@ -1041,12 +1081,17 @@ const make = Effect.gen(function* () {
   const dismissInboxItem: BotSupervisionLaneService["Service"]["dismissInboxItem"] = Effect.fn(
     "BotSupervisionLaneService.dismissInboxItem",
   )(function* (itemId) {
-    const entry = inbox.find((candidate) => candidate.id === itemId);
-    if (entry === undefined || entry.resolvedAtMs !== null) {
-      return { ok: false } satisfies BotRouterDismissInboxItemResult;
-    }
-    entry.resolvedAtMs = yield* nowMs();
-    return { ok: true } satisfies BotRouterDismissInboxItemResult;
+    const atMs = yield* nowMs();
+    return yield* mutex.withPermit(
+      Effect.sync(() => {
+        const entry = inbox.find((candidate) => candidate.id === itemId);
+        if (entry === undefined || entry.resolvedAtMs !== null) {
+          return { ok: false } satisfies BotRouterDismissInboxItemResult;
+        }
+        entry.resolvedAtMs = atMs;
+        return { ok: true } satisfies BotRouterDismissInboxItemResult;
+      }),
+    );
   });
 
   const toInboxItemOf = (entry: InboxEntry): BotRouterInboxItem => ({

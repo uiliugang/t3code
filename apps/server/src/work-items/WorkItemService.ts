@@ -94,6 +94,12 @@ export class WorkItemService extends Context.Service<
     readonly listActiveFull: (
       limit?: number,
     ) => Effect.Effect<ReadonlyArray<WorkItem>, WorkItemError>;
+    /** Unarchived zero-form Todos, filtered in SQL so delivery items never crowd them out. */
+    readonly listTodos: (input: {
+      readonly projectId?: ProjectId | undefined;
+      readonly includeDone?: boolean | undefined;
+      readonly limit?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<WorkItem>, WorkItemError>;
     /** Bind a zero-form Todo to a launched thread and move it into progress. */
     readonly attachTodoThread: (input: {
       readonly id: WorkItemId;
@@ -280,6 +286,26 @@ const make = Effect.gen(function* () {
     const rows = yield* sql<{
       item_json: string;
     }>`SELECT item_json FROM work_items WHERE json_extract(item_json, '$.archived') = 0 ORDER BY updated_at DESC, id DESC LIMIT ${limit ?? 100}`;
+    return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
+  }, Effect.mapError(persistenceError));
+  const listTodos = Effect.fn("WorkItemService.listTodos")(function* (input: {
+    projectId?: ProjectId | undefined;
+    includeDone?: boolean | undefined;
+    limit?: number | undefined;
+  }) {
+    const projectFilter =
+      input.projectId === undefined ? sql`1 = 1` : sql`project_id = ${input.projectId}`;
+    const doneFilter =
+      input.includeDone === true ? sql`1 = 1` : sql`json_extract(item_json, '$.status') <> 'done'`;
+    const rows = yield* sql<{
+      item_json: string;
+    }>`SELECT item_json FROM work_items
+      WHERE json_extract(item_json, '$.archived') = 0
+        AND json_extract(item_json, '$.delivery') IS NULL
+        AND ${projectFilter}
+        AND ${doneFilter}
+      ORDER BY updated_at DESC, id DESC
+      LIMIT ${input.limit ?? 100}`;
     return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
   }, Effect.mapError(persistenceError));
 
@@ -1554,6 +1580,7 @@ const make = Effect.gen(function* () {
     associateIssue,
     recordDelivery,
     listActiveFull,
+    listTodos,
     attachTodoThread,
     archiveTodo,
   });

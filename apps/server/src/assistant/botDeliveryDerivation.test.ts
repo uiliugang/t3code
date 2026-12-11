@@ -133,6 +133,42 @@ describe("deriveDeliveryAttention", () => {
     expect(github?.reason).toBe("sync_error");
   });
 
+  it("keeps an ordinary sync failure on a DONE-only ONES workflow a real sync error", () => {
+    const attention = deriveDeliveryAttention(
+      workItem(
+        delivery({
+          issue: {
+            provider: "meituan",
+            id: "123",
+            url: "https://mep.example/123",
+            repository: "123",
+          },
+          scope: {
+            revision: 2,
+            confirmedRevision: 2,
+            requiredPullRequests: [PR],
+            changedServices: [{ appkey: "app", target: "prod", revision: PR }],
+          },
+          evidence: {
+            pullRequests: [{ url: PR, merged: true }],
+            releases: [
+              { appkey: "app", target: "prod", revision: PR, planId: "9", completed: true },
+            ],
+            planIds: [],
+            anomaly: null,
+          },
+          // No separate completion state exists on this workflow, and the failure is a
+          // rate limit rather than a missing completion state.
+          completionState: undefined,
+          syncError: "Request failed with status 429 (rate limited).",
+        }),
+      ),
+    );
+    expect(attention?.reason).toBe("sync_error");
+    expect(attention?.summary).toContain("429");
+    expect(attention?.summary).not.toMatch(/completion state/iu);
+  });
+
   it("reports a delivery exception and hides ordinary in-progress states", () => {
     const exception = deriveDeliveryAttention(
       workItem({

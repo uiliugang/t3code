@@ -51,6 +51,8 @@ import {
   type WorkItem,
   type WorkItemDelivery,
   IssueTrackerKind,
+  WorkItemError,
+  WorkItemId,
 } from "@t3tools/contracts";
 import {
   formatComposerContextReference,
@@ -61,6 +63,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -86,6 +89,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as WorkItems from "../work-items/WorkItemService.ts";
 import * as DeliveryAutomation from "../work-items/DeliveryAutomationService.ts";
 import * as RequirementIssues from "../sourceControl/IssueService.ts";
+import * as TrackerIssues from "../issue/IssueService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -6838,6 +6842,18 @@ describe("Bot delivery blockers and zero-form Todos", () => {
         get: (id) =>
           store.has(id) ? Effect.succeed(store.get(id)!) : Effect.die(new Error(`missing ${id}`)),
         listActiveFull: () => Effect.succeed([...store.values()].filter((item) => !item.archived)),
+        listTodos: (input) =>
+          Effect.succeed(
+            [...store.values()]
+              .filter(
+                (item) =>
+                  !item.archived &&
+                  item.delivery === undefined &&
+                  (input.projectId === undefined || item.projectId === input.projectId) &&
+                  (input.includeDone === true || item.status !== "done"),
+              )
+              .slice(0, input.limit ?? 100),
+          ),
         attachTodoThread: (input) =>
           Effect.sync(() => {
             const current = store.get(input.id)!;
@@ -7061,6 +7077,230 @@ describe("Bot delivery blockers and zero-form Todos", () => {
 
         const again = yield* lane.confirmIssueCreate(card.id);
         assert.isFalse(again.ok);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("creates one external issue when a confirm and a direct execution race", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-race-" });
+      const botThreadId = ThreadId.make("bot:race");
+      const projectId = ProjectId.make("project:race");
+      const shells = [
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Router",
+          worktreePath: `${baseDir}/scratch/bot`,
+          activeRunId: RunId.make("run:bot-race"),
+        }),
+      ];
+      const settings: ServerSettingsType = {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+      };
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let createCalls = 0;
+      const createdItem = makeDeliveryWorkItem({ threadId: botThreadId, provider: "meituan" });
+      const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
+      const layer = fixture.layer.pipe(
+        Layer.provide(
+          Layer.mock(DeliveryAutomation.DeliveryAutomationService)({
+            createIssueFromProposal: () =>
+              Effect.gen(function* () {
+                createCalls += 1;
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(gate);
+                return { item: createdItem, threadId: ThreadId.make("race-side-chat") };
+              }) as never,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(RequirementIssues.IssueService)({
+            sources: () =>
+              Effect.succeed([
+                {
+                  projectId,
+                  repository: "123",
+                  sources: [{ provider: "meituan", scope: "123", host: "mep.example" }],
+                  manual: true,
+                },
+              ]),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const payload = {
+          projectId,
+          tracker: IssueTrackerKind.make("meituan"),
+          title: "Race the creation",
+        } as const;
+        const card = yield* lane.proposeIssueCreate(payload);
+        const confirmFiber = yield* lane.confirmIssueCreate(card.id).pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        const direct = yield* lane.executeIssueCreateProposal(payload);
+        assert.isFalse(direct.ok);
+        assert.match(direct.message ?? "", /already being created/u);
+        yield* Deferred.succeed(gate, undefined);
+        const confirmed = yield* Fiber.join(confirmFiber);
+        assert.isTrue(confirmed.ok);
+        assert.equal(createCalls, 1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("releases the in-flight claim when creation is interrupted", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-interrupt-" });
+      const botThreadId = ThreadId.make("bot:interrupt");
+      const projectId = ProjectId.make("project:interrupt");
+      const shells = [
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Router",
+          worktreePath: `${baseDir}/scratch/bot`,
+          activeRunId: RunId.make("run:bot-interrupt"),
+        }),
+      ];
+      const settings: ServerSettingsType = {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+      };
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      let createCalls = 0;
+      const createdItem = makeDeliveryWorkItem({ threadId: botThreadId, provider: "meituan" });
+      const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
+      const layer = fixture.layer.pipe(
+        Layer.provide(
+          Layer.mock(DeliveryAutomation.DeliveryAutomationService)({
+            createIssueFromProposal: () =>
+              Effect.gen(function* () {
+                createCalls += 1;
+                if (createCalls === 1) {
+                  yield* Deferred.succeed(started, undefined);
+                  yield* Deferred.await(gate);
+                }
+                return { item: createdItem, threadId: ThreadId.make("interrupt-side-chat") };
+              }) as never,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(RequirementIssues.IssueService)({
+            sources: () =>
+              Effect.succeed([
+                {
+                  projectId,
+                  repository: "123",
+                  sources: [{ provider: "meituan", scope: "123", host: "mep.example" }],
+                  manual: true,
+                },
+              ]),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const payload = {
+          projectId,
+          tracker: IssueTrackerKind.make("meituan"),
+          title: "Interrupt the creation",
+        } as const;
+        const card = yield* lane.proposeIssueCreate(payload);
+        const fiber = yield* lane.confirmIssueCreate(card.id).pipe(Effect.forkChild);
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(fiber);
+        const retry = yield* lane.confirmIssueCreate(card.id);
+        assert.isTrue(retry.ok);
+        assert.equal(createCalls, 2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a created external issue successful when local linking fails", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-partial-" });
+      const botThreadId = ThreadId.make("bot:partial");
+      const projectId = ProjectId.make("project:partial");
+      const shells = [
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Router",
+          worktreePath: `${baseDir}/scratch/bot`,
+          activeRunId: RunId.make("run:bot-partial"),
+        }),
+      ];
+      const settings: ServerSettingsType = {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+      };
+      let createCalls = 0;
+      const item = makeDeliveryWorkItem({ threadId: botThreadId, provider: "github" });
+      const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
+      const layer = fixture.layer.pipe(
+        Layer.provide(
+          Layer.mock(TrackerIssues.IssueService)({
+            projectScope: () =>
+              Effect.succeed({
+                projectId,
+                tracker: IssueTrackerKind.make("github"),
+                host: "github.com",
+                scope: "acme/app",
+              }),
+            create: () => {
+              createCalls += 1;
+              return Effect.succeed({
+                key: "acme/app#17",
+                displayKey: "#17",
+                url: "https://github.com/acme/app/issues/17",
+              });
+            },
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(WorkItems.WorkItemService)({
+            get: () => Effect.succeed(item),
+            mutate: () =>
+              Effect.fail(
+                new WorkItemError({ code: "persistence", message: "Local write failed." }),
+              ),
+            listActiveFull: () => Effect.succeed([]),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const payload = {
+          projectId,
+          tracker: IssueTrackerKind.make("github"),
+          title: "File the tracker issue",
+          workItemId: WorkItemId.make("item"),
+        } as const;
+        const card = yield* lane.proposeIssueCreate(payload);
+        const result = yield* lane.executeIssueCreateProposal(payload);
+        assert.isTrue(result.ok);
+        assert.equal(result.issueUrl, "https://github.com/acme/app/issues/17");
+        assert.match(result.message ?? "", /linking it locally failed/u);
+        assert.equal(createCalls, 1);
+        const again = yield* lane.confirmIssueCreate(card.id);
+        assert.isFalse(again.ok);
+        assert.match(again.message ?? "", /no longer pending/u);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );

@@ -63,7 +63,7 @@ export function BotInboxStrip({
     reportFailure: false,
   });
   const canMutateWorkItem = useAtomValue(
-    serverEnvironment.mutateWorkItem.permissionAtom(environmentId),
+    serverEnvironment.mutateWorkItem.permissionAtom(environmentId, { type: "confirm_scope" }),
   );
   const canRefreshDelivery = useAtomValue(
     serverEnvironment.refreshWorkItemDelivery.permissionAtom(environmentId),
