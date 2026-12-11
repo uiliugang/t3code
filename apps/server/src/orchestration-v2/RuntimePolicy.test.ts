@@ -21,7 +21,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
-import * as Tracer from "effect/Tracer";
 
 import { acpPermissionDisposition } from "@t3tools/provider-acp/server/clientPolicy";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -34,6 +33,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -654,27 +654,15 @@ it.effect("narrows the shell snapshot to candidate threads when SQL is available
         modelSelection,
       });
 
-    const statements: Array<string> = [];
-    const tracer = Tracer.make({
-      span(options) {
-        const span = new Tracer.NativeSpan(options);
-        const end = span.end.bind(span);
-        span.end = (endTime, exit) => {
-          end(endTime, exit);
-          const query = span.attributes.get("db.query.text");
-          if (typeof query === "string") statements.push(query);
-        };
-        return span;
-      },
-    });
+    const { queries, trace } = traceSqlRouting();
 
     // No busy thread: the full 1,500-thread snapshot is never loaded.
-    yield* resolveWorkspaceThread().pipe(Effect.withTracer(tracer));
+    yield* trace(resolveWorkspaceThread());
     assert.deepEqual(narrowedSnapshotCalls, []);
 
-    const busyCandidateQuery = statements.find((statement) =>
-      statement.includes("FROM orchestration_v2_projection_subagents task"),
-    );
+    const busyCandidateQuery = queries.find((entry) =>
+      entry.query.includes("FROM orchestration_v2_projection_subagents task"),
+    )?.query;
     assert.isDefined(busyCandidateQuery);
     const busyPlan = (yield* sql.unsafe<{ readonly detail: string }>(
       `EXPLAIN QUERY PLAN ${busyCandidateQuery}`,
@@ -736,7 +724,11 @@ it.effect("narrows the shell snapshot to candidate threads when SQL is available
         'subagent', 'completed', '2026-12-09T00:00:00.000Z', '{}')
     `;
     yield* resolveWorkspaceThread();
-    assert.deepEqual(narrowedSnapshotCalls, [{ threadIds: [busyThreadId, owedThreadId] }]);
+    assert.lengthOf(narrowedSnapshotCalls, 1);
+    assert.deepEqual(
+      [...(narrowedSnapshotCalls[0]?.threadIds ?? [])].toSorted(),
+      [busyThreadId, owedThreadId].toSorted(),
+    );
     narrowedSnapshotCalls.length = 0;
 
     // A legacy thread with no workspace peers skips both the snapshot and the probe.

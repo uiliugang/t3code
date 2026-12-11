@@ -22,7 +22,6 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as Tracer from "effect/Tracer";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -35,6 +34,7 @@ import {
   workspaceThreadFixture,
 } from "../orchestration-v2/testkit/workspaceFixtures.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
+import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -1361,29 +1361,17 @@ it.live("blocks a group with a pending background task without scanning every th
     yield* sql`INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, thread_id, provider, status, updated_at, payload_json) VALUES ('provider-thread-1', ${thread.id}, 'codex', 'ready', 'now', ${JSON.stringify({ pendingBackgroundTasks: [{ taskId: "task-1", kind: "command" }] })})`;
     yield* Ref.set(context.backgroundShellThreads, new Set([thread.id]));
     yield* Effect.gen(function* () {
-      const statements: Array<string> = [];
-      const tracer = Tracer.make({
-        span(options) {
-          const span = new Tracer.NativeSpan(options);
-          const end = span.end.bind(span);
-          span.end = (endTime, exit) => {
-            end(endTime, exit);
-            const query = span.attributes.get("db.query.text");
-            if (typeof query === "string") statements.push(query);
-          };
-          return span;
-        },
-      });
+      const { queries, trace } = traceSqlRouting();
       const service = yield* ManagedWorktrees.ManagedWorktrees;
-      const [group] = yield* service.list({}).pipe(Effect.withTracer(tracer));
+      const [group] = yield* trace(service.list({}));
       assert.equal(group?.status, "blocked");
       assert.equal(group?.reason, `${thread.title}: background tasks are still running.`);
       // One indexed candidate was confirmed through the projection store.
       assert.equal(yield* Ref.get(context.threadShellReads), 1);
 
-      const backgroundQuery = statements.find((statement) =>
-        statement.includes("FROM orchestration_v2_projection_subagents task"),
-      );
+      const backgroundQuery = queries.find((entry) =>
+        entry.query.includes("FROM orchestration_v2_projection_subagents task"),
+      )?.query;
       assert.isDefined(backgroundQuery);
       const plan = (yield* sql.unsafe<{ readonly detail: string }>(
         `EXPLAIN QUERY PLAN ${backgroundQuery}`,
