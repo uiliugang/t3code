@@ -16,8 +16,12 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 import {
+  BanIcon,
   ChevronDownIcon,
   ExternalLinkIcon,
+  ListPlusIcon,
+  MessageSquareTextIcon,
+  PlayIcon,
   ShieldAlertIcon,
   SquarePenIcon,
   TimerResetIcon,
@@ -26,6 +30,7 @@ import {
 import { useState } from "react";
 
 import { useHandleNewThread } from "../../hooks/useHandleNewThread";
+import { queueBotHandoff } from "../../lib/botHandoff";
 import { cn, randomUUID } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { serverEnvironment } from "../../state/server";
@@ -82,9 +87,16 @@ export function BotInboxStrip({
   const confirmIssueCreate = useAtomCommand(serverEnvironment.botRouterConfirmIssueCreate, {
     reportFailure: false,
   });
+  const canActOnTriage = useAtomValue(
+    serverEnvironment.botRouterActOnTriage.permissionAtom(environmentId),
+  );
+  const actOnTriage = useAtomCommand(serverEnvironment.botRouterActOnTriage, {
+    reportFailure: false,
+  });
   const [expanded, setExpanded] = useState(true);
   const [showAll, setShowAll] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [triageBusy, setTriageBusy] = useState<string | null>(null);
 
   const items = overview === null ? [] : rankInboxItems(overview.inboxItems);
   const visibleItems = showAll ? items : items.slice(0, COLLAPSED_ITEM_COUNT);
@@ -249,6 +261,87 @@ export function BotInboxStrip({
     }
   };
 
+  const runTriageAction = async (
+    item: BotRouterInboxItem,
+    action: "start_lane" | "clarify" | "add_todo" | "ignore",
+  ) => {
+    if (!canActOnTriage || triageBusy !== null) return;
+    // One busy key per card and action, and every action must share its own label so the reader
+    // can see which one is running.
+    setTriageBusy(`${item.id}:${action}`);
+    const result = await actOnTriage({
+      environmentId,
+      input: { itemId: item.id, action },
+    });
+    setTriageBusy(null);
+    if (result._tag === "Success") {
+      onRefresh();
+      if (result.value.ok === false) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not handle the issue proposal`,
+            description: result.value.message ?? gt`Try again.`,
+          }),
+        );
+        return;
+      }
+      if (action === "start_lane") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: gt`Thread started`,
+            description: result.value.message ?? gt`The thread is now supervised by the Bot.`,
+          }),
+        );
+        const openedThreadId = result.value.threadId ?? result.value.laneThreadId;
+        if (openedThreadId !== null) openThread(openedThreadId);
+        return;
+      }
+      if (action === "clarify") {
+        const prompt = result.value.clarificationPrompt;
+        if (prompt !== null && prompt.trim() !== "") {
+          queueBotHandoff(environmentId, prompt);
+          toastManager.add(
+            stackedThreadToast({
+              type: "info",
+              title: gt`Clarification added to the Bot prompt`,
+              description: gt`Review it in the Bot thread before sending.`,
+            }),
+          );
+        }
+        return;
+      }
+      if (action === "add_todo") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "success",
+            title: gt`Added to the Todo list`,
+            description: result.value.message ?? undefined,
+          }),
+        );
+        return;
+      }
+      toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title: gt`Issue ignored`,
+          description: gt`It will not be proposed again.`,
+        }),
+      );
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Could not handle the issue proposal`,
+          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+        }),
+      );
+    }
+  };
+
   const viewRequirement = (item: BotRouterInboxItem) => {
     if (item.delivery === undefined) return;
     // The Bot ledger can open the work item's detail drawer directly from the delivery record.
@@ -347,126 +440,244 @@ export function BotInboxStrip({
                 const laneThreadId = item.laneThreadId;
                 const targetThreadId = item.targetThreadId;
                 return (
-                  <li
-                    key={item.id}
-                    className="flex flex-col gap-1 py-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                      <span className="shrink-0 text-2xs font-medium text-muted-foreground">
-                        {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
-                      </span>
-                      {item.delivery !== undefined ? (
-                        <span className="shrink-0 rounded-full bg-secondary px-1.5 text-2xs text-muted-foreground">
-                          {item.delivery.provider === "meituan" ? gt`ONES` : gt`GitHub`}
+                  <li key={item.id} className="py-1.5">
+                    <div className="flex flex-col gap-1 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                        <span className="shrink-0 text-2xs font-medium text-muted-foreground">
+                          {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
                         </span>
-                      ) : null}
-                      <span
-                        data-privacy="title"
-                        className="min-w-0 break-words text-xs font-medium"
-                      >
-                        {item.targetTitle}
-                      </span>
-                      <span
-                        data-privacy="title"
-                        className="min-w-0 truncate text-2xs text-muted-foreground"
-                      >
-                        {item.summary}
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-0.5 sm:justify-end">
-                      {item.kind === "watchdog_circuit_open" && canAct ? (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          disabled={busy}
-                          onClick={() => void performWatchdogAction(item, "reset_circuit")}
+                        {item.delivery !== undefined ? (
+                          <span className="shrink-0 rounded-full bg-secondary px-1.5 text-2xs text-muted-foreground">
+                            {item.delivery.provider === "meituan" ? gt`ONES` : gt`GitHub`}
+                          </span>
+                        ) : null}
+                        {item.triage !== undefined ? (
+                          <span className="shrink-0 rounded-full bg-secondary px-1.5 text-2xs text-muted-foreground">
+                            {item.triage.tracker === "meituan"
+                              ? gt`ONES`
+                              : item.triage.tracker === "github"
+                                ? gt`GitHub`
+                                : item.triage.tracker}
+                          </span>
+                        ) : null}
+                        {item.triage !== undefined ? (
+                          <span className="shrink-0 text-2xs text-muted-foreground">
+                            {item.triage.projectTitle}
+                          </span>
+                        ) : null}
+                        {item.triage !== undefined ? (
+                          <a
+                            href={item.triage.issueUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex shrink-0 items-center gap-0.5 text-2xs font-medium text-foreground hover:underline"
+                          >
+                            {item.triage.displayKey}
+                            <ExternalLinkIcon aria-hidden strokeWidth={1.5} className="size-3" />
+                          </a>
+                        ) : null}
+                        <span
+                          data-privacy="title"
+                          className="min-w-0 break-words text-xs font-medium"
                         >
-                          {busy ? (
-                            <Spinner size="xs" />
-                          ) : (
-                            <TimerResetIcon aria-hidden strokeWidth={1.5} />
-                          )}
-                          {gt`Reset circuit`}
-                        </Button>
-                      ) : null}
-                      {item.kind === "watchdog_confirmation" && canAct ? (
-                        <Button
-                          size="xs"
-                          variant="warning-outline"
-                          disabled={busy}
-                          onClick={() => void performWatchdogAction(item, "recover_now", true)}
+                          {item.targetTitle}
+                        </span>
+                        <span
+                          data-privacy="title"
+                          className="min-w-0 truncate text-2xs text-muted-foreground"
                         >
-                          {busy ? <Spinner size="xs" /> : null}
-                          {gt`Confirm recovery`}
-                        </Button>
-                      ) : null}
-                      {item.kind === "delivery_attention" && item.delivery !== undefined ? (
-                        <>
-                          {item.delivery.canConfirmScope && canMutateWorkItem ? (
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => void confirmScope(item)}
-                            >
-                              {busy ? <Spinner size="xs" /> : null}
-                              {gt`Confirm scope`}
-                            </Button>
-                          ) : null}
-                          {item.delivery.canRefreshDelivery && canRefreshDelivery ? (
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => void refreshDeliveryStatus(item)}
-                            >
-                              {busy ? <Spinner size="xs" /> : null}
-                              {gt`Refresh delivery`}
-                            </Button>
-                          ) : null}
-                          <Button size="xs" variant="ghost" onClick={() => viewRequirement(item)}>
-                            <ExternalLinkIcon aria-hidden strokeWidth={1.5} />
-                            {gt`View requirement`}
+                          {item.triage === undefined ? item.summary : null}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-0.5 sm:justify-end">
+                        {item.kind === "watchdog_circuit_open" && canAct ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() => void performWatchdogAction(item, "reset_circuit")}
+                          >
+                            {busy ? (
+                              <Spinner size="xs" />
+                            ) : (
+                              <TimerResetIcon aria-hidden strokeWidth={1.5} />
+                            )}
+                            {gt`Reset circuit`}
                           </Button>
-                        </>
-                      ) : null}
-                      {item.kind === "issue_create_confirm" && canConfirmIssueCreate ? (
-                        <Button
-                          size="xs"
-                          variant="warning-outline"
-                          disabled={busy}
-                          onClick={() => void confirmCreate(item)}
-                        >
-                          {busy ? <Spinner size="xs" /> : null}
-                          {gt`Confirm create`}
-                        </Button>
-                      ) : null}
-                      {laneThreadId !== null ? (
-                        <Button size="xs" variant="ghost" onClick={() => onOpenLane(laneThreadId)}>
-                          {gt`Open lane`}
-                        </Button>
-                      ) : null}
-                      {targetThreadId !== null ? (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => openThread(targetThreadId)}
-                        >
-                          {gt`Open thread`}
-                        </Button>
-                      ) : null}
-                      {canDismiss && item.kind !== "delivery_attention" ? (
-                        <Button
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label={gt`Dismiss`}
-                          disabled={busy}
-                          onClick={() => void dismiss(item)}
-                        >
-                          <XIcon aria-hidden strokeWidth={1.5} />
-                        </Button>
-                      ) : null}
+                        ) : null}
+                        {item.kind === "watchdog_confirmation" && canAct ? (
+                          <Button
+                            size="xs"
+                            variant="warning-outline"
+                            disabled={busy}
+                            onClick={() => void performWatchdogAction(item, "recover_now", true)}
+                          >
+                            {busy ? <Spinner size="xs" /> : null}
+                            {gt`Confirm recovery`}
+                          </Button>
+                        ) : null}
+                        {item.kind === "delivery_attention" && item.delivery !== undefined ? (
+                          <>
+                            {item.delivery.canConfirmScope && canMutateWorkItem ? (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => void confirmScope(item)}
+                              >
+                                {busy ? <Spinner size="xs" /> : null}
+                                {gt`Confirm scope`}
+                              </Button>
+                            ) : null}
+                            {item.delivery.canRefreshDelivery && canRefreshDelivery ? (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                disabled={busy}
+                                onClick={() => void refreshDeliveryStatus(item)}
+                              >
+                                {busy ? <Spinner size="xs" /> : null}
+                                {gt`Refresh delivery`}
+                              </Button>
+                            ) : null}
+                            <Button size="xs" variant="ghost" onClick={() => viewRequirement(item)}>
+                              <ExternalLinkIcon aria-hidden strokeWidth={1.5} />
+                              {gt`View requirement`}
+                            </Button>
+                          </>
+                        ) : null}
+                        {item.kind === "issue_create_confirm" && canConfirmIssueCreate ? (
+                          <Button
+                            size="xs"
+                            variant="warning-outline"
+                            disabled={busy}
+                            onClick={() => void confirmCreate(item)}
+                          >
+                            {busy ? <Spinner size="xs" /> : null}
+                            {gt`Confirm create`}
+                          </Button>
+                        ) : null}
+                        {item.kind === "triage_proposal" &&
+                        item.triage !== undefined &&
+                        canActOnTriage ? (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              onClick={() => void runTriageAction(item, "start_lane")}
+                            >
+                              {triageBusy === `${item.id}:start_lane` ? (
+                                <Spinner size="xs" />
+                              ) : (
+                                <PlayIcon aria-hidden strokeWidth={1.5} />
+                              )}
+                              {gt`Start lane`}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              onClick={() => void runTriageAction(item, "clarify")}
+                            >
+                              {triageBusy === `${item.id}:clarify` ? (
+                                <Spinner size="xs" />
+                              ) : (
+                                <MessageSquareTextIcon aria-hidden strokeWidth={1.5} />
+                              )}
+                              {gt`Clarify`}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              onClick={() => void runTriageAction(item, "add_todo")}
+                            >
+                              {triageBusy === `${item.id}:add_todo` ? (
+                                <Spinner size="xs" />
+                              ) : (
+                                <ListPlusIcon aria-hidden strokeWidth={1.5} />
+                              )}
+                              {gt`Add to Todo`}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              onClick={() => void runTriageAction(item, "ignore")}
+                            >
+                              {triageBusy === `${item.id}:ignore` ? (
+                                <Spinner size="xs" />
+                              ) : (
+                                <BanIcon aria-hidden strokeWidth={1.5} />
+                              )}
+                              {gt`Ignore`}
+                            </Button>
+                          </>
+                        ) : null}
+                        {laneThreadId !== null ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => onOpenLane(laneThreadId)}
+                          >
+                            {gt`Open lane`}
+                          </Button>
+                        ) : null}
+                        {targetThreadId !== null ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => openThread(targetThreadId)}
+                          >
+                            {gt`Open thread`}
+                          </Button>
+                        ) : null}
+                        {canDismiss &&
+                        item.kind !== "delivery_attention" &&
+                        item.kind !== "triage_proposal" ? (
+                          <Button
+                            size="icon-xs"
+                            variant="ghost"
+                            aria-label={gt`Dismiss`}
+                            disabled={busy}
+                            onClick={() => void dismiss(item)}
+                          >
+                            <XIcon aria-hidden strokeWidth={1.5} />
+                          </Button>
+                        ) : null}
+                      </div>
                     </div>
+                    {item.kind === "triage_proposal" && item.triage !== undefined ? (
+                      <div className="mt-1 grid gap-0.5 pl-0 text-2xs leading-snug">
+                        <div className="flex min-w-0 gap-1.5">
+                          <span className="w-12 shrink-0 font-medium text-muted-foreground">
+                            {gt`Problem`}
+                          </span>
+                          <span className="min-w-0 break-words text-foreground/90">
+                            {item.triage.problemSummary}
+                          </span>
+                        </div>
+                        <div className="flex min-w-0 gap-1.5">
+                          <span className="w-12 shrink-0 font-medium text-muted-foreground">
+                            {gt`Files`}
+                          </span>
+                          <span className="min-w-0 break-words text-foreground/90">
+                            {item.triage.suspectedFiles.length === 0
+                              ? gt`No files inferred yet`
+                              : item.triage.suspectedFiles.join(", ")}
+                          </span>
+                        </div>
+                        <div className="flex min-w-0 gap-1.5">
+                          <span className="w-12 shrink-0 font-medium text-muted-foreground">
+                            {gt`Missing`}
+                          </span>
+                          <span className="min-w-0 break-words text-foreground/90">
+                            {item.triage.missingInfo}
+                          </span>
+                        </div>
+                      </div>
+                    ) : null}
                   </li>
                 );
               })}

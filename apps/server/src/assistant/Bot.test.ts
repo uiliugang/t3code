@@ -4952,6 +4952,7 @@ function makeLaneMock(input: {
     confirmIssueCreate: () => Effect.die("confirmIssueCreate is not used by this mock"),
     executeIssueCreateProposal: () =>
       Effect.die("executeIssueCreateProposal is not used by this mock"),
+    actOnTriageProposal: () => Effect.die("actOnTriageProposal is not used by this mock"),
     getRouterOverview: () =>
       Effect.gen(function* () {
         const total = yield* Ref.get(input.bypassRef);

@@ -8,6 +8,7 @@ import {
   partitionBotLedgerItems,
   type BotLedgerDelivery,
 } from "@t3tools/client-runtime/bot-ledger";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -39,6 +40,7 @@ import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
+import { appendComposerDraftText, getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -175,6 +177,12 @@ export function BotSupervisionScreen({
   const canConfirmIssueCreate = useAtomValue(
     serverEnvironment.botRouterConfirmIssueCreate.permissionAtom(environmentId),
   );
+  const actOnTriage = useAtomCommand(serverEnvironment.botRouterActOnTriage, {
+    reportFailure: false,
+  });
+  const canActOnTriage = useAtomValue(
+    serverEnvironment.botRouterActOnTriage.permissionAtom(environmentId),
+  );
   const canCreateWorkItem = useAtomValue(
     serverEnvironment.mutateWorkItem.permissionAtom(environmentId),
   );
@@ -189,6 +197,7 @@ export function BotSupervisionScreen({
       project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
   );
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [triageBusy, setTriageBusy] = useState<string | null>(null);
   const [includeHistory, setIncludeHistory] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const [todoTitle, setTodoTitle] = useState("");
@@ -318,6 +327,58 @@ export function BotSupervisionScreen({
     }
     if (!isAtomCommandInterrupted(result))
       fail(gt`Could not create the issue`, squashAtomCommandFailure(result));
+  };
+
+  const runTriageAction = async (
+    item: BotRouterInboxItem,
+    action: "start_lane" | "clarify" | "add_todo" | "ignore",
+  ) => {
+    if (!canActOnTriage || triageBusy !== null) return;
+    setTriageBusy(`${item.id}:${action}`);
+    const result = await actOnTriage({
+      environmentId,
+      input: { itemId: item.id, action },
+    });
+    setTriageBusy(null);
+    if (result._tag === "Success") {
+      refresh();
+      if (result.value.ok === false) {
+        fail(
+          gt`Could not handle the issue proposal`,
+          new Error(result.value.message ?? "Could not handle the issue proposal."),
+        );
+        return;
+      }
+      if (action === "start_lane") {
+        const openedThreadId = result.value.threadId ?? result.value.laneThreadId;
+        if (openedThreadId !== null) onOpenThread(openedThreadId);
+        else Dialog.alert(gt`Thread started`, result.value.message ?? gt`The thread was started.`);
+        return;
+      }
+      if (action === "clarify") {
+        const prompt = result.value.clarificationPrompt;
+        const botThreadId = overview?.botThreadId ?? null;
+        if (prompt === null || prompt.trim() === "") return;
+        if (botThreadId === null) {
+          Dialog.alert(gt`Ask the Bot to clarify`, prompt);
+          return;
+        }
+        const draftKey = scopedThreadKey({ environmentId, threadId: botThreadId });
+        const existing = getComposerDraftSnapshot(draftKey).text;
+        appendComposerDraftText(draftKey, existing.trim() === "" ? prompt : `\n\n${prompt}`);
+        onOpenThread(botThreadId);
+        return;
+      }
+      if (action === "add_todo") {
+        overviewQuery.refresh();
+        workItemsQuery.refresh();
+        Dialog.alert(gt`Added to the Todo list`, result.value.message ?? gt`The Todo was added.`);
+        return;
+      }
+      // Ignore is permanent; the refresh above removes the card from the inbox.
+    } else if (!isAtomCommandInterrupted(result)) {
+      fail(gt`Could not handle the issue proposal`, squashAtomCommandFailure(result));
+    }
   };
 
   const confirmLedgerScope = async (delivery: BotLedgerDelivery) => {
@@ -529,9 +590,57 @@ export function BotSupervisionScreen({
                       <Text className="text-sm font-t3-medium" data-privacy="title">
                         {item.targetTitle}
                       </Text>
-                      <Text className="text-xs text-foreground-muted" data-privacy="title">
-                        {item.summary}
-                      </Text>
+                      {item.triage === undefined ? (
+                        <Text className="text-xs text-foreground-muted" data-privacy="title">
+                          {item.summary}
+                        </Text>
+                      ) : (
+                        <>
+                          <View className="flex-row flex-wrap items-center gap-2">
+                            <Text className="rounded-full bg-secondary px-2 text-2xs text-foreground-muted">
+                              {item.triage.tracker === "meituan"
+                                ? gt`ONES`
+                                : item.triage.tracker === "github"
+                                  ? gt`GitHub`
+                                  : item.triage.tracker}
+                            </Text>
+                            <Text className="text-2xs text-foreground-muted">
+                              {item.triage.projectTitle}
+                            </Text>
+                            <Text className="text-2xs font-t3-medium text-foreground">
+                              {item.triage.displayKey}
+                            </Text>
+                          </View>
+                          <View className="mt-1 gap-1">
+                            <View className="flex-row gap-2">
+                              <Text className="w-14 text-2xs font-t3-medium text-foreground-muted">
+                                {gt`Problem`}
+                              </Text>
+                              <Text className="min-w-0 flex-1 text-2xs text-foreground">
+                                {item.triage.problemSummary}
+                              </Text>
+                            </View>
+                            <View className="flex-row gap-2">
+                              <Text className="w-14 text-2xs font-t3-medium text-foreground-muted">
+                                {gt`Files`}
+                              </Text>
+                              <Text className="min-w-0 flex-1 text-2xs text-foreground">
+                                {item.triage.suspectedFiles.length === 0
+                                  ? gt`No files inferred yet`
+                                  : item.triage.suspectedFiles.join(", ")}
+                              </Text>
+                            </View>
+                            <View className="flex-row gap-2">
+                              <Text className="w-14 text-2xs font-t3-medium text-foreground-muted">
+                                {gt`Missing`}
+                              </Text>
+                              <Text className="min-w-0 flex-1 text-2xs text-foreground">
+                                {item.triage.missingInfo}
+                              </Text>
+                            </View>
+                          </View>
+                        </>
+                      )}
                       <View className="mt-1 flex-row flex-wrap gap-2">
                         {targetThreadId !== null &&
                         item.kind === "watchdog_circuit_open" &&
@@ -599,6 +708,44 @@ export function BotSupervisionScreen({
                             onPress={() => void confirmCreate(item)}
                           />
                         ) : null}
+                        {item.kind === "triage_proposal" &&
+                        item.triage !== undefined &&
+                        canActOnTriage ? (
+                          <>
+                            <Button
+                              label={gt`Start lane`}
+                              size="compact"
+                              tone="secondary"
+                              loading={triageBusy === `${item.id}:start_lane`}
+                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              onPress={() => void runTriageAction(item, "start_lane")}
+                            />
+                            <Button
+                              label={gt`Clarify`}
+                              size="compact"
+                              tone="secondary"
+                              loading={triageBusy === `${item.id}:clarify`}
+                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              onPress={() => void runTriageAction(item, "clarify")}
+                            />
+                            <Button
+                              label={gt`Add to Todo`}
+                              size="compact"
+                              tone="secondary"
+                              loading={triageBusy === `${item.id}:add_todo`}
+                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              onPress={() => void runTriageAction(item, "add_todo")}
+                            />
+                            <Button
+                              label={gt`Ignore`}
+                              size="compact"
+                              tone="text"
+                              loading={triageBusy === `${item.id}:ignore`}
+                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              onPress={() => void runTriageAction(item, "ignore")}
+                            />
+                          </>
+                        ) : null}
                         {laneThreadId !== null ? (
                           <Button
                             label={gt`Open lane`}
@@ -615,7 +762,9 @@ export function BotSupervisionScreen({
                             onPress={() => onOpenThread(targetThreadId)}
                           />
                         ) : null}
-                        {canDismiss && item.kind !== "delivery_attention" ? (
+                        {canDismiss &&
+                        item.kind !== "delivery_attention" &&
+                        item.kind !== "triage_proposal" ? (
                           <Button
                             label={gt`Dismiss`}
                             size="compact"

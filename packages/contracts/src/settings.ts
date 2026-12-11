@@ -2057,6 +2057,8 @@ export const ServerSettings = Schema.Struct({
   botWatchdogSemanticInspection: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  /** Read-only pre-triage of newly assigned issues; off by default so it never watches a tracker. */
+  botAutoTriageNewIssues: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   botCustomInstructions: Schema.String.check(Schema.isMaxLength(16000)).pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
   ),
@@ -2859,6 +2861,7 @@ export const ServerSettingsPatch = Schema.Struct({
   botGlobalSupervision: Schema.optionalKey(Schema.Boolean),
   botAutoRemediate: Schema.optionalKey(Schema.Boolean),
   botWatchdogSemanticInspection: Schema.optionalKey(Schema.Boolean),
+  botAutoTriageNewIssues: Schema.optionalKey(Schema.Boolean),
   botCustomInstructions: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(16000))),
   botExcludedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
   botWatchedThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),

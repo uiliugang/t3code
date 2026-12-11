@@ -1048,6 +1048,7 @@ export const BotRouterInboxItemKind = Schema.Literals([
   "mention",
   "delivery_attention",
   "issue_create_confirm",
+  "triage_proposal",
 ]);
 export type BotRouterInboxItemKind = typeof BotRouterInboxItemKind.Type;
 
@@ -1060,7 +1061,8 @@ export const BOT_ROUTER_INBOX_KIND_PRIORITY: Readonly<Record<BotRouterInboxItemK
   issue_create_confirm: 4,
   delivery_attention: 5,
   milestone_ready: 6,
-  mention: 7,
+  triage_proposal: 7,
+  mention: 8,
 };
 
 export const BotDeliveryAttentionReason = Schema.Literals([
@@ -1111,6 +1113,56 @@ export const BotRouterInboxIssueCreatePayload = Schema.Struct({
 });
 export type BotRouterInboxIssueCreatePayload = typeof BotRouterInboxIssueCreatePayload.Type;
 
+/**
+ * A read-only pre-triage of one newly opened or newly assigned issue. It never writes the tracker,
+ * never edits code, and never opens a pull request; the three summary lines are all the reader
+ * needs to decide which one-click action to take.
+ */
+export const BotRouterInboxTriagePayload = Schema.Struct({
+  projectId: ProjectId,
+  projectTitle: TrimmedNonEmptyString,
+  tracker: IssueTrackerKind,
+  host: TrimmedNonEmptyString,
+  scope: TrimmedNonEmptyString,
+  issueKey: TrimmedNonEmptyString,
+  displayKey: TrimmedNonEmptyString,
+  issueUrl: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+  /** Line 1: the problem and its impact. */
+  problemSummary: Schema.String.check(Schema.isMaxLength(320)),
+  /** Line 2: likely code locations, inferred read-only or left empty. */
+  suspectedFiles: Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(8)),
+  /** Line 3: what is missing or needs clarifying. */
+  missingInfo: Schema.String.check(Schema.isMaxLength(320)),
+  clarificationPrompt: Schema.String.check(Schema.isMaxLength(1_200)),
+});
+export type BotRouterInboxTriagePayload = typeof BotRouterInboxTriagePayload.Type;
+
+export const BotRouterTriageAction = Schema.Literals([
+  "start_lane",
+  "clarify",
+  "add_todo",
+  "ignore",
+]);
+export type BotRouterTriageAction = typeof BotRouterTriageAction.Type;
+
+export const BotRouterActOnTriageInput = Schema.Struct({
+  itemId: TrimmedNonEmptyString,
+  action: BotRouterTriageAction,
+});
+export type BotRouterActOnTriageInput = typeof BotRouterActOnTriageInput.Type;
+
+export const BotRouterActOnTriageResult = Schema.Struct({
+  ok: Schema.Boolean,
+  action: BotRouterTriageAction,
+  threadId: Schema.NullOr(ThreadId),
+  laneThreadId: Schema.NullOr(ThreadId),
+  workItemId: Schema.NullOr(WorkItemId),
+  clarificationPrompt: Schema.NullOr(Schema.String),
+  message: Schema.NullOr(Schema.String),
+});
+export type BotRouterActOnTriageResult = typeof BotRouterActOnTriageResult.Type;
+
 export const BotRouterInboxItem = Schema.Struct({
   id: Schema.String,
   kind: BotRouterInboxItemKind,
@@ -1125,6 +1177,7 @@ export const BotRouterInboxItem = Schema.Struct({
   resolvedAt: Schema.NullOr(IsoDateTime),
   delivery: Schema.optional(BotRouterInboxDeliveryPayload),
   issueCreate: Schema.optional(BotRouterInboxIssueCreatePayload),
+  triage: Schema.optional(BotRouterInboxTriagePayload),
 });
 export type BotRouterInboxItem = typeof BotRouterInboxItem.Type;
 

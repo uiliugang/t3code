@@ -3833,6 +3833,7 @@ export const layerWsRpc = (
           botSupervision.dismissInboxItem(input.itemId),
         [WS_METHODS.botRouterConfirmIssueCreate]: (input) =>
           botSupervision.confirmIssueCreate(input.itemId),
+        [WS_METHODS.botRouterActOnTriage]: (input) => botSupervision.actOnTriageProposal(input),
         [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
         [WS_METHODS.serverReportClientActivity]: (input, metadata) =>
           Ref.update(rpcClientIds, (clientIds) => {

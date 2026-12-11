@@ -196,6 +196,7 @@ const applicationServerSettingsTransferPolicy = {
   botGlobalSupervision: "portable",
   botAutoRemediate: "portable",
   botWatchdogSemanticInspection: "portable",
+  botAutoTriageNewIssues: "portable",
   botCustomInstructions: "portable",
   botExcludedThreadIds: "local",
   botWatchedThreadIds: "local",

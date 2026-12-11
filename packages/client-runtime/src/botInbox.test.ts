@@ -35,15 +35,17 @@ describe("bot inbox", () => {
       "mention",
       "delivery_attention",
       "issue_create_confirm",
+      "triage_proposal",
     ] satisfies ReadonlyArray<BotRouterInboxItemKind>) {
       expect(BOT_ROUTER_INBOX_KIND_LABELS[kind]).toBeDefined();
     }
     expect([...BOT_SUPERVISION_VIEWS]).toEqual(["router", "lanes", "watchdog", "ledger"]);
   });
 
-  it("ranks all eight kinds by the shared priority", () => {
+  it("ranks all nine kinds by the shared priority", () => {
     const input = [
       item("mention", "mention"),
+      item("triage", "triage_proposal"),
       item("milestone", "milestone_ready"),
       item("delivery", "delivery_attention"),
       item("issue", "issue_create_confirm"),
@@ -60,6 +62,7 @@ describe("bot inbox", () => {
       "issue",
       "delivery",
       "milestone",
+      "triage",
       "mention",
     ]);
   });

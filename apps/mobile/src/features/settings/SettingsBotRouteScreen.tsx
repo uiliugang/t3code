@@ -673,6 +673,19 @@ export function SettingsBotRouteScreen({
                   })
                 }
               />
+              <SettingsSwitchRow
+                icon="magnifyingglass"
+                label={gt`Pre-triage newly assigned issues`}
+                subtitle={managedSubtitle(
+                  "botAutoTriageNewIssues",
+                  gt`Record a watermark when enabled and never replay existing issues. Only newly opened or newly assigned requirements get a read-only three-line pre-triage card in the Router inbox. It never edits code or posts tracker comments.`,
+                )}
+                value={scopedTarget.settings.botAutoTriageNewIssues}
+                disabled={disabledFor("botAutoTriageNewIssues")}
+                onValueChange={(value) =>
+                  writeToTarget(scopedTarget.environment, { botAutoTriageNewIssues: value })
+                }
+              />
             </SettingsSection>
 
             <SettingsSection

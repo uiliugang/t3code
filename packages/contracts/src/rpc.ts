@@ -512,6 +512,8 @@ import {
   BotRouterDismissInboxItemResult,
   BotRouterConfirmIssueCreateInput,
   BotRouterConfirmIssueCreateResult,
+  BotRouterActOnTriageInput,
+  BotRouterActOnTriageResult,
   BotRouterOverviewSnapshot,
   BotWatchdogActionInput,
   BotWatchdogActionResult,
@@ -858,6 +860,7 @@ export const WS_METHODS = {
   botLaneEnsure: "bot.lane.ensure",
   botRouterDismissInboxItem: "bot.router.dismissInboxItem",
   botRouterConfirmIssueCreate: "bot.router.confirmIssueCreate",
+  botRouterActOnTriage: "bot.router.actOnTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -1631,6 +1634,12 @@ const WsBotRouterDismissInboxItemRpc = Rpc.make(WS_METHODS.botRouterDismissInbox
 const WsBotRouterConfirmIssueCreateRpc = Rpc.make(WS_METHODS.botRouterConfirmIssueCreate, {
   payload: BotRouterConfirmIssueCreateInput,
   success: BotRouterConfirmIssueCreateResult,
+  error: Schema.Union([BotLaneEnsureError, EnvironmentAuthorizationError]),
+});
+
+const WsBotRouterActOnTriageRpc = Rpc.make(WS_METHODS.botRouterActOnTriage, {
+  payload: BotRouterActOnTriageInput,
+  success: BotRouterActOnTriageResult,
   error: Schema.Union([BotLaneEnsureError, EnvironmentAuthorizationError]),
 });
 
@@ -3399,6 +3408,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotLaneEnsureRpc,
   WsBotRouterDismissInboxItemRpc,
   WsBotRouterConfirmIssueCreateRpc,
+  WsBotRouterActOnTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,

@@ -49,12 +49,14 @@ import {
   threadPullRequestsOf,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import * as BotIssueTriageService from "./BotIssueTriageService.ts";
 import * as BotService from "./BotService.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { BOT_FOLDER, buildBotAgentsMd } from "./botCharter.ts";
 
 const PR_SWEEP_INTERVAL: Duration.Input = "10 minutes";
 const STALE_RUN_SWEEP_INTERVAL: Duration.Input = "5 minutes";
+const ISSUE_TRIAGE_SWEEP_INTERVAL: Duration.Input = "5 minutes";
 const STALE_RUN_THRESHOLD_MS = 20 * 60_000;
 const PR_DISCOVERY_LIMIT = 20;
 /** Every run status for which `!isTerminalRunStatus(status)` holds, so the status index answers the read. */
@@ -225,6 +227,7 @@ const make = Effect.gen(function* () {
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const botService = yield* BotService.BotService;
   const watchdog = yield* Effect.serviceOption(BotWatchdogService.BotWatchdogService);
+  const issueTriage = yield* Effect.serviceOption(BotIssueTriageService.BotIssueTriageService);
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const random = yield* SecureRandom.SecureRandom;
 
@@ -392,6 +395,10 @@ const make = Effect.gen(function* () {
       botName: nextBotName,
       botModelSelection: settings.botModelSelection,
     };
+
+    if (Option.isSome(issueTriage)) {
+      yield* issueTriage.value.syncSettings(settings).pipe(Effect.ignore);
+    }
 
     if (
       settings.botEnabled &&
@@ -779,6 +786,10 @@ const make = Effect.gen(function* () {
       if (initial.botEnabled && initial.botThreadId === null) {
         yield* forkParked(botService.ensure({}).pipe(Effect.ignore));
       }
+      if (Option.isSome(issueTriage)) {
+        // Starting the watermark may read the tracker, so do not hold up service activation.
+        yield* forkParked(issueTriage.value.syncSettings(initial).pipe(Effect.ignore));
+      }
     }
 
     yield* forkParked(
@@ -852,6 +863,13 @@ const make = Effect.gen(function* () {
     );
     yield* forkParked(
       runPeriodicLoop("Bot stale run watchdog", STALE_RUN_SWEEP_INTERVAL, sweepStaleRuns),
+    );
+    yield* forkParked(
+      runPeriodicLoop(
+        "Bot new issue triage",
+        ISSUE_TRIAGE_SWEEP_INTERVAL,
+        Option.isSome(issueTriage) ? issueTriage.value.sweepNewIssues : () => Effect.void,
+      ),
     );
   });
 

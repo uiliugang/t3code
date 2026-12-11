@@ -842,6 +842,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "bot-auto-triage-new-issues",
+    title: msg("Pre-triage newly assigned issues"),
+    to: "/settings/bot",
+    targetId: "bot",
+    scope: "environment",
+    botOnly: true,
+    searchTerms: [
+      msg("bot incremental new issue triage read-only proposal inbox watermark"),
+      "新增需求 预分诊 增量 提议 卡片 水位线 只读",
+    ],
+  },
+  {
     id: "bot-custom-instructions",
     title: msg("Custom instructions"),
     to: "/settings/bot",

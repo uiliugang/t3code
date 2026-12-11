@@ -852,6 +852,7 @@ describe("native subagent defaults and profile routing", () => {
     expect(defaults.botEntryPlacement).toBe(DEFAULT_BOT_ENTRY_PLACEMENT);
     expect(defaults.botActivityWindow).toBe(DEFAULT_BOT_ACTIVITY_WINDOW);
     expect(defaults.botWechatEnabled).toBe(false);
+    expect(defaults.botAutoTriageNewIssues).toBe(false);
     expect(BOT_ENTRY_PLACEMENTS).toEqual(["sidebar_footer", "composer_top"]);
     expect(BOT_ACTIVITY_WINDOWS).toEqual(["1h", "6h", "24h", "7d", "all"]);
     expect(botActivityWindowDurationMs("24h")).toBe(86_400_000);
