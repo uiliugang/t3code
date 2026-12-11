@@ -110,65 +110,6 @@ export function deriveThreadTurnSubagents(
   };
 }
 
-function agentTabIdentity(subagent: Subagent): string {
-  if (subagent.childThreadId !== null) return `child:${subagent.childThreadId}`;
-  if (subagent.remoteChild !== undefined) {
-    return `remote:${subagent.remoteChild.environmentId}:${subagent.remoteChild.threadId}`;
-  }
-  return `node:${subagent.id}`;
-}
-
-function isLaterSubagentRecord(candidate: Subagent, existing: Subagent): boolean {
-  const candidateOrder = orderKey(candidate);
-  const existingOrder = orderKey(existing);
-  if (candidateOrder !== existingOrder) return candidateOrder > existingOrder;
-  const candidateUpdated = DateTime.toEpochMillis(candidate.updatedAt);
-  const existingUpdated = DateTime.toEpochMillis(existing.updatedAt);
-  if (candidateUpdated !== existingUpdated) return candidateUpdated > existingUpdated;
-  if (isActiveSubagentStatus(candidate.status) !== isActiveSubagentStatus(existing.status)) {
-    return isActiveSubagentStatus(candidate.status);
-  }
-  return candidate.id.localeCompare(existing.id) > 0;
-}
-
-export function deriveThreadAgentTabs(
-  projection: Pick<Projection, "runs" | "subagents">,
-): ThreadTurnSubagents | null {
-  const turn = deriveThreadTurnSubagents({
-    ...projection,
-    subagents: projection.subagents.filter(
-      (agent) => agent.origin === "app_owned" && agent.createdBy === "user",
-    ),
-  });
-  if (turn === null) return null;
-  const eligible = turn.subagents.filter(
-    (agent) =>
-      ((turn.turnActive || turn.latestTurn) && agent.runId === turn.runId) ||
-      isActiveSubagentStatus(agent.status) ||
-      agent.workflow !== undefined,
-  );
-  if (eligible.length === 0) return null;
-  const subagents: Subagent[] = [];
-  const indexByIdentity = new Map<string, number>();
-  for (const agent of eligible) {
-    const identity = agentTabIdentity(agent);
-    const existingIndex = indexByIdentity.get(identity);
-    if (existingIndex === undefined) {
-      indexByIdentity.set(identity, subagents.length);
-      subagents.push(agent);
-    } else if (isLaterSubagentRecord(agent, subagents[existingIndex]!)) {
-      subagents[existingIndex] = agent;
-    }
-  }
-  let liveCount = 0;
-  let settledCount = 0;
-  for (const subagent of subagents) {
-    if (isActiveSubagentStatus(subagent.status)) liveCount += 1;
-    else if (isTerminalSubagentStatus(subagent.status)) settledCount += 1;
-  }
-  return { ...turn, subagents, liveCount, settledCount };
-}
-
 export function resolveSubagentPillSegment(
   turn: ThreadTurnSubagents | null,
   t: UiTranslator = translateUi.bind(null, "en"),

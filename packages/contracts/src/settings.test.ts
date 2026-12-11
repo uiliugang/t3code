@@ -800,7 +800,7 @@ describe("native subagent defaults and profile routing", () => {
       id: "provider:antigravity",
       name: "Antigravity",
       providerInstanceId: "antigravity",
-      capabilities: { queuedDelegate: false, mcpDelegate: true },
+      capabilities: { mcpDelegate: true },
       tiers: [
         { id: "default", slug: "default", name: "Default" },
         {
@@ -815,6 +815,14 @@ describe("native subagent defaults and profile routing", () => {
     };
     expect(
       decodeServerSettings({ delegationProfiles: [providerProfile] }).delegationProfiles[0],
+    ).toEqual(providerProfile);
+    // Persisted profiles written before queued delegation removal still decode cleanly.
+    expect(
+      decodeServerSettings({
+        delegationProfiles: [
+          { ...providerProfile, capabilities: { queuedDelegate: false, mcpDelegate: true } },
+        ],
+      }).delegationProfiles[0],
     ).toEqual(providerProfile);
     expect(() =>
       decodeServerSettings({

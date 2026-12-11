@@ -1,5 +1,4 @@
 import { parseMarkdownFileLink } from "./markdownLinks.ts";
-import { parseGoalCommand, type OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 import { trimMessageText } from "./model.ts";
 
 export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
@@ -173,21 +172,6 @@ export function isSlashCommand(message: {
   readonly attachments: ReadonlyArray<unknown>;
 }): boolean {
   return message.attachments.length === 0 && /^\/[\w:-]+(?:\s|$)/u.test(message.text.trim());
-}
-
-export function isDelegatableQueuedMessage(message: OrchestrationV2ConversationMessage): boolean {
-  return (
-    message.createdBy === "user" &&
-    message.senderThreadId === undefined &&
-    message.context?.guest === undefined &&
-    message.notification === undefined &&
-    message.delegatedCompletion === undefined &&
-    message.workflowScript !== true &&
-    parseGoalCommand(message) === null &&
-    (!isSlashCommand(message) ||
-      (message.context?.records.some((record) => record.kind === "skill") === true &&
-        !/^\/(?:logout|compact|clear|context|goal)(?:\s|$)/iu.test(message.text.trim())))
-  );
 }
 
 /** `/clear` as the whole message arms a fresh session instead of sending. */

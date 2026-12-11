@@ -67,7 +67,7 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
           subagentDelegationMode: (state.settings ?? DEFAULT_UNIFIED_SETTINGS)
             .subagentDelegationMode,
         },
-        environment: { capabilities: { queuedRunDelegation: true } },
+        environment: { capabilities: {} },
       },
     },
   })) as never,
@@ -353,9 +353,9 @@ it("confirms deletion and disables editing for read-only access", async () => {
   await expect.element(actions).toBeDisabled();
 });
 
-it("orders profile name first with initial focus, hides Use model defaults when only unsupported options exist, and blocks non-read-only providers", async () => {
+it("orders profile name first with initial focus, hides Use model defaults when only unsupported options exist, and allows non-read-only providers", async () => {
   setup();
-  const unsupportedProvider: ServerProvider = {
+  const nonReadOnlyProvider: ServerProvider = {
     instanceId: ProviderInstanceId.make("cursor"),
     driver: ProviderDriverKind.make("cursor"),
     displayName: "Cursor",
@@ -370,7 +370,7 @@ it("orders profile name first with initial focus, hides Use model defaults when 
     slashCommands: [],
     skills: [],
   };
-  state.providers = [{ ...state.providers[0]!, supportsReadOnly: true }, unsupportedProvider];
+  state.providers = [{ ...state.providers[0]!, supportsReadOnly: true }, nonReadOnlyProvider];
   state.profiles = [
     {
       id: "legacy-options",
@@ -385,8 +385,8 @@ it("orders profile name first with initial focus, hides Use model defaults when 
       },
     },
     {
-      id: "unsupported",
-      name: "Non read-only",
+      id: "cursor-profile",
+      name: "Cursor profile",
       modelSelection: {
         instanceId: ProviderInstanceId.make("cursor"),
         model: "cursor-model",
@@ -395,7 +395,7 @@ it("orders profile name first with initial focus, hides Use model defaults when 
   ];
   await using screen = await render(<Editor />);
 
-  // Dialog field order: Agent profile name -> Provider and model -> Subagent prompt, and non-read-only providers are excluded on create.
+  // Dialog field order: Agent profile name -> Provider and model -> Subagent prompt, and all enabled providers are available.
   await screen.getByRole("button", { name: "Add agent profile", exact: true }).click();
   const dialog = page.getByRole("dialog");
   const nameInput = dialog.getByRole("textbox", { name: "Agent profile name" });
@@ -411,8 +411,7 @@ it("orders profile name first with initial focus, hides Use model defaults when 
   await modelButton.click();
   await expect.element(modelButton).toHaveAttribute("aria-expanded", "true");
   await expect.element(page.getByText("Test model", { exact: true })).toBeVisible();
-  await expect.element(page.getByText("Cursor model", { exact: true })).not.toBeInTheDocument();
-  await expect.element(page.getByRole("button", { name: "Cursor" })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Cursor" })).toBeVisible();
   await userEvent.keyboard("{Escape}");
   await expect.element(modelButton).toHaveAttribute("aria-expanded", "false");
   await expect.element(modelButton).toHaveFocus();
@@ -428,82 +427,8 @@ it("orders profile name first with initial focus, hides Use model defaults when 
   await userEvent.keyboard("{Escape}");
   await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
 
-  // Editing an existing profile whose provider lacks supportsReadOnly shows an alert and disables Save.
-  await screen.getByRole("button", { name: "Actions for Non read-only" }).click();
-  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
-  await expect
-    .element(
-      page
-        .getByRole("alert")
-        .getByText("This provider does not support read-only delegation. Choose another model."),
-    )
-    .toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "Save changes", exact: true }))
-    .toBeDisabled();
-});
-
-it("saves profile routing metadata and independent delegation scopes", async () => {
-  setup();
-  await using screen = await render(<Editor />);
-  await screen.getByRole("button", { name: "Actions for First" }).click();
-  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
-  await userEvent.type(page.getByRole("textbox", { name: "Slug", exact: true }), "review");
-  await userEvent.type(
-    page.getByRole("textbox", { name: "Description", exact: true }),
-    "Inspect patches",
-  );
-  await page.getByRole("checkbox", { name: "Queued message delegation", exact: true }).click();
-  await page.getByRole("button", { name: "Save changes", exact: true }).click();
-  expect(state.update).toHaveBeenCalledWith(
-    expect.objectContaining({
-      input: {
-        patch: {
-          updateDelegationProfile: {
-            type: "save",
-            profile: expect.objectContaining({
-              slug: "review",
-              description: "Inspect patches",
-              capabilities: { queuedDelegate: false },
-            }),
-          },
-        },
-      },
-    }),
-  );
-});
-
-it("saves an MCP-only profile on a provider without read-only support", async () => {
-  setup();
-  const unsupportedProvider: ServerProvider = {
-    instanceId: ProviderInstanceId.make("cursor"),
-    driver: ProviderDriverKind.make("cursor"),
-    displayName: "Cursor",
-    supportsReadOnly: false,
-    enabled: true,
-    installed: true,
-    version: null,
-    status: "ready",
-    auth: { status: "authenticated" },
-    checkedAt: "2026-11-30T00:00:00.000Z",
-    models: [{ slug: "cursor-model", name: "Cursor model", isCustom: false, capabilities: null }],
-    slashCommands: [],
-    skills: [],
-  };
-  state.providers = [{ ...state.providers[0]!, supportsReadOnly: true }, unsupportedProvider];
-  state.profiles = [
-    {
-      id: "mcp-only",
-      name: "MCP only",
-      capabilities: { queuedDelegate: false },
-      modelSelection: {
-        instanceId: ProviderInstanceId.make("cursor"),
-        model: "cursor-model",
-      },
-    },
-  ];
-  await using screen = await render(<Editor />);
-  await screen.getByRole("button", { name: "Actions for MCP only" }).click();
+  // Editing an MCP profile on a provider without supportsReadOnly stays saveable without an alert.
+  await screen.getByRole("button", { name: "Actions for Cursor profile" }).click();
   await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
   const save = page.getByRole("button", { name: "Save changes", exact: true });
@@ -517,15 +442,44 @@ it("saves an MCP-only profile on a provider without read-only support", async ()
         updateDelegationProfile: {
           type: "save",
           profile: {
-            id: "mcp-only",
-            name: "MCP only",
-            capabilities: { queuedDelegate: false },
+            id: "cursor-profile",
+            name: "Cursor profile",
             modelSelection: { instanceId: "cursor", model: "cursor-model" },
           },
         },
       },
     },
   });
+});
+
+it("saves profile routing metadata and MCP delegation toggle", async () => {
+  setup();
+  await using screen = await render(<Editor />);
+  await screen.getByRole("button", { name: "Actions for First" }).click();
+  await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+  await userEvent.type(page.getByRole("textbox", { name: "Slug", exact: true }), "review");
+  await userEvent.type(
+    page.getByRole("textbox", { name: "Description", exact: true }),
+    "Inspect patches",
+  );
+  await page.getByRole("checkbox", { name: "MCP delegate_task", exact: true }).click();
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  expect(state.update).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: {
+        patch: {
+          updateDelegationProfile: {
+            type: "save",
+            profile: expect.objectContaining({
+              slug: "review",
+              description: "Inspect patches",
+              capabilities: { mcpDelegate: false },
+            }),
+          },
+        },
+      },
+    }),
+  );
 });
 
 it("alerts on an out-of-range max concurrent threads value", async () => {
@@ -832,7 +786,7 @@ it("defaults to unified MCP delegation, shows Antigravity with a default inherit
             id: "provider:antigravity",
             name: "Antigravity",
             providerInstanceId: "antigravity",
-            capabilities: { queuedDelegate: false, mcpDelegate: true },
+            capabilities: { mcpDelegate: true },
             tiers: [
               expect.objectContaining({ id: "default", slug: "default", name: "Default" }),
               expect.objectContaining({
@@ -895,7 +849,7 @@ it("edits an inheriting global agent profile without requiring a fixed model", a
     {
       id: "inherit-global",
       name: "General Helper",
-      capabilities: { queuedDelegate: false, mcpDelegate: true },
+      capabilities: { mcpDelegate: true },
       prompt: "Stay concise.",
     },
   ];
@@ -919,7 +873,7 @@ it("edits an inheriting global agent profile without requiring a fixed model", a
           profile: {
             id: "inherit-global",
             name: "General Reviewer",
-            capabilities: { queuedDelegate: false, mcpDelegate: true },
+            capabilities: { mcpDelegate: true },
             prompt: "Stay concise.",
           },
         },

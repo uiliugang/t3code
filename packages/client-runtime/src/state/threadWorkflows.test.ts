@@ -102,28 +102,6 @@ describe("thread workflows", () => {
     expect(threadSupportsProviderHandoff({ ...projection, providerThreads: [] })).toBe(false);
   });
 
-  it.each([
-    { sideChat: false, readOnlyWorkspace: false, status: "running", eligible: true },
-    { sideChat: true, readOnlyWorkspace: false, status: "running", eligible: false },
-    { sideChat: false, readOnlyWorkspace: true, status: "running", eligible: false },
-    { sideChat: false, readOnlyWorkspace: false, status: "preparing", eligible: false },
-  ])(
-    "gates delegation for sideChat=$sideChat readOnlyWorkspace=$readOnlyWorkspace and a $status run",
-    ({ sideChat, readOnlyWorkspace, status, eligible }) => {
-      const state = deriveThreadQueueWorkflowState({
-        thread: { id: "thread", lineage: { sideChat, readOnlyWorkspace } },
-        runs: [{ id: "active", status, rootNodeId: "root" }],
-        turnItems: [],
-        messages: [],
-        providerThreads: [],
-        providerTurns: [],
-        providerSessions: [],
-      } as never);
-
-      expect(state.canDelegate).toBe(eligible);
-    },
-  );
-
   it("sorts queued messages and gates promotion from capabilities", () => {
     const state = deriveThreadQueueWorkflowState({
       thread: { id: "thread", activeProviderThreadId: "provider-thread" },

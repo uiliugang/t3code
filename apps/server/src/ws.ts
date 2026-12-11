@@ -2725,16 +2725,7 @@ export const layerWsRpc = (
                 ).pipe(Effect.provide(intakeContext)),
               )
               .pipe(
-                Effect.map((result) => {
-                  const child =
-                    command.type === "queued-run.delegate"
-                      ? result.storedEvents.find(({ event }) => event.type === "thread.created")
-                      : undefined;
-                  return {
-                    sequence: result.sequence,
-                    ...(child === undefined ? {} : { childThreadId: child.event.threadId }),
-                  };
-                }),
+                Effect.map((result) => ({ sequence: result.sequence })),
                 Effect.mapError((cause) => {
                   if (cause._tag === "EnvironmentAuthorizationError") return cause;
                   const detail = userFacingDispatchErrorMessage(cause);
@@ -2804,7 +2795,6 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: dispatchOrchestrationCommand,
-        [ORCHESTRATION_V2_WS_METHODS.delegateQueuedRun]: dispatchOrchestrationCommand,
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
           threadManagement.forceStopThread(input),

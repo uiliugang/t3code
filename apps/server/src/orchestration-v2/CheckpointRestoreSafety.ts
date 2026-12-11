@@ -92,10 +92,9 @@ const isCheckoutRestoreIsolated = Effect.fn("orchestrationV2.isCheckpointRestore
         const folderPathsByWorkspace = new Map<string, ReadonlyArray<string>>();
         for (const otherThread of threads) {
           if (otherThread.id === thread.id || otherThread.deletedAt !== null) continue;
-          // An idle read-only shared thread that only answered questions never touched the shared worktree.
+          // An idle side chat that only answered questions never touched the shared worktree.
           if (
-            (otherThread.lineage.sideChat === true ||
-              otherThread.lineage.readOnlyWorkspace === true) &&
+            otherThread.lineage.sideChat === true &&
             otherThread.activeRunId === null &&
             otherThread.worktreePath === worktreePath
           ) {

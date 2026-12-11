@@ -286,7 +286,7 @@ function ProviderSubagentRow({
       id: effectiveProfile.id,
       name: entry.displayName.slice(0, 80),
       providerInstanceId: entry.instanceId,
-      capabilities: { queuedDelegate: false, mcpDelegate: true },
+      capabilities: { mcpDelegate: true },
       tiers: [...tiers],
     };
     const result = await update({

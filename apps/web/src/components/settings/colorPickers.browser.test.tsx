@@ -4,7 +4,6 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { type ReactNode } from "react";
 
 import { act, render } from "../../../test/render";
-import { AgentStatusColorsSettings } from "./AgentStatusColorsSettings";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { useState } from "react";
 import { ThemeColorField } from "./ThemeColorPicker";
@@ -75,36 +74,6 @@ function ControlledThemeField() {
   const [value, setValue] = useState("#408080");
   return <ThemeColorField role="accent" value={value} onChange={(_, next) => setValue(next)} />;
 }
-
-it("expands agent color controls inline and collapses them with the same trigger", async () => {
-  await using screen = await render(<AgentStatusColorsSettings />);
-  const trigger = screen.getByRole("button", { name: "Agent status colors" });
-  const color = screen.getByRole("textbox", { name: "Working HEX" });
-  await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
-  await expect.element(color).not.toBeInTheDocument();
-  await act(async () => trigger.element().focus());
-  await userEvent.keyboard("{Enter}");
-  await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
-  await expect.element(color).toBeVisible();
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-  await userEvent.click(trigger);
-  await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
-  await expect.element(color).not.toBeInTheDocument();
-});
-
-it("clears an invalid agent color draft when restoring all defaults", async () => {
-  await using screen = await render(<AgentStatusColorsSettings />);
-  await userEvent.click(screen.getByRole("button", { name: "Agent status colors" }));
-  const color = screen.getByRole("textbox", { name: "Working HEX" });
-  const defaultColor = (color.element() as HTMLInputElement).value;
-  await userEvent.fill(color, "#xyz");
-  await userEvent.keyboard("{Enter}");
-  await expect.element(color).toHaveAttribute("aria-invalid", "true");
-
-  await userEvent.click(screen.getByRole("button", { name: "Restore all defaults" }));
-  await expect.element(color).toHaveValue(defaultColor);
-  await expect.element(color).not.toHaveAttribute("aria-invalid");
-});
 
 describe("theme color field", () => {
   it("jumps hue to both endpoints without changing saturation or brightness", async () => {

@@ -446,27 +446,6 @@ it.effect(
         policy.resolve({ thread: { ...sideChat, workspace }, modelSelection }),
       ).pipe(Effect.provide(sharedLayer));
       assert.equal(boundReadOnly.approvalPolicy, "never");
-      const readOnlyDelegated = {
-        ...thread,
-        lineage: { ...thread.lineage, readOnlyWorkspace: true },
-      };
-      const delegatedReadOnly = yield* RuntimePolicy.RuntimePolicyV2.use((policy) =>
-        policy.resolve({ thread: readOnlyDelegated, modelSelection }),
-      ).pipe(Effect.provide(sharedLayer));
-      assert.deepEqual(delegatedReadOnly.sandboxPolicy, { type: "readOnly" });
-      assert.equal(delegatedReadOnly.approvalPolicy, "never");
-      const boundDelegatedReadOnly = yield* RuntimePolicy.RuntimePolicyV2.use((policy) =>
-        policy.resolve({ thread: { ...readOnlyDelegated, workspace }, modelSelection }),
-      ).pipe(Effect.provide(sharedLayer));
-      assert.deepEqual(boundDelegatedReadOnly.sandboxPolicy, { type: "readOnly" });
-      assert.equal(boundDelegatedReadOnly.approvalPolicy, "never");
-      const unsupportedDelegatedReadOnly = yield* RuntimePolicy.RuntimePolicyV2.use((policy) =>
-        policy.resolve({
-          thread: readOnlyDelegated,
-          modelSelection: { instanceId: grokInstanceId, model: "grok-4" },
-        }),
-      ).pipe(Effect.provide(sharedLayer), Effect.result);
-      assert.isTrue(unsupportedDelegatedReadOnly._tag === "Failure");
       const inPlaceFork = {
         ...thread,
         id: ThreadId.make("fork-child"),

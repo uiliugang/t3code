@@ -28,7 +28,7 @@ const config = Schema.decodeSync(ServerConfig)({
     platform: { os: "linux", arch: "x64" },
     serverVersion: "1.0.0",
     orchestrationProtocolVersion: 2,
-    capabilities: { queuedRunDelegation: true },
+    capabilities: {},
   },
   auth: {
     policy: "loopback-browser",
@@ -141,10 +141,7 @@ async function resetClientSettings() {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   initializeI18n();
   await ensureClientSettingsHydrated();
-  await persistClientSettingsPatch(
-    { sideThreadOpenTarget: "panel", agentStatusColors: {} },
-    async () => {},
-  );
+  await persistClientSettingsPatch({ sideThreadOpenTarget: "panel" }, async () => {});
 }
 
 it("saves sideThreadOpenTarget on /settings/agents even when ?project= is in the URL", async () => {
@@ -166,16 +163,14 @@ it("saves sideThreadOpenTarget on /settings/agents even when ?project= is in the
   );
 
   await expect.element(screen.getByText("No agent profiles yet.")).toBeVisible();
-  await screen
-    .getByRole("combobox", { name: "Open automatic subagents and side chats in" })
-    .click();
+  await screen.getByRole("combobox", { name: "Open subagents and side chats in" }).click();
   await page.getByRole("option", { name: "Main view", exact: true }).click();
   await vi.waitFor(() => expect(getClientSettings().sideThreadOpenTarget).toBe("main"));
   await expect.element(page.getByText("Setting not saved")).not.toBeInTheDocument();
 
   await screen
     .getByRole("button", {
-      name: "Reset where automatic subagents and side chats open to default",
+      name: "Reset where subagents and side chats open to default",
     })
     .click();
   await vi.waitFor(() => expect(getClientSettings().sideThreadOpenTarget).toBe("panel"));
@@ -200,9 +195,7 @@ it("keeps agent profiles and local display settings usable when a stale ?project
   );
 
   await expect.element(screen.getByText("No agent profiles yet.")).toBeVisible();
-  await screen
-    .getByRole("combobox", { name: "Open automatic subagents and side chats in" })
-    .click();
+  await screen.getByRole("combobox", { name: "Open subagents and side chats in" }).click();
   await page.getByRole("option", { name: "Main view", exact: true }).click();
   await vi.waitFor(() => expect(getClientSettings().sideThreadOpenTarget).toBe("main"));
 });
@@ -229,9 +222,7 @@ it("keeps subagent display settings editable when the environment is offline or 
     await expect
       .element(screen.getByText("Connect an environment to manage agent profiles."))
       .toBeVisible();
-    await screen
-      .getByRole("combobox", { name: "Open automatic subagents and side chats in" })
-      .click();
+    await screen.getByRole("combobox", { name: "Open subagents and side chats in" }).click();
     await page.getByRole("option", { name: "Main view", exact: true }).click();
     await vi.waitFor(() => expect(getClientSettings().sideThreadOpenTarget).toBe("main"));
   }

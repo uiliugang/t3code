@@ -159,8 +159,6 @@ import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
-import { ThreadAgentTabs } from "./ThreadAgentTabs";
-import { MAIN_AGENT_TAB, ThreadAgentTabsContext } from "./threadAgentTabsContext";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 
@@ -736,16 +734,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
-  const agentWorkspace = use(ThreadAgentTabsContext);
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
-    timelineEntries: agentWorkspace
-      ? timelineEntries.filter(
-          (entry) =>
-            entry.kind !== "event" ||
-            entry.projectedItem.item.type !== "subagent" ||
-            !agentWorkspace.members.has(entry.projectedItem.item.subagentId),
-        )
-      : timelineEntries,
+    timelineEntries,
     pendingApprovalRequestIds,
     latestRun,
     runningRunId,
@@ -764,41 +754,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
   });
-  const agentTabsRowId =
-    agentWorkspace &&
-    (
-      rawRows.findLast((row) => row.kind === "working") ??
-      rawRows.find((row) => row.kind === "turn-fold" && row.runId === agentWorkspace.runId)
-    )?.id;
-  const agentTabsRowIndex = agentTabsRowId
-    ? rawRows.findIndex((row) => row.id === agentTabsRowId)
-    : -1;
-  const hidesMainReply = (row: TimelineRow, index: number) =>
-    agentWorkspace?.detail != null &&
-    agentTabsRowIndex !== -1 &&
-    index > agentTabsRowIndex &&
-    (row.kind === "assistant-meta" ||
-      (row.kind === "message" && row.message.role === "assistant")) &&
-    row.message.runId === agentWorkspace.runId;
-  const rawFindRowIndex = activeFindMatch
-    ? rawRows.findIndex((row) => row.id === activeFindMatch.entryId)
-    : -1;
-  const rawFindRow = rawRows[rawFindRowIndex];
-  const agentFindTarget =
-    findActive && rawFindRow ? `${listIdentityKey}\0${findNavigationId}\0${rawFindRow.id}` : null;
-  const mainReplyHidden = rawFindRow !== undefined && hidesMainReply(rawFindRow, rawFindRowIndex);
-  const handledAgentFindTarget = useRef<string | null>(null);
-  const selectAgent = agentWorkspace?.select;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- find navigation reveals a hidden reply without taking focus from the search field
-  useEffect(() => {
-    if (agentFindTarget === handledAgentFindTarget.current) return;
-    handledAgentFindTarget.current = agentFindTarget;
-    if (agentFindTarget && mainReplyHidden) selectAgent?.(MAIN_AGENT_TAB, { focus: false });
-  }, [agentFindTarget, mainReplyHidden, selectAgent]);
-  const rows = useStableRows(
-    agentWorkspace ? rawRows.filter((row, index) => !hidesMainReply(row, index)) : rawRows,
-    listIdentityKey,
-  );
+  const rows = useStableRows(rawRows, listIdentityKey);
   const rewindingStartIndex =
     rewindingFromMessageId === null
       ? -1
@@ -1668,9 +1624,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
             data-timeline-root="true"
           >
             <AudioPreviewUnmountContext value={onAudioUnmount}>
-              <TimelineRowContent row={item} showAgentTabs={item.id === agentTabsRowId} />
+              <TimelineRowContent row={item} />
             </AudioPreviewUnmountContext>
-            {item.id === agentTabsRowId ? <AgentDetailSlot /> : null}
           </div>
         </div>
       </TimelineRowCtx>
@@ -1690,16 +1645,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onGrow={onFooterGrow}
       status={footerStatus}
     >
-      {agentWorkspace && !agentTabsRowId ? (
-        <div className="messages-timeline-row-frame">
-          <div className="chat-content-lane flex min-h-11 items-center border-b border-border/60">
-            <ThreadAgentTabs />
-          </div>
-          <div className="chat-content-lane">
-            <AgentDetailSlot />
-          </div>
-        </div>
-      ) : null}
       {gapControls(null)}
       {footer}
       {showFallbackSpeed ? (
@@ -1854,11 +1799,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
 });
 
-function AgentDetailSlot() {
-  // The mounted row can be reused without re-running renderItem when only the selected agent changes.
-  return use(ThreadAgentTabsContext)?.detail ?? null;
-}
-
 function TimelineHistoryControl(props: MessagesTimelineHistoryControls) {
   const t = useUiTranslation();
   const messages = useMessages();
@@ -2006,13 +1946,7 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
-const TimelineRowContent = memo(function TimelineRowContent({
-  row,
-  showAgentTabs,
-}: {
-  row: TimelineRow;
-  showAgentTabs?: boolean;
-}) {
+const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
   const isWorkLogRow =
@@ -2081,9 +2015,7 @@ const TimelineRowContent = memo(function TimelineRowContent({
           {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
         </WorkLogBlock>
       ) : null}
-      {row.kind === "turn-fold" ? (
-        <TurnFoldTimelineRow key={row.id} row={row} showAgentTabs={showAgentTabs === true} />
-      ) : null}
+      {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
@@ -2096,9 +2028,7 @@ const TimelineRowContent = memo(function TimelineRowContent({
       {row.kind === "sent-message" ? <SentMessageTimelineRow row={row} /> : null}
       {row.kind === "viewed-images" ? <ViewedImagesTimelineRow row={row} /> : null}
       {row.kind === "mcp-app" ? <McpAppTimelineRow row={row} /> : null}
-      {row.kind === "working" ? (
-        <WorkingTimelineRow row={row} showAgentTabs={showAgentTabs === true} />
-      ) : null}
+      {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
     </div>
@@ -2247,38 +2177,21 @@ function WorkHistorySkeleton() {
   );
 }
 
-function TurnFoldTimelineRow({
-  row,
-  showAgentTabs,
-}: {
-  row: Extract<TimelineRow, { kind: "turn-fold" }>;
-  showAgentTabs: boolean;
-}) {
+function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const t = useUiTranslation();
   const ctx = use(TimelineRowCtx);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
-  const fullLabel = formatTurnFoldLabel(row.label, t);
-  const compactDuration = showAgentTabs && row.label.duration;
   const label = (
     <>
-      {compactDuration ? (
-        <span aria-hidden className="shrink-0 sm:hidden">
-          {compactDuration}
-        </span>
-      ) : null}
-      <span
-        className={cn(showAgentTabs && "min-w-0 truncate", compactDuration && "max-sm:sr-only")}
-      >
-        {fullLabel}
-        {row.outputTokensPerSecond === undefined
-          ? null
-          : ` · ${t("{rate} tokens/s", {
-              rate: Math.round(row.outputTokensPerSecond * 10) / 10,
-            })}`}
-        {error ? ` · ${error}` : ""}
-      </span>
+      {formatTurnFoldLabel(row.label, t)}
+      {row.outputTokensPerSecond === undefined
+        ? null
+        : ` · ${t("{rate} tokens/s", {
+            rate: Math.round(row.outputTokensPerSecond * 10) / 10,
+          })}`}
+      {error ? ` · ${error}` : ""}
     </>
   );
 
@@ -2286,12 +2199,7 @@ function TurnFoldTimelineRow({
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
       <div className="relative flex items-center gap-1">
         {row.summaryOnly ? (
-          <div
-            className={cn(
-              "px-1 text-sm leading-relaxed text-muted-foreground tabular-nums",
-              showAgentTabs && "min-w-0 truncate sm:shrink-0",
-            )}
-          >
+          <div className="px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
             {label}
           </div>
         ) : (
@@ -2301,10 +2209,7 @@ function TurnFoldTimelineRow({
             data-scroll-anchor-ignore
             onClick={toggle}
             aria-busy={loading}
-            className={cn(
-              "flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-              showAgentTabs && "min-w-0 sm:shrink-0",
-            )}
+            className="flex cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
           >
             {label}
             {row.expanded ? (
@@ -2314,15 +2219,11 @@ function TurnFoldTimelineRow({
             )}
           </button>
         )}
-        {showAgentTabs ? (
-          <ThreadAgentTabs />
-        ) : (
-          <TimelineRowTimestamp
-            createdAt={row.createdAt}
-            timestampFormat={ctx.timestampFormat}
-            className="ms-auto"
-          />
-        )}
+        <TimelineRowTimestamp
+          createdAt={row.createdAt}
+          timestampFormat={ctx.timestampFormat}
+          className="ms-auto"
+        />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>

@@ -21,7 +21,6 @@ import { WS_METHODS } from "./rpc.ts";
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.usageLimitLogin]: AuthProvidersManageScope,
-  [ORCHESTRATION_V2_WS_METHODS.delegateQueuedRun]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverGetAgentActivity]: AuthOrchestrationReadScope,
   [WS_METHODS.assetsReadWorkspaceChunk]: AuthFilesystemReadScope,
   [WS_METHODS.attachmentsBeginUpload]: AuthOrchestrationOperateScope,

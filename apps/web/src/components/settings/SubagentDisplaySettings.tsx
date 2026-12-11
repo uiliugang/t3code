@@ -2,7 +2,6 @@ import { T, useGT } from "gt-react";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { isMacPlatform } from "../../lib/utils";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { AgentStatusColorsSettings } from "./AgentStatusColorsSettings";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
@@ -19,13 +18,13 @@ export function SubagentDisplaySettings() {
         {...setting("side-thread-open-target")}
         description={
           settings.sideThreadOpenTarget === "panel"
-            ? gt`Automatic subagents, side chats, and linked threads open here. ${{ modifier: modifierLabel }}-click or middle-click opens them in the main view. Tasks you delegate use agent tabs.`
-            : gt`Automatic subagents, side chats, and linked threads open here. ${{ modifier: modifierLabel }}-click or middle-click opens them in the side panel. Tasks you delegate use agent tabs.`
+            ? gt`Subagents, side chats, and linked threads open here. ${{ modifier: modifierLabel }}-click or middle-click opens them in the main view.`
+            : gt`Subagents, side chats, and linked threads open here. ${{ modifier: modifierLabel }}-click or middle-click opens them in the side panel.`
         }
         resetAction={
           settings.sideThreadOpenTarget !== DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget ? (
             <SettingResetButton
-              ariaLabel={gt`Reset where automatic subagents and side chats open to default`}
+              ariaLabel={gt`Reset where subagents and side chats open to default`}
               onClick={() =>
                 updateSettings({
                   sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
@@ -46,7 +45,7 @@ export function SubagentDisplaySettings() {
             <SelectTrigger
               size="sm"
               className="w-auto min-w-0"
-              aria-label={gt`Open automatic subagents and side chats in`}
+              aria-label={gt`Open subagents and side chats in`}
             >
               <SelectValue>
                 {settings.sideThreadOpenTarget === "panel" ? gt`Side panel` : gt`Main view`}
@@ -63,7 +62,6 @@ export function SubagentDisplaySettings() {
           </Select>
         }
       />
-      <AgentStatusColorsSettings />
     </SettingsSection>
   );
 }

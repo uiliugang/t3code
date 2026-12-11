@@ -171,9 +171,6 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           ...(input.sideChat || (workspaceLineage.sideChat && !input.isolateWorkspace)
             ? { sideChat: true }
             : {}),
-          ...(workspaceLineage.readOnlyWorkspace && !input.isolateWorkspace
-            ? { readOnlyWorkspace: true }
-            : {}),
           ...(input.isolateWorkspace || workspaceLineage.isolatedWorkspace
             ? { isolatedWorkspace: true }
             : {}),

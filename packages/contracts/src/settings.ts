@@ -391,13 +391,7 @@ export const VoiceTranscriptionDestination = Schema.Union([
 ]);
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
-const AgentStatusColors = Schema.Record(
-  Schema.String,
-  Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/)),
-);
-
 export const ClientSettingsSchema = Schema.Struct({
-  agentStatusColors: AgentStatusColors.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   uiLanguage: Schema.Literals(["en", "zh-CN"]).pipe(
     Schema.withDecodingDefault(Effect.succeed("zh-CN" as const)),
   ),
@@ -1568,7 +1562,7 @@ export function createDefaultProviderDelegationProfile(input: {
     id: defaultProviderDelegationProfileId(input.instanceId),
     name: (input.name?.trim() || input.instanceId).slice(0, 80),
     providerInstanceId: input.instanceId,
-    capabilities: { queuedDelegate: false, mcpDelegate: true },
+    capabilities: { mcpDelegate: true },
     tiers: [
       {
         id: DEFAULT_DELEGATION_TIER_ID,
@@ -1585,7 +1579,6 @@ const DelegationProfile = Schema.Struct({
   description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
   capabilities: Schema.optionalKey(
     Schema.Struct({
-      queuedDelegate: Schema.optionalKey(Schema.Boolean),
       mcpDelegate: Schema.optionalKey(Schema.Boolean),
     }),
   ),
@@ -2960,7 +2953,6 @@ export function requiredScopesForProjectMutation(
 }
 
 export const ClientSettingsPatch = Schema.Struct({
-  agentStatusColors: Schema.optionalKey(AgentStatusColors),
   uiLanguage: Schema.optionalKey(Schema.Literals(["en", "zh-CN"])),
   notificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),

@@ -2035,7 +2035,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 id: "provider:antigravity",
                 name: "Antigravity",
                 providerInstanceId: antigravityId,
-                capabilities: { queuedDelegate: false, mcpDelegate: true },
+                capabilities: { mcpDelegate: true },
                 tiers: [
                   {
                     id: "default",
@@ -2058,7 +2058,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                 id: "provider:codex",
                 name: "Codex",
                 providerInstanceId: codexInstanceId,
-                capabilities: { queuedDelegate: false, mcpDelegate: true },
+                capabilities: { mcpDelegate: true },
                 tiers: [
                   {
                     id: "codex-only",

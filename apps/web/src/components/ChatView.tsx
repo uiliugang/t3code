@@ -403,7 +403,6 @@ import {
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
-import { agentTabStatus } from "./chat/agentStatusColors";
 import { ReadOnlyComposerBar, ReadOnlyComposerLead } from "./chat/ReadOnlyComposerBar";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
@@ -2369,7 +2368,6 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const readOnlyAgentTab = parentPanel?.returnFromAgentTab !== undefined;
   const isArchived = activeThread?.archivedAt != null;
   const unarchivePending = unarchivePendingThreadKey === routeThreadKey;
   const handleUnarchiveThread = async () => {
@@ -2388,7 +2386,7 @@ export default function ChatView(props: ChatViewProps) {
       toastManager.add({ type: "error", title: t("Failed to unarchive thread") });
     }
   };
-  const composerMounted = !showProviderSubagentBar && !readOnlyAgentTab && !isArchived;
+  const composerMounted = !showProviderSubagentBar && !isArchived;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -4461,11 +4459,6 @@ export default function ChatView(props: ChatViewProps) {
           className="relative flex min-h-0 min-w-0 flex-1"
         >
           <ThreadFindCanvas
-            agentWorkspace={{
-              parent: sideChatParentPanel,
-              projection: embedded || isProviderSubagent ? null : serverProjection,
-              status: agentTabStatus(serverThread?.source, "idle"),
-            }}
             findOptions={{
               skills: timelineSkills,
               progressive: serverConfig?.threadFindProgressive === true,
@@ -4638,7 +4631,7 @@ export default function ChatView(props: ChatViewProps) {
                             : null,
                       })}
                   onOpenThread={onOpenRelatedThreadStable}
-                  parentThreadLink={readOnlyAgentTab ? null : parentThreadLink}
+                  parentThreadLink={parentThreadLink}
                   workflowOpening={workflowOpening}
                   supportsConversationRollback={supportsConversationRollback}
                   threadStartCheckpointAvailable={threadStartCheckpointAvailable}
@@ -4752,9 +4745,7 @@ export default function ChatView(props: ChatViewProps) {
                                 modelLabel={providerSubagentModelLabel}
                                 effortLabel={providerSubagentEffortLabel}
                                 status={providerSubagentStatus}
-                                onOpenParent={
-                                  parentPanel?.returnFromAgentTab ?? parentThreadLink?.open ?? null
-                                }
+                                onOpenParent={parentThreadLink?.open ?? null}
                                 actions={
                                   selectedProviderEntry?.driverKind === "antigravity" ? (
                                     <NativeChildWorkDialog
@@ -4765,40 +4756,23 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
-                            {(readOnlyAgentTab || isArchived) && !showProviderSubagentBar ? (
+                            {isArchived && !showProviderSubagentBar ? (
                               <ReadOnlyComposerBar
                                 actions={
-                                  isArchived ? (
-                                    canOperateThread ? (
-                                      <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        disabled={unarchivePending}
-                                        onClick={() => void handleUnarchiveThread()}
-                                      >
-                                        {gt`Unarchive`}
-                                      </Button>
-                                    ) : null
-                                  ) : (
+                                  canOperateThread ? (
                                     <Button
                                       variant="ghost"
                                       size="sm"
-                                      onClick={() =>
-                                        void navigate({
-                                          to: "/$environmentId/$threadId",
-                                          params: buildThreadRouteParams(routeThreadRef),
-                                        })
-                                      }
+                                      disabled={unarchivePending}
+                                      onClick={() => void handleUnarchiveThread()}
                                     >
-                                      {gt`Open thread`}
+                                      {gt`Unarchive`}
                                     </Button>
-                                  )
+                                  ) : null
                                 }
                               >
                                 <ReadOnlyComposerLead>
-                                  <span className="text-muted-foreground">
-                                    {isArchived ? t("Archived") : t("Read only")}
-                                  </span>
+                                  <span className="text-muted-foreground">{t("Archived")}</span>
                                 </ReadOnlyComposerLead>
                               </ReadOnlyComposerBar>
                             ) : null}
@@ -4903,10 +4877,7 @@ export default function ChatView(props: ChatViewProps) {
                                 activePendingIsResponding={activePendingIsResponding}
                                 respondingRequestIds={respondingRequestIds}
                                 runtimeMode={runtimeMode}
-                                readOnlySideChat={
-                                  activeThread?.lineage.sideChat === true ||
-                                  activeThread?.lineage.readOnlyWorkspace === true
-                                }
+                                readOnlySideChat={activeThread?.lineage.sideChat === true}
                                 defaultRuntimeMode={defaultRuntimeMode}
                                 lockedProvider={modelPickerLockedProvider}
                                 providerStatuses={providerStatuses as ServerProvider[]}

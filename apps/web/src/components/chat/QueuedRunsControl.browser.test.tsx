@@ -1,6 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import { type DelegationProfile, RunId } from "@t3tools/contracts";
+import { RunId } from "@t3tools/contracts";
 
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
@@ -13,31 +13,8 @@ const state = vi.hoisted(() => ({
   workflow: null as unknown,
   commandResult: undefined as unknown,
   command: vi.fn(),
-  canDelegate: false,
-  delegationSupported: false,
-  profiles: [] as ReadonlyArray<DelegationProfile>,
-  profilesAtom: null as Atom.Writable<ReadonlyArray<DelegationProfile>> | null,
   commandCalls: 0,
 }));
-
-vi.mock(import("../../state/server"), async (importOriginal) => {
-  const actual = await importOriginal();
-  const { Atom } = await import("effect/reactivity");
-  return {
-    ...actual,
-    serverEnvironment: {
-      ...actual.serverEnvironment,
-      configValueAtom: (() => {
-        const profiles = (state.profilesAtom ??= Atom.make(state.profiles).pipe(Atom.keepAlive));
-        return Atom.make((get) => ({
-          settings: { delegationProfiles: get(profiles) },
-          environment: { capabilities: { queuedRunDelegation: state.delegationSupported } },
-          providers: [],
-        }));
-      }) as never,
-    },
-  };
-});
 
 vi.mock(import("@t3tools/client-runtime/state/thread-workflows"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -83,13 +60,6 @@ vi.mock(import("../../state/threads"), async (importOriginal) => {
   return {
     ...actual,
     environmentThreadDetails: createEnvironmentThreadDetailAtoms(() => state.threadState),
-    threadEnvironment: {
-      ...actual.threadEnvironment,
-      delegateQueuedRun: {
-        ...actual.threadEnvironment.delegateQueuedRun,
-        permissionAtom: (() => Atom.make(state.canDelegate)) as never,
-      },
-    },
   };
 });
 
@@ -120,10 +90,6 @@ function setup() {
   state.commandResult = undefined;
   state.command.mockClear();
   state.commandCalls = 0;
-  state.canDelegate = false;
-  state.delegationSupported = false;
-  state.profiles = [];
-  state.profilesAtom = null;
 }
 
 const baseProps = {

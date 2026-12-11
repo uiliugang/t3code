@@ -564,7 +564,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         assert.isDefined(seeded);
         assert.strictEqual(seeded?.name, "Antigravity Team");
         assert.deepStrictEqual(seeded?.capabilities, {
-          queuedDelegate: false,
           mcpDelegate: true,
         });
         assert.lengthOf(seeded?.tiers ?? [], 1);
