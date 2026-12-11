@@ -1,3 +1,4 @@
+import type { ZenCookieAutoSyncSettings } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -14,13 +15,16 @@ export class BrowserCookieReader extends Context.Reference<{
   readonly readCookies: (
     urls: ReadonlyArray<string>,
     profileId?: string,
-    runtime?: "server",
+    runtime?: "desktop" | "server",
+    zenCookieAutoSync?: ZenCookieAutoSyncSettings,
   ) => Effect.Effect<Readonly<Record<string, string>>>;
   readonly registerFallback: (fallback: BrowserCookieFallback | null) => Effect.Effect<void>;
+  readonly isDesktopAvailable?: () => boolean;
 }>("t3/preview/BrowserCookieReader", {
   defaultValue: () => ({
     readCookies: () => Effect.succeed({}),
     registerFallback: () => Effect.void,
+    isDesktopAvailable: () => false,
   }),
 }) {}
 
@@ -34,7 +38,8 @@ const make = Effect.gen(function* () {
     readCookies: Effect.fn("BrowserCookieReader.readCookies")(function* (
       urls: ReadonlyArray<string>,
       profileId?: string,
-      runtime?: "server",
+      runtime?: "desktop" | "server",
+      zenCookieAutoSync?: ZenCookieAutoSyncSettings,
     ) {
       if (urls.length === 0) return {};
       const merged: Record<string, string> = {};
@@ -43,6 +48,7 @@ const make = Effect.gen(function* () {
           environmentId,
           urls,
           ...(profileId === undefined ? {} : { profileId }),
+          ...(zenCookieAutoSync === undefined ? {} : { zenCookieAutoSync }),
         });
         for (const [url, cookie] of Object.entries(fromDesktop)) {
           if (cookie.length > 0) merged[url] = cookie;
@@ -51,6 +57,7 @@ const make = Effect.gen(function* () {
       const missing = urls.filter((url) => !(url in merged));
       // Default desktop cookies and explicit server profiles belong to separate browsers.
       if (
+        runtime !== "desktop" &&
         (!desktopChannel.available || runtime === "server") &&
         missing.length > 0 &&
         fallback !== null
@@ -68,6 +75,7 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         fallback = next;
       }),
+    isDesktopAvailable: () => desktopChannel.available,
   };
 });
 

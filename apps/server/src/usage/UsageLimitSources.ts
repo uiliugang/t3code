@@ -1,4 +1,5 @@
 import {
+  DEFAULT_BROWSER_PROFILE_ID,
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   HttpQuotaResponse,
   UsageLimitSourceError,
@@ -12,6 +13,7 @@ import {
   settingsSecretLiteral,
   type UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
+  type ZenCookieAutoSyncSettings,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { hubRoutes } from "@t3tools/shared/usageLimits";
@@ -371,15 +373,62 @@ function samePlainValue(left: unknown, right: unknown): boolean {
 }
 
 function watchedUsageLimitSettings(
-  settings: Pick<ServerSettings, "usageLimitSources" | "secretProviders">,
+  settings: Pick<ServerSettings, "usageLimitSources" | "secretProviders" | "zenCookieAutoSync">,
 ) {
   const hasEnabledSecretSource = Object.values(settings.usageLimitSources).some(
     (config) => config.enabled && typeof config.managementKey !== "string",
   );
+  const hasEnabledCookieSource = Object.values(settings.usageLimitSources).some(
+    (config) =>
+      config.enabled &&
+      config.kind === "http" &&
+      config.format !== "openaiCosts" &&
+      (config.cookieDomains?.length ?? 0) > 0,
+  );
   return {
     usageLimitSources: settings.usageLimitSources,
     ...(hasEnabledSecretSource ? { secretProviders: settings.secretProviders } : {}),
+    ...(hasEnabledCookieSource ? { zenCookieAutoSync: settings.zenCookieAutoSync } : {}),
   };
+}
+
+function zenSyncedBrowserProfiles(
+  settings: ZenCookieAutoSyncSettings | undefined,
+): ReadonlyArray<string | undefined> {
+  if (!settings?.enabled || settings.mappings.length === 0) return [];
+  const profiles: Array<string | undefined> = [];
+  for (const mapping of settings.mappings) {
+    const profileId =
+      mapping.targetProfileId === DEFAULT_BROWSER_PROFILE_ID ? undefined : mapping.targetProfileId;
+    if (!profiles.includes(profileId)) profiles.push(profileId);
+  }
+  return profiles;
+}
+
+function httpQuotaAccountNeedsAuth(account: HttpQuotaAccount): boolean {
+  return account.status === "needs_auth" || account.error?.code === "auth_required";
+}
+
+function isHealthyHttpQuotaAccount(account: HttpQuotaAccount): boolean {
+  return (
+    !account.error &&
+    (account.status === undefined || account.status === "ok") &&
+    account.windows.length > 0
+  );
+}
+
+function encodeTargetCookies(
+  targets: ReadonlyMap<string, string>,
+  byUrl: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  const byHost: Record<string, string> = {};
+  for (const [host, targetUrl] of targets) {
+    const cookie = byUrl[targetUrl]?.trim();
+    if (cookie && !/[\r\n]/.test(cookie)) {
+      byHost[host] = cookie;
+    }
+  }
+  return byHost;
 }
 
 function missingManagementKey(config: UsageLimitSourceConfig): string {
@@ -391,6 +440,7 @@ function missingManagementKey(config: UsageLimitSourceConfig): string {
 interface ReadSourceOptions {
   readonly keepLastQuotaAccounts?: boolean;
   readonly providerInstances?: ServerSettings["providerInstances"];
+  readonly zenCookieAutoSync?: ZenCookieAutoSyncSettings;
 }
 
 /** @public */
@@ -582,64 +632,133 @@ export const make = Effect.gen(function* () {
           return { ...base, accounts: [], quotaAccounts };
         }
 
-        let request = HttpClientRequest.get(url).pipe(
-          HttpClientRequest.setHeader("Accept", "application/json"),
-        );
-        if (managementKey) {
-          request = request.pipe(
-            HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`),
-          );
-        }
+        const baseRequest = managementKey
+          ? HttpClientRequest.get(url).pipe(
+              HttpClientRequest.setHeader("Accept", "application/json"),
+              HttpClientRequest.setHeader("Authorization", `Bearer ${managementKey}`),
+            )
+          : HttpClientRequest.get(url).pipe(
+              HttpClientRequest.setHeader("Accept", "application/json"),
+            );
+        const executeHttpQuota = (byHost: Readonly<Record<string, string>>) => {
+          const request =
+            Object.keys(byHost).length > 0
+              ? baseRequest.pipe(
+                  HttpClientRequest.setHeader(
+                    USAGE_BROWSER_COOKIES_HEADER,
+                    encodeBrowserCookies(byHost),
+                  ),
+                )
+              : baseRequest;
+          return http
+            .execute(request)
+            .pipe(
+              Effect.flatMap(HttpClientResponse.filterStatusOk),
+              Effect.flatMap(decodeHttpQuotaResponse),
+              Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+              Effect.timeout("10 seconds"),
+              Effect.result,
+            );
+        };
+
+        const targets = new Map<string, string>();
         if (config.cookieDomains && config.cookieDomains.length > 0) {
-          const targets = new Map<string, string>();
           for (const domain of config.cookieDomains) {
             const normalized = normalizeCookieDomain(domain);
             if (normalized && !targets.has(normalized.host)) {
               targets.set(normalized.host, normalized.url);
             }
           }
-          if (targets.size > 0) {
-            const urls = [...targets.values()];
-            const dedicated = yield* cookieReader.readCookies(
-              urls,
-              usageLimitLoginProfile(id, config),
-              "server",
-            );
-            const missing = urls.filter((url) => !dedicated[url]);
-            const byUrl = {
-              ...(missing.length > 0 ? yield* cookieReader.readCookies(missing) : {}),
-              ...dedicated,
-            };
-            const byHost: Record<string, string> = {};
-            for (const [host, targetUrl] of targets) {
-              const cookie = byUrl[targetUrl]?.trim();
-              if (cookie && !/[\r\n]/.test(cookie)) {
-                byHost[host] = cookie;
+        }
+        const byUrl: Record<string, string> = {};
+        const zenUrlsUsed: Array<string> = [];
+        if (targets.size > 0) {
+          const urls = [...targets.values()];
+          const mergeCookies = (entries: Readonly<Record<string, string>>, fromZen = false) => {
+            for (const [targetUrl, cookie] of Object.entries(entries)) {
+              if (cookie.length > 0 && !(targetUrl in byUrl)) {
+                byUrl[targetUrl] = cookie;
+                if (fromZen) zenUrlsUsed.push(targetUrl);
               }
             }
-            if (Object.keys(byHost).length > 0) {
-              request = request.pipe(
-                HttpClientRequest.setHeader(
-                  USAGE_BROWSER_COOKIES_HEADER,
-                  encodeBrowserCookies(byHost),
-                ),
-              );
-            }
+          };
+          const missingUrls = () => urls.filter((targetUrl) => !(targetUrl in byUrl));
+
+          // Prefer Zen-synced desktop browser profiles over stale dedicated login profiles.
+          const zenProfiles = zenSyncedBrowserProfiles(options?.zenCookieAutoSync);
+          for (const profileId of zenProfiles) {
+            const missing = missingUrls();
+            if (missing.length === 0) break;
+            mergeCookies(
+              yield* cookieReader.readCookies(
+                missing,
+                profileId,
+                "desktop",
+                options?.zenCookieAutoSync,
+              ),
+              true,
+            );
+          }
+
+          const missingAfterZen = missingUrls();
+          if (missingAfterZen.length > 0) {
+            mergeCookies(
+              yield* cookieReader.readCookies(
+                missingAfterZen,
+                usageLimitLoginProfile(id, config),
+                "server",
+              ),
+            );
+          }
+
+          const missingAfterDedicated = missingUrls();
+          if (
+            missingAfterDedicated.length > 0 &&
+            !(zenProfiles.includes(undefined) && cookieReader.isDesktopAvailable?.() === true)
+          ) {
+            mergeCookies(yield* cookieReader.readCookies(missingAfterDedicated));
           }
         }
-        const result = yield* http
-          .execute(request)
-          .pipe(
-            Effect.flatMap(HttpClientResponse.filterStatusOk),
-            Effect.flatMap(decodeHttpQuotaResponse),
-            Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-            Effect.timeout("10 seconds"),
-            Effect.result,
-          );
+
+        const primaryByHost = encodeTargetCookies(targets, byUrl);
+        const result = yield* executeHttpQuota(primaryByHost);
         if (result._tag === "Failure") {
           return yield* httpFailure("Could not read the HTTP quota source.");
         }
-        const quotaAccounts = result.success.accounts.map((account) => {
+        let rawAccounts = result.success.accounts;
+        if (zenUrlsUsed.length > 0 && rawAccounts.some(httpQuotaAccountNeedsAuth)) {
+          const dedicated = yield* cookieReader.readCookies(
+            zenUrlsUsed,
+            usageLimitLoginProfile(id, config),
+            "server",
+          );
+          const fallbackByUrl: Record<string, string> = { ...byUrl };
+          let hasDifferentCookie = false;
+          for (const targetUrl of zenUrlsUsed) {
+            const cookie = dedicated[targetUrl];
+            if (cookie && cookie !== byUrl[targetUrl]) {
+              fallbackByUrl[targetUrl] = cookie;
+              hasDifferentCookie = true;
+            }
+          }
+          if (hasDifferentCookie) {
+            const retryByHost = encodeTargetCookies(targets, fallbackByUrl);
+            if (!samePlainValue(primaryByHost, retryByHost)) {
+              const retried = yield* executeHttpQuota(retryByHost);
+              if (retried._tag === "Success") {
+                const byId = new Map(
+                  retried.success.accounts.map((account) => [account.id, account]),
+                );
+                rawAccounts = rawAccounts.map((account) => {
+                  if (!httpQuotaAccountNeedsAuth(account)) return account;
+                  const candidate = byId.get(account.id);
+                  return candidate && isHealthyHttpQuotaAccount(candidate) ? candidate : account;
+                });
+              }
+            }
+          }
+        }
+        const quotaAccounts = rawAccounts.map((account) => {
           const binding =
             config.accountBindings && Object.hasOwn(config.accountBindings, account.id)
               ? config.accountBindings[account.id]
@@ -725,6 +844,9 @@ export const make = Effect.gen(function* () {
         return readSource(id as UsageLimitSourceId, config, {
           keepLastQuotaAccounts: true,
           providerInstances: settings?.providerInstances ?? {},
+          ...(settings?.zenCookieAutoSync === undefined
+            ? {}
+            : { zenCookieAutoSync: settings.zenCookieAutoSync }),
         });
       },
       { concurrency: "unbounded" },
@@ -750,6 +872,7 @@ export const make = Effect.gen(function* () {
       const snapshot = yield* readSource(id, config, {
         keepLastQuotaAccounts: true,
         providerInstances: settings.providerInstances,
+        zenCookieAutoSync: settings.zenCookieAutoSync,
       });
       const previous = yield* Ref.get(stateRef);
       yield* publish([...previous.filter((source) => source.id !== id), snapshot]);

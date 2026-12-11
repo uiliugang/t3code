@@ -7,6 +7,7 @@ import {
   DesktopBrowserEvent,
   type DesktopBrowserCommand as DesktopBrowserCommandType,
   type PreviewAutomationLoadError,
+  type ZenCookieAutoSyncSettings,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -71,6 +72,7 @@ export class DesktopBrowserChannel extends Context.Service<
       readonly environmentId: string;
       readonly urls: ReadonlyArray<string>;
       readonly profileId?: string;
+      readonly zenCookieAutoSync?: ZenCookieAutoSyncSettings;
     }) => Effect.Effect<Readonly<Record<string, string>>>;
   }
 >()("t3/preview/DesktopBrowserChannel") {}
@@ -378,6 +380,9 @@ const make = Effect.gen(function* () {
         environmentId: input.environmentId,
         urls: input.urls,
         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
+        ...(input.zenCookieAutoSync === undefined
+          ? {}
+          : { zenCookieAutoSync: input.zenCookieAutoSync }),
       }).pipe(
         Effect.andThen(Deferred.await(pending)),
         Effect.timeoutOption("3 seconds"),

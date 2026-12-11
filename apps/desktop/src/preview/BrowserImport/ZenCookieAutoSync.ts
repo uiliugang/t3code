@@ -120,6 +120,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (
   );
   const pathContext = yield* sourcePathContext;
   const platformContext = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const configureLock = yield* Semaphore.make(1);
   const statusRef = yield* Ref.make<ZenCookieAutoSyncStatus>({
     enabled: false,
     syncing: false,
@@ -490,7 +491,7 @@ const make = Effect.fn("ZenCookieAutoSync.make")(function* (
       (entry) => environmentChanged || !previousMappings.has(mappingSignature(entry.mapping)),
     );
     if (targets.length > 0) yield* initialSync(targets).pipe(Effect.provide(platformContext));
-  });
+  }, configureLock.withPermits(1));
 
   const syncBeforeNavigate = Effect.fn("ZenCookieAutoSync.syncBeforeNavigate")(function* (
     scopeKey?: string,
