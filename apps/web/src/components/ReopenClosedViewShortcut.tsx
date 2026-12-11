@@ -64,6 +64,7 @@ import {
   requirementsSearchFromIssuesSearch,
   type RequirementSearchPatch,
 } from "./requirements/requirementPanelSearch";
+import { resolveRequirementsDestinationNow } from "../lib/requirementsRoute";
 import { readPullRequestListPreferences } from "./pullRequest/pullRequestListPreferences";
 import { readWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 
@@ -311,27 +312,46 @@ export function ReopenClosedViewShortcut() {
         useRightPanelStore.getState().byThreadKey,
         ref,
       );
-      destination = linkOptions({
-        to: "/requirements",
-        search: patchRequirementsSearch(
+      const target = resolveRequirementsDestinationNow(
+        patchRequirementsSearch(
           requirementsSearchFromIssuesSearch(readIssueListPreferences()),
           requirementSelection(selected),
         ),
-      });
+      );
+      destination = linkOptions(
+        target.to === "/bot"
+          ? { to: "/bot", search: target.search }
+          : { to: "/requirements", search: target.search },
+      );
     } else if (globalRequirements) {
       const selected = selectSelectedRightPanelSurface(
         useRightPanelStore.getState().byThreadKey,
         ref,
       );
-      destination = linkOptions({
-        from: "/requirements",
-        to: "/requirements",
-        search: (previous) =>
-          patchRequirementsSearch(
-            previous as RequirementSearchPatch,
-            requirementSelection(selected),
-          ),
-      });
+      const selection = requirementSelection(selected);
+      const probe = resolveRequirementsDestinationNow({});
+      if (probe.to === "/bot") {
+        const { pathname, search } = router.state.location;
+        const previous =
+          pathname === "/requirements" || pathname === "/bot"
+            ? (search as RequirementSearchPatch)
+            : ({} as RequirementSearchPatch);
+        const target = resolveRequirementsDestinationNow(
+          patchRequirementsSearch(previous, selection),
+        );
+        destination = linkOptions(
+          target.to === "/bot"
+            ? { to: "/bot", search: target.search }
+            : { to: "/requirements", search: target.search },
+        );
+      } else {
+        // The board keeps the reader's filters; TanStack supplies the previous search.
+        destination = linkOptions({
+          to: "/requirements",
+          search: (previous: unknown) =>
+            patchRequirementsSearch(previous as RequirementSearchPatch, selection),
+        });
+      }
     } else {
       const draftId = thread === null ? drafts.getDraftIdByRef(ref) : null;
       destination =

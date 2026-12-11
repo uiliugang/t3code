@@ -3,7 +3,7 @@ import { RequirementDeliveryPanel } from "../requirements/RequirementDeliveryPan
 import { DraftFillButton } from "../requirements/DraftFillButton";
 import { ProjectTag } from "../requirements/ProjectTag";
 import { useNavigate } from "@tanstack/react-router";
-import { lazy, Suspense, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   CommandId,
   type EnvironmentId,
@@ -56,8 +56,6 @@ import {
 import { Select, SelectTrigger, SelectValue, SelectPopup, SelectItem } from "../ui/select";
 import { Menu, MenuTrigger, MenuPopup, MenuItem } from "../ui/menu";
 
-import type { RequirementsSearch } from "../../routes/_chat.requirements";
-
 const commandId = () => CommandId.make(randomUUID());
 const textLines = (text: string) =>
   text
@@ -93,44 +91,6 @@ function WorkItemSelect(props: {
       </SelectPopup>
     </Select>
   );
-}
-
-const RequirementBoard = lazy(() =>
-  import("../requirements/RequirementsPage").then((module) => ({
-    default: module.RequirementBoard,
-  })),
-);
-
-export function ThreadWorkItemsPanel({ threadRef }: { threadRef: ScopedThreadRef }) {
-  const thread = useQuietThreadShell(threadRef);
-  const key = `${threadRef.environmentId}:${thread?.projectId ?? ""}`;
-  const [selection, setSelection] = useState<{ key: string; search: RequirementsSearch }>({
-    key,
-    search: {},
-  });
-  if (selection.key !== key) setSelection({ key, search: {} });
-  const search = selection.key === key ? selection.search : {};
-  return thread ? (
-    <Suspense fallback={null}>
-      <RequirementBoard
-        key={`${threadRef.environmentId}:${thread.projectId}`}
-        environmentId={threadRef.environmentId}
-        panelRef={threadRef}
-        search={{ ...search, projectId: thread.projectId }}
-        compact
-        updateSearch={(patch) =>
-          setSelection((previous) => ({
-            key,
-            search: Object.fromEntries(
-              Object.entries({ ...previous.search, ...patch }).filter(
-                ([, value]) => value !== undefined,
-              ),
-            ) as RequirementsSearch,
-          }))
-        }
-      />
-    </Suspense>
-  ) : null;
 }
 
 export function WorkItemDetailPanel({

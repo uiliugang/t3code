@@ -5,8 +5,8 @@ import {
 } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-i18n";
 
-/** The Bot surface's three views, shared by the route, page, and mobile screen. */
-export const BOT_SUPERVISION_VIEWS = ["router", "lanes", "watchdog"] as const;
+/** The Bot surface's views, shared by the route, page, and mobile screen. */
+export const BOT_SUPERVISION_VIEWS = ["router", "lanes", "watchdog", "ledger"] as const;
 export type BotSupervisionView = (typeof BOT_SUPERVISION_VIEWS)[number];
 
 /** One label per inbox kind, so web and mobile never drift. */

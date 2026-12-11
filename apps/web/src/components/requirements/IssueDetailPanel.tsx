@@ -29,6 +29,7 @@ import { serverEnvironment } from "../../state/server";
 import { refreshIssueLists } from "../../state/issues";
 import { RequirementDeliveryPanel } from "./RequirementDeliveryPanel";
 import { ProjectTag } from "./ProjectTag";
+import { BotIssueHandoffActions } from "../bot/BotIssueHandoffActions";
 
 import {
   IssueDetailPanel as TrackerDetailPanel,
@@ -225,6 +226,13 @@ function LegacyIssueDetailPanel({
                 {detail.state} ·{" "}
                 {detail.assignees.map((person) => person.label).join(", ") || t("Unassigned")}
               </p>
+              <BotIssueHandoffActions
+                environmentId={environmentId}
+                provider={target.provider}
+                issueId={id}
+                url={detail.url}
+                title={detail.title}
+              />
             </div>
             <RequirementExtras
               environmentId={environmentId}

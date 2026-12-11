@@ -1,11 +1,37 @@
-import { describe, expect, it } from "vite-plus/test";
+import { DEFAULT_SERVER_SETTINGS, EnvironmentId } from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+
+const state = vi.hoisted(() => ({
+  configs: new Map<string, { settings: unknown }>(),
+  connected: [] as string[],
+  primary: null as string | null,
+}));
+
+vi.mock(import("../../state/entities"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useServerConfigs: (() => state.configs) as never,
+}));
+vi.mock(import("../../state/environments"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useConnectedEnvironmentIds: (() => state.connected) as never,
+  usePrimaryEnvironmentId: (() => state.primary) as never,
+}));
 
 import "~/index.css";
 import { render } from "../../../test/render";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 
 const STORAGE_KEY = "t3code.hiddenNavigationEntries";
+const ENV = EnvironmentId.make("env:local");
+
+function setBotEnabled(enabled: boolean) {
+  state.configs = enabled
+    ? new Map([[String(ENV), { settings: { ...DEFAULT_SERVER_SETTINGS, botEnabled: true } }]])
+    : new Map();
+  state.connected = enabled ? [String(ENV)] : [];
+  state.primary = enabled ? String(ENV) : null;
+}
 
 function withCleanHiddenEntries(): Disposable {
   localStorage.removeItem(STORAGE_KEY);
@@ -19,6 +45,7 @@ function withCleanHiddenEntries(): Disposable {
 describe("SidebarNavigationSettings", () => {
   it("toggles entries from the menu and resets hidden entries", async () => {
     using _cleanup = withCleanHiddenEntries();
+    setBotEnabled(false);
     await page.viewport(900, 600);
     await using screen = await render(<SidebarNavigationSettings />);
 
@@ -44,5 +71,21 @@ describe("SidebarNavigationSettings", () => {
       .element(screen.getByRole("button", { name: "Navigation entries: 3 of 3 on" }))
       .toBeVisible();
     await expect.element(resetButton).not.toBeInTheDocument();
+  });
+
+  it("hides the requirements board entry while Bot is enabled", async () => {
+    using _cleanup = withCleanHiddenEntries();
+    setBotEnabled(true);
+    await page.viewport(900, 600);
+    await using screen = await render(<SidebarNavigationSettings />);
+
+    const trigger = screen.getByRole("button", { name: "Navigation entries: 3 of 3 on" });
+    await expect.element(trigger).toBeVisible();
+    await userEvent.click(trigger);
+
+    await expect.element(page.getByRole("menuitemcheckbox", { name: "Bot" })).toBeVisible();
+    await expect
+      .element(page.getByRole("menuitemcheckbox", { name: "Requirements board" }))
+      .not.toBeInTheDocument();
   });
 });

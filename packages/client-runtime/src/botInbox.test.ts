@@ -38,7 +38,7 @@ describe("bot inbox", () => {
     ] satisfies ReadonlyArray<BotRouterInboxItemKind>) {
       expect(BOT_ROUTER_INBOX_KIND_LABELS[kind]).toBeDefined();
     }
-    expect([...BOT_SUPERVISION_VIEWS]).toEqual(["router", "lanes", "watchdog"]);
+    expect([...BOT_SUPERVISION_VIEWS]).toEqual(["router", "lanes", "watchdog", "ledger"]);
   });
 
   it("ranks all eight kinds by the shared priority", () => {

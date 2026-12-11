@@ -35,14 +35,21 @@ type CreateActions = {
 export function RequirementCreateMenu({
   environments,
   projectId,
+  includeLocal = true,
+  open,
+  onOpenChange,
   ...actions
 }: CreateActions & {
   environments: ReadonlyArray<EnvironmentPresentation>;
   projectId?: ProjectId;
+  /** The ledger's primary create entry only files external issues; local specs live elsewhere. */
+  includeLocal?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const t = useUiTranslation();
   return (
-    <Menu>
+    <Menu open={open} onOpenChange={onOpenChange}>
       <MenuTrigger
         render={
           <Button size="sm" disabled={!environments.length}>
@@ -58,6 +65,7 @@ export function RequirementCreateMenu({
               key={environment.environmentId}
               environmentId={environment.environmentId}
               projectId={projectId}
+              includeLocal={includeLocal}
               {...actions}
             />
           ) : (
@@ -67,6 +75,7 @@ export function RequirementCreateMenu({
                 <EnvironmentCreateItems
                   environmentId={environment.environmentId}
                   projectId={projectId}
+                  includeLocal={includeLocal}
                   {...actions}
                 />
               </MenuSubPopup>
@@ -81,12 +90,14 @@ export function RequirementCreateMenu({
 function EnvironmentCreateItems({
   environmentId,
   projectId,
+  includeLocal,
   createIssue,
   createTrackerIssue,
   createLocal,
 }: CreateActions & {
   environmentId: EnvironmentId;
   projectId: ProjectId | undefined;
+  includeLocal: boolean;
 }) {
   const t = useUiTranslation();
   const projects = useProjects().filter(
@@ -139,20 +150,22 @@ function EnvironmentCreateItems({
             {provider === "github" ? t("GitHub Issue") : t("MEP ONES")}
           </MenuItem>
         ))}
-      <MenuSub>
-        <MenuSubTrigger
-          disabled={!canCreateLocal || config?.workItems !== true || !projects.length}
-        >
-          {t("Local work item")}
-        </MenuSubTrigger>
-        <MenuSubPopup>
-          {projects.map((project) => (
-            <MenuItem key={project.id} onClick={() => createLocal(environmentId, project.id)}>
-              {project.title}
-            </MenuItem>
-          ))}
-        </MenuSubPopup>
-      </MenuSub>
+      {includeLocal ? (
+        <MenuSub>
+          <MenuSubTrigger
+            disabled={!canCreateLocal || config?.workItems !== true || !projects.length}
+          >
+            {t("Local work item")}
+          </MenuSubTrigger>
+          <MenuSubPopup>
+            {projects.map((project) => (
+              <MenuItem key={project.id} onClick={() => createLocal(environmentId, project.id)}>
+                {project.title}
+              </MenuItem>
+            ))}
+          </MenuSubPopup>
+        </MenuSub>
+      ) : null}
     </>
   );
 }

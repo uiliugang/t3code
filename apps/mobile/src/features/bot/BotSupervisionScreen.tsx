@@ -4,6 +4,10 @@ import {
   BOT_SUPERVISION_VIEWS,
   type BotSupervisionView,
 } from "@t3tools/client-runtime/bot-inbox";
+import {
+  partitionBotLedgerItems,
+  type BotLedgerDelivery,
+} from "@t3tools/client-runtime/bot-ledger";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -14,13 +18,16 @@ import {
   type BotSupervisionLaneSummary,
   type BotWatchdogTargetSnapshot,
   type EnvironmentId,
+  type ProjectId,
   type ThreadId,
+  type WorkItemId,
+  type WorkItemSummary,
   CommandId,
 } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { msg, useGT, useMessages, type Msg } from "gt-react-native";
-import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { useMemo, useState } from "react";
+import { Pressable, TextInput, View } from "react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -30,6 +37,7 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
+import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -51,6 +59,14 @@ const TAB_LABELS: Readonly<Record<BotSupervisionView, string | Msg>> = {
   router: msg`Router`,
   lanes: msg`Lanes`,
   watchdog: msg`Watchdog`,
+  ledger: msg`Ledger`,
+};
+
+const LEDGER_STATUS_LABELS: Readonly<Record<WorkItemSummary["status"], string | Msg>> = {
+  todo: msg`To do`,
+  in_progress: msg`In progress`,
+  in_review: msg`In review`,
+  done: msg`Done`,
 };
 
 const WATCHDOG_STATUS_LABELS: Readonly<Record<string, string | Msg>> = {
@@ -159,7 +175,34 @@ export function BotSupervisionScreen({
   const canConfirmIssueCreate = useAtomValue(
     serverEnvironment.botRouterConfirmIssueCreate.permissionAtom(environmentId),
   );
+  const canCreateWorkItem = useAtomValue(
+    serverEnvironment.mutateWorkItem.permissionAtom(environmentId),
+  );
+  // The ledger is one of four tabs; only subscribe to its list while it is visible.
+  const workItemsQuery = useEnvironmentQuery(
+    tab === "ledger"
+      ? serverEnvironment.workItemsLive({ environmentId, input: { limit: 100 } })
+      : null,
+  );
+  const ledgerProjects = useProjects().filter(
+    (project) =>
+      project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
+  );
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [includeHistory, setIncludeHistory] = useState(false);
+  const [showClosed, setShowClosed] = useState(false);
+  const [todoTitle, setTodoTitle] = useState("");
+  const [selectedTodoProjectId, setSelectedTodoProjectId] = useState<ProjectId | null>(null);
+  const todoProjectId =
+    ledgerProjects.find((project) => project.id === selectedTodoProjectId)?.id ??
+    ledgerProjects[0]?.id ??
+    null;
+  const [nowMs] = useState(() => Date.now());
+  const ledgerItems = workItemsQuery.data?.items ?? [];
+  const ledger = useMemo(
+    () => partitionBotLedgerItems(ledgerItems, { nowMs, includeHistory }),
+    [includeHistory, ledgerItems, nowMs],
+  );
 
   const overview = overviewQuery.data;
   const watchdog = watchdogQuery.data;
@@ -275,6 +318,106 @@ export function BotSupervisionScreen({
     }
     if (!isAtomCommandInterrupted(result))
       fail(gt`Could not create the issue`, squashAtomCommandFailure(result));
+  };
+
+  const confirmLedgerScope = async (delivery: BotLedgerDelivery) => {
+    const summary = delivery.item.deliverySummary;
+    if (!canMutateWorkItem || busyId !== null || summary === undefined) return;
+    setBusyId(`${delivery.item.id}:confirm`);
+    const result = await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "confirm_scope",
+        commandId: CommandId.make(uuidv4()),
+        id: delivery.item.id as WorkItemId,
+        expectedVersion: delivery.item.version,
+        scopeRevision: summary.revision,
+      },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") workItemsQuery.refresh();
+    else if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not confirm the delivery scope`, squashAtomCommandFailure(result));
+  };
+
+  const refreshLedgerDelivery = async (item: WorkItemSummary) => {
+    if (!canRefreshDelivery || busyId !== null) return;
+    setBusyId(`${item.id}:refresh`);
+    const result = await refreshDelivery({
+      environmentId,
+      input: { id: item.id as WorkItemId },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") workItemsQuery.refresh();
+    else if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not refresh delivery`, squashAtomCommandFailure(result));
+  };
+
+  const createLedgerTodo = async () => {
+    const title = todoTitle.trim();
+    const projectId = todoProjectId;
+    if (!title || projectId === null || !canCreateWorkItem || busyId !== null) return;
+    setBusyId("new-todo");
+    const result = await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "create",
+        commandId: CommandId.make(uuidv4()),
+        projectId,
+        title: title.slice(0, 300),
+        description: "",
+        constraints: [],
+        acceptanceCriteria: [],
+        priority: "P2",
+        sources: [],
+      },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") {
+      setTodoTitle("");
+      workItemsQuery.refresh();
+    } else if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not create the todo`, squashAtomCommandFailure(result));
+  };
+
+  const archiveLedgerTodo = async (item: WorkItemSummary) => {
+    if (!canCreateWorkItem || busyId !== null) return;
+    setBusyId(item.id);
+    const result = await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "archive",
+        commandId: CommandId.make(uuidv4()),
+        id: item.id as WorkItemId,
+        expectedVersion: item.version,
+        archived: true,
+      },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") workItemsQuery.refresh();
+    else if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not archive the todo`, squashAtomCommandFailure(result));
+  };
+
+  // Archiving must not be a one-way door: archived Todos get a restore path even when the Bot
+  // hides the Requirements tab.
+  const unarchiveLedgerTodo = async (item: WorkItemSummary) => {
+    if (!canCreateWorkItem || busyId !== null) return;
+    setBusyId(`${item.id}:unarchive`);
+    const result = await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "archive",
+        commandId: CommandId.make(uuidv4()),
+        id: item.id as WorkItemId,
+        expectedVersion: item.version,
+        archived: false,
+      },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") workItemsQuery.refresh();
+    else if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not restore the todo`, squashAtomCommandFailure(result));
   };
 
   const openLane = async (lane: BotSupervisionLaneSummary) => {
@@ -439,6 +582,12 @@ export function BotSupervisionScreen({
                                 onPress={() => void refreshDeliveryStatus(item)}
                               />
                             ) : null}
+                            <Button
+                              label={gt`Open ledger`}
+                              size="compact"
+                              tone="text"
+                              onPress={() => setTab("ledger")}
+                            />
                           </>
                         ) : null}
                         {item.kind === "issue_create_confirm" && canConfirmIssueCreate ? (
@@ -501,6 +650,234 @@ export function BotSupervisionScreen({
                 />
               ))
             )}
+          </View>
+        ) : null}
+
+        {tab === "ledger" ? (
+          <View className="gap-4 px-4 pt-3">
+            <View className="flex-row flex-wrap items-center gap-2">
+              <Button
+                label={
+                  ledger.hiddenHistoryCount > 0 && !includeHistory
+                    ? gt`Include history (${{ count: ledger.hiddenHistoryCount }})`
+                    : gt`Include history`
+                }
+                size="compact"
+                tone={includeHistory ? "secondary" : "text"}
+                onPress={() => setIncludeHistory((value) => !value)}
+              />
+            </View>
+
+            <Text className="text-xs font-t3-semibold text-foreground-muted">
+              {gt`Active deliveries`}
+            </Text>
+            {ledger.activeDeliveries.length === 0 ? (
+              <Text className="text-sm text-foreground-muted">{gt`No active deliveries.`}</Text>
+            ) : (
+              ledger.activeDeliveries.map((delivery) => {
+                const summary = delivery.item.deliverySummary;
+                const issue = delivery.item.issue;
+                if (summary === undefined || issue === undefined) return null;
+                const needsConfirmation = summary.progress === "needs_confirmation";
+                const refreshable =
+                  delivery.track === "meituan" ||
+                  summary.error !== null ||
+                  summary.progress === "awaiting_release" ||
+                  summary.progress === "partially_released";
+                const busyConfirm = busyId === `${delivery.item.id}:confirm`;
+                const busyRefresh = busyId === `${delivery.item.id}:refresh`;
+                return (
+                  <View key={delivery.item.id} className="gap-1 border-b border-border/60 pb-3">
+                    <View className="flex-row flex-wrap items-center gap-2">
+                      <Text className="rounded-full bg-secondary px-2 text-2xs text-foreground-muted">
+                        {delivery.track === "meituan" ? gt`ONES` : gt`GitHub`}
+                      </Text>
+                      <Text className="font-t3-mono text-xs text-foreground-muted">
+                        #{issue.id}
+                      </Text>
+                      <Text
+                        className="min-w-0 flex-1 text-sm font-t3-medium"
+                        data-privacy="title"
+                        numberOfLines={1}
+                      >
+                        {delivery.item.title}
+                      </Text>
+                      <Text className="rounded-full border border-border/60 px-2 text-2xs text-foreground-muted">
+                        {m(LEDGER_STATUS_LABELS[delivery.item.status])}
+                      </Text>
+                    </View>
+                    <Text className="text-xs text-foreground-muted tabular-nums">
+                      {gt`PR`} {summary.mergedPullRequests}/{summary.requiredPullRequests}
+                      {delivery.track === "meituan"
+                        ? ` · ${gt`Services`} ${summary.releasedServices}/${summary.changedServices}`
+                        : ""}
+                    </Text>
+                    {summary.error !== null ? (
+                      <Text className="text-xs text-danger">{gt`Needs refresh`}</Text>
+                    ) : null}
+                    {(needsConfirmation && canMutateWorkItem) ||
+                    (refreshable && canRefreshDelivery) ? (
+                      <View className="mt-1 flex-row flex-wrap gap-2">
+                        {needsConfirmation && canMutateWorkItem ? (
+                          <Button
+                            label={gt`Confirm scope`}
+                            size="compact"
+                            tone="secondary"
+                            loading={busyConfirm}
+                            onPress={() => void confirmLedgerScope(delivery)}
+                          />
+                        ) : null}
+                        {refreshable && canRefreshDelivery ? (
+                          <Button
+                            label={gt`Refresh`}
+                            size="compact"
+                            tone="secondary"
+                            loading={busyRefresh}
+                            onPress={() => void refreshLedgerDelivery(delivery.item)}
+                          />
+                        ) : null}
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })
+            )}
+
+            <Text className="text-xs font-t3-semibold text-foreground-muted">{gt`Todos`}</Text>
+            {ledgerProjects.length > 1 ? (
+              <View className="flex-row flex-wrap gap-2">
+                {ledgerProjects.map((project) => {
+                  const selected = project.id === todoProjectId;
+                  return (
+                    <Pressable
+                      key={project.id}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => setSelectedTodoProjectId(project.id)}
+                    >
+                      <Text
+                        className={cn(
+                          "max-w-48 rounded-full border px-3 py-1 text-xs",
+                          selected
+                            ? "border-primary bg-secondary text-foreground"
+                            : "border-border text-foreground-muted",
+                        )}
+                        numberOfLines={1}
+                      >
+                        {project.title}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+            <View className="flex-row items-center gap-2">
+              <TextInput
+                value={todoTitle}
+                onChangeText={setTodoTitle}
+                editable={canCreateWorkItem && todoProjectId !== null && busyId === null}
+                placeholder={
+                  todoProjectId === null ? gt`Add a project to create a todo` : gt`Add a todo`
+                }
+                placeholderTextColorClassName="accent-placeholder"
+                returnKeyType="done"
+                onSubmitEditing={() => void createLedgerTodo()}
+                className="min-w-0 flex-1 rounded-full border border-input-border bg-input px-4 py-2 text-base text-foreground"
+              />
+              <Button
+                label={gt`Add`}
+                size="compact"
+                tone="secondary"
+                loading={busyId === "new-todo"}
+                disabled={
+                  todoTitle.trim() === "" ||
+                  todoProjectId === null ||
+                  !canCreateWorkItem ||
+                  busyId !== null
+                }
+                onPress={() => void createLedgerTodo()}
+              />
+            </View>
+            {ledger.todos.length === 0 ? (
+              <Text className="text-sm text-foreground-muted">{gt`No open todos.`}</Text>
+            ) : (
+              ledger.todos.map((item) => {
+                const projectTitle =
+                  ledgerProjects.find((project) => project.id === item.projectId)?.title ??
+                  item.projectId;
+                return (
+                  <View
+                    key={item.id}
+                    className="flex-row items-center gap-2 border-b border-border/60 py-2"
+                  >
+                    <View className="min-w-0 flex-1">
+                      <Text
+                        className="text-sm font-t3-medium"
+                        data-privacy="title"
+                        numberOfLines={1}
+                      >
+                        {item.title}
+                      </Text>
+                      <Text className="text-2xs text-foreground-muted">
+                        {projectTitle} · {m(LEDGER_STATUS_LABELS[item.status])}
+                      </Text>
+                    </View>
+                    {canCreateWorkItem ? (
+                      <Button
+                        label={gt`Archive`}
+                        size="compact"
+                        tone="text"
+                        loading={busyId === item.id}
+                        disabled={busyId !== null}
+                        onPress={() => void archiveLedgerTodo(item)}
+                      />
+                    ) : null}
+                  </View>
+                );
+              })
+            )}
+
+            <Pressable onPress={() => setShowClosed((value) => !value)} className="py-1">
+              <Text className="text-xs font-t3-semibold text-foreground-muted">
+                {gt`Closed & archived`} ({ledger.closedItems.length})
+              </Text>
+            </Pressable>
+            {showClosed
+              ? ledger.closedItems.map((item) => (
+                  <View
+                    key={item.id}
+                    className="flex-row items-center gap-2 border-b border-border/60 py-1.5"
+                  >
+                    <Text
+                      className="min-w-0 flex-1 text-xs text-foreground-muted"
+                      data-privacy="title"
+                      numberOfLines={1}
+                    >
+                      {item.title}
+                    </Text>
+                    <Text className="text-2xs text-foreground-muted">
+                      {m(LEDGER_STATUS_LABELS[item.status])}
+                    </Text>
+                    {item.issue === undefined && item.archived && canCreateWorkItem ? (
+                      <Button
+                        label={gt`Restore`}
+                        size="compact"
+                        tone="text"
+                        loading={busyId === `${item.id}:unarchive`}
+                        disabled={busyId !== null}
+                        onPress={() => void unarchiveLedgerTodo(item)}
+                      />
+                    ) : null}
+                  </View>
+                ))
+              : null}
+            {ledger.hiddenHistoryCount > 0 && !includeHistory ? (
+              <Pressable onPress={() => setIncludeHistory(true)} className="py-1">
+                <Text className="text-2xs text-foreground-muted">
+                  {gt`${{ count: ledger.hiddenHistoryCount }} older items hidden. Include history.`}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
 

@@ -417,7 +417,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
           },
         ]
       : []),
-    ...(!hiddenEntries.includes("issues")
+    ...(!hiddenEntries.includes("issues") && botTarget === null
       ? [
           {
             id: "requirements" as const,

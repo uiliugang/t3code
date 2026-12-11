@@ -27,6 +27,7 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { resolveRequirementsDestinationNow } from "../lib/requirementsRoute";
 import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
@@ -390,16 +391,19 @@ export function startThreadNotifications(
               const settings = getClientSettings();
               const title = translateUi(settings.uiLanguage, "Delivery needs attention");
               const open = () => {
-                void router.navigate({
-                  to: "/requirements",
-                  search: {
+                const destination = resolveRequirementsDestinationNow(
+                  {
                     environmentId,
                     provider: item.issue!.provider,
                     issueId: item.issue!.id,
                     issueProjectId: item.projectId,
                     issueScope: item.issue!.repository,
                   },
-                });
+                  environmentId,
+                );
+                void (destination.to === "/bot"
+                  ? router.navigate({ to: "/bot", search: destination.search })
+                  : router.navigate({ to: "/requirements", search: destination.search }));
               };
               if (settings.inAppNotificationsEnabled)
                 toastManager.add({

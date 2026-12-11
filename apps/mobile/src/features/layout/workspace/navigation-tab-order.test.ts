@@ -78,18 +78,18 @@ describe("navigation tab order", () => {
     ]);
     expect(overflowNavigationTabs(undefined, withoutBot)).toEqual([]);
 
-    // Bot fills the fifth slot, so Usage overflows to the top of Settings instead of being
-    // explicitly hidden there.
+    // Bot and Requirements are mutually exclusive: Bot on hides the Requirements tab and its
+    // place in the bar is taken by Usage.
     const withBotDefault = effectiveHiddenNavigationTabs(undefined, "threads", undefined, {
       botEnabled: true,
     });
     expect(visibleNavigationTabs(undefined, withBotDefault)).toEqual([
       "threads",
       "bot",
-      "requirements",
       "pullRequests",
+      "usage",
     ]);
-    expect(overflowNavigationTabs(undefined, withBotDefault)).toEqual(["usage"]);
+    expect(overflowNavigationTabs(undefined, withBotDefault)).toEqual([]);
 
     const withBotAllShown = effectiveHiddenNavigationTabs([], "threads", undefined, {
       botEnabled: true,
@@ -97,10 +97,10 @@ describe("navigation tab order", () => {
     expect(visibleNavigationTabs(undefined, withBotAllShown)).toEqual([
       "threads",
       "bot",
-      "requirements",
       "pullRequests",
+      "usage",
     ]);
-    expect(overflowNavigationTabs(undefined, withBotAllShown)).toEqual(["usage"]);
+    expect(overflowNavigationTabs(undefined, withBotAllShown)).toEqual([]);
     expect(toggleNavigationTabVisibility(undefined, "usage")).toEqual(["usage"]);
   });
 

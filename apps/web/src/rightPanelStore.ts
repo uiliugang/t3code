@@ -51,7 +51,6 @@ const RIGHT_PANEL_KINDS = [
   "issue",
   "requirement-issue",
   "work-item",
-  "tasks",
   "thread",
   "linked-thread",
   "workflow-run",
@@ -114,7 +113,6 @@ export type RightPanelSurface =
       revealUrl?: string;
       detailTab?: PullRequestDetailTab;
     }
-  | { id: "tasks"; kind: "tasks" }
   | { id: "pull-requests"; kind: "pull-requests" }
   | { id: "subagents"; kind: "subagents" }
   /**
@@ -424,8 +422,6 @@ const singletonSurface = (
   >,
 ): RightPanelSurface => {
   switch (kind) {
-    case "tasks":
-      return { id: "tasks", kind };
     case "diff":
       return { id: "diff", kind };
     case "files":
@@ -703,6 +699,30 @@ const upsertSurface = (
     : [...current.surfaces, surface],
   activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
 });
+
+const sameSurface = (left: RightPanelSurface, right: RightPanelSurface): boolean => {
+  if (left === right) return true;
+  const leftFields = left as Record<string, unknown>;
+  const rightFields = right as Record<string, unknown>;
+  const keys = Object.keys(leftFields);
+  if (keys.length !== Object.keys(rightFields).length) return false;
+  return keys.every((key) => leftFields[key] === rightFields[key]);
+};
+
+/**
+ * An open action that lands on the already-active surface must not mint a new state object:
+ * subscribers would rerender forever when an effect depends on a deep link it just satisfied.
+ */
+const sameThreadPanelState = (
+  current: ThreadRightPanelState,
+  next: ThreadRightPanelState,
+): boolean => {
+  if (current === next) return true;
+  if (current.isOpen !== next.isOpen || current.activeSurfaceId !== next.activeSurfaceId)
+    return false;
+  if (current.surfaces.length !== next.surfaces.length) return false;
+  return current.surfaces.every((surface, index) => sameSurface(surface, next.surfaces[index]!));
+};
 
 const updateThreadStateMap = (
   byThreadKey: Record<string, ThreadRightPanelState>,
@@ -1435,16 +1455,19 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const surface = pullRequestSurface(target);
             const next = upsertSurface(current, surface);
             const { url, revealUrl } = target;
-            if (!url && !revealUrl) return next;
-            return {
-              ...next,
-              surfaces: next.surfaces.map((entry) => {
-                if (entry.id !== surface.id || entry.kind !== "pull-request") return entry;
-                // A later link replaces one not yet shown.
-                const { revealUrl: _previous, ...rest } = entry;
-                return { ...rest, ...surface, ...(revealUrl ? { revealUrl } : {}) };
-              }),
-            };
+            const result =
+              !url && !revealUrl
+                ? next
+                : {
+                    ...next,
+                    surfaces: next.surfaces.map((entry) => {
+                      if (entry.id !== surface.id || entry.kind !== "pull-request") return entry;
+                      // A later link replaces one not yet shown.
+                      const { revealUrl: _previous, ...rest } = entry;
+                      return { ...rest, ...surface, ...(revealUrl ? { revealUrl } : {}) };
+                    }),
+                  };
+            return sameThreadPanelState(current, result) ? current : result;
           }),
         ),
       openIssue: (ref, target) =>
@@ -1452,7 +1475,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           userAction(state, scopedThreadKey(ref), (current) => {
             const surface = issueSurface(target);
             const next = upsertSurface(current, surface);
-            return target.url
+            const result = target.url
               ? {
                   ...next,
                   surfaces: next.surfaces.map((entry) =>
@@ -1460,6 +1483,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                   ),
                 }
               : next;
+            return sameThreadPanelState(current, result) ? current : result;
           }),
         ),
       openRequirementIssue: (ref, target) =>
@@ -1467,7 +1491,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           userAction(state, scopedThreadKey(ref), (current) => {
             const surface = requirementIssueSurface(target);
             const next = upsertSurface(current, surface);
-            return target.title
+            const result = target.title
               ? {
                   ...next,
                   surfaces: next.surfaces.map((entry) =>
@@ -1475,6 +1499,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                   ),
                 }
               : next;
+            return sameThreadPanelState(current, result) ? current : result;
           }),
         ),
       openWorkItem: (ref, target) =>
@@ -1482,7 +1507,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           userAction(state, scopedThreadKey(ref), (current) => {
             const surface = workItemSurface(target);
             const next = upsertSurface(current, surface);
-            return target.title
+            const result = target.title
               ? {
                   ...next,
                   surfaces: next.surfaces.map((entry) =>
@@ -1490,6 +1515,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                   ),
                 }
               : next;
+            return sameThreadPanelState(current, result) ? current : result;
           }),
         ),
       openWorkflowRun: (ref, target) =>

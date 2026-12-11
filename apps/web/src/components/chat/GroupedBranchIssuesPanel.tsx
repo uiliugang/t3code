@@ -45,7 +45,7 @@ import { groupBranchIssues, type IssueBranch } from "./branchIssueGroups";
 import { BranchIssueAssociationContext } from "./branchIssueAssociation";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentQuery } from "../../state/query";
-import { Link } from "@tanstack/react-router";
+import { RequirementsLink } from "../RequirementsLink";
 import { ThreadIssueCreationButton } from "../requirements/ThreadIssueCreationButton";
 
 function BranchRow({
@@ -525,9 +525,8 @@ export function GroupedBranchIssuesPanel({
               </span>
             </div>
             <div className="flex items-start gap-1">
-              <Link
+              <RequirementsLink
                 className="min-w-0 flex-1 text-left text-xs font-medium leading-snug text-foreground/90 wrap-anywhere hover:text-primary"
-                to="/requirements"
                 search={{
                   environmentId,
                   provider: item.issue!.provider,
@@ -537,7 +536,7 @@ export function GroupedBranchIssuesPanel({
                 }}
               >
                 {item.title}
-              </Link>
+              </RequirementsLink>
               <Tooltip>
                 <TooltipTrigger
                   render={

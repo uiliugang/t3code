@@ -43,12 +43,14 @@ export function BotInboxStrip({
   onRefresh,
   onOpenLane,
   onOpenWatchdog,
+  onOpenLedger,
 }: {
   readonly environmentId: EnvironmentId;
   readonly overview: BotRouterOverviewSnapshot | null;
   readonly onRefresh: () => void;
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
   readonly onOpenWatchdog: () => void;
+  readonly onOpenLedger: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -249,9 +251,13 @@ export function BotInboxStrip({
 
   const viewRequirement = (item: BotRouterInboxItem) => {
     if (item.delivery === undefined) return;
+    // The Bot ledger can open the work item's detail drawer directly from the delivery record.
     void navigate({
-      to: "/requirements",
+      to: "/bot",
       search: {
+        env: environmentId,
+        view: "ledger",
+        workItemId: item.delivery.workItemId,
         environmentId,
         provider: item.delivery.provider,
         issueProvider: item.delivery.provider,
@@ -310,6 +316,9 @@ export function BotInboxStrip({
           <Button size="xs" variant="ghost" onClick={onOpenWatchdog}>
             <ShieldAlertIcon aria-hidden strokeWidth={1.5} />
             {gt`Watchdog`}
+          </Button>
+          <Button size="xs" variant="ghost" onClick={onOpenLedger}>
+            {gt`Delivery ledger`}
           </Button>
           <Button
             size="icon-xs"

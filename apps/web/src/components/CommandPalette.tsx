@@ -118,6 +118,7 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { filterNonBotProjects, resolveBotTarget } from "../lib/bot";
+import { resolveRequirementsDestinationNow } from "../lib/requirementsRoute";
 import { BotPetIcon } from "./bot/BotPetIcon";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import {
@@ -2053,10 +2054,38 @@ function OpenCommandPaletteDialog(props: {
       "需求",
       "看板",
     ],
-    title: t("Requirements board"),
+    title: botTarget !== null ? gt`Delivery ledger` : t("Requirements board"),
     icon: <ClipboardListIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
-      await navigate({ to: "/requirements" });
+      const destination = resolveRequirementsDestinationNow({});
+      if (destination.to === "/bot") await navigate({ to: "/bot", search: destination.search });
+      else await navigate({ to: "/requirements", search: destination.search });
+    },
+  });
+  actionItems.push({
+    kind: "action",
+    value: "action:new-external-issue",
+    searchTerms: [
+      "new",
+      "create",
+      "issue",
+      "external",
+      "github",
+      "gitlab",
+      "linear",
+      "MEP",
+      "ONES",
+      "新建",
+      "建单",
+      "外部需求",
+    ],
+    title: gt`New external issue`,
+    icon: <ClipboardListIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      // Open the destination's external-issue picker; neither page guesses a provider for us.
+      const destination = resolveRequirementsDestinationNow({ create: "external" });
+      if (destination.to === "/bot") await navigate({ to: "/bot", search: destination.search });
+      else await navigate({ to: "/requirements", search: destination.search });
     },
   });
   actionItems.push({

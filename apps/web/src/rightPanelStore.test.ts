@@ -982,4 +982,20 @@ describe("rightPanelStore", () => {
       "file:src/next.ts",
     ]);
   });
+
+  it("keeps the same state object when a deep link reopens the active surface", () => {
+    const store = useRightPanelStore.getState();
+    store.openWorkItem(refA, { environmentId: "env-1", workItemId: "wi-1" });
+    const opened = useRightPanelStore.getState().byThreadKey;
+
+    // The ledger deep-link effect runs on every reference change; reopening the same surface must
+    // not mint a new state object or the effect rerenders forever.
+    store.openWorkItem(refA, { environmentId: "env-1", workItemId: "wi-1" });
+    expect(useRightPanelStore.getState().byThreadKey).toBe(opened);
+
+    // A real change, such as the title arriving later, still updates the surface.
+    store.openWorkItem(refA, { environmentId: "env-1", workItemId: "wi-1", title: "Named" });
+    const named = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA);
+    expect(named).toMatchObject({ kind: "work-item", workItemId: "wi-1", title: "Named" });
+  });
 });

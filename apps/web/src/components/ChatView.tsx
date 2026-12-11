@@ -1448,8 +1448,9 @@ export default function ChatView(props: ChatViewProps) {
     panelAnimationDurationMs,
   );
   const rightPanelPresent = rightPanelPresence.present;
+  // Bot pages own their top strip, so the split controls move into the panel tab bar there too.
   const rightPanelControlsInPanel =
-    shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;
+    (shouldUsePlanSidebarSheet || botPage) && rightPanelPresent && rightPanelOpen;
   const renderedRightPanelSurface = rightPanelPresence.value?.activeSurface ?? null;
   const renderedRightPanelSurfaces = rightPanelPresence.value?.surfaces ?? [];
   const previewMiniPlayerVisible = shouldRenderPreviewMiniPlayer(
@@ -4368,7 +4369,7 @@ export default function ChatView(props: ChatViewProps) {
                       "wco:pr-(--workspace-native-controls-inset)",
                   )
                 : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-(--workspace-gutter-start) pr-3",
-              COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+              !botPage && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
             {botPage ? (
@@ -5223,7 +5224,7 @@ export default function ChatView(props: ChatViewProps) {
           getShortcutContext={getShortcutContextStable}
           maximized={rightPanelMaximized}
           layoutControls={
-            rightPanelOpen ? (
+            rightPanelControlsInPanel ? (
               <div className="mr-px flex items-center gap-1">
                 <RightPanelMaximizeControl
                   maximized={rightPanelMaximized}
@@ -5231,7 +5232,7 @@ export default function ChatView(props: ChatViewProps) {
                 />
                 {panelToggleControls}
               </div>
-            ) : null
+            ) : undefined
           }
           surfaces={renderedRightPanelSurfaces}
           selectionScope={activeThreadKey}
