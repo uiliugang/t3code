@@ -15,6 +15,91 @@ const readJson = (file: string) => JSON.parse(NodeFS.readFileSync(file, "utf8"))
 const missingFrom = (from: Catalog, catalog: Catalog) =>
   Object.keys(from).filter((key) => !Object.hasOwn(catalog, key));
 
+// GT stores placeholders in two serializations: message trees use `["name"]` nodes, while JSX
+// `<T>` entries hold `{ i, v }` objects. en.json is already validated by `gt generate --check`, so
+// it distinguishes the two: validate every non-JSX entry as a message tree, which makes a stray
+// empty-text node or a malformed placeholder fail the check instead of silently rendering English.
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+// ICU writes an argument name as one identifier character run.
+const IDENTIFIER_BOUNDARY =
+  /[\t-\r \x85\xA0\u1680\u2000-\u200A\u200E\u200F\u2028\u2029\u202F\u205F\u3000\x21-\x2F\x3A-\x40\x5B-\x5E\x60\x7B-\x7E\xA1-\xA7\xA9\xAB\xAC\xAE\xB0\xB1\xB6\xBB\xBF\xD7\xF7\u2010-\u2027\u2030-\u203E\u2041-\u2053\u2055-\u205E\u2190-\u245F\u2500-\u2775\u2794-\u2BFF\u2E00-\u2E7F\u3001-\u3003\u3008-\u3020\u3030\uFD3E-\uFD3F\uFE45-\uFE46]/u;
+const isArgumentName = (name: string) => name.length > 0 && !IDENTIFIER_BOUNDARY.test(name);
+const isJsxEntry = (value: unknown): boolean =>
+  isRecord(value) || (Array.isArray(value) && value.some(isRecord));
+
+const branchProblem = (branches: unknown, inPlural: boolean): string | undefined => {
+  if (!isRecord(branches)) return "expected an object of branches";
+  for (const [key, branch] of Object.entries(branches)) {
+    const exact =
+      key.startsWith("=") &&
+      key === `=${Number(key.slice(1))}` &&
+      Number.isSafeInteger(Number(key.slice(1)));
+    if (!isArgumentName(key) && !(inPlural && exact))
+      return `expected an ICU branch key, got ${JSON.stringify(key)}`;
+    const problem = treeProblem(branch, inPlural);
+    if (problem) return `branch ${JSON.stringify(key)}: ${problem}`;
+  }
+  return Object.hasOwn(branches, "other") ? undefined : "expected an other branch";
+};
+
+const placeholderProblem = (
+  node: ReadonlyArray<unknown>,
+  inPlural: boolean,
+): string | undefined => {
+  switch (node[1]) {
+    case "number":
+    case "date":
+    case "time":
+      if (node[2] !== undefined && typeof node[2] !== "string" && !isRecord(node[2]))
+        return "expected a style name or options";
+      return node.length > 3 ? "expected no more entries" : undefined;
+    case "select":
+      return node.length > 3 ? "expected no more entries" : branchProblem(node[2], false);
+    case "plural":
+    case "selectordinal": {
+      if (node[3] !== undefined && (!Number.isSafeInteger(node[3]) || node[3] === 0))
+        return "expected offset to be a non-zero safe integer";
+      return node.length > 4 ? "expected no more entries" : branchProblem(node[2], true);
+    }
+    case "tag":
+      return node.length > 3 ? "expected no more entries" : treeProblem(node[2], inPlural);
+    default:
+      return `unknown placeholder kind ${JSON.stringify(node[1])}`;
+  }
+};
+
+const nodeProblem = (node: unknown, inPlural: boolean): string | undefined => {
+  if (node === 0)
+    return inPlural ? undefined : "expected 0, the plural count, only in a plural branch";
+  if (!Array.isArray(node)) return "expected text, 0, or a placeholder array";
+  if (typeof node[0] !== "string") return "expected a variable name";
+  if (node.length === 1)
+    return isArgumentName(node[0]) ? undefined : "expected an ICU variable name";
+  if (node[1] === "tag" ? node[0].length === 0 : !isArgumentName(node[0]))
+    return `expected an ICU ${node[1] === "tag" ? "tag" : "variable"} name`;
+  return placeholderProblem(node, inPlural);
+};
+
+function treeProblem(value: unknown, inPlural: boolean): string | undefined {
+  if (typeof value === "string") return undefined;
+  if (!Array.isArray(value)) return "expected text or an array of nodes";
+  let hasPlaceholder = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const node = value[index];
+    if (typeof node === "string") {
+      if (node === "") return "expected text; leave out empty text";
+      if (typeof value[index - 1] === "string")
+        return "expected a placeholder; write adjacent text as one string";
+      continue;
+    }
+    hasPlaceholder = true;
+    const problem = nodeProblem(node, inPlural);
+    if (problem) return problem;
+  }
+  return hasPlaceholder ? undefined : "expected a string for text without placeholders";
+}
+
 const root = NodePath.resolve(import.meta.dirname, "..");
 // Computed so the scripts project does not need to list the shared sources in its composite.
 const uiLocaleModule = (await import(
@@ -26,6 +111,24 @@ const uiLocaleModule = (await import(
 const { hasUiTranslation, translateUi } = uiLocaleModule;
 const syncForkChinese = process.argv.includes("--sync-fork-zh");
 const problems: string[] = [];
+
+// A catalog entry is a message tree only when en.json says so: JSX `<T>` entries hold `{ i, v }`
+// objects, and `gt generate --check` already validated en.json. Text that en.json keeps as a plain
+// string must stay a plain string in translations, or the placeholder tree was lost.
+const checkMessageTrees = (app: string, file: string, catalog: Catalog, source: Catalog) => {
+  for (const [key, value] of Object.entries(catalog)) {
+    if (!Object.hasOwn(source, key) || isJsxEntry(source[key])) continue;
+    const label = `${app}: ${NodePath.basename(file)} entry ${key}`;
+    if (typeof source[key] === "string" && typeof value !== "string") {
+      problems.push(`${label} must stay plain text\n  ${JSON.stringify(value)}`);
+      continue;
+    }
+    const problem = treeProblem(value, false);
+    if (problem) {
+      problems.push(`${label} is not a message tree: ${problem}\n  ${JSON.stringify(value)}`);
+    }
+  }
+};
 
 // Upstream disambiguates one English text used with different meanings through `$context` on `msg`
 // and `context=` on `<T>`. Each variant gets its own key and upstream's own Chinese translation, so
@@ -82,7 +185,9 @@ for (const app of APPS) {
   const config = readJson(NodePath.join(appDir, "gt.config.json"));
   const contextual = contextualMessages(appDir, config.src ?? []);
   const catalogDir = NodePath.join(appDir, NodePath.dirname(config.files.gt.output));
-  const source: Catalog = readJson(NodePath.join(catalogDir, `${config.defaultLocale}.json`));
+  const sourcePath = NodePath.join(catalogDir, `${config.defaultLocale}.json`);
+  const source: Catalog = readJson(sourcePath);
+  checkMessageTrees(app, sourcePath, source, source);
 
   const gt = NodeChildProcess.spawnSync(
     process.execPath,
@@ -117,6 +222,7 @@ for (const app of APPS) {
         NodeFS.writeFileSync(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
       }
     }
+    checkMessageTrees(app, catalogPath, catalog, source);
     for (const key of missingFrom(source, catalog)) {
       problems.push(`${app}: ${locale}.json is missing ${key} ${JSON.stringify(source[key])}`);
     }

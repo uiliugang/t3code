@@ -1674,6 +1674,17 @@ describe("mobile composer drafts", () => {
     expect(getComposerDraftSnapshot(key).botSupervision).toBeUndefined();
   });
 
+  it("clears an explicit Bot supervision override back to the inherited default", () => {
+    const key = "plain:supervision";
+    setComposerDraftText(key, "Keep this text");
+    updateComposerDraftSettings(key, { botSupervision: false });
+    expect(getComposerDraftSnapshot(key).botSupervision).toBe(false);
+
+    updateComposerDraftSettings(key, { botSupervision: undefined });
+    expect(getComposerDraftSnapshot(key).botSupervision).toBeUndefined();
+    expect(getComposerDraftSnapshot(key).text).toBe("Keep this text");
+  });
+
   it("persists and decodes a draft whose only content is a Bot supervision choice", () => {
     const document = {
       schemaVersion: 1,

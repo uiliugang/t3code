@@ -417,6 +417,11 @@ it("defaults the draft supervision switch to the environment and stores an overr
   await userEvent.click(toggle);
   expect(useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision).toBe(false);
   await expect.element(toggle).toHaveAttribute("aria-checked", "false");
+
+  // Clicking back to the environment default clears the override instead of pinning it.
+  await userEvent.click(toggle);
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision).toBeUndefined();
+  await expect.element(toggle).toHaveAttribute("aria-checked", "true");
 });
 
 it("defaults the draft supervision switch off when the environment default is off", async () => {

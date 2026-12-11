@@ -12,7 +12,8 @@ import { BotPetIcon } from "./BotPetIcon";
 
 /**
  * Per-draft Bot supervision switch on the composer's top-right shoulder. Absent state inherits
- * the environment's `botGlobalSupervision`; a click stores an explicit override on the draft.
+ * the environment's `botGlobalSupervision`; a click stores an explicit override, and switching
+ * back to the environment default clears it again.
  */
 export function DraftBotSupervisionToggle({
   draftId,
@@ -59,7 +60,12 @@ export function DraftBotSupervisionToggle({
           supervised ? "text-foreground" : "text-muted-foreground hover:text-foreground",
         )}
         onPointerDown={(event) => event.preventDefault()}
-        onClick={() => setDraftThreadContext(draftId, { botSupervision: !supervised })}
+        onClick={() => {
+          const next = !supervised;
+          setDraftThreadContext(draftId, {
+            botSupervision: next === settings.botGlobalSupervision ? null : next,
+          });
+        }}
       >
         <ComposerBanner.Icon>
           <BotPetIcon icon={settings.botIcon} />
