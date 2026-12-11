@@ -5,9 +5,11 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  UsageLimitSourceId,
   type ProviderAuthState,
   type ServerProvider,
   type UnifiedSettings,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
@@ -22,6 +24,7 @@ import { act, render } from "../../../test/render";
 const state = vi.hoisted(() => ({
   config: null as unknown as Atom.Writable<{
     environment: { capabilities: { providerInstanceDeletion: boolean } };
+    usageLimitSources?: UsageLimitSourceSnapshots;
   }>,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   providerAuthQuery: null as unknown,
@@ -969,5 +972,250 @@ describe("EnvironmentProviderSettings CLI maintenance", () => {
     await act(async () => {
       resolveFirst(AsyncResult.success({}));
     });
+  });
+});
+
+const acpId = ProviderInstanceId.make("acpRegistry_fireworks");
+
+const acpSettings = (config: Record<string, unknown>): UnifiedSettings => ({
+  ...DEFAULT_UNIFIED_SETTINGS,
+  providerInstances: {
+    [acpId]: {
+      driver: ProviderDriverKind.make("acpRegistry"),
+      enabled: true,
+      displayName: "Fireworks ACP",
+      config,
+    },
+  },
+});
+
+const acpProvider = (overrides?: Partial<ServerProvider>): ServerProvider => ({
+  ...provider(),
+  instanceId: acpId,
+  driver: ProviderDriverKind.make("acpRegistry"),
+  displayName: "Fireworks ACP",
+  ...overrides,
+});
+
+const storedAcpConfig = (extra?: Record<string, unknown>) => ({
+  source: "local",
+  commandPath: "fw-acp",
+  ...extra,
+});
+
+describe("EnvironmentProviderSettings ACP async edits", () => {
+  it("keeps a later replacement edit after the earlier regex echoes, then layers onto it", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig());
+    await setProviders([acpProvider()]);
+
+    let resolveFirst!: (value: AsyncResult.AsyncResult<Record<string, unknown>>) => void;
+    let resolveSecond!: (value: AsyncResult.AsyncResult<Record<string, unknown>>) => void;
+    state.mutateProviderInstance
+      .mockImplementationOnce(
+        () =>
+          new Promise<AsyncResult.AsyncResult<Record<string, unknown>>>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<AsyncResult.AsyncResult<Record<string, unknown>>>((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    await using screen = await render(panel({ targetInstanceId: acpId }));
+    const patternInput = page.getByLabelText("Model name regex");
+    const replacementInput = page.getByLabelText("Model name replacement");
+
+    await userEvent.fill(patternInput, "[-_]+");
+    await userEvent.keyboard("{Enter}");
+    expect(state.mutateProviderInstance).toHaveBeenCalledTimes(1);
+
+    // The replacement save replies successfully, but its config echo has not arrived yet.
+    await userEvent.fill(replacementInput, "  ");
+    await userEvent.keyboard("{Enter}");
+    expect(state.mutateProviderInstance).toHaveBeenCalledTimes(2);
+
+    // Request 1 lands and the stream echoes only the regex, not the replacement.
+    await act(async () => resolveFirst(AsyncResult.success({})));
+    state.settings = acpSettings(storedAcpConfig({ modelNamePattern: "[-_]+" }));
+    await screen.rerender(panel({ targetInstanceId: acpId }));
+
+    await expect.element(replacementInput).toHaveValue("  ");
+
+    // Request 2 resolves before its V2 echo arrives; the later edit must survive that reply.
+    await act(async () => resolveSecond(AsyncResult.success({})));
+    await expect.element(replacementInput).toHaveValue("  ");
+
+    // The next edit layers onto the still-pending V2 config, not just the stored V1.
+    await userEvent.fill(replacementInput, " replaced");
+    await userEvent.keyboard("{Enter}");
+    expect(state.mutateProviderInstance).toHaveBeenLastCalledWith(
+      {
+        operation: "upsert",
+        instanceId: acpId,
+        instance: {
+          driver: "acpRegistry",
+          enabled: true,
+          displayName: "Fireworks ACP",
+          config: storedAcpConfig({
+            modelNamePattern: "[-_]+",
+            modelNameReplacement: " replaced",
+          }),
+        },
+      },
+      {},
+    );
+  });
+
+  it("rolls a replacement edit back to the stored value when its save fails", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig({ modelNamePattern: "[-_]+" }));
+    await setProviders([acpProvider()]);
+    state.mutateProviderInstance.mockResolvedValue(
+      AsyncResult.failure(Cause.fail(new Error("Save failed"))),
+    );
+
+    await using _screen = await render(panel({ targetInstanceId: acpId }));
+    const replacementInput = page.getByLabelText("Model name replacement");
+
+    await userEvent.fill(replacementInput, "boom");
+    await userEvent.keyboard("{Enter}");
+
+    await expect.element(replacementInput).toHaveValue("");
+    expect(state.mutateProviderInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not send a whitespace-only edit into an empty omit field", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig());
+    await setProviders([acpProvider()]);
+
+    await using _screen = await render(panel({ targetInstanceId: acpId }));
+    const patternInput = page.getByLabelText("Model name regex");
+
+    await userEvent.fill(patternInput, "   ");
+    await userEvent.keyboard("{Enter}");
+
+    await expect.element(patternInput).toHaveValue("");
+    expect(state.mutateProviderInstance).not.toHaveBeenCalled();
+  });
+});
+
+describe("EnvironmentProviderSettings ACP usage badge", () => {
+  it("hides the Unknown badge for a provider that does not read usage", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig());
+    await setProviders([acpProvider({ usageLimits: undefined })]);
+
+    await using _screen = await render(panel({ targetInstanceId: acpId }));
+
+    await expect.element(page.getByText("Unknown", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("keeps the badge when usage access is needed", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig());
+    await setProviders([
+      acpProvider({
+        usageLimits: {
+          checkedAt: "2026-07-24T12:00:00.000Z",
+          windows: [],
+          needsUsageAccess: true,
+        },
+      }),
+    ]);
+
+    await using _screen = await render(panel({ targetInstanceId: acpId }));
+
+    await expect.element(page.getByText("Unknown", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /Allow usage access/ })).toBeVisible();
+  });
+
+  it("keeps an external quota badge on an ACP instance that does not read usage", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig());
+    await setProviders([acpProvider({ usageLimits: undefined })]);
+    await act(async () =>
+      appAtomRegistry.set(state.config, {
+        environment: { capabilities: { providerInstanceDeletion: true } },
+        usageLimitSources: [
+          {
+            id: UsageLimitSourceId.make("http-quota"),
+            kind: "http",
+            label: "Quotas",
+            checkedAt: "2026-07-24T12:00:00.000Z",
+            accounts: [],
+            quotaAccounts: [
+              {
+                id: "bound",
+                label: "API account",
+                providerInstanceId: acpId,
+                windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 32 }],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    await using _screen = await render(panel({ targetInstanceId: acpId }));
+
+    // hideWhenUnavailable only drops a null summary; a bound external quota still shows.
+    await expect
+      .element(page.getByRole("button", { name: "Fireworks ACP: Weekly, 68% remaining" }))
+      .toBeVisible();
+  });
+});
+
+describe("EnvironmentProviderSettings local ACP account section", () => {
+  it("hides an empty account section once sign-in discovery has finished", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig());
+    await setProviders([
+      acpProvider({
+        installed: true,
+        setup: { canAuthenticate: false, canInstall: false },
+        nativeSessions: { canList: true, canLoad: true, canResume: true },
+      }),
+    ]);
+
+    await using _screen = await render(panel({ targetInstanceId: acpId }));
+
+    await expect.element(page.getByText("Account", { exact: true })).not.toBeInTheDocument();
+  });
+
+  it("keeps the account section while ACP sign-in discovery is pending", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig());
+    await setProviders([
+      acpProvider({
+        installed: true,
+        setup: { canAuthenticate: false, canInstall: false },
+        nativeSessions: undefined,
+      }),
+    ]);
+
+    await using _screen = await render(panel({ targetInstanceId: acpId }));
+
+    await expect.element(page.getByText("Account", { exact: true })).toBeVisible();
+  });
+
+  it("keeps the account section when the provider can authenticate", async () => {
+    await setup();
+    state.settings = acpSettings(storedAcpConfig());
+    await setProviders([
+      acpProvider({
+        installed: true,
+        setup: { canAuthenticate: true, canInstall: false },
+        nativeSessions: { canList: true, canLoad: true, canResume: true },
+      }),
+    ]);
+
+    await using _screen = await render(panel({ targetInstanceId: acpId }));
+
+    await expect.element(page.getByText("Account", { exact: true })).toBeVisible();
   });
 });

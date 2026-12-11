@@ -10,7 +10,13 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
-import { AcpRegistrySettings, makeAcpModelNameFormatter } from "../settings.ts";
+import {
+  AcpRegistrySettings,
+  MAX_ACP_MODEL_NAME_INPUT_LENGTH,
+  MAX_ACP_MODEL_NAME_PATTERN_LENGTH,
+  MAX_ACP_MODEL_NAME_REPLACEMENT_LENGTH,
+  makeAcpModelNameFormatter,
+} from "../settings.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -471,6 +477,182 @@ describe("acpRegistrySnapshotReadiness", () => {
         modelNameReplacement: "   ",
       });
       expect(stripAll("Fireworks: deepseek-v3")).toBe("Fireworks: deepseek-v3");
+    });
+
+    it("rejects invalid flags and ReDoS-prone patterns in both the schema and the formatter", () => {
+      const rejected = [
+        "/foo/x",
+        "/foo/I",
+        "/^fireworks:/I",
+        "/foo/gg",
+        "(a+)+",
+        "(a*)*",
+        "([a-z]+)+",
+        "(a+){2,}",
+        "((a+))+",
+        "((a+)?)+",
+        "((a|aa)?)+",
+        "(x(a|aa))+",
+        "(a|a)+",
+        "^(a?a?)+c$",
+        "^(a?a)+c$",
+        "^(a?a)*c$",
+        "^(a?a){1,40}c$",
+        "^(a??a)+c$",
+        "^(\\w?\\d)+!$",
+        "^(.?.)+!$",
+        "^(\\w?\\d?)+!$",
+        "((?:a){0,1}(?:a){0,1})+c",
+        "((a)?(b)?)+",
+        "^(a?){25}c$",
+        "^(a?){20,}c$",
+        "^(?:a?){30}c$",
+        "^" + "a?".repeat(25) + "c$",
+        "^.*.*.*.*c$",
+        "((a?){1}(b?){1})+",
+        "(a??b??)+",
+        "((?:a){0,1}?(?:b){0,1}?)+",
+        "(?<name>a?b?)+",
+        "(?<name>a?b)+",
+        "(?:v?\\d)+",
+        "(?:v??\\d)+",
+        "(\\w+)\\1",
+        "\\k<name>",
+        "a{101}",
+        "a)b",
+      ];
+      for (const pattern of rejected) {
+        expect(() =>
+          decodeSettings({ agentId: "test-agent", modelNamePattern: pattern }),
+        ).toThrow();
+        const format = makeAcpModelNameFormatter({
+          modelNamePattern: pattern,
+          modelNameReplacement: "",
+        });
+        const name = `Fireworks: ${pattern}`;
+        expect(format(name)).toBe(name);
+      }
+    });
+
+    it("keeps path-style slashes as an ordinary regex and allows escaped and class slashes", () => {
+      // Unescaped inner slashes keep it from being read as /pattern/flags with the bogus `gui` flags.
+      const pathStyle = makeAcpModelNameFormatter({
+        modelNamePattern: "/accounts/fireworks/gui",
+        modelNameReplacement: "",
+      });
+      expect(pathStyle("/accounts/fireworks/gui-model")).toBe("-model");
+
+      const escaped = makeAcpModelNameFormatter({
+        modelNamePattern: "/foo\\/bar/i",
+        modelNameReplacement: "",
+      });
+      expect(escaped("FOO/BAR-model")).toBe("-model");
+
+      const classSlash = makeAcpModelNameFormatter({
+        modelNamePattern: "/foo[/]bar/i",
+        modelNameReplacement: "",
+      });
+      expect(classSlash("FOO/BAR-model")).toBe("-model");
+    });
+
+    it("allows alternation and common quantifier shapes while rejecting only unsafe nesting", () => {
+      const alternation = makeAcpModelNameFormatter({
+        modelNamePattern: "^(?:Fireworks|Together):\\s*",
+        modelNameReplacement: "",
+      });
+      expect(alternation("Together: deepseek")).toBe("deepseek");
+      expect(alternation("Fireworks: kimi")).toBe("kimi");
+
+      const lazy = makeAcpModelNameFormatter({
+        modelNamePattern: "^(.*?)-suffix$",
+        modelNameReplacement: "$1",
+      });
+      expect(lazy("deepseek-suffix")).toBe("deepseek");
+
+      // A nullable optional is fine outside a repeated group, and the `(?:` prefix `?` must not be
+      // mistaken for an optional quantifier.
+      const singleOptional = makeAcpModelNameFormatter({
+        modelNamePattern: "^(?:v?\\d)",
+        modelNameReplacement: "",
+      });
+      expect(singleOptional("v1v2abc")).toBe("v2abc");
+    });
+
+    it("allows fixed repeats, lazy optionals, group prefixes, and up to three variable repeats", () => {
+      // `{1}` is not a nullable optional, so the repeated group stays safe.
+      const fixedOptionals = makeAcpModelNameFormatter({
+        modelNamePattern: "(a{1}b{1})+",
+        modelNameReplacement: "x",
+      });
+      expect(fixedOptionals("abab")).toBe("x");
+
+      // A lazy single optional outside a repeated group is still safe.
+      const lazyOptional = makeAcpModelNameFormatter({
+        modelNamePattern: "^(?:v??\\d)",
+        modelNameReplacement: "",
+      });
+      expect(lazyOptional("v1v2abc")).toBe("v2abc");
+
+      // Named-group and lookaround prefixes put a `?` right after `(`; neither is a quantifier.
+      const namedGroup = makeAcpModelNameFormatter({
+        modelNamePattern: "^(?<name>a?b)",
+        modelNameReplacement: "x",
+      });
+      expect(namedGroup("ab")).toBe("x");
+      const lookahead = makeAcpModelNameFormatter({
+        modelNamePattern: "(?=a?b)",
+        modelNameReplacement: "x",
+      });
+      // A lookahead is zero-width, so a global replace inserts at every matching position.
+      expect(lookahead("ab")).toBe("xaxb");
+
+      // Fixed-count repeats cannot backtrack, so they do not count toward the variable repeat cap.
+      const fixedRepeats = makeAcpModelNameFormatter({
+        modelNamePattern: "a{2}b{2}c{2}d{2}",
+        modelNameReplacement: "x",
+      });
+      expect(fixedRepeats("aabbccdd")).toBe("x");
+      const threeVariableRepeats = makeAcpModelNameFormatter({
+        modelNamePattern: "^[^/]+/[^/]+/([^/]+)$",
+        modelNameReplacement: "$1",
+      });
+      expect(threeVariableRepeats("org/team/model")).toBe("model");
+    });
+
+    it("enforces pattern, replacement, and input length limits", () => {
+      const patternAtLimit = "a".repeat(MAX_ACP_MODEL_NAME_PATTERN_LENGTH);
+      expect(
+        decodeSettings({ agentId: "test-agent", modelNamePattern: patternAtLimit })
+          .modelNamePattern,
+      ).toBe(patternAtLimit);
+      expect(() =>
+        decodeSettings({ agentId: "test-agent", modelNamePattern: `${patternAtLimit}b` }),
+      ).toThrow();
+
+      const replacementAtLimit = "x".repeat(MAX_ACP_MODEL_NAME_REPLACEMENT_LENGTH);
+      expect(
+        decodeSettings({
+          agentId: "test-agent",
+          modelNamePattern: "a",
+          modelNameReplacement: replacementAtLimit,
+        }).modelNameReplacement,
+      ).toBe(replacementAtLimit);
+      expect(() =>
+        decodeSettings({
+          agentId: "test-agent",
+          modelNamePattern: "a",
+          modelNameReplacement: `${replacementAtLimit}x`,
+        }),
+      ).toThrow();
+
+      const format = makeAcpModelNameFormatter({
+        modelNamePattern: "^a+",
+        modelNameReplacement: "b",
+      });
+      expect(format("a".repeat(MAX_ACP_MODEL_NAME_INPUT_LENGTH + 1))).toBe(
+        "a".repeat(MAX_ACP_MODEL_NAME_INPUT_LENGTH + 1),
+      );
+      expect(format("aaa")).toBe("b");
     });
 
     it("rewrites discovered model names in snapshots without changing model IDs, synthetic Default, or customModels", () => {

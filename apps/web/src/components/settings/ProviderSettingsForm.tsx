@@ -1,6 +1,6 @@
 import { codexConnectionMode } from "@t3tools/shared/codexByok";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -630,20 +630,78 @@ type ProviderConfigUpdater = (current: unknown) => Record<string, unknown> | und
 let pendingConfigEditId = 0;
 const nextPendingConfigEditId = () => ++pendingConfigEditId;
 
-interface PendingConfigEdit {
+/**
+ * A stable key for a provider config. Plain-object keys are sorted and `undefined` properties are
+ * dropped, and `undefined` and an empty plain object share the key `"{}"`. The server can echo the
+ * same config with a different key order or an omitted empty object; neither is a real change.
+ */
+export function canonicalProviderConfigKey(value: unknown): string {
+  // Only the root collapses with `{}`; inside arrays and objects, `undefined` keeps JSON meaning.
+  if (value === undefined) return "{}";
+  const normalize = (input: unknown): unknown => {
+    if (Array.isArray(input)) return input.map(normalize);
+    if (input !== null && typeof input === "object") {
+      const result: Record<string, unknown> = {};
+      for (const key of Object.keys(input as Record<string, unknown>).sort()) {
+        const entry = (input as Record<string, unknown>)[key];
+        if (entry === undefined) continue;
+        result[key] = normalize(entry);
+      }
+      return result;
+    }
+    return input;
+  };
+  return JSON.stringify(normalize(value));
+}
+
+export interface PendingConfigEdit {
   readonly id: number;
   readonly scope: string;
-  readonly base: unknown;
+  /** The canonical config key the server will echo once this edit lands. */
+  readonly expectedKey: string;
   readonly settled: boolean;
+  /** Another writer changed the config first, so this edit's echo may never come. */
+  readonly raced?: true;
   readonly apply: ProviderConfigUpdater;
 }
 
-function prunePendingConfigEdits(
-  edits: ReadonlyArray<PendingConfigEdit>,
+export interface PendingConfigState {
+  readonly scope: string;
+  readonly storedKey: string;
+  readonly edits: ReadonlyArray<PendingConfigEdit>;
+}
+
+/**
+ * Drops edits the stored config has echoed. An echo settles its edit and every one before it, so a
+ * later in-flight edit survives even after its save replied; any other change means another writer
+ * moved the config and our in-flight echoes may never arrive.
+ */
+export function reconcilePendingConfigState(
+  state: PendingConfigState,
   scope: string,
-  value: unknown,
+  storedKey: string,
+): PendingConfigState {
+  if (state.scope !== scope) return { scope, storedKey, edits: [] };
+  if (state.storedKey === storedKey) return state;
+  const echoed = state.edits.findLastIndex((edit) => edit.expectedKey === storedKey);
+  if (echoed >= 0) return { scope, storedKey, edits: state.edits.slice(echoed + 1) };
+  return {
+    scope,
+    storedKey,
+    edits: state.edits.flatMap((edit) => (edit.settled ? [] : [{ ...edit, raced: true as const }])),
+  };
+}
+
+/** A failed or raced edit is dropped; a successful one waits for its echo. */
+export function settlePendingConfigEdit(
+  edits: ReadonlyArray<PendingConfigEdit>,
+  id: number,
+  saved: boolean,
 ): ReadonlyArray<PendingConfigEdit> {
-  return edits.filter((edit) => edit.scope === scope && !(edit.settled && edit.base !== value));
+  if (!edits.some((edit) => edit.id === id)) return edits;
+  return edits.flatMap((edit) =>
+    edit.id !== id ? [edit] : saved && !edit.raced ? [{ ...edit, settled: true }] : [],
+  );
 }
 
 function applyPendingConfigEdits(value: unknown, edits: ReadonlyArray<PendingConfigEdit>): unknown {
@@ -870,18 +928,20 @@ function ProviderSettingsFieldRow({
           }
           managed={managedReason}
         >
-          <div
-            inert={managedReason !== undefined}
-            aria-disabled={managedReason !== undefined || undefined}
-            className={cn("mt-3 pb-1", managedReason !== undefined && "opacity-50 select-none")}
-          >
-            <ProviderSettingsTextInput
-              field={field}
-              value={value}
-              inputId={inputId}
-              descriptionId={descriptionId}
-              onFieldChange={updateField}
-            />
+          <div className="mt-3 pb-1">
+            <div
+              inert={managedReason !== undefined}
+              aria-disabled={managedReason !== undefined || undefined}
+              className={cn(managedReason !== undefined && "opacity-50 select-none")}
+            >
+              <ProviderSettingsTextInput
+                field={field}
+                value={value}
+                inputId={inputId}
+                descriptionId={descriptionId}
+                onFieldChange={updateField}
+              />
+            </div>
             {managedReason !== undefined ? (
               <p className="mt-1 text-2xs text-muted-foreground">{managedReason}</p>
             ) : null}
@@ -1078,49 +1138,71 @@ export function ProviderSettingsForm({
   environmentId,
 }: ProviderSettingsFormProps) {
   const resolve = useMessages();
-  // Layer in-flight async commits so back-to-back sibling edits (e.g. regex then replacement) do not overwrite each other.
-  const [pendingEdits, setPendingEdits] = useState<ReadonlyArray<PendingConfigEdit>>([]);
-  const pendingEditsRef = useRef<ReadonlyArray<PendingConfigEdit>>([]);
-  const activePendingEdits = prunePendingConfigEdits(pendingEdits, idPrefix, value);
-  if (activePendingEdits.length !== pendingEdits.length) {
-    setPendingEdits(activePendingEdits);
+  // Layer in-flight async commits so back-to-back sibling edits (e.g. regex then replacement) do not
+  // overwrite each other until the config stream echoes each one.
+  const [pendingState, setPendingState] = useState<PendingConfigState>(() => ({
+    scope: idPrefix,
+    storedKey: canonicalProviderConfigKey(value),
+    edits: [],
+  }));
+  const storedKey = canonicalProviderConfigKey(value);
+  const activePendingState = reconcilePendingConfigState(pendingState, idPrefix, storedKey);
+  if (activePendingState !== pendingState) {
+    setPendingState(activePendingState);
   }
-  const effectiveValue = applyPendingConfigEdits(value, activePendingEdits);
+  const pendingStateRef = useRef(activePendingState);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the reconciled queue so commitEdit reads the same edits the render derived
+  useLayoutEffect(() => {
+    pendingStateRef.current = activePendingState;
+  }, [activePendingState]);
+  const effectiveValue = applyPendingConfigEdits(value, activePendingState.edits);
 
   const commitEdit = (apply: ProviderConfigUpdater) => {
-    const active = prunePendingConfigEdits(pendingEditsRef.current, idPrefix, value);
-    const nextConfig = apply(applyPendingConfigEdits(value, active));
+    const current = reconcilePendingConfigState(pendingStateRef.current, idPrefix, storedKey);
+    const currentEffective = applyPendingConfigEdits(value, current.edits);
+    const nextConfig = apply(currentEffective);
+    // Nothing changed, e.g. whitespace typed into an empty `omit` field; do not echo or queue it.
+    if (canonicalProviderConfigKey(nextConfig) === canonicalProviderConfigKey(currentEffective)) {
+      return;
+    }
     const result = onChange(nextConfig);
     if (
-      result !== null &&
-      result !== undefined &&
-      typeof (result as PromiseLike<unknown>).then === "function"
+      result === null ||
+      result === undefined ||
+      typeof (result as PromiseLike<unknown>).then !== "function"
     ) {
-      const id = nextPendingConfigEditId();
-      const nextPending: ReadonlyArray<PendingConfigEdit> = [
-        ...active,
-        { id, scope: idPrefix, base: value, settled: false, apply },
-      ];
-      pendingEditsRef.current = nextPending;
-      setPendingEdits(nextPending);
-      void Promise.resolve(result).then(
-        (outcome) => {
-          const updated =
-            outcome === false
-              ? pendingEditsRef.current.filter((edit) => edit.id !== id)
-              : pendingEditsRef.current.map((edit) =>
-                  edit.id === id ? { ...edit, settled: true } : edit,
-                );
-          pendingEditsRef.current = updated;
-          setPendingEdits(updated);
-        },
-        () => {
-          const updated = pendingEditsRef.current.filter((edit) => edit.id !== id);
-          pendingEditsRef.current = updated;
-          setPendingEdits(updated);
-        },
-      );
+      return;
     }
+    const id = nextPendingConfigEditId();
+    const nextState: PendingConfigState = {
+      scope: idPrefix,
+      storedKey,
+      edits: [
+        ...current.edits,
+        {
+          id,
+          scope: idPrefix,
+          expectedKey: canonicalProviderConfigKey(nextConfig),
+          settled: false,
+          apply,
+        },
+      ],
+    };
+    pendingStateRef.current = nextState;
+    setPendingState(nextState);
+    // Settle on the latest queue so an echo that already pruned this edit cannot be revived.
+    const settle = (saved: boolean) => {
+      const latest = pendingStateRef.current;
+      const edits = settlePendingConfigEdit(latest.edits, id, saved);
+      if (edits === latest.edits) return;
+      const settledState: PendingConfigState = { ...latest, edits };
+      pendingStateRef.current = settledState;
+      setPendingState(settledState);
+    };
+    void Promise.resolve(result).then(
+      (outcome) => settle(outcome !== false),
+      () => settle(false),
+    );
   };
 
   const fields = deriveProviderSettingsFields(definition, effectiveValue ?? {}, resolve).filter(

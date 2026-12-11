@@ -9,11 +9,16 @@ import * as Schema from "effect/Schema";
 
 import { providerClients } from "./providerDriverMeta";
 import {
+  canonicalProviderConfigKey,
   deriveProviderSettingsFields,
   nextProviderConfigWithFieldValue,
+  reconcilePendingConfigState,
   reconcileRowsDraft,
   seedRowsDraft,
+  settlePendingConfigEdit,
   toCommandArgumentRows,
+  type PendingConfigEdit,
+  type PendingConfigState,
 } from "./ProviderSettingsForm";
 
 describe("ProviderSettingsForm helpers", () => {
@@ -165,5 +170,96 @@ describe("toCommandArgumentRows", () => {
     const afterDuplicateRemoved = toCommandArgumentRows(["--a", "--b", "--x"], rows);
     expect(afterDuplicateRemoved.map((row) => row.id).slice(0, 2)).toEqual(ids.slice(0, 2));
     expect(ids).not.toContain(afterDuplicateRemoved[2]!.id);
+  });
+});
+
+describe("canonicalProviderConfigKey", () => {
+  it("treats key order, undefined properties, and undefined vs an empty object as equal", () => {
+    expect(canonicalProviderConfigKey({ a: 1, b: 2 })).toBe(
+      canonicalProviderConfigKey({ b: 2, a: 1 }),
+    );
+    expect(canonicalProviderConfigKey({ a: 1, b: undefined })).toBe(
+      canonicalProviderConfigKey({ a: 1 }),
+    );
+    expect(canonicalProviderConfigKey(undefined)).toBe(canonicalProviderConfigKey({}));
+    expect(canonicalProviderConfigKey({ nested: { a: 1, b: 2 } })).toBe(
+      canonicalProviderConfigKey({ nested: { b: 2, a: 1 } }),
+    );
+  });
+
+  it("preserves array order and primitive values", () => {
+    expect(canonicalProviderConfigKey([1, 2])).not.toBe(canonicalProviderConfigKey([2, 1]));
+    expect(canonicalProviderConfigKey({ a: "1" })).not.toBe(canonicalProviderConfigKey({ a: 1 }));
+    expect(canonicalProviderConfigKey(null)).not.toBe(canonicalProviderConfigKey(undefined));
+  });
+
+  it("keeps JSON semantics for undefined inside arrays", () => {
+    expect(canonicalProviderConfigKey([undefined])).toBe(canonicalProviderConfigKey([null]));
+    expect(canonicalProviderConfigKey([undefined])).not.toBe(canonicalProviderConfigKey([]));
+  });
+});
+
+describe("pending config edits", () => {
+  const scope = "provider-instance-test";
+  const edit = (
+    id: number,
+    expectedKey: string,
+    options?: { readonly settled?: boolean; readonly raced?: boolean },
+  ): PendingConfigEdit => ({
+    id,
+    scope,
+    expectedKey,
+    settled: options?.settled ?? false,
+    ...(options?.raced ? { raced: true as const } : {}),
+    apply: (current) => current as Record<string, unknown>,
+  });
+  const state = (
+    storedKey: string,
+    edits: ReadonlyArray<PendingConfigEdit>,
+  ): PendingConfigState => ({ scope, storedKey, edits });
+
+  it("keeps a later in-flight edit when an earlier one echoes, then clears it on its own echo", () => {
+    const first = edit(1, "V1");
+    const second = edit(2, "V2", { settled: true });
+    const both = state("V0", [first, second]);
+
+    const afterFirstEcho = reconcilePendingConfigState(both, scope, "V1");
+    expect(afterFirstEcho.edits).toEqual([second]);
+
+    const afterSecondEcho = reconcilePendingConfigState(afterFirstEcho, scope, "V2");
+    expect(afterSecondEcho.edits).toEqual([]);
+  });
+
+  it("drops settled edits and marks in-flight ones raced on an unrelated snapshot, then removes raced on settle", () => {
+    const settled = edit(1, "V1", { settled: true });
+    const inflight = edit(2, "V2");
+    const reconciled = reconcilePendingConfigState(
+      state("V1", [settled, inflight]),
+      scope,
+      "external",
+    );
+    expect(reconciled.edits).toEqual([{ ...inflight, raced: true }]);
+
+    expect(settlePendingConfigEdit(reconciled.edits, inflight.id, true)).toEqual([]);
+  });
+
+  it("removes an edit whose save failed", () => {
+    const settled = edit(1, "V1", { settled: true });
+    const failing = edit(2, "V2");
+    expect(settlePendingConfigEdit([settled, failing], failing.id, false)).toEqual([settled]);
+  });
+
+  it("resets the queue when the scope changes", () => {
+    const reconciled = reconcilePendingConfigState(
+      state("V0", [edit(1, "V1")]),
+      "another-scope",
+      "V1",
+    );
+    expect(reconciled).toEqual({ scope: "another-scope", storedKey: "V1", edits: [] });
+  });
+
+  it("returns the same state when the stored config has not echoed", () => {
+    const current = state("V0", [edit(1, "V1", { settled: true })]);
+    expect(reconcilePendingConfigState(current, scope, "V0")).toBe(current);
   });
 });
