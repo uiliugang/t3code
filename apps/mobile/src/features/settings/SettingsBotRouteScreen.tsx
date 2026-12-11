@@ -15,6 +15,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ServerConfig as T3ServerConfig,
+  type ServerSettings,
   type ServerSettingsPatch,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -421,38 +422,42 @@ export function SettingsBotRouteScreen({
   if (activityPickerEnvId !== null && activityPickerEnvId !== activeEnvironmentId) {
     setActivityPickerEnvId(null);
   }
-  const [pendingEnvironments, setPendingEnvironments] = useState<ReadonlySet<EnvironmentId>>(
-    () => new Set(),
-  );
   const inFlightEnvironments = useRef<Set<EnvironmentId>>(new Set());
   const queuedPatches = useRef<Map<EnvironmentId, ServerSettingsPatch>>(new Map());
   const writeSettings = useSettingsWriter();
+  // Switch toggles paint immediately instead of flickering back while the write is in flight.
+  // `writeToTarget` already serializes and merges concurrent writes per environment.
+  const [optimisticPatch, setOptimisticPatch] = useState<{
+    readonly environmentId: EnvironmentId;
+    readonly patch: ServerSettingsPatch;
+  } | null>(null);
 
-  const writeToTarget = (target: SettingsTarget | null, patch: ServerSettingsPatch) => {
-    if (target === null) return;
+  /** Returns true when this patch was actually started or queued for a write. */
+  const writeToTarget = (target: SettingsTarget | null, patch: ServerSettingsPatch): boolean => {
+    if (target === null) return false;
     const environmentId = target.environmentId;
     if (inFlightEnvironments.current.has(environmentId)) {
       const queued = queuedPatches.current.get(environmentId);
       queuedPatches.current.set(environmentId, { ...queued, ...patch });
-      return;
+      return true;
     }
-    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return;
+    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) return false;
     const scoped = resolveMobileSettingsTargets([target], null);
     const writes = planMobileScopedSettingsPatch(scoped, false, patch);
-    if (writes.length === 0) return;
+    if (writes.length === 0) return false;
     inFlightEnvironments.current.add(environmentId);
-    setPendingEnvironments((current) => new Set(current).add(environmentId));
     void writeSettings(scoped, writes).finally(() => {
       inFlightEnvironments.current.delete(environmentId);
-      setPendingEnvironments((current) => {
-        const next = new Set(current);
-        next.delete(environmentId);
-        return next;
-      });
       const queued = queuedPatches.current.get(environmentId);
       queuedPatches.current.delete(environmentId);
-      if (queued !== undefined) writeToTarget(target, queued);
+      if (queued !== undefined && writeToTarget(target, queued)) return;
+      // The queue drained (or the queued patch could no longer be written). Roll the override
+      // back whether the write succeeded, failed, or was dropped by the server.
+      setOptimisticPatch((current) =>
+        current !== null && current.environmentId === environmentId ? null : current,
+      );
     });
+    return true;
   };
 
   const selectEnvironment = (environmentId: EnvironmentId) => {
@@ -463,9 +468,9 @@ export function SettingsBotRouteScreen({
 
   const canWriteSettings =
     activeEnvironment !== null && writableEnvironments.has(activeEnvironment.environmentId);
-  const pendingForActive =
-    activeEnvironmentId !== null && pendingEnvironments.has(activeEnvironmentId);
-  const disabled = !canWriteSettings || pendingForActive;
+  // A pending write must not flip fields between editable and read-only: on Android that makes
+  // ScrollView jump to the first text field. Writes are serialized inside `writeToTarget`.
+  const disabled = !canWriteSettings;
   const managed = (...keys: string[]) =>
     scopedTarget === null ? undefined : managedSettingReason([scopedTarget], keys, m);
   const managedSubtitle = (key: string, subtitle: string) => {
@@ -473,6 +478,40 @@ export function SettingsBotRouteScreen({
     return reason === undefined ? subtitle : gt`${{ subtitle }} ${{ reason }}`;
   };
   const disabledFor = (key: string) => disabled || managed(key) !== undefined;
+
+  // Drop an override when the page switches environments. An override for the environment on
+  // screen is cleared by the write queue itself, so a rapid toggle never flickers back to an older
+  // value while the next patch is still waiting.
+  if (optimisticPatch !== null && optimisticPatch.environmentId !== activeEnvironmentId) {
+    setOptimisticPatch(null);
+  }
+  const optimisticValue = <K extends keyof ServerSettings>(key: K, value: ServerSettings[K]) => {
+    if (
+      optimisticPatch === null ||
+      optimisticPatch.environmentId !== activeEnvironmentId ||
+      !(key in optimisticPatch.patch)
+    ) {
+      return value;
+    }
+    return (
+      ((optimisticPatch.patch as Record<string, unknown>)[key as string] as
+        | ServerSettings[K]
+        | undefined) ?? value
+    );
+  };
+  const writeOptimistic = (patch: ServerSettingsPatch) => {
+    if (activeEnvironment === null || activeEnvironmentId === null) return;
+    // Only paint an override when the write will actually start or queue; a skipped write must
+    // show the server value instead of a value that can never arrive.
+    if (!writeToTarget(activeEnvironment, patch)) return;
+    setOptimisticPatch((current) => ({
+      environmentId: activeEnvironmentId,
+      patch:
+        current !== null && current.environmentId === activeEnvironmentId
+          ? { ...current.patch, ...patch }
+          : patch,
+    }));
+  };
 
   const displayBotName = effectiveBotName(scopedTarget?.settings.botName);
   const currentModel = scopedTarget?.settings.botModelSelection ?? null;
@@ -514,6 +553,7 @@ export function SettingsBotRouteScreen({
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
         className="flex-1"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
@@ -652,11 +692,9 @@ export function SettingsBotRouteScreen({
                   "botAutoRemediate",
                   gt`Wake coding threads to fix failing checks or review feedback before reporting back.`,
                 )}
-                value={scopedTarget.settings.botAutoRemediate}
+                value={optimisticValue("botAutoRemediate", scopedTarget.settings.botAutoRemediate)}
                 disabled={disabledFor("botAutoRemediate")}
-                onValueChange={(value) =>
-                  writeToTarget(scopedTarget.environment, { botAutoRemediate: value })
-                }
+                onValueChange={(value) => writeOptimistic({ botAutoRemediate: value })}
               />
               <SettingsSwitchRow
                 icon="exclamationmark.shield"
@@ -665,13 +703,12 @@ export function SettingsBotRouteScreen({
                   "botWatchdogSemanticInspection",
                   gt`Occasionally ask a lightweight text model whether a watched thread that stopped advancing is semantically stuck. Off by default.`,
                 )}
-                value={scopedTarget.settings.botWatchdogSemanticInspection}
+                value={optimisticValue(
+                  "botWatchdogSemanticInspection",
+                  scopedTarget.settings.botWatchdogSemanticInspection,
+                )}
                 disabled={disabledFor("botWatchdogSemanticInspection")}
-                onValueChange={(value) =>
-                  writeToTarget(scopedTarget.environment, {
-                    botWatchdogSemanticInspection: value,
-                  })
-                }
+                onValueChange={(value) => writeOptimistic({ botWatchdogSemanticInspection: value })}
               />
               <SettingsSwitchRow
                 icon="magnifyingglass"
@@ -680,11 +717,12 @@ export function SettingsBotRouteScreen({
                   "botAutoTriageNewIssues",
                   gt`Record a watermark when enabled and never replay existing issues. Only newly opened or newly assigned requirements get a read-only three-line pre-triage card in the Router inbox. It never edits code or posts tracker comments.`,
                 )}
-                value={scopedTarget.settings.botAutoTriageNewIssues}
+                value={optimisticValue(
+                  "botAutoTriageNewIssues",
+                  scopedTarget.settings.botAutoTriageNewIssues,
+                )}
                 disabled={disabledFor("botAutoTriageNewIssues")}
-                onValueChange={(value) =>
-                  writeToTarget(scopedTarget.environment, { botAutoTriageNewIssues: value })
-                }
+                onValueChange={(value) => writeOptimistic({ botAutoTriageNewIssues: value })}
               />
             </SettingsSection>
 

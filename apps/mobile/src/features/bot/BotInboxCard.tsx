@@ -1,0 +1,239 @@
+import { BOT_ROUTER_INBOX_KIND_LABELS } from "@t3tools/client-runtime/bot-inbox";
+import type { BotRouterInboxItem, ThreadId } from "@t3tools/contracts";
+import { useGT, useMessages } from "gt-react-native";
+import { View } from "react-native";
+
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { cn } from "../../lib/cn";
+import type { MobileBotInboxActions, MobileBotSettledReceipt } from "./useMobileBotInboxActions";
+
+const CARD_ACCENT: Readonly<Record<BotRouterInboxItem["kind"], string>> = {
+  watchdog_circuit_open: "border-l-danger-foreground",
+  watchdog_confirmation: "border-l-warning-foreground",
+  triage_proposal: "border-l-primary",
+  delivery_attention: "border-l-primary",
+  issue_create_confirm: "border-l-primary",
+  approval: "border-l-border",
+  user_input: "border-l-border",
+  milestone_ready: "border-l-border",
+  mention: "border-l-border",
+};
+
+function TrackerPill({ tracker }: { readonly tracker: string }) {
+  const gt = useGT();
+  const label = tracker === "meituan" ? gt`ONES` : tracker === "github" ? gt`GitHub` : tracker;
+  return (
+    <Text className="rounded-md bg-secondary px-1.5 py-0.5 text-2xs font-t3-medium text-foreground-muted">
+      {label}
+    </Text>
+  );
+}
+
+/** One flat Router decision card with exactly one primary button. */
+export function BotInboxCard({
+  item,
+  inbox,
+  onOpenThread,
+  onOpenLedger,
+}: {
+  readonly item: BotRouterInboxItem;
+  readonly inbox: MobileBotInboxActions;
+  readonly onOpenThread: (threadId: ThreadId) => void;
+  readonly onOpenLedger?: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const triage = item.kind === "triage_proposal" ? item.triage : undefined;
+  const delivery = item.delivery;
+  const activeAction = inbox.busyByItemId[item.id];
+  const anyBusy = activeAction !== undefined;
+  const primary = inbox.resolvePrimaryAction(item);
+  const laneThreadId = item.laneThreadId;
+  const targetThreadId = item.targetThreadId;
+  // The lane thread only exists after `botLaneEnsure`; never navigate to a lane the server will
+  // report as "Thread not found". Approvals and questions always keep their target thread reachable.
+  const laneExists = laneThreadId !== null && inbox.existingLaneIds.has(String(laneThreadId));
+  const showOpenThread =
+    item.kind !== "triage_proposal" &&
+    item.kind !== "delivery_attention" &&
+    targetThreadId !== null;
+  const showOpenLane = item.kind !== "delivery_attention" && laneExists;
+  const dismiss =
+    inbox.permissions.canDismiss &&
+    item.kind !== "delivery_attention" &&
+    item.kind !== "triage_proposal" ? (
+      <Button
+        label={gt`Dismiss`}
+        size="compact"
+        tone="text"
+        disabled={anyBusy}
+        onPress={() => void inbox.dismiss(item)}
+      />
+    ) : null;
+
+  return (
+    <View className={cn("flex-col gap-2 border-l-2 py-1 pl-4", CARD_ACCENT[item.kind])}>
+      <View className="flex-row flex-wrap items-center gap-2">
+        {triage !== undefined ? (
+          <TrackerPill tracker={triage.tracker} />
+        ) : delivery !== undefined ? (
+          <TrackerPill tracker={delivery.provider} />
+        ) : null}
+        <Text className="text-2xs font-t3-medium text-foreground-muted">
+          {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
+        </Text>
+        {triage !== undefined ? (
+          <Text className="text-2xs text-foreground-muted" numberOfLines={1}>
+            {triage.projectTitle}
+          </Text>
+        ) : null}
+        {triage !== undefined ? (
+          <Text className="font-mono text-xs font-medium text-foreground">{triage.displayKey}</Text>
+        ) : null}
+        {delivery !== undefined ? (
+          <Text className="font-mono text-xs text-foreground-muted">#{delivery.issueId}</Text>
+        ) : null}
+        {delivery !== undefined ? (
+          <Text className="text-2xs text-foreground-muted tabular-nums">
+            {gt`PR`} {delivery.mergedPullRequests}/{delivery.requiredPullRequests}
+            {delivery.provider === "meituan"
+              ? ` · ${gt`Services`} ${delivery.releasedServices}/${delivery.changedServices}`
+              : ""}
+          </Text>
+        ) : null}
+      </View>
+
+      <Text className="text-sm font-t3-semibold leading-5 text-foreground" data-privacy="title">
+        {item.targetTitle}
+      </Text>
+
+      {triage !== undefined ? (
+        <View className="gap-1">
+          <View className="flex-row gap-3">
+            <Text className="w-16 text-xs font-t3-medium text-foreground-muted">{gt`Problem`}</Text>
+            <Text className="min-w-0 flex-1 text-xs text-foreground">{triage.problemSummary}</Text>
+          </View>
+          <View className="flex-row gap-3">
+            <Text className="w-16 text-xs font-t3-medium text-foreground-muted">
+              {gt({ context: "triage summary label for suspected code files" })`Files`}
+            </Text>
+            <Text className="min-w-0 flex-1 font-mono text-xs text-foreground">
+              {triage.suspectedFiles.length === 0
+                ? gt`No files inferred yet`
+                : triage.suspectedFiles.join(", ")}
+            </Text>
+          </View>
+          {triage.missingInfo.trim() === "" ? null : (
+            <View className="flex-row gap-3">
+              <Text className="w-16 text-xs font-t3-medium text-foreground-muted">
+                {gt({ context: "triage summary label for missing information" })`Missing`}
+              </Text>
+              <Text className="min-w-0 flex-1 text-xs text-foreground">{triage.missingInfo}</Text>
+            </View>
+          )}
+        </View>
+      ) : item.summary.trim() === "" ? null : (
+        <Text className="text-xs text-foreground-muted" data-privacy="title">
+          {item.summary}
+        </Text>
+      )}
+
+      <View className="flex-row flex-wrap items-center gap-2 pt-1">
+        {primary !== null ? (
+          <Button
+            label={primary.label}
+            size="compact"
+            tone="primary"
+            loading={primary.busy}
+            disabled={primary.disabled}
+            onPress={primary.run}
+          />
+        ) : null}
+        {triage !== undefined && inbox.permissions.canActOnTriage ? (
+          <>
+            <Button
+              label={gt`Clarify`}
+              size="compact"
+              tone="secondary"
+              loading={activeAction === "clarify"}
+              disabled={anyBusy}
+              onPress={() => void inbox.runTriageAction(item, "clarify")}
+            />
+            <Button
+              label={gt`Add to Todo`}
+              size="compact"
+              tone="text"
+              loading={activeAction === "add_todo"}
+              disabled={anyBusy}
+              onPress={() => void inbox.runTriageAction(item, "add_todo")}
+            />
+            <Button
+              label={gt`Ignore`}
+              size="compact"
+              tone="text"
+              loading={activeAction === "ignore"}
+              disabled={anyBusy}
+              onPress={() => void inbox.runTriageAction(item, "ignore")}
+            />
+          </>
+        ) : null}
+        {delivery !== undefined && onOpenLedger !== undefined ? (
+          <Button label={gt`Open ledger`} size="compact" tone="secondary" onPress={onOpenLedger} />
+        ) : null}
+        {delivery !== undefined &&
+        delivery.canRefreshDelivery &&
+        inbox.permissions.canRefreshDelivery &&
+        !(primary !== null && primary.kind === "refresh_delivery") ? (
+          <Button
+            label={gt`Refresh delivery`}
+            size="compact"
+            tone="text"
+            loading={activeAction === "refresh_delivery"}
+            disabled={anyBusy}
+            onPress={() => void inbox.refreshDeliveryStatus(item)}
+          />
+        ) : null}
+        {showOpenThread ? (
+          <Button
+            label={gt`Open thread`}
+            size="compact"
+            tone="secondary"
+            onPress={() => {
+              if (targetThreadId !== null) onOpenThread(targetThreadId);
+            }}
+          />
+        ) : null}
+        {showOpenLane ? (
+          <Button
+            label={gt`Open lane`}
+            size="compact"
+            tone={showOpenThread ? "text" : "secondary"}
+            onPress={() => {
+              if (laneThreadId !== null) onOpenThread(laneThreadId);
+            }}
+          />
+        ) : null}
+        {dismiss}
+      </View>
+    </View>
+  );
+}
+
+/** One-line muted confirmation shown in place of the card it settled. */
+export function BotSettledReceiptRow({ receipt }: { readonly receipt: MobileBotSettledReceipt }) {
+  return (
+    <View className="flex-row items-center gap-2 border-l-2 border-border py-1.5 pl-4">
+      <Text className="text-xs text-foreground-muted">✓</Text>
+      <Text
+        data-privacy="title"
+        className="min-w-0 flex-1 text-xs text-foreground-muted"
+        numberOfLines={1}
+      >
+        <Text className="font-t3-medium text-foreground">{receipt.actionLabel}</Text>
+        {" · "}
+        {receipt.subject}
+      </Text>
+    </View>
+  );
+}

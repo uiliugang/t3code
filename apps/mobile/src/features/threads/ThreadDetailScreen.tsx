@@ -254,6 +254,10 @@ import { McpServerIconsProvider } from "./McpServerIconsContext";
 
 export interface ThreadDetailScreenProps {
   readonly botTab?: boolean;
+  /** Bot decision cards drawn at the end of the conversation. */
+  readonly botFeedFooter?: React.ReactNode;
+  /** The queue dock drawn directly above the composer. */
+  readonly botComposerAccessory?: React.ReactNode;
   readonly draftMode?: {
     /** viewportHeight excludes the composer so draft chrome can resize it without feedback. */
     readonly content: (
@@ -1739,13 +1743,17 @@ function ThreadDetailBody(
                     pendingHandoff={props.pendingHandoff}
                     statusLines={statusLines}
                     footer={
-                      props.missingWorkspace ? (
+                      props.missingWorkspace !== null && props.missingWorkspace !== undefined ? (
                         <MissingWorkspaceCard
                           thread={props.selectedThread}
                           workspace={props.missingWorkspace}
                         />
                       ) : null
                     }
+                    // The Bot cards are a real trailing row, not a footer: an empty feed must still
+                    // have data so LegendList applies its inset-aware end padding.
+                    botFooter={props.botFeedFooter}
+                    hideEmptyPlaceholder={Boolean(props.botFeedFooter)}
                     worktreeSetup={props.worktreeSetup}
                     preparingWorktree={
                       props.creationState?.kind === "preparing" &&
@@ -2130,6 +2138,15 @@ function ThreadDetailBody(
                       </Animated.View>
                     ) : null}
                   </ComposerPanels>
+                  {/* Keep the dock outside ComposerPanels: that Android Animated.ScrollView does
+                      not grow the measured overlay, so a dock inside it never reaches
+                      contentInsetEndAdjustment and the last card hides behind it. Here its
+                      height becomes part of the composer inset. */}
+                  {!composerSlotHidden &&
+                  props.botComposerAccessory !== null &&
+                  props.botComposerAccessory !== undefined ? (
+                    <View className="w-full shrink-0 px-3 pb-2">{props.botComposerAccessory}</View>
+                  ) : null}
                 </View>
 
                 <View style={composerSlotHidden ? { display: "none" } : undefined}>

@@ -92,6 +92,9 @@ function sameContents(previous: unknown, next: unknown): boolean {
 
 function isPlainRecord(value: unknown): value is object {
   if (typeof value !== "object" || value === null) return false;
+  // A React element is a plain object too, but two elements built in different renders must reach
+  // the screen as themselves; comparing their internals would keep a stale slot element.
+  if ("$$typeof" in value) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }

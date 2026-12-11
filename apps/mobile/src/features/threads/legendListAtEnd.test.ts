@@ -83,6 +83,42 @@ function isAtEnd(scroll: number, rowsLength?: number) {
 }
 
 describe("patched LegendList end detection in the thread feed", () => {
+  it("mounts the Bot composer accessory outside ComposerPanels so the overlay measures it", () => {
+    // ComposerPanels is an Android Animated.ScrollView; content added to it does not grow the
+    // measured composer overlay, so a dock inside it would never reach contentInsetEndAdjustment.
+    const source = NodeFS.readFileSync(
+      NodePath.join(NodePath.dirname(new URL(import.meta.url).pathname), "ThreadDetailScreen.tsx"),
+      "utf8",
+    );
+    const panelsClose = source.indexOf("</ComposerPanels>");
+    const accessory = source.indexOf("props.botComposerAccessory");
+    const hiddenGate = source.lastIndexOf("!composerSlotHidden", accessory);
+    const composerSlot = source.indexOf("style={composerSlotHidden");
+    expect(panelsClose).toBeGreaterThan(-1);
+    expect(hiddenGate).toBeGreaterThan(panelsClose);
+    expect(hiddenGate).toBeLessThan(accessory);
+    expect(accessory).toBeLessThan(composerSlot);
+  });
+
+  it("renders the Bot decision cards as a real trailing feed row", () => {
+    // data.length must be > 0 even on an empty Bot thread, or LegendList skips its
+    // inset-aware end padding, end alignment, and scroll-to-end paths.
+    const source = NodeFS.readFileSync(
+      NodePath.join(NodePath.dirname(new URL(import.meta.url).pathname), "ThreadFeed.tsx"),
+      "utf8",
+    );
+    expect(source).toContain("BOT_FEED_FOOTER_ROW");
+    expect(source).toContain("data={listData}");
+    expect(source).toContain("botFooter: props.botFooter");
+    expect(source).toContain('if (info.item.type === "bot-footer")');
+  });
+
+  it("keeps following the end when the footer grows after mount", () => {
+    // Bot decision cards arrive after the overview resolves and grow ListFooterComponent without
+    // changing data or the viewport; LegendList only re-aligns when footerLayout is subscribed.
+    expect(THREAD_FEED_MAINTAIN_SCROLL_AT_END.on.footerLayout).toBe(true);
+  });
+
   it("does not report the start edge as the end when content overflows below the header inset", () => {
     expect(isAtEnd(contentSize - scrollLength)).toBe(true);
     expect(isAtEnd(-insetTop, 758 - insetBottom), "content that exactly fits").toBe(true);

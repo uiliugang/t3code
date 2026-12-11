@@ -477,6 +477,13 @@ export interface ThreadFeedProps {
   /** Thread states that close the feed: background work, then snooze or settle. */
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly footer?: ReactNode;
+  /**
+   * Bot decision cards rendered as a real trailing list row. An empty feed must still have
+   * `data.length > 0` so LegendList applies its end padding and inset-aware end alignment.
+   */
+  readonly botFooter?: ReactNode;
+  /** The footer already carries content (such as Bot decision cards), so skip the empty placeholder. */
+  readonly hideEmptyPlaceholder?: boolean;
   readonly contentPresentation: ThreadContentPresentation;
   readonly latestRun: ThreadFeedLatestRun | null;
   readonly activeWorkStartedAt: string | null;
@@ -508,6 +515,17 @@ export interface ThreadFeedProps {
   readonly onCiteAssistantText?: ((citation: AssistantCitation) => void) | undefined;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
 }
+
+const BOT_FEED_FOOTER_ROW_ID = "__bot_feed_footer__";
+type BotFeedFooterRow = {
+  readonly type: "bot-footer";
+  readonly id: typeof BOT_FEED_FOOTER_ROW_ID;
+};
+const BOT_FEED_FOOTER_ROW: BotFeedFooterRow = {
+  type: "bot-footer",
+  id: BOT_FEED_FOOTER_ROW_ID,
+};
+type ThreadFeedListRow = GroupedThreadFeedRow | BotFeedFooterRow;
 
 const USER_MESSAGE_COPY_MENU_ACTIONS = [
   { id: "copy-prompt-link", title: msg("Copy prompt link"), image: "link" },
@@ -4279,6 +4297,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [resumeScroll] = useState(() =>
     resolveThreadWorkGroupInitialScroll(groupedFeed, props.resumePosition),
   );
+  const listData: ReadonlyArray<ThreadFeedListRow> = props.botFooter
+    ? [...groupedFeed, BOT_FEED_FOOTER_ROW]
+    : groupedFeed;
   const gapSeamsByRow = historyGapSeamsByRow(props.historyControls?.gaps, groupedFeed, (row) =>
     row.type === "guest-pending" || row.type === "pending-fold"
       ? undefined
@@ -4336,6 +4357,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     appearance: listAppearanceData,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
+    botFooter: props.botFooter,
   };
   const onLoadGap = props.historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
@@ -4851,7 +4873,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   // Without this, every row above the viewport is assumed to be
   // estimatedItemSize tall, and scrolling up through unmeasured content
   // corrects each row's height as it mounts — the feed visibly jumps.
-  const getFixedItemSize = (entry: ThreadFeedRow) => {
+  const getFixedItemSize = (entry: ThreadFeedListRow) => {
+    if (entry.type === "bot-footer") return undefined;
     if (gapSeamsByRow.has(entry.id)) return undefined;
     if (entry.type === "guest-pending") return undefined;
     if (entry.type === "pending-fold") {
@@ -4967,122 +4990,134 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     reflowAnchorRef,
   ]);
 
-  const renderItem = (info: { item: GroupedThreadFeedRow; index: number }) => (
-    <DisclosureRow
-      key={info.item.id}
-      itemKey={info.item.id}
-      index={info.index}
-      layout={disclosureLayout}
-      // Messages waiting to send are this device's own, so they stay clear.
-      dimmed={
-        props.syncing === true &&
-        info.item.type !== "guest-pending" &&
-        info.item.type !== "pending-fold" &&
-        info.item.pendingMessage === undefined
-      }
-    >
-      <MessageImageGalleryScope
-        entry={info.item}
-        environmentId={props.environmentId}
-        threadId={props.threadId}
-        workspaceRoot={props.workspaceRoot}
-        workspaceSvgAsSource={sourceOnlyMedia}
+  const renderItem = (info: { item: ThreadFeedListRow; index: number }) => {
+    if (info.item.type === "bot-footer") {
+      return (
+        <View key={info.item.id} className="w-full">
+          {props.botFooter}
+        </View>
+      );
+    }
+    return (
+      <DisclosureRow
+        key={info.item.id}
+        itemKey={info.item.id}
+        index={info.index}
+        layout={disclosureLayout}
+        // Messages waiting to send are this device's own, so they stay clear.
+        dimmed={
+          props.syncing === true &&
+          info.item.type !== "guest-pending" &&
+          info.item.type !== "pending-fold" &&
+          info.item.pendingMessage === undefined
+        }
       >
-        <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
-          {gapControls(info.item.id)}
-          {info.item.type === "message" &&
-          info.item.message.projectedItem?.item.type === "user_message" &&
-          info.item.message.projectedItem.item.freshContext ? (
-            <ThreadContextDivider
-              label={t("New session")}
-              icon="arrow.clockwise"
-              iconColor={iconSubtleColor}
-            />
-          ) : null}
-          {info.item.type === "message" &&
-          !isCompactionCommandFeedEntry(info.item) &&
-          info.item.message.projectedItem?.item.type === "user_message" &&
-          info.item.message.projectedItem.item.modelSwitch ? (
-            <ThreadModelSwitchDivider
-              environmentId={props.environmentId}
-              modelSwitch={info.item.message.projectedItem.item.modelSwitch}
-              iconColor={iconSubtleColor}
-            />
-          ) : null}
-          {renderFeedEntry(info, {
-            t,
-            m,
-            userMessageGrouping: info.item.userMessageGrouping,
-            formatMessageTime,
-            environmentId: props.environmentId,
-            runRetry: props.runRetry ?? null,
-            dispatchingMessageId: props.dispatchingMessageId,
-            pendingFoldMessageId,
-            setupFoldRowId,
-            worktreeSetup: props.worktreeSetup,
-            setupDetailsOpen,
-            onOpenSetupDetails: openSetupDetails,
-            onEditPendingMessage: props.onEditPendingMessage,
-            onUseArtifactTemplate: props.onUseArtifactTemplate,
-            onQuote: props.onQuote,
-            onCiteAssistantText: props.onCiteAssistantText,
-            threadId: props.threadId,
-            copiedRowId,
-            expandedWorkRows,
-            workRowSizing,
-            workGroupScrollPositions,
-            terminalAssistantMessageIds,
-            unsettledTurnId,
-            compactionLabelsByEntryId,
-            failedRunIds,
-            onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
-            onCopyWorkRow,
-            onToggleWorkGroup,
-            onToggleWorkRow,
-            onToggleToolRow,
-            onToggleUserMessage,
-            onToggleTurnFold,
-            onPressPreview,
-            onPlaybackStart: onInlinePlaybackStart,
-            markdownLinkHandlers,
-            renderMarkdownImage,
-            renderViewedImage,
-            renderReasoning,
-            iconSubtleColor,
-            replyActionSize,
-            screenColor,
-            userBubbleColor,
-            markdownStyles,
-            reviewCommentColors,
-            reviewCommentBubbleWidth,
-            themeAppearance,
-            duoColumns,
-            userBubbleMaxWidth,
-            markdownContentWidth,
-            contentWidth,
-            threadTitle: props.threadTitle,
-            canForkThread: props.canForkThread,
-            forkSettings: props.forkSettings,
-            forkDestinationMenu: props.forkDestinationMenu,
-            skills: props.skills,
-            workspaceRoot: props.workspaceRoot,
-            workflowOpening,
-          })}
-          {props.worktreeSetup && info.index === setupAnchorIndex ? (
-            <WorktreeSetupCard
-              key={props.threadId}
-              {...props.worktreeSetup}
-              chipCarried={setupFoldRowId !== null}
-              detailsOpen={setupDetailsOpen}
-              onOpenDetails={openSetupDetails}
-            />
-          ) : props.preparingWorktree && info.index === setupAnchorIndex ? (
-            <WorktreePreparingHeader />
-          ) : null}
-        </ThreadMediaVisibility>
-      </MessageImageGalleryScope>
-    </DisclosureRow>
-  );
+        <MessageImageGalleryScope
+          entry={info.item}
+          environmentId={props.environmentId}
+          threadId={props.threadId}
+          workspaceRoot={props.workspaceRoot}
+          workspaceSvgAsSource={sourceOnlyMedia}
+        >
+          <ThreadMediaVisibility rowId={info.item.id} setRetainedRowId={setRetainedMediaRowId}>
+            {gapControls(info.item.id)}
+            {info.item.type === "message" &&
+            info.item.message.projectedItem?.item.type === "user_message" &&
+            info.item.message.projectedItem.item.freshContext ? (
+              <ThreadContextDivider
+                label={t("New session")}
+                icon="arrow.clockwise"
+                iconColor={iconSubtleColor}
+              />
+            ) : null}
+            {info.item.type === "message" &&
+            !isCompactionCommandFeedEntry(info.item) &&
+            info.item.message.projectedItem?.item.type === "user_message" &&
+            info.item.message.projectedItem.item.modelSwitch ? (
+              <ThreadModelSwitchDivider
+                environmentId={props.environmentId}
+                modelSwitch={info.item.message.projectedItem.item.modelSwitch}
+                iconColor={iconSubtleColor}
+              />
+            ) : null}
+            {renderFeedEntry(
+              { item: info.item, index: info.index },
+              {
+                t,
+                m,
+                userMessageGrouping: info.item.userMessageGrouping,
+                formatMessageTime,
+                environmentId: props.environmentId,
+                runRetry: props.runRetry ?? null,
+                dispatchingMessageId: props.dispatchingMessageId,
+                pendingFoldMessageId,
+                setupFoldRowId,
+                worktreeSetup: props.worktreeSetup,
+                setupDetailsOpen,
+                onOpenSetupDetails: openSetupDetails,
+                onEditPendingMessage: props.onEditPendingMessage,
+                onUseArtifactTemplate: props.onUseArtifactTemplate,
+                onQuote: props.onQuote,
+                onCiteAssistantText: props.onCiteAssistantText,
+                threadId: props.threadId,
+                copiedRowId,
+                expandedWorkRows,
+                workRowSizing,
+                workGroupScrollPositions,
+                terminalAssistantMessageIds,
+                unsettledTurnId,
+                compactionLabelsByEntryId,
+                failedRunIds,
+                onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
+                onCopyWorkRow,
+                onToggleWorkGroup,
+                onToggleWorkRow,
+                onToggleToolRow,
+                onToggleUserMessage,
+                onToggleTurnFold,
+                onPressPreview,
+                onPlaybackStart: onInlinePlaybackStart,
+                markdownLinkHandlers,
+                renderMarkdownImage,
+                renderViewedImage,
+                renderReasoning,
+                iconSubtleColor,
+                replyActionSize,
+                screenColor,
+                userBubbleColor,
+                markdownStyles,
+                reviewCommentColors,
+                reviewCommentBubbleWidth,
+                themeAppearance,
+                duoColumns,
+                userBubbleMaxWidth,
+                markdownContentWidth,
+                contentWidth,
+                threadTitle: props.threadTitle,
+                canForkThread: props.canForkThread,
+                forkSettings: props.forkSettings,
+                forkDestinationMenu: props.forkDestinationMenu,
+                skills: props.skills,
+                workspaceRoot: props.workspaceRoot,
+                workflowOpening,
+              },
+            )}
+            {props.worktreeSetup && info.index === setupAnchorIndex ? (
+              <WorktreeSetupCard
+                key={props.threadId}
+                {...props.worktreeSetup}
+                chipCarried={setupFoldRowId !== null}
+                detailsOpen={setupDetailsOpen}
+                onOpenDetails={openSetupDetails}
+              />
+            ) : props.preparingWorktree && info.index === setupAnchorIndex ? (
+              <WorktreePreparingHeader />
+            ) : null}
+          </ThreadMediaVisibility>
+        </MessageImageGalleryScope>
+      </DisclosureRow>
+    );
+  };
 
   if (props.contentPresentation.kind === "unavailable" && props.queuedMessages.length === 0) {
     return (
@@ -5130,12 +5165,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             maintainScrollAtEnd={jumpReady ? false : THREAD_FEED_MAINTAIN_SCROLL_AT_END}
             maintainScrollAtEndThreshold={THREAD_FEED_MAINTAIN_SCROLL_AT_END_THRESHOLD}
             maintainVisibleContentPosition
-            data={groupedFeed}
+            data={listData}
             extraData={listExtraData}
             renderItem={renderItem}
             viewabilityConfig={THREAD_MEDIA_VIEWABILITY_CONFIG}
             keyExtractor={(entry) => entry.id}
-            getItemType={(entry) => {
+            getItemType={(entry: ThreadFeedListRow) => {
+              if (entry.type === "bot-footer") return "bot-footer";
               // Same container as the live fold that replaces it.
               if (entry.type === "pending-fold") return "run-fold";
               if (entry.type !== "message") return entry.type;
@@ -5269,6 +5305,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           />
         </View>
         {presentedFeed.length === 0 &&
+        !props.hideEmptyPlaceholder &&
         !showFallbackSpeed &&
         !props.worktreeSetup &&
         props.activeWorkStartedAt === null &&

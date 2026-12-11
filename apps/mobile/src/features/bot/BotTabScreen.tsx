@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { hasQueueDockContent } from "@t3tools/client-runtime/bot-inbox";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -38,12 +39,15 @@ import { ThreadSelectionOverrideContext } from "../../state/use-thread-selection
 import { useQuietThreadShell } from "../../state/entities";
 import { useAndroidWorkspaceBack } from "../layout/workspace/useAndroidWorkspaceNavigation";
 import { ThreadRouteScreen, type BotTabChromeProps } from "../threads/ThreadRouteScreen";
+import { BotInboxCard, BotSettledReceiptRow } from "./BotInboxCard";
+import { BotQueueDock } from "./BotQueueDock";
 import {
   mobileWechatHeader,
   reconcilePinnedBotTarget,
   type ActiveBotTarget,
   type MobileWechatStatus,
 } from "./bot.logic";
+import { useMobileBotInboxActions } from "./useMobileBotInboxActions";
 
 const FALSE_PERMISSION_ATOM = Atom.make(false);
 
@@ -539,11 +543,90 @@ export function BotRouteScreen({
 
   return (
     <ThreadSelectionOverrideContext value={routeParams}>
-      <ThreadRouteScreen
+      <BotTabThreadScreen
         key={String(activeEnvironmentId)}
-        botTab={botChrome}
-        route={{ params: routeParams }}
+        environmentId={activeEnvironmentId}
+        threadId={activeThreadId}
+        botName={botName}
+        active={tabActive}
+        botChrome={botChrome}
+        routeParams={routeParams}
       />
     </ThreadSelectionOverrideContext>
+  );
+}
+
+/**
+ * The live Bot thread plus the in-stream decision cards and the queue dock. Split out so the
+ * inbox hooks only subscribe while an environment is actually open.
+ */
+export function BotTabThreadScreen({
+  environmentId,
+  threadId,
+  botName,
+  active,
+  botChrome,
+  routeParams,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly botName: string;
+  readonly active: boolean;
+  readonly botChrome: BotTabChromeProps;
+  readonly routeParams: { readonly environmentId: string; readonly threadId: string };
+}) {
+  const navigation = useNavigation();
+  const overviewQuery = useEnvironmentQuery(
+    active ? serverEnvironment.botRouterOverview({ environmentId, input: {} }) : null,
+  );
+  const openThread = (threadId: ThreadId) => {
+    navigation.dispatch(StackActions.push("Thread", { environmentId, threadId }));
+  };
+  const openSupervision = (initialTab?: "ledger") => {
+    navigation.dispatch(
+      StackActions.push("BotSupervision", {
+        environmentId,
+        botName,
+        ...(initialTab !== undefined ? { initialTab } : {}),
+      }),
+    );
+  };
+  const inbox = useMobileBotInboxActions({
+    environmentId,
+    overview: overviewQuery.data,
+    onRefresh: () => overviewQuery.refresh(),
+    onOpenThread: openThread,
+    currentThreadId: threadId,
+  });
+  const hasFeedContent = inbox.items.length > 0 || inbox.settledReceipts.length > 0;
+  const feedFooter = hasFeedContent ? (
+    <View className="gap-5 py-4">
+      {inbox.items.map((item) => (
+        <BotInboxCard
+          key={item.id}
+          item={item}
+          inbox={inbox}
+          onOpenThread={openThread}
+          onOpenLedger={() => openSupervision("ledger")}
+        />
+      ))}
+      {inbox.settledReceipts.map((receipt) => (
+        <BotSettledReceiptRow key={receipt.id} receipt={receipt} />
+      ))}
+    </View>
+  ) : null;
+  // An empty dock must not mount its composer wrapper (ThreadDetailScreen adds padding for it) and
+  // a stable null keeps ThreadScreenHost's sameProps optimization working.
+  const composerAccessory = hasQueueDockContent({
+    items: inbox.items.length,
+    lanes: inbox.lanes.length,
+  }) ? (
+    <BotQueueDock inbox={inbox} onOpenThread={openThread} onOpenSupervision={openSupervision} />
+  ) : null;
+  return (
+    <ThreadRouteScreen
+      botTab={{ ...botChrome, feedFooter, composerAccessory }}
+      route={{ params: routeParams }}
+    />
   );
 }
