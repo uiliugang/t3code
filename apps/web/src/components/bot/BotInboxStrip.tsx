@@ -218,11 +218,18 @@ export function BotInboxStrip({
         );
         return;
       }
+      const issueUrl = result.value.issueUrl;
+      const message = result.value.message;
       toastManager.add(
         stackedThreadToast({
           type: "success",
-          title: gt`Issue created`,
-          description: result.value.issueUrl ?? gt`The issue was created.`,
+          title: issueUrl === null ? gt`Issue creation started` : gt`Issue created`,
+          description:
+            issueUrl === null
+              ? (message ?? gt`The issue creation session was started.`)
+              : message !== null && message.trim() !== ""
+                ? `${message}\n${issueUrl}`
+                : issueUrl,
         }),
       );
       const openedThreadId = result.value.sideChatThreadId ?? result.value.threadId;

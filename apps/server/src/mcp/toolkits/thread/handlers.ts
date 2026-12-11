@@ -617,6 +617,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) => input.action === "list",
     McpToolAccess.readsHistory((input) =>
       Effect.gen(function* () {
+        yield* botEnabled;
         const service = yield* requireWorkItems;
         const items = yield* service
           .listTodos({

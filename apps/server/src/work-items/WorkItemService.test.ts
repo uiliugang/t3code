@@ -987,8 +987,11 @@ it.effect(
         title: "Standalone proposal",
         body: "No source conversation is eligible",
       });
+      yield* service.drain();
       const creationExecution = created.item.executions.at(-1)!;
       assert.isUndefined(creationExecution.sideChatOf);
+      assert.isTrue(creationExecution.readOnlyWorkspace);
+      assert.isTrue(test.launched.at(-1)?.readOnlyWorkspace);
       assert.equal(created.threadId, creationExecution.threadId);
       const actions = yield* sql<{
         payload_json: string;
@@ -1026,6 +1029,66 @@ it.effect(
     }).pipe(Effect.provide(layer), Effect.scoped);
   },
 );
+
+it.effect("keeps an ineligible source conversation out of a proposal's description", () => {
+  const test = setup(undefined, undefined, ServerSettings.layerTest(), [proposalProvider]);
+  const source = { provider: "github", host: "github.com", scope: "acme/app" } as const;
+  const crossProjectId = ThreadId.make("proposal-cross-project");
+  const crossProject = projection(crossProjectId);
+  const transcript = (threadId: ThreadId, text: string) => ({
+    id: MessageId.make(`message:${threadId}`),
+    threadId,
+    runId: null,
+    nodeId: null,
+    role: "user" as const,
+    text,
+    attachments: [],
+    streaming: false,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    createdAt: DateTime.makeUnsafe(now),
+    updatedAt: DateTime.makeUnsafe(now),
+  });
+  test.projections.set(crossProjectId, {
+    ...crossProject,
+    thread: { ...crossProject.thread, projectId: ProjectId.make("other") },
+    messages: [transcript(crossProjectId, "SECRET CROSS-PROJECT TRANSCRIPT")],
+  });
+  const deletedId = ThreadId.make("proposal-deleted");
+  const deleted = projection(deletedId);
+  test.projections.set(deletedId, {
+    ...deleted,
+    thread: { ...deleted.thread, deletedAt: DateTime.makeUnsafe(now) },
+    messages: [transcript(deletedId, "SECRET DELETED TRANSCRIPT")],
+  });
+  const layer = DeliveryAutomation.layer.pipe(
+    Layer.provide(test.dependencies),
+    Layer.provide(
+      Layer.mock(Issues.IssueService)({
+        sources: () =>
+          Effect.succeed([{ projectId, repository: "acme/app", sources: [source], manual: true }]),
+        metadata: () => Effect.succeed({ subtypes: [], fields: [] }),
+      }),
+    ),
+    Layer.provideMerge(test.layer),
+  );
+  return Effect.gen(function* () {
+    const automation = yield* DeliveryAutomation.DeliveryAutomationService;
+    for (const sourceThreadId of [crossProjectId, deletedId]) {
+      const created = yield* automation.createIssueFromProposal({
+        commandId: command(`proposal-leak-${sourceThreadId}`),
+        projectId,
+        source,
+        title: "Leak check",
+        sourceThreadId,
+      });
+      assert.equal(created.item.description, "");
+      const execution = created.item.executions.at(-1)!;
+      assert.isUndefined(execution.sideChatOf);
+      assert.isTrue(execution.readOnlyWorkspace);
+    }
+  }).pipe(Effect.provide(layer), Effect.scoped);
+});
 
 it.effect("rejects unavailable side chat sources and sources outside the task project", () => {
   const test = setup();

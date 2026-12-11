@@ -21,6 +21,7 @@ import {
   type ServerSettings,
   type ThreadId,
   CommandId,
+  WorkItemError,
   IsoDateTime,
   MessageId,
   NonNegativeInt,
@@ -82,7 +83,7 @@ interface InboxEntry {
   targetTitle: string;
   readonly laneThreadId: ThreadId | null;
   summary: string;
-  readonly detail: string | null;
+  detail: string | null;
   readonly requestId: RuntimeRequestId | null;
   readonly createdAtMs: number;
   resolvedAtMs: number | null;
@@ -274,6 +275,11 @@ const make = Effect.gen(function* () {
     const service = workItems.value;
     if (payload.workItemId !== undefined) {
       const item = yield* service.get(payload.workItemId);
+      if (item.projectId !== payload.projectId)
+        return yield* new WorkItemError({
+          code: "invalid_request",
+          message: "The chosen task belongs to another project.",
+        });
       yield* service.mutate({
         type: "link_issue",
         commandId: CommandId.make(`bot-issue-link:${item.id}:${issue.id}:${yield* randomId()}`),
@@ -372,55 +378,61 @@ const make = Effect.gen(function* () {
           labels: payload.labels ?? [],
           assignees: payload.assignees ?? [],
         });
-        // The external issue already exists. Local association is best effort: failing it must
-        // never reopen the card and tempt a second, duplicate external creation.
-        const parsed = parseBranchIssueUrl(created.url);
-        if (parsed !== null) {
-          const attached = yield* Effect.result(attachGithubIssue(payload, parsed));
-          const warning = attached._tag === "Failure" ? failureMessage(attached.failure) : null;
-          return {
-            ok: true,
-            workItemId: attached._tag === "Success" ? attached.success : null,
-            issueUrl: created.url,
-            threadId: payload.sourceThreadId ?? null,
-            sideChatThreadId: null,
-            message:
-              warning === null
-                ? `Created issue ${created.url}.`
-                : `Created issue ${created.url}, but linking it locally failed: ${warning}`,
-          } satisfies BotRouterConfirmIssueCreateResult;
-        }
-        let warning: string | null = null;
-        if (payload.sourceThreadId !== undefined && Option.isSome(threadIssues)) {
-          const linked = yield* Effect.result(
-            threadIssues.value.link({
-              threadId: payload.sourceThreadId,
-              ref: {
-                projectId: payload.projectId,
-                tracker: resolved.tracker,
-                host: resolved.host,
-                scope: resolved.scope,
-                key: created.key,
-              },
-              url: created.url,
-              displayKey: created.displayKey,
-              title: payload.title,
-              source: "agent",
-            }),
-          );
-          if (linked._tag === "Failure") warning = failureMessage(linked.failure);
-        }
-        return {
-          ok: true,
-          workItemId: null,
-          issueUrl: created.url,
-          threadId: payload.sourceThreadId ?? null,
-          sideChatThreadId: null,
-          message:
-            warning === null
-              ? `Created issue ${created.url}.`
-              : `Created issue ${created.url}, but linking it locally failed: ${warning}`,
-        } satisfies BotRouterConfirmIssueCreateResult;
+        // The external issue already exists, so resolving its card and the best-effort local
+        // association must finish even if this fiber is interrupted: otherwise a retry could
+        // create a duplicate external issue.
+        return yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* resolveIssueCreateCards(payload);
+            const parsed = parseBranchIssueUrl(created.url);
+            if (parsed !== null) {
+              const attached = yield* Effect.result(attachGithubIssue(payload, parsed));
+              const warning = attached._tag === "Failure" ? failureMessage(attached.failure) : null;
+              return {
+                ok: true,
+                workItemId: attached._tag === "Success" ? attached.success : null,
+                issueUrl: created.url,
+                threadId: payload.sourceThreadId ?? null,
+                sideChatThreadId: null,
+                message:
+                  warning === null
+                    ? `Created issue ${created.url}.`
+                    : `Created issue ${created.url}, but linking it locally failed: ${warning}`,
+              } satisfies BotRouterConfirmIssueCreateResult;
+            }
+            let warning: string | null = null;
+            if (payload.sourceThreadId !== undefined && Option.isSome(threadIssues)) {
+              const linked = yield* Effect.result(
+                threadIssues.value.link({
+                  threadId: payload.sourceThreadId,
+                  ref: {
+                    projectId: payload.projectId,
+                    tracker: resolved.tracker,
+                    host: resolved.host,
+                    scope: resolved.scope,
+                    key: created.key,
+                  },
+                  url: created.url,
+                  displayKey: created.displayKey,
+                  title: payload.title,
+                  source: "agent",
+                }),
+              );
+              if (linked._tag === "Failure") warning = failureMessage(linked.failure);
+            }
+            return {
+              ok: true,
+              workItemId: null,
+              issueUrl: created.url,
+              threadId: payload.sourceThreadId ?? null,
+              sideChatThreadId: null,
+              message:
+                warning === null
+                  ? `Created issue ${created.url}.`
+                  : `Created issue ${created.url}, but linking it locally failed: ${warning}`,
+            } satisfies BotRouterConfirmIssueCreateResult;
+          }),
+        );
       }),
     ).pipe(
       Effect.map((result) =>
@@ -491,6 +503,7 @@ const make = Effect.gen(function* () {
         if (existing !== undefined) {
           existing.targetTitle = input.title;
           existing.summary = `Create ${input.tracker} issue: ${input.title}`;
+          existing.detail = input.body === undefined ? null : truncate(input.body, 280);
           existing.issueCreate = input;
           return toInboxItemOf(existing);
         }

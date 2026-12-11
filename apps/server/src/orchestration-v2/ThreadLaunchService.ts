@@ -134,6 +134,8 @@ export interface ThreadLaunchInput {
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
+  /** A thread whose agents may not write the workspace, such as an issue-creation side chat. */
+  readonly readOnlyWorkspace?: boolean | undefined;
   readonly initialMessage?: ThreadLaunchInitialMessage;
   readonly importedNativeThread?: {
     readonly ref: {
@@ -2034,6 +2036,7 @@ const make = Effect.gen(function* () {
                   branch: initialBranch,
                   worktreePath: initialWorktreePath,
                   ...(input.group === undefined ? {} : { group: input.group }),
+                  ...(input.readOnlyWorkspace === true ? { readOnlyWorkspace: true } : {}),
                   ...(input.importedNativeThread === undefined
                     ? {}
                     : { importedNativeThread: input.importedNativeThread }),

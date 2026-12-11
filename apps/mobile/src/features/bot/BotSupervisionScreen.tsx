@@ -259,6 +259,16 @@ export function BotSupervisionScreen({
         );
         return;
       }
+      const issueUrl = result.value.issueUrl;
+      const message = result.value.message;
+      if (issueUrl === null) {
+        Dialog.alert(
+          gt`Issue creation started`,
+          message ?? gt`The issue creation session was started.`,
+        );
+      } else if (message !== null && message.trim() !== "") {
+        Dialog.alert(gt`Issue created`, `${message}\n${issueUrl}`);
+      }
       const openedThreadId = result.value.sideChatThreadId ?? result.value.threadId;
       if (openedThreadId !== null) onOpenThread(openedThreadId);
       return;

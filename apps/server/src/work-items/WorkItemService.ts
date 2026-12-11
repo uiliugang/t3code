@@ -729,6 +729,9 @@ const make = Effect.gen(function* () {
                               runtimeMode: execution.runtimeMode,
                               interactionMode: execution.interactionMode,
                               workspaceStrategy: execution.workspaceStrategy,
+                              ...(execution.readOnlyWorkspace === true
+                                ? { readOnlyWorkspace: true }
+                                : {}),
                               createdBy: caller === null ? "user" : "agent",
                               creationSource: "server",
                               initialMessage: {

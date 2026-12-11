@@ -70,6 +70,7 @@ export const WorkItemExecution = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   sideChatOf: Schema.optional(ThreadId),
+  readOnlyWorkspace: Schema.optional(Schema.Boolean),
   specRevision: Revision,
   specSnapshot: WorkItemSpecification,
   deliveryRevision: Schema.optional(Revision),
@@ -184,6 +185,7 @@ export const WorkItemParticipant = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   sideChatOf: Schema.optional(ThreadId),
+  readOnlyWorkspace: Schema.optional(Schema.Boolean),
 });
 export type WorkItemParticipant = typeof WorkItemParticipant.Type;
 export const WorkItemIssueInput = Schema.Struct({

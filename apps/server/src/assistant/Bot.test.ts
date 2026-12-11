@@ -6817,12 +6817,19 @@ describe("Bot delivery blockers and zero-form Todos", () => {
       const botProjectId = ProjectId.make("project:bot");
       const codeProjectId = ProjectId.make("project:app");
       const launchedThreadId = ThreadId.make("thread:todo-launched");
+      const codingThreadId = ThreadId.make("thread:todo-coding");
       const botShell = makeThreadShell({
         id: botThreadId,
         projectId: botProjectId,
         title: "Router",
         worktreePath: `${baseDir}/scratch/bot`,
         activeRunId: RunId.make("run:bot"),
+      });
+      const codingShell = makeThreadShell({
+        id: codingThreadId,
+        projectId: codeProjectId,
+        title: "Coding",
+        activeRunId: RunId.make("run:coding"),
       });
       const store = new Map<string, WorkItem>();
       let sequence = 0;
@@ -6887,7 +6894,10 @@ describe("Bot delivery blockers and zero-form Todos", () => {
         ),
         Layer.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+            getThreadShell: (id) =>
+              Effect.succeed(
+                id === botThreadId ? botShell : id === codingThreadId ? codingShell : null,
+              ),
           }),
         ),
         Layer.provide(
@@ -6936,17 +6946,37 @@ describe("Bot delivery blockers and zero-form Todos", () => {
         },
         getClient: Effect.die("unused"),
       });
-      const call = (args: Record<string, unknown>) =>
+      const callTool = (
+        name: string,
+        args: Record<string, unknown>,
+        callScope: McpInvocationScope = scope,
+      ) =>
         Effect.gen(function* () {
           const server = yield* McpServer.McpServer;
           const result = yield* server
-            .callTool({ name: "t3_bot_todo", arguments: args })
+            .callTool({ name, arguments: args })
             .pipe(
-              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, callScope),
               Effect.provideService(McpSchema.McpServerClient, mcpClient),
             );
           return { result, text: result.content[0]?.type === "text" ? result.content[0].text : "" };
         }).pipe(Effect.provide(layer));
+      const call = (args: Record<string, unknown>) => callTool("t3_bot_todo", args);
+      // A hidden tool fails the Effect; a handler-level refusal is an error result.
+      const denial = (name: string, args: Record<string, unknown>, callScope: McpInvocationScope) =>
+        Effect.result(callTool(name, args, callScope)).pipe(
+          Effect.map((outcome) =>
+            outcome._tag === "Success"
+              ? { denied: outcome.success.result.isError === true, text: outcome.success.text }
+              : {
+                  denied: true,
+                  text:
+                    typeof (outcome.failure as { message?: unknown } | null)?.message === "string"
+                      ? String((outcome.failure as { message: string }).message)
+                      : "",
+                },
+          ),
+        );
 
       yield* Effect.gen(function* () {
         const created = yield* call({ action: "create", title: "Write docs" });
@@ -6996,6 +7026,64 @@ describe("Bot delivery blockers and zero-form Todos", () => {
 
         const unarchived = yield* call({ action: "unarchive", id: createdItem.id });
         assert.equal((JSON.parse(unarchived.text) as { item: WorkItem }).item.archived, false);
+
+        // A normal coding thread may not use the Bot's tools. When the Bot thread is known,
+        // EnabledWhen hides the tools even from a direct tools/call.
+        const codingScope: McpInvocationScope = {
+          ...scope,
+          requestNamespace: "bot-todo-coding",
+          thread: {
+            threadId: codingThreadId,
+            providerSessionId: "sess:coding",
+            providerInstanceId: CODEX_INSTANCE_ID,
+          },
+        };
+        for (const denied of [
+          yield* denial("t3_bot_todo", { action: "list" }, codingScope),
+          yield* denial("t3_bot_todo", { action: "create", title: "Sneak" }, codingScope),
+          yield* denial("t3_bot_todo", { action: "start", id: createdItem.id }, codingScope),
+          yield* denial(
+            "t3_bot_propose_issue",
+            { projectId: codeProjectId, title: "Sneak" },
+            codingScope,
+          ),
+        ]) {
+          assert.isTrue(denied.denied, denied.text);
+        }
+
+        // Without a Bot thread id the tool is offered, so the handler itself must refuse it.
+        // This is the guard the list branch used to miss.
+        const noBotScope: McpInvocationScope = {
+          ...codingScope,
+          requestNamespace: "bot-todo-no-bot",
+          botThreadId: undefined,
+        };
+        for (const denied of [
+          yield* denial("t3_bot_todo", { action: "list" }, noBotScope),
+          yield* denial("t3_bot_todo", { action: "create", title: "Sneak" }, noBotScope),
+          yield* denial("t3_bot_todo", { action: "start", id: createdItem.id }, noBotScope),
+          yield* denial(
+            "t3_bot_propose_issue",
+            { projectId: codeProjectId, title: "Sneak" },
+            noBotScope,
+          ),
+        ]) {
+          assert.isTrue(denied.denied, denied.text);
+          assert.match(denied.text, /Only the Bot or its supervision lanes/u);
+        }
+
+        // With the Bot off, the tools are refused too.
+        const offScope: McpInvocationScope = { ...scope, botThreadId: null };
+        for (const denied of [
+          yield* denial("t3_bot_todo", { action: "list" }, offScope),
+          yield* denial(
+            "t3_bot_propose_issue",
+            { projectId: botProjectId, title: "Off" },
+            offScope,
+          ),
+        ]) {
+          assert.isTrue(denied.denied, denied.text);
+        }
       });
     }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -7250,7 +7338,10 @@ describe("Bot delivery blockers and zero-form Todos", () => {
         botGlobalSupervision: true,
       };
       let createCalls = 0;
-      const item = makeDeliveryWorkItem({ threadId: botThreadId, provider: "github" });
+      const item = {
+        ...makeDeliveryWorkItem({ threadId: botThreadId, provider: "github" }),
+        projectId,
+      };
       const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
       const layer = fixture.layer.pipe(
         Layer.provide(
@@ -7302,6 +7393,231 @@ describe("Bot delivery blockers and zero-form Todos", () => {
         assert.isFalse(again.ok);
         assert.match(again.message ?? "", /no longer pending/u);
       }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses to link a created external issue to a task in another project", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-cross-link-" });
+      const botThreadId = ThreadId.make("bot:cross-link");
+      const projectId = ProjectId.make("project:cross-link");
+      const shells = [
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Router",
+          worktreePath: `${baseDir}/scratch/bot`,
+          activeRunId: RunId.make("run:bot-cross-link"),
+        }),
+      ];
+      const settings: ServerSettingsType = {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+      };
+      let createCalls = 0;
+      let mutateCalls = 0;
+      // The task belongs to another project; the created issue must not be linked to it.
+      const item = makeDeliveryWorkItem({ threadId: botThreadId, provider: "github" });
+      const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
+      const layer = fixture.layer.pipe(
+        Layer.provide(
+          Layer.mock(TrackerIssues.IssueService)({
+            projectScope: () =>
+              Effect.succeed({
+                projectId,
+                tracker: IssueTrackerKind.make("github"),
+                host: "github.com",
+                scope: "acme/app",
+              }),
+            create: () => {
+              createCalls += 1;
+              return Effect.succeed({
+                key: "acme/app#17",
+                displayKey: "#17",
+                url: "https://github.com/acme/app/issues/17",
+              });
+            },
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(WorkItems.WorkItemService)({
+            get: () => Effect.succeed(item),
+            mutate: () =>
+              Effect.sync(() => {
+                mutateCalls += 1;
+                return { item } as never;
+              }),
+            listActiveFull: () => Effect.succeed([]),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const payload = {
+          projectId,
+          tracker: IssueTrackerKind.make("github"),
+          title: "File the tracker issue",
+          workItemId: WorkItemId.make("item"),
+        } as const;
+        const card = yield* lane.proposeIssueCreate(payload);
+        const result = yield* lane.executeIssueCreateProposal(payload);
+        assert.isTrue(result.ok);
+        assert.equal(result.issueUrl, "https://github.com/acme/app/issues/17");
+        assert.isNull(result.workItemId);
+        assert.match(result.message ?? "", /another project/u);
+        assert.match(result.message ?? "", /linking it locally failed/u);
+        assert.equal(mutateCalls, 0);
+        assert.equal(createCalls, 1);
+        const again = yield* lane.confirmIssueCreate(card.id);
+        assert.isFalse(again.ok);
+        assert.match(again.message ?? "", /no longer pending/u);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "resolves the card before best-effort linking so an interrupted confirm cannot duplicate",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-link-interrupt-",
+        });
+        const botThreadId = ThreadId.make("bot:link-interrupt");
+        const projectId = ProjectId.make("project:link-interrupt");
+        const shells = [
+          makeThreadShell({
+            id: botThreadId,
+            projectId,
+            title: "Router",
+            worktreePath: `${baseDir}/scratch/bot`,
+            activeRunId: RunId.make("run:bot-link-interrupt"),
+          }),
+        ];
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+        };
+        const started = yield* Deferred.make<void>();
+        const gate = yield* Deferred.make<void>();
+        let createCalls = 0;
+        const item = {
+          ...makeDeliveryWorkItem({ threadId: botThreadId, provider: "github" }),
+          projectId,
+        };
+        const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
+        const layer = fixture.layer.pipe(
+          Layer.provide(
+            Layer.mock(TrackerIssues.IssueService)({
+              projectScope: () =>
+                Effect.succeed({
+                  projectId,
+                  tracker: IssueTrackerKind.make("github"),
+                  host: "github.com",
+                  scope: "acme/app",
+                }),
+              create: () => {
+                createCalls += 1;
+                return Effect.succeed({
+                  key: "acme/app#17",
+                  displayKey: "#17",
+                  url: "https://github.com/acme/app/issues/17",
+                });
+              },
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(WorkItems.WorkItemService)({
+              get: () => Effect.succeed(item),
+              mutate: () =>
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(started, undefined);
+                  yield* Deferred.await(gate);
+                  return { item } as never;
+                }),
+              listActiveFull: () => Effect.succeed([]),
+            }),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const payload = {
+            projectId,
+            tracker: IssueTrackerKind.make("github"),
+            title: "File once",
+            workItemId: WorkItemId.make("item"),
+          } as const;
+          const card = yield* lane.proposeIssueCreate(payload);
+          const fiber = yield* lane.executeIssueCreateProposal(payload).pipe(Effect.forkChild);
+          yield* Deferred.await(started);
+          // Interrupt while the best-effort association is blocked. The card must already be resolved.
+          const interrupting = yield* Fiber.interrupt(fiber).pipe(Effect.forkChild);
+          yield* Deferred.succeed(gate, undefined);
+          yield* Fiber.join(interrupting);
+          assert.equal(createCalls, 1);
+          const retry = yield* lane.confirmIssueCreate(card.id);
+          assert.isFalse(retry.ok);
+          assert.match(retry.message ?? "", /no longer pending/u);
+          assert.equal(createCalls, 1);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refreshes a pending proposal's detail when it is proposed again", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "bot-detail-" });
+      const botThreadId = ThreadId.make("bot:detail");
+      const projectId = ProjectId.make("project:detail");
+      const shells = [
+        makeThreadShell({
+          id: botThreadId,
+          projectId,
+          title: "Router",
+          worktreePath: `${baseDir}/scratch/bot`,
+          activeRunId: RunId.make("run:bot-detail"),
+        }),
+      ];
+      const settings: ServerSettingsType = {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: true,
+      };
+      const fixture = makeSupervisionLaneTestLayer({ baseDir, settings, shells });
+
+      yield* Effect.gen(function* () {
+        const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+        const first = yield* lane.proposeIssueCreate({
+          projectId,
+          tracker: IssueTrackerKind.make("meituan"),
+          title: "Same proposal",
+          body: "old body",
+        });
+        assert.equal(first.detail, "old body");
+        const second = yield* lane.proposeIssueCreate({
+          projectId,
+          tracker: IssueTrackerKind.make("meituan"),
+          title: "Same proposal",
+          body: "new body",
+        });
+        assert.equal(second.id, first.id);
+        assert.equal(second.detail, "new body");
+        const cleared = yield* lane.proposeIssueCreate({
+          projectId,
+          tracker: IssueTrackerKind.make("meituan"),
+          title: "Same proposal",
+        });
+        assert.equal(cleared.id, first.id);
+        assert.isNull(cleared.detail);
+      }).pipe(Effect.provide(fixture.layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

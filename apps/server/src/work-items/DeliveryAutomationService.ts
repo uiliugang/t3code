@@ -334,13 +334,16 @@ export const layer = Layer.effect(
             runtimeMode: "approval-required",
             interactionMode: "plan",
             workspaceStrategy: { type: "root" },
+            readOnlyWorkspace: true,
           };
         }
 
         let description = input.body ?? "";
-        if (description.trim() === "" && input.sourceThreadId !== undefined) {
+        // Only copy a source conversation that was accepted as this proposal's side chat.
+        // A cross-project or deleted source must not leak its messages into the issue.
+        if (description.trim() === "" && sideChatOf !== undefined) {
           const records = yield* threads
-            .getThreadRecords(input.sourceThreadId, ["messages"])
+            .getThreadRecords(sideChatOf, ["messages"])
             .pipe(Effect.orElseSucceed(() => null));
           if (records !== null)
             description = records.messages
@@ -383,15 +386,32 @@ export const layer = Layer.effect(
         };
         yield* sql`INSERT OR IGNORE INTO work_item_delivery_actions (work_item_id, scope_revision, kind, payload_json) VALUES (${item.id}, 0, 'issue_source', ${sourceJson})`;
         yield* sql`INSERT OR IGNORE INTO work_item_delivery_actions (work_item_id, scope_revision, kind, payload_json) VALUES (${item.id}, 0, 'create_issue', ${yield* encodeCommandJson(start)})`;
-        if ((yield* items.get(item.id)).delivery === undefined) yield* items.mutate(start);
-        const current = yield* items.get(item.id);
-        const executionThreadId = current.executions.at(-1)?.threadId ?? null;
-        if (executionThreadId !== null) {
-          const threadPayload = yield* encodeIssueThreadAction({
-            threadId: String(executionThreadId),
-          });
-          yield* sql`INSERT OR IGNORE INTO work_item_delivery_actions (work_item_id, scope_revision, kind, payload_json) VALUES (${item.id}, 0, 'create_issue_thread', ${threadPayload})`;
+        const beforeStart = yield* items.get(item.id);
+        let current = beforeStart;
+        let startedThreadId: ThreadId | null = null;
+        if (beforeStart.delivery === undefined) {
+          const priorExecutionIds = new Set(beforeStart.executions.map((entry) => entry.id));
+          // Record the started execution's exact thread in the same interruptible-free step as
+          // the start itself, so an interruption or a concurrent execution can never leave the
+          // issue-creation thread unauthorized.
+          current = yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              const started = yield* items.mutate(start);
+              const execution =
+                started.item.executions.find((entry) => !priorExecutionIds.has(entry.id)) ??
+                started.item.executions.at(-1);
+              if (execution !== undefined) {
+                startedThreadId = execution.threadId;
+                const threadPayload = yield* encodeIssueThreadAction({
+                  threadId: String(execution.threadId),
+                });
+                yield* sql`INSERT OR IGNORE INTO work_item_delivery_actions (work_item_id, scope_revision, kind, payload_json) VALUES (${item.id}, 0, 'create_issue_thread', ${threadPayload})`;
+              }
+              return started.item;
+            }),
+          );
         }
+        const executionThreadId = startedThreadId ?? current.executions.at(-1)?.threadId ?? null;
         return { item: current, threadId: executionThreadId };
       },
       Effect.mapError((cause) =>
