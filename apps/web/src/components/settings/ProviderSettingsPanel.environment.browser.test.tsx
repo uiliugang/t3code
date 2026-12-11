@@ -21,7 +21,13 @@ import { act, render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   config: null as unknown as Atom.Writable<{
-    environment: { capabilities: { providerInstanceDeletion: boolean } };
+    environment: {
+      capabilities: {
+        providerInstanceDeletion: boolean;
+        providerConnectionProfiles?: boolean;
+        codexByok?: boolean;
+      };
+    };
   }>,
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
   providerAuthQuery: null as unknown,
@@ -587,6 +593,80 @@ describe("EnvironmentProviderSettings account email", () => {
 
     await act(() => blur.finish());
     await expect.element(toggle).not.toHaveTextContent(email);
+  });
+
+  it("deduplicates account email, hides redundant setup chrome, and omits Claude BYOK sign-in", async () => {
+    await setup();
+    await act(async () =>
+      appAtomRegistry.set(state.config, {
+        environment: {
+          capabilities: {
+            providerInstanceDeletion: true,
+            providerConnectionProfiles: true,
+            codexByok: true,
+          },
+        },
+      }),
+    );
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [codexId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          config: { connectionMode: "existing", runtimeSource: "auto" },
+        },
+        [claudeId]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          config: { customModelsOnly: true, customModels: ["claude-sonnet"] },
+          environment: [
+            { name: "ANTHROPIC_BASE_URL", value: "https://api.example.com", sensitive: false },
+            { name: "ANTHROPIC_AUTH_TOKEN", value: "", sensitive: true, valueRedacted: true },
+          ],
+        },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        auth: {
+          status: "authenticated",
+          label: "ChatGPT Free Subscription",
+          email: "developer@example.com",
+        },
+        setup: { canAuthenticate: true, canInstall: true },
+      },
+      {
+        ...provider(),
+        instanceId: claudeId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        customModelsOnly: true,
+        auth: { status: "authenticated", type: "customEndpoint" },
+        setup: { canAuthenticate: false, canInstall: true },
+      },
+    ]);
+
+    await using screen = await render(panel({ targetInstanceId: codexId }));
+    // Email appears once inside the Account row, not duplicated in the top Status row.
+    await expect
+      .element(page.getByRole("button", { name: "Toggle account email visibility" }))
+      .toBeVisible();
+    expect(
+      page.getByRole("button", { name: "Toggle account email visibility" }).elements(),
+    ).toHaveLength(1);
+    await expect.element(page.getByText("Authenticated as")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Device that runs this provider.")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Shared runtime")).not.toBeInTheDocument();
+    await expect.element(page.getByRole("combobox", { name: "Connection method" })).toBeVisible();
+    await expect.element(page.getByRole("combobox", { name: "Runtime source" })).toBeVisible();
+
+    // Switching to Claude BYOK keeps Connection + Runtime install without rendering Account login.
+    await userEvent.click(page.getByRole("button", { name: "Select Claude" }));
+    await expect.element(page.getByRole("button", { name: "Check connection" })).toBeVisible();
+    await expect.element(screen.getByText("Account", { exact: true })).not.toBeInTheDocument();
+    await expect.element(page.getByText("Device that runs this provider.")).not.toBeInTheDocument();
   });
 });
 

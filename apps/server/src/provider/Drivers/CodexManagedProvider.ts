@@ -1,3 +1,4 @@
+import { codexCanInstall } from "@t3tools/shared/codexByok";
 import {
   ProviderDriverKind,
   ProviderSetupError,
@@ -56,7 +57,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     accentColor,
     continuationGroupKey: continuationIdentity.continuationKey,
   });
-  const setup = { canAuthenticate: true, canInstall: true };
+  const setup = { canAuthenticate: true, canInstall: codexCanInstall(config) };
   const runtimePaths = {
     homePath: runtime.homeLayout.sharedHomePath,
     shadowHomePath: runtime.homeLayout.mode === "authOverlay" ? runtime.homePath : null,

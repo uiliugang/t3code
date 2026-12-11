@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  codexCanInstall,
   codexConnectionMode,
   codexRuntimeSource,
   codexByokUrlError,
@@ -13,6 +14,11 @@ describe("Codex connection configuration", () => {
     expect(codexConnectionMode({})).toBe("existing");
     expect(codexRuntimeSource({ setupMode: "managed" })).toBe("auto");
     expect(codexRuntimeSource({})).toBe("local");
+    expect(codexCanInstall({})).toBe(false);
+    expect(codexCanInstall({ runtimeSource: "auto" })).toBe(true);
+    expect(codexCanInstall({ runtimeSource: "auto", binaryPath: "/custom/codex" })).toBe(false);
+    expect(codexCanInstall({ runtimeSource: "managed", binaryPath: "/custom/codex" })).toBe(true);
+    expect(codexCanInstall({ setupMode: "managed", runtimeSource: "local" })).toBe(false);
     for (const connectionMode of ["chatgpt", "existing", "byok"] as const) {
       for (const runtimeSource of ["managed", "local"] as const) {
         expect(codexConnectionMode({ connectionMode, runtimeSource })).toBe(connectionMode);

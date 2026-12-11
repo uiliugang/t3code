@@ -1286,7 +1286,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
       expect(instance.auth).toBeDefined();
       expect((yield* instance.snapshot.getSnapshot).setup).toEqual({
         canAuthenticate: true,
-        canInstall: true,
+        canInstall: false,
       });
       expect(yield* Deferred.await(watchedPath)).toBe(codexHome);
       yield* Queue.take(probes);
