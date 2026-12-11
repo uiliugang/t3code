@@ -175,6 +175,7 @@ import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { PullRequestGlyph } from "../pull-requests/pullRequestGlyphs";
 import { pullRequestStatus } from "../pull-requests/pullRequestStatus";
 import {
+  resolveFolderSidebarRowLayout,
   resolveSidebarRowLines,
   type SidebarRowLayout,
   type SidebarRowToken,
@@ -1173,6 +1174,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly environmentLabel: string | null;
   readonly environmentMachine?: EnvironmentMachineKind;
   readonly rowLayout: SidebarRowLayout;
+  readonly folderRowsMultiline?: boolean;
   readonly pane?: "screen" | "sidebar";
   readonly showTrailingDivider?: boolean;
   readonly selected?: boolean;
@@ -1257,6 +1259,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const selectionMode = props.selectionMode === true;
   const multiSelected = selectionMode && props.multiSelected === true;
   const inFolder = variant === "folder";
+  const folderMultiline = inFolder && props.folderRowsMultiline !== false;
+  const usesRowLayout = variant === "card" || Boolean(props.outline) || folderMultiline;
+  const folderRowLayout = useMemo(
+    () => (folderMultiline ? resolveFolderSidebarRowLayout(rowLayout) : rowLayout),
+    [folderMultiline, rowLayout],
+  );
   const dormant = useSwipeRowDormant(props.activationKey);
 
   const selectThread = () => onSelectThread(thread);
@@ -2066,7 +2074,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   const cardContent = (
     <ThreadRowLines
       content={rowItemContent}
-      layout={props.outline?.differences.layout ?? rowLayout}
+      layout={props.outline?.differences.layout ?? folderRowLayout}
       error={
         showsError
           ? {
@@ -2168,7 +2176,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       pointerEvents="none"
       importantForAccessibility="no-hide-descendants"
       className="justify-center"
-      style={variant === "card" ? { height: metrics.titleLineHeight } : undefined}
+      style={usesRowLayout ? { height: metrics.titleLineHeight } : undefined}
     >
       <View
         className={cn(
@@ -2240,7 +2248,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       : rowAppearance.style;
 
   const rowContent = (close: () => void) =>
-    variant === "card" || props.outline ? (
+    usesRowLayout ? (
       <RowPressable
         key={`${thread.environmentId}:${thread.id}`}
         interactionClassName={rowAppearance.interactionClassName}
@@ -2270,9 +2278,20 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           if (selectionMode) onToggleMultiSelect?.(thread);
           else selectThread();
         }}
-        style={cardStyle}
+        style={folderMultiline ? slimStyle : cardStyle}
       >
-        {sidebarPane ? (
+        {folderMultiline ? (
+          <View
+            className={cn(
+              "py-2",
+              sidebarPane
+                ? THREAD_LIST_V2_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME
+                : THREAD_LIST_V2_FOLDER_ROW_CONTENT_CLASS_NAME,
+            )}
+          >
+            {selectableCardContent}
+          </View>
+        ) : sidebarPane ? (
           selectableCardContent
         ) : (
           <View>
@@ -2480,7 +2499,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         dormant={dormant}
         threadKey={`${thread.environmentId}:${thread.id}`}
         backgroundColor={rowAppearance.swipeBackgroundColor}
-        compactActions={variant !== "card"}
+        compactActions={!usesRowLayout}
         containerStyle={rowAppearance.swipeContainerStyle}
         enableTrackpadSwipe
         fullSwipeAction="primary"
@@ -2491,7 +2510,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         onSwipeableWillOpen={props.onSwipeableWillOpen}
         primaryAction={primaryAction}
         secondaryAction={secondaryAction}
-        resetKey={`${thread.environmentId}:${thread.id}:${variant}:${snoozedRow}:${thread.settledAt}:${thread.unsettledAt}:${thread.snoozedUntil}:${thread.pinnedAt}`}
+        resetKey={`${thread.environmentId}:${thread.id}:${variant}:${folderMultiline}:${snoozedRow}:${thread.settledAt}:${thread.unsettledAt}:${thread.snoozedUntil}:${thread.pinnedAt}`}
         simultaneousWith={props.simultaneousSwipeGesture}
         threadTitle={thread.title}
       >

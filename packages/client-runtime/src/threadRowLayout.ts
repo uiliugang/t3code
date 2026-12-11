@@ -289,6 +289,72 @@ export function withoutSidebarRowItem(
   return moveSidebarRowToken(layout, id, "hidden", Number.POSITIVE_INFINITY);
 }
 
+const isFolderProjectToken = (token: SidebarRowToken) =>
+  token.id === "projectIcon" || token.id === "projectName";
+
+function stripFolderProjectTokens(tokens: ReadonlyArray<SidebarRowToken>): SidebarRowToken[] {
+  let removedAny = false;
+  let removedTrailing = false;
+  const kept: SidebarRowToken[] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!;
+    if (isFolderProjectToken(token)) {
+      removedAny = true;
+      if (index === tokens.length - 1) removedTrailing = true;
+      continue;
+    }
+    if (token.id === "spacer" && kept.at(-1)?.id === "spacer") continue;
+    kept.push(token);
+  }
+  if (!removedAny) return kept;
+  if (!kept.some((token) => token.id !== "spacer")) return [];
+  if (removedTrailing && kept.at(-1)?.id === "spacer") {
+    kept.pop();
+  }
+  return kept;
+}
+
+/**
+ * Adapts a thread row layout for a row inside a project folder: the folder header already shows
+ * the project, so project icon and name are hidden and an emptied top line promotes the next line
+ * while keeping its time token.
+ */
+export function resolveFolderSidebarRowLayout(layout: SidebarRowLayout): SidebarRowLayout {
+  const removedProjectTokens: SidebarRowToken[] = [];
+  for (const line of ["top", "middle", "bottom"] as const) {
+    for (const token of layout[line]) {
+      if (isFolderProjectToken(token)) removedProjectTokens.push(token);
+    }
+  }
+  let top = stripFolderProjectTokens(layout.top);
+  let middle = stripFolderProjectTokens(layout.middle);
+  let bottom = stripFolderProjectTokens(layout.bottom);
+
+  if (top.every((token) => token.id === "spacer" || token.id === "time")) {
+    const topTime = top.find((token) => token.id === "time");
+    const timeAtStart = topTime !== undefined && layout.top[0]?.id === "time";
+    const promote = (source: ReadonlyArray<SidebarRowToken>): SidebarRowToken[] => {
+      if (!topTime) return [...source];
+      return timeAtStart ? [topTime, ...source] : [...source, topTime];
+    };
+    if (middle.length > 0) {
+      top = promote(middle);
+      middle = [];
+    } else if (bottom.length > 0) {
+      top = promote(bottom);
+      bottom = [];
+    }
+  }
+
+  return {
+    top,
+    middle,
+    bottom,
+    hidden: [...layout.hidden, ...removedProjectTokens],
+    keepLines: layout.keepLines,
+  };
+}
+
 export type SidebarRowVisibleLine = Exclude<SidebarRowLine, "hidden">;
 
 /**
