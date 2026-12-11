@@ -42,7 +42,7 @@ import {
   resolveBotLedgerIssueUrlTarget,
   resolveDetailEnvironmentId,
 } from "../../lib/botLedgerRoute";
-import { randomUUID } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import {
   isUnscopedLinearIssue,
@@ -517,7 +517,14 @@ export function BotLedgerView({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {/* The ledger column is a container query context: the inline right panel squeezes it far
+          below the viewport, so rows must respond to their own width, not the window's. */}
+      <div
+        className={cn(
+          "@container/ledger flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+          panelOpen ? "max-sm:hidden" : null,
+        )}
+      >
         <div className="flex flex-wrap items-center gap-2 border-b border-border/60 px-4 py-2 md:px-6">
           <Button size="xs" variant="ghost" onClick={onBack}>
             <ArrowLeftIcon aria-hidden strokeWidth={1.5} />
@@ -884,20 +891,27 @@ function DeliveryRow({
           </span>
         </button>
         <div className="flex shrink-0 items-center gap-1">
-          <Button size="xs" variant="ghost" aria-label={gt`Issue`} onClick={onOpenIssue}>
+          <Button
+            size="xs"
+            variant="ghost"
+            aria-label={gt`Issue`}
+            title={gt`Issue`}
+            onClick={onOpenIssue}
+          >
             <ExternalLinkIcon aria-hidden strokeWidth={1.5} />
-            <span className="hidden sm:inline">{gt`Issue`}</span>
+            <span className="hidden @[540px]/ledger:inline">{gt`Issue`}</span>
           </Button>
           {needsConfirmation && canConfirmScope ? (
             <Button
               size="xs"
               variant="ghost"
               aria-label={gt`Confirm scope`}
+              title={gt`Confirm scope`}
               disabled={busy}
               onClick={onConfirmScope}
             >
               {confirming ? <Spinner size="xs" /> : <CheckIcon aria-hidden strokeWidth={1.5} />}
-              <span className="hidden sm:inline">{gt`Confirm scope`}</span>
+              <span className="hidden @[540px]/ledger:inline">{gt`Confirm scope`}</span>
             </Button>
           ) : null}
           {refreshable && canRefreshDelivery ? (
@@ -905,11 +919,12 @@ function DeliveryRow({
               size="xs"
               variant="ghost"
               aria-label={gt`Refresh`}
+              title={gt`Refresh`}
               disabled={busy}
               onClick={onRefresh}
             >
               {refreshing ? <Spinner size="xs" /> : <RefreshCwIcon aria-hidden strokeWidth={1.5} />}
-              <span className="hidden sm:inline">{gt`Refresh`}</span>
+              <span className="hidden @[540px]/ledger:inline">{gt`Refresh`}</span>
             </Button>
           ) : null}
         </div>

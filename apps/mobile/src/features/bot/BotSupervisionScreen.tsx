@@ -399,6 +399,27 @@ export function BotSupervisionScreen({
       fail(gt`Could not archive the todo`, squashAtomCommandFailure(result));
   };
 
+  // Archiving must not be a one-way door: archived Todos get a restore path even when the Bot
+  // hides the Requirements tab.
+  const unarchiveLedgerTodo = async (item: WorkItemSummary) => {
+    if (!canCreateWorkItem || busyId !== null) return;
+    setBusyId(`${item.id}:unarchive`);
+    const result = await mutateWorkItem({
+      environmentId,
+      input: {
+        type: "archive",
+        commandId: CommandId.make(uuidv4()),
+        id: item.id as WorkItemId,
+        expectedVersion: item.version,
+        archived: false,
+      },
+    });
+    setBusyId(null);
+    if (result._tag === "Success") workItemsQuery.refresh();
+    else if (!isAtomCommandInterrupted(result))
+      fail(gt`Could not restore the todo`, squashAtomCommandFailure(result));
+  };
+
   const openLane = async (lane: BotSupervisionLaneSummary) => {
     if (busyId !== null) return;
     if (lane.laneExists) {
@@ -837,6 +858,16 @@ export function BotSupervisionScreen({
                     <Text className="text-2xs text-foreground-muted">
                       {m(LEDGER_STATUS_LABELS[item.status])}
                     </Text>
+                    {item.issue === undefined && item.archived && canCreateWorkItem ? (
+                      <Button
+                        label={gt`Restore`}
+                        size="compact"
+                        tone="text"
+                        loading={busyId === `${item.id}:unarchive`}
+                        disabled={busyId !== null}
+                        onPress={() => void unarchiveLedgerTodo(item)}
+                      />
+                    ) : null}
                   </View>
                 ))
               : null}
