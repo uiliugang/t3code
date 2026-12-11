@@ -33,6 +33,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
 const providerInstanceId = ProviderInstanceId.make("codex");
@@ -632,9 +633,35 @@ it.effect("narrows the shell snapshot to candidate threads when SQL is available
         modelSelection,
       });
 
+    const { queries, trace } = traceSqlRouting();
+
     // No busy thread: the full 1,500-thread snapshot is never loaded.
-    yield* resolveWorkspaceThread();
+    yield* trace(resolveWorkspaceThread());
     assert.deepEqual(narrowedSnapshotCalls, []);
+
+    const busyCandidateQuery = queries.find((entry) =>
+      entry.query.includes("FROM orchestration_v2_projection_subagents task"),
+    )?.query;
+    assert.isDefined(busyCandidateQuery);
+    const busyPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${busyCandidateQuery}`,
+      ["thread:runtime-policy"],
+    )).map((row) => row.detail);
+    assert.isFalse(busyPlan.includes("SCAN i"));
+    const taskStep = busyPlan.findIndex(
+      (detail) => detail.startsWith("SCAN task") || detail.startsWith("SEARCH task "),
+    );
+    assert.isAtLeast(taskStep, 0);
+    const [taskLookup, runLookup, itemLookup] = busyPlan.slice(taskStep, taskStep + 3);
+    assert.include(taskLookup ?? "", "orchestration_v2_projection_subagents_owed_delivery_idx");
+    assert.include(
+      runLookup ?? "",
+      "SEARCH r USING INDEX sqlite_autoindex_orchestration_v2_projection_runs_1",
+    );
+    assert.include(
+      itemLookup ?? "",
+      "SEARCH i USING INDEX orchestration_v2_projection_turn_items_node_ordinal_idx",
+    );
 
     // An idle thread is not a candidate.
     yield* insertThread(busyThreadId, {});
@@ -650,6 +677,37 @@ it.effect("narrows the shell snapshot to candidate threads when SQL is available
     `;
     yield* resolveWorkspaceThread();
     assert.deepEqual(narrowedSnapshotCalls, [{ threadIds: [busyThreadId] }]);
+    narrowedSnapshotCalls.length = 0;
+
+    // A settled app-owned subagent with owed completion delivery is still found via the partial index.
+    const owedThreadId = ThreadId.make("thread:owed-subagent");
+    yield* insertThread(owedThreadId, {});
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
+      VALUES ('run:owed', ${owedThreadId}, 1, 'codex', 'completed',
+        '2026-12-09T00:00:00.000Z',
+        ${JSON.stringify({ delegatedCompletion: { disposition: "open", delivery: { messageId: "msg:1" } } })})
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_subagents
+        (subagent_id, thread_id, run_id, parent_node_id, provider, origin, status,
+         completion_delivery_state, updated_at, payload_json)
+      VALUES ('node:subagent:owed', ${owedThreadId}, 'run:owed', 'node:root', 'codex',
+        'app_owned', 'completed', 'pending', '2026-12-09T00:00:00.000Z', '{}')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, node_id, ordinal, type, status, updated_at, payload_json)
+      VALUES ('item:subagent:owed', ${owedThreadId}, 'run:owed', 'node:subagent:owed', 1,
+        'subagent', 'completed', '2026-12-09T00:00:00.000Z', '{}')
+    `;
+    yield* resolveWorkspaceThread();
+    assert.lengthOf(narrowedSnapshotCalls, 1);
+    assert.deepEqual(
+      [...(narrowedSnapshotCalls[0]?.threadIds ?? [])].toSorted(),
+      [busyThreadId, owedThreadId].toSorted(),
+    );
     narrowedSnapshotCalls.length = 0;
 
     // A legacy thread with no workspace peers skips both the snapshot and the probe.
