@@ -19,11 +19,16 @@ import {
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { ChevronDownIcon, ClipboardListIcon, MonitorIcon, ShieldAlertIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { isElectron } from "../../env";
 import { m } from "../../i18n/messages";
-import { mergeBotHandoffPrompt, takeBotHandoff } from "../../lib/botHandoff";
+import {
+  getBotHandoffVersion,
+  mergeBotHandoffPrompt,
+  subscribeBotHandoff,
+  takeBotHandoff,
+} from "../../lib/botHandoff";
 import { prepareBotLedgerSearchPatch } from "../../lib/botLedgerRoute";
 import { listBotTargets, resolveBotTarget } from "../../lib/bot";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -704,18 +709,26 @@ function BotRouterView({
 
   useOpenThreadFamily(activeThreadRef, activeThreadRef !== null && activeThreadShell === null);
 
-  // A hand-off clicked before the Bot thread existed waits here until the thread is ready.
+  // A hand-off clicked before the Bot thread existed waits here until the thread is ready. The
+  // version subscription also drains one queued while this page stays mounted on `view=router`.
   const readyThreadId = !needsEnsure ? activeThreadId : null;
+  const handoffVersion = useSyncExternalStore(
+    subscribeBotHandoff,
+    getBotHandoffVersion,
+    getBotHandoffVersion,
+  );
+  const drainedHandoffVersionRef = useRef(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drains a one-shot hand-off into the composer once the Bot thread exists
   useEffect(() => {
-    if (readyThreadId === null) return;
+    if (readyThreadId === null || handoffVersion === drainedHandoffVersionRef.current) return;
+    drainedHandoffVersionRef.current = handoffVersion;
     const pending = takeBotHandoff(environmentId);
     if (pending === null) return;
     const store = useComposerDraftStore.getState();
     const target = scopeThreadRef(environmentId, readyThreadId);
     // Never clobber something the reader was already composing: append the hand-off instead.
     store.setPrompt(target, mergeBotHandoffPrompt(store.getComposerDraft(target)?.prompt, pending));
-  }, [environmentId, readyThreadId]);
+  }, [environmentId, handoffVersion, readyThreadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures the environment's Bot thread exists on mount or retry when none is active
   useEffect(() => {

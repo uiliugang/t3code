@@ -8434,16 +8434,18 @@
   "e28620d739dabd57": "To do",
   "9f6c523d5c8281ea": "In progress",
   "5664e5b41918f53b": "In review",
+  "40e87b26054f143d": "Close panel",
   "93e7a1cb3567fa04": "Could not create the todo",
+  "d40d5e662aac7067": "Could not archive the todo",
   "103cae06860802f3": "Back to Bot",
   "77c0f975e83753fb": "Issues",
   "2cf53413dd70e157": ["Include history (", ["count"], ")"],
   "7239f580049cef8d": "Include history",
+  "c58b93a7d1fc5b54": "Issue",
+  "91d4bb5c268624f3": "Refresh",
   "2e56ba8fc428aa2e": "PR",
   "846d65b7edc5677a": "Services",
   "e327ecc8b1eb9cfb": "Needs refresh",
-  "c58b93a7d1fc5b54": "Issue",
-  "91d4bb5c268624f3": "Refresh",
   "3da73251e71a30f9": "Archive",
   "ea7d90463b05ea0c": "Active deliveries",
   "77b1b09327c0e6d6": "No active deliveries.",
@@ -16922,6 +16924,5 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide",
-  "d40d5e662aac7067": "Could not archive the todo"
+  "f105ebba00bd4f07": "Could not start a review guide"
 }

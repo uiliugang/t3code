@@ -75,12 +75,20 @@ export function resolveBotLedgerIssueUrlTarget(input: {
   }>;
   readonly issueProjectId: ProjectId | undefined;
   readonly environmentId: EnvironmentId;
+  /**
+   * Whether the loaded `items` belong to the resolved detail environment. A cross-environment deep
+   * link must not match the ledger's current items or wait on its load.
+   */
+  readonly matchLoadedItems?: boolean;
 }): BotLedgerIssueUrlTarget {
   const { issueUrl } = input;
   if (issueUrl === undefined) return null;
-  if (input.isPending) return { kind: "wait" };
+  const matchLoadedItems = input.matchLoadedItems !== false;
+  if (matchLoadedItems && input.isPending) return { kind: "wait" };
 
-  const matched = input.items.find((item) => item.issue?.url === issueUrl);
+  const matched = matchLoadedItems
+    ? input.items.find((item) => item.issue?.url === issueUrl)
+    : undefined;
   if (matched !== undefined)
     return {
       kind: "work-item",

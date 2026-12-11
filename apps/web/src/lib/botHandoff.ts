@@ -6,8 +6,27 @@ import type { EnvironmentId } from "@t3tools/contracts";
  */
 const pendingByEnvironment = new Map<string, string>();
 
+// A Bot page already mounted on `view=router` keeps its environment and thread, so a queued
+// hand-off would otherwise need a remount to be drained. The version lets it subscribe and react.
+const listeners = new Set<() => void>();
+let version = 0;
+
 export function queueBotHandoff(environmentId: EnvironmentId, prompt: string): void {
   pendingByEnvironment.set(String(environmentId), prompt);
+  version += 1;
+  for (const listener of listeners) listener();
+}
+
+/** Subscribes to queued hand-offs so a mounted Bot page can drain one without remounting. */
+export function subscribeBotHandoff(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getBotHandoffVersion(): number {
+  return version;
 }
 
 export function takeBotHandoff(environmentId: EnvironmentId): string | null {

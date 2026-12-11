@@ -1,7 +1,13 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { mergeBotHandoffPrompt, queueBotHandoff, takeBotHandoff } from "./botHandoff";
+import {
+  getBotHandoffVersion,
+  mergeBotHandoffPrompt,
+  queueBotHandoff,
+  subscribeBotHandoff,
+  takeBotHandoff,
+} from "./botHandoff";
 
 const environmentId = (value: string) => value as EnvironmentId;
 
@@ -24,6 +30,24 @@ describe("bot hand-off queue", () => {
     queueBotHandoff(environment, "newer");
 
     expect(takeBotHandoff(environment)).toBe("newer");
+  });
+
+  it("notifies a mounted Bot page and bumps the version on every hand-off", () => {
+    const environment = environmentId("queue:subscribed");
+    const versions: number[] = [];
+    const unsubscribe = subscribeBotHandoff(() => versions.push(getBotHandoffVersion()));
+    const before = getBotHandoffVersion();
+
+    queueBotHandoff(environment, "first");
+    queueBotHandoff(environment, "second");
+
+    expect(getBotHandoffVersion()).toBe(before + 2);
+    expect(versions).toEqual([before + 1, before + 2]);
+
+    unsubscribe();
+    queueBotHandoff(environment, "third");
+    expect(versions).toHaveLength(2);
+    expect(takeBotHandoff(environment)).toBe("third");
   });
 });
 

@@ -24,12 +24,14 @@ import {
   ArchiveIcon,
   ArrowLeftIcon,
   BotIcon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
   HistoryIcon,
   PlusIcon,
   RefreshCwIcon,
+  XIcon,
 } from "lucide-react";
 import { Suspense, lazy, useEffect, useState } from "react";
 
@@ -81,6 +83,8 @@ const TrackerIssuesView = lazy(() =>
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const EMPTY_RECORD = {} as const;
 const EMPTY_MAP = new Map<string, string>();
+// A stable empty list keeps the deep-link effect from re-running while the ledger is loading.
+const EMPTY_ITEMS: readonly WorkItemSummary[] = [];
 
 function isPanelSurface(
   surface: RightPanelSurface | null | undefined,
@@ -135,7 +139,7 @@ export function BotLedgerView({
   const workItemsQuery = useEnvironmentQuery(
     serverEnvironment.workItemsLive({ environmentId, input: { limit: 100 } }),
   );
-  const items = workItemsQuery.data?.items ?? [];
+  const items = workItemsQuery.data?.items ?? EMPTY_ITEMS;
   const [nowMs] = useState(() => Date.now());
   const partition = partitionBotLedgerItems(items, { nowMs, includeHistory });
 
@@ -213,6 +217,19 @@ export function BotLedgerView({
     );
   };
   const closeSurface = (surface: RightPanelSurface) => closeSurfaces([surface]);
+  // The sheet form has no chrome of its own on touch, so the header always carries an explicit
+  // close control that also clears the deep-link selection from the URL.
+  const closeRightPanel = () => {
+    useRightPanelStore.getState().close(REQUIREMENTS_PANEL_REF);
+    selectSurfaceInUrl(null);
+  };
+  const panelControls = (
+    <div className="flex items-center gap-1 [-webkit-app-region:no-drag]">
+      <Button size="icon-xs" variant="ghost" aria-label={gt`Close panel`} onClick={closeRightPanel}>
+        <XIcon aria-hidden strokeWidth={1.5} />
+      </Button>
+    </div>
+  );
 
   const openWorkItem = (item: WorkItemSummary) => {
     useRightPanelStore.getState().openWorkItem(REQUIREMENTS_PANEL_REF, {
@@ -253,22 +270,29 @@ export function BotLedgerView({
   const { workItemId, issueId, issueProjectId, issueScope, pullRequest } = search;
   const issueProvider = search.issueProvider ?? search.provider ?? "meituan";
   const issueTracker = search.issueTracker;
+  const unscopedIssue =
+    issueId !== undefined &&
+    issueProjectId !== undefined &&
+    isUnscopedLinearIssue(
+      issueTracker && issueScope ? issueTracker : issueProvider,
+      search.issueUrl,
+    );
+  const structuredSelection =
+    workItemId !== undefined ||
+    (issueId !== undefined && issueProjectId !== undefined && !unscopedIssue) ||
+    pullRequest !== undefined;
+
+  // Structured deep links never read the loaded item list, so an open work item, issue or pull
+  // request cannot re-run its effect every time the list reference changes.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reflects browser history and deep links in the shared panel
   useEffect(() => {
     const panels = useRightPanelStore.getState();
-    if (workItemId)
+    if (workItemId !== undefined)
       panels.openWorkItem(REQUIREMENTS_PANEL_REF, {
         environmentId: detailEnvironmentId,
         workItemId,
       });
-    else if (
-      issueId &&
-      issueProjectId &&
-      !isUnscopedLinearIssue(
-        issueTracker && issueScope ? issueTracker : issueProvider,
-        search.issueUrl,
-      )
-    ) {
+    else if (issueId !== undefined && issueProjectId !== undefined && !unscopedIssue) {
       const target = {
         environmentId: detailEnvironmentId,
         projectId: issueProjectId,
@@ -289,7 +313,7 @@ export function BotLedgerView({
           ...(issueScope ? { scope: issueScope } : {}),
           issueId,
         });
-    } else if (pullRequest)
+    } else if (pullRequest !== undefined)
       panels.openPullRequest(REQUIREMENTS_PANEL_REF, {
         environmentId: detailEnvironmentId,
         projectId: pullRequest.projectId,
@@ -299,32 +323,10 @@ export function BotLedgerView({
         ...(pullRequest.target ? { target: pullRequest.target } : {}),
         ...(pullRequest.url ? { url: pullRequest.url } : {}),
       });
-    else if (search.issueUrl) {
-      const target = resolveBotLedgerIssueUrlTarget({
-        issueUrl: search.issueUrl,
-        isPending: workItemsQuery.isPending,
-        items,
-        issueProjectId,
-        environmentId: detailEnvironmentId,
-      });
-      if (target === null || target.kind === "wait") return;
-      if (target.kind === "work-item")
-        panels.openWorkItem(REQUIREMENTS_PANEL_REF, {
-          environmentId: target.environmentId,
-          workItemId: target.workItemId,
-          title: target.title,
-        });
-      else
-        panels.openIssue(REQUIREMENTS_PANEL_REF, {
-          environmentId: target.environmentId,
-          projectId: target.projectId,
-          tracker: target.tracker,
-          scope: target.scope,
-          key: target.key,
-          url: target.url,
-        });
-    } else if (selectActiveRightPanelSurface(panels.byThreadKey, REQUIREMENTS_PANEL_REF) !== null)
-      panels.close(REQUIREMENTS_PANEL_REF);
+    else if (!search.issueUrl) {
+      if (selectActiveRightPanelSurface(panels.byThreadKey, REQUIREMENTS_PANEL_REF) !== null)
+        panels.close(REQUIREMENTS_PANEL_REF);
+    }
   }, [
     detailEnvironmentId,
     issueId,
@@ -332,18 +334,64 @@ export function BotLedgerView({
     issueProvider,
     issueScope,
     issueTracker,
-    items,
     pullRequest,
     search.issueHost,
     search.issueUrl,
+    unscopedIssue,
     workItemId,
+  ]);
+
+  // An `issueUrl`-only deep link has to resolve against the loaded items, so it gets its own
+  // effect. A URL that resolves to nothing closes the stale drawer instead of leaving it behind.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves an issue URL deep link against the loaded ledger
+  useEffect(() => {
+    if (structuredSelection || search.issueUrl === undefined) return;
+    const panels = useRightPanelStore.getState();
+    // A cross-environment link must not match this environment's loaded items or wait on them.
+    const sameEnvironment = detailEnvironmentId === environmentId;
+    const target = resolveBotLedgerIssueUrlTarget({
+      issueUrl: search.issueUrl,
+      isPending: sameEnvironment ? workItemsQuery.isPending : false,
+      items: sameEnvironment ? items : EMPTY_ITEMS,
+      matchLoadedItems: sameEnvironment,
+      issueProjectId,
+      environmentId: detailEnvironmentId,
+    });
+    if (target === null) {
+      if (selectActiveRightPanelSurface(panels.byThreadKey, REQUIREMENTS_PANEL_REF) !== null)
+        panels.close(REQUIREMENTS_PANEL_REF);
+      return;
+    }
+    if (target.kind === "wait") return;
+    if (target.kind === "work-item")
+      panels.openWorkItem(REQUIREMENTS_PANEL_REF, {
+        environmentId: target.environmentId,
+        workItemId: target.workItemId,
+        title: target.title,
+      });
+    else
+      panels.openIssue(REQUIREMENTS_PANEL_REF, {
+        environmentId: target.environmentId,
+        projectId: target.projectId,
+        tracker: target.tracker,
+        scope: target.scope,
+        key: target.key,
+        url: target.url,
+      });
+  }, [
+    detailEnvironmentId,
+    environmentId,
+    issueProjectId,
+    items,
+    search.issueUrl,
+    structuredSelection,
     workItemsQuery.isPending,
   ]);
 
   const confirmScope = async (delivery: BotLedgerDelivery) => {
     const summary = delivery.item.deliverySummary;
     if (!canConfirmScope || busyId !== null || summary === undefined) return;
-    setBusyId(delivery.item.id);
+    setBusyId(`${delivery.item.id}:confirm`);
     const result = await mutateWorkItem({
       environmentId,
       input: {
@@ -366,7 +414,7 @@ export function BotLedgerView({
 
   const refreshDeliveryStatus = async (item: WorkItemSummary) => {
     if (!canRefreshDelivery || busyId !== null) return;
-    setBusyId(item.id);
+    setBusyId(`${item.id}:refresh`);
     const result = await refreshDelivery({ environmentId, input: { id: item.id as WorkItemId } });
     setBusyId(null);
     if (result._tag === "Success") workItemsQuery.refresh();
@@ -412,7 +460,7 @@ export function BotLedgerView({
 
   const archiveTodo = async (item: WorkItemSummary) => {
     if (!canCreate || busyId !== null) return;
-    setBusyId(item.id);
+    setBusyId(`${item.id}:archive`);
     const result = await mutateWorkItem({
       environmentId,
       input: {
@@ -562,6 +610,7 @@ export function BotLedgerView({
         <RightPanelTabs
           selectionScope={scopedThreadKey(REQUIREMENTS_PANEL_REF)}
           mode={narrow ? "sheet" : "inline"}
+          layoutControls={panelControls}
           open={rightPanelState.isOpen}
           keybindings={keybindings}
           getShortcutContext={getShortcutContext}
@@ -784,6 +833,8 @@ const LEDGER_STATUS_LABELS = {
 function DeliveryRow({
   delivery,
   busy,
+  confirming,
+  refreshing,
   canConfirmScope,
   canRefreshDelivery,
   onOpen,
@@ -793,6 +844,8 @@ function DeliveryRow({
 }: {
   readonly delivery: BotLedgerDelivery;
   readonly busy: boolean;
+  readonly confirming: boolean;
+  readonly refreshing: boolean;
   readonly canConfirmScope: boolean;
   readonly canRefreshDelivery: boolean;
   readonly onOpen: () => void;
@@ -812,51 +865,69 @@ function DeliveryRow({
     summary.error !== null ||
     summary.progress === "awaiting_release" ||
     summary.progress === "partially_released";
+  // One title row with room to breathe; the badges and progress live on a compact metadata row so
+  // a narrow panel can never squeeze the title down to a sliver.
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b border-border/60 py-2 last:border-b-0">
-      <button
-        type="button"
-        onClick={onOpen}
-        className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-left"
-      >
-        <span className="shrink-0 rounded-full bg-secondary px-1.5 text-2xs text-muted-foreground">
-          {track === "meituan" ? gt`ONES` : gt`GitHub`}
-        </span>
-        <span className="shrink-0 font-mono text-xs text-muted-foreground">#{issue.id}</span>
-        <span data-privacy="title" className="min-w-0 flex-1 truncate text-xs font-medium">
-          {item.title}
-        </span>
-        <span className="shrink-0 rounded-full border border-border/60 px-1.5 text-2xs text-muted-foreground">
+    <div className="flex flex-col gap-1 border-b border-border/60 py-2 last:border-b-0">
+      <div className="flex min-w-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="flex min-w-0 flex-1 items-center gap-x-2 text-left"
+        >
+          <span className="shrink-0 rounded-full bg-secondary px-1.5 text-2xs text-muted-foreground">
+            {track === "meituan" ? gt`ONES` : gt`GitHub`}
+          </span>
+          <span className="shrink-0 font-mono text-xs text-muted-foreground">#{issue.id}</span>
+          <span data-privacy="title" className="min-w-0 flex-1 truncate text-xs font-medium">
+            {item.title}
+          </span>
+        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button size="xs" variant="ghost" aria-label={gt`Issue`} onClick={onOpenIssue}>
+            <ExternalLinkIcon aria-hidden strokeWidth={1.5} />
+            <span className="hidden sm:inline">{gt`Issue`}</span>
+          </Button>
+          {needsConfirmation && canConfirmScope ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={gt`Confirm scope`}
+              disabled={busy}
+              onClick={onConfirmScope}
+            >
+              {confirming ? <Spinner size="xs" /> : <CheckIcon aria-hidden strokeWidth={1.5} />}
+              <span className="hidden sm:inline">{gt`Confirm scope`}</span>
+            </Button>
+          ) : null}
+          {refreshable && canRefreshDelivery ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              aria-label={gt`Refresh`}
+              disabled={busy}
+              onClick={onRefresh}
+            >
+              {refreshing ? <Spinner size="xs" /> : <RefreshCwIcon aria-hidden strokeWidth={1.5} />}
+              <span className="hidden sm:inline">{gt`Refresh`}</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="rounded-full border border-border/60 px-1.5 text-2xs text-muted-foreground">
           {m(LEDGER_STATUS_LABELS[item.status])}
         </span>
-        <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+        <span className="text-2xs tabular-nums text-muted-foreground">
           {gt`PR`} {summary.mergedPullRequests}/{summary.requiredPullRequests}
         </span>
         {track === "meituan" ? (
-          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+          <span className="text-2xs tabular-nums text-muted-foreground">
             {gt`Services`} {summary.releasedServices}/{summary.changedServices}
           </span>
         ) : null}
         {summary.error !== null ? (
-          <span className="shrink-0 text-2xs text-destructive-foreground">{gt`Needs refresh`}</span>
-        ) : null}
-      </button>
-      <div className="flex shrink-0 items-center gap-1">
-        <Button size="xs" variant="ghost" onClick={onOpenIssue}>
-          <ExternalLinkIcon aria-hidden strokeWidth={1.5} />
-          {gt`Issue`}
-        </Button>
-        {needsConfirmation && canConfirmScope ? (
-          <Button size="xs" variant="ghost" disabled={busy} onClick={onConfirmScope}>
-            {busy ? <Spinner size="xs" /> : null}
-            {gt`Confirm scope`}
-          </Button>
-        ) : null}
-        {refreshable && canRefreshDelivery ? (
-          <Button size="xs" variant="ghost" disabled={busy} onClick={onRefresh}>
-            {busy ? <Spinner size="xs" /> : <RefreshCwIcon aria-hidden strokeWidth={1.5} />}
-            {gt`Refresh`}
-          </Button>
+          <span className="text-2xs text-destructive-foreground">{gt`Needs refresh`}</span>
         ) : null}
       </div>
     </div>
@@ -867,6 +938,7 @@ function TodoRow({
   item,
   projectTitle,
   busy,
+  archiving,
   canArchive,
   onOpen,
   onHandOff,
@@ -875,6 +947,7 @@ function TodoRow({
   readonly item: WorkItemSummary;
   readonly projectTitle: string;
   readonly busy: boolean;
+  readonly archiving: boolean;
   readonly canArchive: boolean;
   readonly onOpen: () => void;
   readonly onHandOff: () => void;
@@ -910,7 +983,7 @@ function TodoRow({
             disabled={busy}
             onClick={onArchive}
           >
-            <ArchiveIcon aria-hidden strokeWidth={1.5} />
+            {archiving ? <Spinner size="xs" /> : <ArchiveIcon aria-hidden strokeWidth={1.5} />}
           </Button>
         ) : null}
       </div>
@@ -990,7 +1063,9 @@ function LedgerBody({
               <DeliveryRow
                 key={delivery.item.id}
                 delivery={delivery}
-                busy={busyId === delivery.item.id}
+                busy={busyId !== null}
+                confirming={busyId === `${delivery.item.id}:confirm`}
+                refreshing={busyId === `${delivery.item.id}:refresh`}
                 canConfirmScope={canConfirmScope}
                 canRefreshDelivery={canRefreshDelivery}
                 onOpen={() => onOpen(delivery.item)}
@@ -1020,30 +1095,32 @@ function LedgerBody({
               event.preventDefault();
               onCreateTodo();
             }}
-            className="min-w-0 flex-1"
+            className="min-w-48 flex-1"
           />
           {environmentProjects.length > 1 ? (
-            <Select
-              value={effectiveProjectId ?? ""}
-              items={environmentProjects.map((project) => ({
-                value: project.id,
-                label: project.title,
-              }))}
-              onValueChange={(value) => {
-                if (value !== null) onSelectProject(value as ProjectId);
-              }}
-            >
-              <SelectTrigger size="sm" aria-label={gt`Todo project`}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                {environmentProjects.map((project) => (
-                  <SelectItem key={project.id} value={project.id}>
-                    {project.title}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+            <div className="w-36 shrink-0 sm:w-40">
+              <Select
+                value={effectiveProjectId ?? ""}
+                items={environmentProjects.map((project) => ({
+                  value: project.id,
+                  label: project.title,
+                }))}
+                onValueChange={(value) => {
+                  if (value !== null) onSelectProject(value as ProjectId);
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`Todo project`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  {environmentProjects.map((project) => (
+                    <SelectItem key={project.id} value={project.id}>
+                      {project.title}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
           ) : null}
           <Button
             size="sm"
@@ -1070,6 +1147,7 @@ function LedgerBody({
                 item={item}
                 projectTitle={projectTitle(item.projectId)}
                 busy={busyId !== null}
+                archiving={busyId === `${item.id}:archive`}
                 canArchive={canCreate}
                 onOpen={() => onOpen(item)}
                 onHandOff={() => onHandOff(item)}

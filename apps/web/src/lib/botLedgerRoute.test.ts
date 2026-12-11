@@ -140,6 +140,42 @@ describe("resolveBotLedgerIssueUrlTarget", () => {
     });
   });
 
+  it("does not match the ledger's items for a cross-environment deep link", () => {
+    // `items` belong to the ledger environment; a detail link for another environment must not
+    // borrow a work item id from them.
+    expect(
+      resolveBotLedgerIssueUrlTarget({
+        issueUrl: "https://github.com/acme/repo/issues/17",
+        isPending: false,
+        items,
+        issueProjectId: projectId("project"),
+        environmentId: environmentId("env-other"),
+        matchLoadedItems: false,
+      }),
+    ).toEqual({
+      kind: "issue",
+      environmentId: "env-other",
+      projectId: "project",
+      tracker: "github",
+      scope: "acme/repo",
+      key: "17",
+      url: "https://github.com/acme/repo/issues/17",
+    });
+  });
+
+  it("resolves to nothing when a cross-environment URL cannot be parsed", () => {
+    expect(
+      resolveBotLedgerIssueUrlTarget({
+        issueUrl: "https://example.com/not-an-issue",
+        isPending: false,
+        items,
+        issueProjectId: projectId("project"),
+        environmentId: environmentId("env-other"),
+        matchLoadedItems: false,
+      }),
+    ).toBeNull();
+  });
+
   it("stays silent for an unrecognized URL or a missing project", () => {
     expect(
       resolveBotLedgerIssueUrlTarget({
