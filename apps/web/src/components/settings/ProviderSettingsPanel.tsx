@@ -1172,7 +1172,7 @@ export function EnvironmentProviderSettings({
       </SettingsSection>
 
       <UsageProviderSettings
-        key={environmentId}
+        key={`usage-providers:${environmentId}`}
         environmentId={environmentId}
         environmentLabel={environmentLabel}
         sources={settings.usageLimitSources}
@@ -1191,7 +1191,7 @@ export function EnvironmentProviderSettings({
       ) : null}
 
       <VirtualModelsSettings
-        key={environmentId}
+        key={`virtual-models:${environmentId}`}
         environmentId={environmentId}
         providers={serverProviders}
         readOnly={readOnly}

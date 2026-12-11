@@ -848,7 +848,10 @@ export function NewTaskFlowProvider(
 
   const setBotSupervision = (value: boolean) => {
     if (selectedProjectDraftKey) {
-      updateComposerDraftSettings(selectedProjectDraftKey, { botSupervision: value });
+      const defaultSupervision = selectedEnvironmentServerConfig?.settings.botGlobalSupervision;
+      updateComposerDraftSettings(selectedProjectDraftKey, {
+        botSupervision: value === defaultSupervision ? undefined : value,
+      });
     }
   };
 

@@ -274,6 +274,14 @@ async function setup() {
 }
 
 describe("EnvironmentProviderSettings routing", () => {
+  it("gives sibling provider detail sections distinct React keys", async () => {
+    await setup();
+    using consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    await using _screen = await render(panel());
+    const messages = consoleError.mock.calls.flatMap((call) => call.map(String));
+    expect(messages.filter((message) => message.includes("same key"))).toEqual([]);
+  });
+
   it("keeps custom instances visible after their driver's default is removed", async () => {
     await setup();
     state.settings = {
