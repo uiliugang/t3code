@@ -13,8 +13,6 @@ import {
   BotRouterInboxTriagePayload,
   type BotRouterTriageAction,
   type IssueListEntry,
-  type IssueTrackerKind,
-  ProjectId,
   type ServerSettings,
   type WorkItemId,
   TrimmedNonEmptyString,
@@ -107,7 +105,7 @@ const TriageState = Schema.Struct({
 type TriageState = typeof TriageState.Type;
 
 const decodeTriageState = Schema.decodeUnknownOption(Schema.fromJsonString(TriageState));
-const decodeInboxTriagePayload = Schema.decodeOption(BotRouterInboxTriagePayload);
+const decodeInboxTriagePayload = Schema.decodeUnknownOption(BotRouterInboxTriagePayload);
 const encodeTriageState = Schema.encodeSync(fromJsonStringPretty(TriageState));
 
 const TriageReply = Schema.Struct({
@@ -769,22 +767,9 @@ const make = Effect.gen(function* () {
       for (const proposal of current.pendingProposals) {
         if (trackedDeliveryUrls.has(canonicalizeIssueUrl(proposal.issueUrl))) continue;
         // Validate every persisted card against the wire contract: one malformed legacy entry must
-        // be skipped, never fail the whole `bot.router.getOverview` RPC.
-        const decoded = decodeInboxTriagePayload({
-          projectId: ProjectId.make(proposal.projectId),
-          projectTitle: proposal.projectTitle,
-          tracker: proposal.tracker as IssueTrackerKind,
-          host: proposal.host,
-          scope: proposal.scope,
-          issueKey: proposal.issueKey,
-          displayKey: proposal.displayKey,
-          issueUrl: proposal.issueUrl,
-          title: proposal.title,
-          problemSummary: proposal.problemSummary,
-          suspectedFiles: proposal.suspectedFiles,
-          missingInfo: proposal.missingInfo,
-          clarificationPrompt: proposal.clarificationPrompt,
-        });
+        // be skipped, never fail the whole `bot.router.getOverview` RPC. Decode the raw persisted
+        // fields (never `ProjectId.make`, which throws on blank input) so a dirty entry is a `None`.
+        const decoded = decodeInboxTriagePayload(proposal);
         if (Option.isNone(decoded)) continue;
         const triage = decoded.value;
         if (!isSafeHttpUrl(triage.issueUrl)) continue;
@@ -869,9 +854,13 @@ const make = Effect.gen(function* () {
           const current = yield* loadState();
           const proposal = current.pendingProposals.find((entry) => entry.id === itemId);
           if (proposal === undefined) return { tag: "missing" as const };
+          // A malformed persisted entry has no valid card, so it can never be acted on. Reject it
+          // here as missing instead of letting a later `ProjectId.make` throw a defect.
+          const triage = decodeInboxTriagePayload(proposal);
+          if (Option.isNone(triage)) return { tag: "missing" as const };
           if (inFlightItems.has(itemId)) return { tag: "busy" as const };
           inFlightItems.add(itemId);
-          return { tag: "claimed" as const, proposal };
+          return { tag: "claimed" as const, proposal, triage: triage.value };
         }),
       );
       if (claimed.tag !== "claimed")
@@ -884,6 +873,7 @@ const make = Effect.gen(function* () {
 
       return yield* Effect.gen(function* () {
         const proposal = claimed.proposal;
+        const triage = claimed.triage;
 
         if (action === "ignore") {
           const result = yield* ignoreProposal(itemId);
@@ -921,7 +911,7 @@ const make = Effect.gen(function* () {
             .mutate({
               type: "create",
               commandId: CommandId.make(`bot-triage-todo:${itemId}`),
-              projectId: ProjectId.make(proposal.projectId),
+              projectId: triage.projectId,
               title: TrimmedNonEmptyString.make(proposal.title),
               description: triageText(proposal),
               constraints: [],
@@ -959,7 +949,7 @@ const make = Effect.gen(function* () {
         const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
         if (settings === null) return failure(action, "Server settings are unavailable.");
         const shell = yield* projects
-          .getShell(ProjectId.make(proposal.projectId))
+          .getShell(triage.projectId)
           .pipe(Effect.orElseSucceed(() => Option.none()));
         if (Option.isNone(shell)) return failure(action, "The project no longer exists.");
         const projectShell = shell.value;
@@ -1075,7 +1065,7 @@ const make = Effect.gen(function* () {
               threadId: launched.threadId,
               ref: {
                 projectId: projectShell.id,
-                tracker: proposal.tracker as IssueTrackerKind,
+                tracker: triage.tracker,
                 host: proposal.host,
                 scope: proposal.scope,
                 key: proposal.issueKey,

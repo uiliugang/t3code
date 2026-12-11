@@ -970,6 +970,7 @@ describe("BotIssueTriageService boundaries", () => {
           ignoredUrls: {},
           pendingProposals: [
             proposal({ id: "triage:valid" }),
+            proposal({ id: "triage:blank-project", projectId: "" }),
             proposal({ id: "triage:js", issueUrl: "javascript:alert(1)" }),
             proposal({ id: "triage:big", problemSummary: "x".repeat(321) }),
           ],
