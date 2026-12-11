@@ -8,7 +8,11 @@ import {
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import { AcpRegistrySettings } from "../settings.ts";
+import {
+  AcpRegistrySettings,
+  makeAcpModelNameFormatter,
+  type AcpModelNameTransform,
+} from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Clock from "effect/Clock";
@@ -113,8 +117,9 @@ export function updateAcpRegistryEnrichmentCache(input: {
   readonly configuration: AcpRegistryLiveConfiguration;
   readonly customModels: ReadonlyArray<CustomModelSetting>;
   readonly now: number;
+  readonly modelNameTransform?: AcpModelNameTransform;
 }): AcpRegistryEnrichmentCache {
-  const { cache, configuration, customModels, now } = input;
+  const { cache, configuration, customModels, now, modelNameTransform } = input;
   if (cache.entry === null) {
     // Only a live catalog update advances the epoch; options-only updates must not discard an in-flight probe.
     return configuration.models.length > 0 ? { ...cache, generation: cache.generation + 1 } : cache;
@@ -123,6 +128,8 @@ export function updateAcpRegistryEnrichmentCache(input: {
     cache.entry.provider,
     configuration,
     customModels,
+    cache.entry.provider.models,
+    modelNameTransform,
   );
   if (Equal.equals(provider, cache.entry.provider)) return cache;
   const catalogChanged = !Equal.equals(
@@ -155,7 +162,9 @@ function modelsFromDiscovery(
     | undefined,
   customModels: ReadonlyArray<CustomModelSetting>,
   previousModels: ReadonlyArray<ServerProviderModel> = [],
+  modelNameTransform?: AcpModelNameTransform,
 ): ReadonlyArray<ServerProviderModel> {
+  const formatName = makeAcpModelNameFormatter(modelNameTransform);
   const discovered = discovery?.models ?? [];
   const capabilities =
     discovery === undefined || discovery.configOptions.length === 0
@@ -198,7 +207,7 @@ function modelsFromDiscovery(
         ]
       : discovered.map((model) => ({
           slug: model.id,
-          name: model.name,
+          name: formatName(model.name),
           isCustom: false,
           ...(model.id === discovery?.currentModelId ? { isDefault: true } : {}),
           capabilities: capabilitiesFor(model),
@@ -314,7 +323,12 @@ function baseSnapshot(
             : input.settings.agentId.length > 0),
     },
     ...(input.message ? { message: input.message } : {}),
-    models: modelsFromDiscovery(input.probe?.probe, input.settings.customModels),
+    models: modelsFromDiscovery(
+      input.probe?.probe,
+      input.settings.customModels,
+      [],
+      input.settings,
+    ),
     ...(input.probe === undefined
       ? {}
       : {
@@ -346,6 +360,7 @@ export function applyAcpRegistryLiveConfiguration(
   configuration: AcpRegistryLiveConfiguration,
   customModels: ReadonlyArray<CustomModelSetting>,
   previousModels: ReadonlyArray<ServerProviderModel> = provider.models,
+  modelNameTransform?: AcpModelNameTransform,
 ): ServerProvider {
   const { message: _staleProbeMessage, ...snapshot } = provider;
   // session/load may omit models (Kimi returns `{}`); keep the probed list
@@ -388,6 +403,7 @@ export function applyAcpRegistryLiveConfiguration(
             discovery,
             customModels,
             previousModels.filter((model) => !model.isCustom),
+            useLiveCatalog ? modelNameTransform : undefined,
           ),
   };
 }
@@ -712,7 +728,13 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
         yield* learnedModelOptions.learn(reported.modelId, reported.options, "live");
       }
       return withAcpRegistryLearnedModelOptions(
-        applyAcpRegistryLiveConfiguration(provider, configuration, effectiveConfig.customModels),
+        applyAcpRegistryLiveConfiguration(
+          provider,
+          configuration,
+          effectiveConfig.customModels,
+          provider.models,
+          effectiveConfig,
+        ),
         yield* learnedModelOptions.get,
       );
     });
@@ -1131,6 +1153,7 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
                         configuration,
                         customModels: effectiveConfig.customModels,
                         now,
+                        modelNameTransform: effectiveConfig,
                       }),
                     );
                     yield* publishSnapshot(updated);

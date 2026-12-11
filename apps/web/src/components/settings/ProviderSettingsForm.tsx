@@ -41,6 +41,7 @@ export interface ProviderSettingsFieldModel {
   readonly description?: string | undefined;
   readonly placeholder?: string | undefined;
   readonly clearWhenEmpty: "omit" | "persist";
+  readonly preserveWhitespace?: boolean | undefined;
   /** Kept in the server's secret store: a saved value arrives as `SECRET_REDACTED` and never shows. */
   readonly secret?: boolean | undefined;
   /** Typed `SettingsSecretValue`: may name a secret provider reference instead of a value. */
@@ -120,6 +121,8 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Registry agent ID", msg("Registry agent ID")],
   ["Executable override", msg("Executable override")],
   ["Authentication method", msg("Authentication method")],
+  ["Model name regex", msg("Model name regex")],
+  ["Model name replacement", msg("Model name replacement")],
   ["Server URL", msg("Server URL")],
   ["Server password", msg("Server password")],
   ["Access token", msg("Access token")],
@@ -202,6 +205,18 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
     ),
   ],
   [
+    "Optional regex matched against discovered model names to rewrite them in the UI (model IDs stay unchanged). Supports plain patterns or /pattern/flags.",
+    msg(
+      "Optional regex matched against discovered model names to rewrite them in the UI (model IDs stay unchanged). Supports plain patterns or /pattern/flags.",
+    ),
+  ],
+  [
+    "Replacement text for matches of Model name regex (supports $1, $2 capture groups). Leave empty to strip matched text.",
+    msg(
+      "Replacement text for matches of Model name regex (supports $1, $2 capture groups). Leave empty to strip matched text.",
+    ),
+  ],
+  [
     "Path to the fx binary. All fx instances on this machine share its fx login.",
     msg("Path to the fx binary. All fx instances on this machine share its fx login."),
   ],
@@ -255,6 +270,11 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Google account", msg("Google account")],
   ["Gemini API key", msg("Gemini API key")],
   ["Local command", msg("Local command")],
+  [
+    "e.g. ^Fireworks:\\s*accounts/fireworks/models/",
+    msg("e.g. ^Fireworks:\\s*accounts/fireworks/models/"),
+  ],
+  ["Leave empty to strip", msg("Leave empty to strip")],
 ]);
 
 function packageFieldText(text: string, resolve: MessageResolver): string {
@@ -330,7 +350,15 @@ export function deriveProviderSettingsFields(
       ) {
         return [];
       }
-      if (isLocalAcp && key !== "source" && key !== "commandPath") return [];
+      if (
+        isLocalAcp &&
+        key !== "source" &&
+        key !== "commandPath" &&
+        key !== "modelNamePattern" &&
+        key !== "modelNameReplacement"
+      ) {
+        return [];
+      }
 
       const annotatedTitle = readFieldAnnotationString(fieldSchema, "title");
       const annotatedDescription = readFieldAnnotationString(fieldSchema, "description");
@@ -355,6 +383,7 @@ export function deriveProviderSettingsFields(
               ? { placeholder: packageFieldText(formAnnotation.placeholder, resolve) }
               : {}),
           clearWhenEmpty: formAnnotation.clearWhenEmpty ?? "omit",
+          ...(formAnnotation.preserveWhitespace ? { preserveWhitespace: true } : {}),
           ...(isSecretSetting(fieldSchema) ? { secret: true } : {}),
           ...(acceptsSecretReference(fieldSchema) ? { acceptsSecretReference: true } : {}),
           ...(formAnnotation.control === "switch"
@@ -564,8 +593,8 @@ export function nextProviderConfigWithFieldValue(
     return Object.keys(base).length > 0 ? base : undefined;
   }
 
-  const trimmed = value.trim();
-  if (field.clearWhenEmpty === "omit" && trimmed.length === 0) {
+  const isEmpty = field.preserveWhitespace ? value.length === 0 : value.trim().length === 0;
+  if (field.clearWhenEmpty === "omit" && isEmpty) {
     delete base[field.key];
   } else if (field.accepts?.(value) !== false) {
     base[field.key] = value;
@@ -717,7 +746,8 @@ function ProviderSettingsTextInput({
         value={rejected ?? persisted}
         placeholder={field.placeholder}
         onCommit={(next) => {
-          const clears = field.clearWhenEmpty === "omit" && next.trim().length === 0;
+          const isEmpty = field.preserveWhitespace ? next.length === 0 : next.trim().length === 0;
+          const clears = field.clearWhenEmpty === "omit" && isEmpty;
           if (!clears && field.accepts?.(next) === false) {
             setRejectedState({ persisted, value: next });
             return;

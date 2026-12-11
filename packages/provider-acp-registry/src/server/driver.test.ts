@@ -10,7 +10,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
-import { AcpRegistrySettings } from "../settings.ts";
+import { AcpRegistrySettings, makeAcpModelNameFormatter } from "../settings.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -405,6 +405,248 @@ describe("acpRegistrySnapshotReadiness", () => {
 
     expect(snapshot.models.map((model) => model.slug)).toEqual(["default"]);
     expect(snapshot.models[0]?.isDefault).toBe(true);
+  });
+
+  describe("ACP model name regex rewriting", () => {
+    it("validates optional modelNamePattern regex strings in AcpRegistrySettings", () => {
+      expect(
+        decodeSettings({
+          agentId: "test-agent",
+          modelNamePattern: "",
+        }).modelNamePattern,
+      ).toBe("");
+      expect(
+        decodeSettings({
+          agentId: "test-agent",
+          modelNamePattern: " ^Fireworks:\\s*accounts/fireworks/models/ ",
+          modelNameReplacement: " ",
+        }),
+      ).toMatchObject({
+        modelNamePattern: "^Fireworks:\\s*accounts/fireworks/models/",
+        modelNameReplacement: " ",
+      });
+      expect(
+        decodeSettings({
+          agentId: "test-agent",
+          modelNamePattern: "/^fireworks:\\s*/i",
+        }).modelNamePattern,
+      ).toBe("/^fireworks:\\s*/i");
+
+      expect(() =>
+        decodeSettings({ agentId: "test-agent", modelNamePattern: "[unclosed" }),
+      ).toThrow();
+      expect(() =>
+        decodeSettings({ agentId: "test-agent", modelNamePattern: "/foo/uu" }),
+      ).toThrow();
+    });
+
+    it("formats discovered names with plain patterns, /pattern/flags, capture groups, and whitespace replacements while falling back on empty results", () => {
+      const stripPrefix = makeAcpModelNameFormatter({
+        modelNamePattern: "^Fireworks:\\s*accounts/fireworks/models/",
+        modelNameReplacement: "",
+      });
+      expect(stripPrefix("Fireworks: accounts/fireworks/models/deepseek-v3")).toBe("deepseek-v3");
+
+      const caseInsensitive = makeAcpModelNameFormatter({
+        modelNamePattern: "/^fireworks:\\s*([^/]+)/i",
+        modelNameReplacement: "$1",
+      });
+      expect(caseInsensitive("FIREWORKS: deepseek-v3")).toBe("deepseek-v3");
+
+      const sticky = makeAcpModelNameFormatter({
+        modelNamePattern: "/prefix-/y",
+        modelNameReplacement: "",
+      });
+      expect(sticky("prefix-alpha")).toBe("alpha");
+      expect(sticky("prefix-beta")).toBe("beta");
+
+      const spaced = makeAcpModelNameFormatter({
+        modelNamePattern: "[-_]+",
+        modelNameReplacement: " ",
+      });
+      expect(spaced("deepseek_v3-chat")).toBe("deepseek v3 chat");
+
+      const stripAll = makeAcpModelNameFormatter({
+        modelNamePattern: ".*",
+        modelNameReplacement: "   ",
+      });
+      expect(stripAll("Fireworks: deepseek-v3")).toBe("Fireworks: deepseek-v3");
+    });
+
+    it("rewrites discovered model names in snapshots without changing model IDs, synthetic Default, or customModels", () => {
+      const snapshot = buildCheckedAcpRegistrySnapshot({
+        ...identity,
+        settings: decodeSettings({
+          agentId: "test-agent",
+          modelNamePattern: "^Fireworks:\\s*accounts/fireworks/models/(.*)$",
+          modelNameReplacement: "FW: $1",
+          customModels: ["Fireworks: accounts/fireworks/models/custom"],
+        }),
+        checkedAt: "2026-08-13T10:00:00.000Z",
+        inspection: {
+          status: "ready",
+          agentId: "test-agent",
+          version: "1.0.0",
+          distribution: "npx",
+        },
+        probe: {
+          probe: {
+            instanceId: identity.instanceId,
+            ready: true,
+            icon: null,
+            authMethods: [],
+            models: [
+              {
+                id: "accounts/fireworks/models/deepseek-v3",
+                name: "Fireworks: accounts/fireworks/models/deepseek-v3",
+                description: null,
+              },
+            ],
+            currentModelId: "accounts/fireworks/models/deepseek-v3",
+            configOptions: [],
+            sessionManagement: noSessionManagement,
+          },
+          slashCommands: [],
+          skills: [],
+        },
+      });
+
+      expect(snapshot.models.map(({ slug, name, isCustom }) => ({ slug, name, isCustom }))).toEqual(
+        [
+          {
+            slug: "accounts/fireworks/models/deepseek-v3",
+            name: "FW: deepseek-v3",
+            isCustom: false,
+          },
+          {
+            slug: "Fireworks: accounts/fireworks/models/custom",
+            name: "Fireworks: accounts/fireworks/models/custom",
+            isCustom: true,
+          },
+        ],
+      );
+
+      const emptyDiscovery = buildCheckedAcpRegistrySnapshot({
+        ...identity,
+        settings: decodeSettings({
+          agentId: "test-agent",
+          modelNamePattern: "^Default$",
+          modelNameReplacement: "Rewritten",
+        }),
+        checkedAt: "2026-08-13T10:00:00.000Z",
+        inspection: {
+          status: "ready",
+          agentId: "test-agent",
+          version: "1.0.0",
+          distribution: "npx",
+        },
+        probe: {
+          probe: {
+            instanceId: identity.instanceId,
+            ready: true,
+            icon: null,
+            authMethods: [],
+            models: [],
+            currentModelId: null,
+            configOptions: [],
+            sessionManagement: noSessionManagement,
+          },
+          slashCommands: [],
+          skills: [],
+        },
+      });
+
+      expect(emptyDiscovery.models.map(({ slug, name }) => ({ slug, name }))).toEqual([
+        { slug: "default", name: "Default" },
+      ]);
+    });
+
+    it("applies transform to live catalogs without double-applying on options-only updates", () => {
+      const transform = {
+        modelNamePattern: "^(.*)$",
+        modelNameReplacement: "[FW] $1",
+      };
+      const base = buildCheckedAcpRegistrySnapshot({
+        ...identity,
+        settings: decodeSettings({
+          agentId: "test-agent",
+          ...transform,
+        }),
+        checkedAt: "2026-08-13T10:00:00.000Z",
+        inspection: {
+          status: "ready",
+          agentId: "test-agent",
+          version: "1.0.0",
+          distribution: "npx",
+        },
+        probe: {
+          probe: {
+            instanceId: identity.instanceId,
+            ready: true,
+            icon: null,
+            authMethods: [],
+            models: [{ id: "m1", name: "deepseek-v3", description: null }],
+            currentModelId: "m1",
+            configOptions: [],
+            sessionManagement: noSessionManagement,
+          },
+          slashCommands: [],
+          skills: [],
+        },
+      });
+
+      const liveCatalogUpdate = applyAcpRegistryLiveConfiguration(
+        base,
+        {
+          models: [
+            { id: "m1", name: "deepseek-v3", description: null },
+            { id: "m2", name: "qwen-2.5", description: null },
+          ],
+          currentModelId: "m1",
+          configOptions: [],
+          modelsFromModelSelect: true,
+        },
+        [],
+        base.models,
+        transform,
+      );
+      expect(liveCatalogUpdate.models.map(({ slug, name }) => ({ slug, name }))).toEqual([
+        { slug: "m1", name: "[FW] deepseek-v3" },
+        { slug: "m2", name: "[FW] qwen-2.5" },
+      ]);
+
+      const cached = updateAcpRegistryEnrichmentCache({
+        cache: {
+          generation: 1,
+          entry: {
+            provider: liveCatalogUpdate,
+            expiresAt: 10_000,
+          },
+        },
+        configuration: {
+          models: [],
+          currentModelId: null,
+          configOptions: [
+            {
+              id: "effort",
+              label: "Effort",
+              type: "select",
+              options: [{ id: "high", label: "High" }],
+              currentValue: "high",
+            },
+          ],
+          modelsFromModelSelect: false,
+        },
+        customModels: [],
+        now: 2_000,
+        modelNameTransform: transform,
+      });
+
+      expect(cached.entry?.provider.models.map(({ slug, name }) => ({ slug, name }))).toEqual([
+        { slug: "m1", name: "[FW] deepseek-v3" },
+        { slug: "m2", name: "[FW] qwen-2.5" },
+      ]);
+    });
   });
 
   it.each(["registry", "local"] as const)(

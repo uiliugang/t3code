@@ -70,6 +70,61 @@ describe("ProviderSettingsForm helpers", () => {
       nextProviderConfigWithFieldValue({ launchArgs: "--x" }, autoCompactWindow!, "300000"),
     ).toEqual({ launchArgs: "--x", autoCompactWindow: "300000" });
   });
+
+  it("exposes ACP model name regex settings for registry and local instances and preserves whitespace replacements", () => {
+    const acp = providerClients.get(ProviderDriverKind.make("acpRegistry"));
+    expect(acp).toBeDefined();
+
+    const registryFields = deriveProviderSettingsFields(acp!, { source: "registry" });
+    expect(registryFields.map((field) => field.key)).toEqual([
+      "source",
+      "agentId",
+      "commandPath",
+      "authMethodId",
+      "modelNamePattern",
+      "modelNameReplacement",
+    ]);
+
+    const localFields = deriveProviderSettingsFields(acp!, { source: "local" });
+    expect(localFields.map((field) => field.key)).toEqual([
+      "source",
+      "commandPath",
+      "modelNamePattern",
+      "modelNameReplacement",
+    ]);
+
+    const patternField = localFields.find((field) => field.key === "modelNamePattern");
+    const replacementField = localFields.find((field) => field.key === "modelNameReplacement");
+    expect(patternField).toBeDefined();
+    expect(replacementField).toBeDefined();
+
+    expect(
+      nextProviderConfigWithFieldValue({ source: "local" }, patternField!, "[unclosed"),
+    ).toEqual({ source: "local" });
+    expect(nextProviderConfigWithFieldValue({ source: "local" }, patternField!, "[-_]+")).toEqual({
+      source: "local",
+      modelNamePattern: "[-_]+",
+    });
+    expect(
+      nextProviderConfigWithFieldValue(
+        { source: "local", modelNamePattern: "[-_]+" },
+        patternField!,
+        "",
+      ),
+    ).toEqual({ source: "local" });
+
+    expect(nextProviderConfigWithFieldValue({ source: "local" }, replacementField!, " ")).toEqual({
+      source: "local",
+      modelNameReplacement: " ",
+    });
+    expect(
+      nextProviderConfigWithFieldValue(
+        { source: "local", modelNameReplacement: " " },
+        replacementField!,
+        "",
+      ),
+    ).toEqual({ source: "local" });
+  });
 });
 
 describe("reconcileRowsDraft", () => {
