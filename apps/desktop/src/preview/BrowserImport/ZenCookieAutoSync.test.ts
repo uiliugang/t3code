@@ -487,4 +487,25 @@ describe("ZenCookieAutoSync", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "serializes concurrent configure calls with identical mappings into one initial sync",
+    () =>
+      Effect.gen(function* () {
+        const fixture = yield* zenFixture();
+        const fake = cookieSession();
+        yield* withService(
+          { home: fixture.home, session: fake.session, policy: allow(), debounceMs: 20 },
+          (service) =>
+            Effect.gen(function* () {
+              const input = { environmentId: "env1", enabled: true, mappings: [mapping] };
+              yield* Effect.all([service.configure(input), service.configure(input)], {
+                concurrency: "unbounded",
+              });
+              assert.lengthOf(fake.written, 2);
+              assert.equal(fake.flushes(), 1);
+            }),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

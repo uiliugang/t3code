@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
+  BrowserProfileId,
+  DEFAULT_BROWSER_PROFILE_ID,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
@@ -763,6 +765,461 @@ it.effect(
           registerFallback: () => Effect.void,
         }),
         ServerSettings.layerTest({
+          usageLimitSources: {
+            [UsageLimitSourceId.make("http-proxy")]: {
+              kind: "http",
+              url: "http://uiliugang.ide:8082/v1/usage",
+              managementKey: "usage-token",
+              cookieDomains: ["console.catpaw.sankuai.com", "https://friday.sankuai.com/aiCredit/"],
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect(
+  "prefers Zen-synced desktop browser profiles over dedicated login cookies when Zen cookie sync is enabled",
+  () => {
+    const seenHeaders: Array<string> = [];
+    const readCalls: Array<{
+      readonly urls: ReadonlyArray<string>;
+      readonly profileId: string | undefined;
+      readonly runtime: "desktop" | "server" | undefined;
+    }> = [];
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const cookieHeader = request.headers["x-usage-browser-cookies"];
+        if (cookieHeader) seenHeaders.push(cookieHeader);
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({
+              version: 1,
+              accounts: [
+                {
+                  id: "catpaw-personal",
+                  label: "Claude · Catpaw",
+                  windows: [
+                    {
+                      id: "catpaw_daily",
+                      kind: "other",
+                      label: "Daily",
+                      usedPercent: 40,
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }),
+    );
+    return Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      yield* sources.refresh;
+      expect(JSON.parse(seenHeaders[0] ?? "{}")).toEqual({
+        "console.catpaw.sankuai.com": "zen_catpaw=fresh",
+        "friday.sankuai.com": "zen_friday=work-fresh",
+      });
+      expect(readCalls).toEqual([
+        {
+          urls: ["https://console.catpaw.sankuai.com/", "https://friday.sankuai.com/"],
+          profileId: undefined,
+          runtime: "desktop",
+        },
+        {
+          urls: ["https://friday.sankuai.com/"],
+          profileId: "work",
+          runtime: "desktop",
+        },
+      ]);
+    }).pipe(
+      Effect.provide([
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(BrowserCookieReader, {
+          readCookies: (urls, profileId, runtime) =>
+            Effect.sync(() => {
+              readCalls.push({ urls, profileId, runtime });
+              if (runtime === "desktop" && profileId === undefined) {
+                return { "https://console.catpaw.sankuai.com/": "zen_catpaw=fresh" };
+              }
+              if (runtime === "desktop" && profileId === "work") {
+                return { "https://friday.sankuai.com/": "zen_friday=work-fresh" };
+              }
+              return {
+                "https://console.catpaw.sankuai.com/": "stale_dedicated=1",
+                "https://friday.sankuai.com/": "stale_dedicated=2",
+              };
+            }),
+          registerFallback: () => Effect.void,
+          isDesktopAvailable: () => true,
+        }),
+        ServerSettings.layerTest({
+          zenCookieAutoSync: {
+            enabled: true,
+            mappings: [
+              {
+                sourceId: "zen",
+                sourceProfileDirectory: "default.release",
+                sourceContainerId: 0,
+                targetProfileId: DEFAULT_BROWSER_PROFILE_ID,
+              },
+              {
+                sourceId: "zen",
+                sourceProfileDirectory: "default.release",
+                sourceContainerId: 1,
+                targetProfileId: BrowserProfileId.make("work"),
+              },
+            ],
+          },
+          usageLimitSources: {
+            [UsageLimitSourceId.make("http-proxy")]: {
+              kind: "http",
+              url: "http://uiliugang.ide:8082/v1/usage",
+              managementKey: "usage-token",
+              cookieDomains: ["console.catpaw.sankuai.com", "https://friday.sankuai.com/aiCredit/"],
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect(
+  "retries auth-needed accounts against dedicated login cookies while preserving healthy Zen accounts",
+  () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        const parsed = JSON.parse(request.headers["x-usage-browser-cookies"] ?? "{}") as Record<
+          string,
+          string
+        >;
+        seenHeaders.push(parsed);
+        const catpawOk = parsed["console.catpaw.sankuai.com"] === "zen_catpaw=fresh";
+        const fridayOk = parsed["friday.sankuai.com"] === "dedicated_friday=fresh";
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({
+              version: 1,
+              accounts: [
+                {
+                  id: "catpaw",
+                  label: "Catpaw",
+                  status: catpawOk ? "ok" : "needs_auth",
+                  windows: catpawOk
+                    ? [{ id: "daily", kind: "other", label: "Daily", usedPercent: 25 }]
+                    : [],
+                },
+                {
+                  id: "friday",
+                  label: "Friday",
+                  status: fridayOk ? "ok" : "needs_auth",
+                  windows: fridayOk
+                    ? [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 60 }]
+                    : [],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }),
+    );
+    return Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      yield* sources.refresh;
+      const snapshots = yield* sources.current;
+      expect(seenHeaders).toEqual([
+        {
+          "console.catpaw.sankuai.com": "zen_catpaw=fresh",
+          "friday.sankuai.com": "zen_friday=expired",
+        },
+        {
+          "console.catpaw.sankuai.com": "dedicated_catpaw=expired",
+          "friday.sankuai.com": "dedicated_friday=fresh",
+        },
+      ]);
+      expect(snapshots[0]?.quotaAccounts).toEqual([
+        {
+          id: "catpaw",
+          label: "Catpaw",
+          status: "ok",
+          windows: [{ id: "daily", kind: "other", label: "Daily", usedPercent: 25 }],
+        },
+        {
+          id: "friday",
+          label: "Friday",
+          status: "ok",
+          windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 60 }],
+        },
+      ]);
+    }).pipe(
+      Effect.provide([
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(BrowserCookieReader, {
+          readCookies: (_urls, profileId, runtime) =>
+            Effect.sync(() => {
+              if (runtime === "desktop") {
+                return {
+                  "https://console.catpaw.sankuai.com/": "zen_catpaw=fresh",
+                  "https://friday.sankuai.com/": "zen_friday=expired",
+                };
+              }
+              if (runtime === "server" && profileId?.startsWith("quota-")) {
+                return {
+                  "https://console.catpaw.sankuai.com/": "dedicated_catpaw=expired",
+                  "https://friday.sankuai.com/": "dedicated_friday=fresh",
+                };
+              }
+              return {};
+            }),
+          registerFallback: () => Effect.void,
+          isDesktopAvailable: () => true,
+        }),
+        ServerSettings.layerTest({
+          zenCookieAutoSync: {
+            enabled: true,
+            mappings: [
+              {
+                sourceId: "zen",
+                sourceProfileDirectory: "default.release",
+                sourceContainerId: 0,
+                targetProfileId: DEFAULT_BROWSER_PROFILE_ID,
+              },
+            ],
+          },
+          usageLimitSources: {
+            [UsageLimitSourceId.make("http-proxy")]: {
+              kind: "http",
+              url: "http://uiliugang.ide:8082/v1/usage",
+              managementKey: "usage-token",
+              cookieDomains: ["console.catpaw.sankuai.com", "https://friday.sankuai.com/aiCredit/"],
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect("refreshes cookie-bearing HTTP quota sources when Zen cookie sync settings change", () =>
+  Effect.gen(function* () {
+    const zenHeaderSeen = yield* Deferred.make<Record<string, string>>();
+    const seenHeaders: Array<Record<string, string>> = [];
+    const client = HttpClient.make((request) =>
+      Effect.gen(function* () {
+        const parsed = JSON.parse(request.headers["x-usage-browser-cookies"] ?? "{}") as Record<
+          string,
+          string
+        >;
+        seenHeaders.push(parsed);
+        if (parsed["console.catpaw.sankuai.com"] === "zen=fresh") {
+          yield* Deferred.succeed(zenHeaderSeen, parsed);
+        }
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({
+              version: 1,
+              accounts: [
+                {
+                  id: "catpaw",
+                  label: "Catpaw",
+                  windows: [{ id: "daily", kind: "other", label: "Daily", usedPercent: 10 }],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }),
+    );
+
+    return yield* Effect.gen(function* () {
+      const settingsService = yield* ServerSettings.ServerSettingsService;
+      const sources = yield* UsageLimitSources.make;
+      yield* sources.refresh;
+      expect(seenHeaders.at(-1)).toEqual({
+        "console.catpaw.sankuai.com": "dedicated=old",
+      });
+
+      yield* settingsService.updateSettings({
+        zenCookieAutoSync: {
+          enabled: true,
+          mappings: [
+            {
+              sourceId: "zen",
+              sourceProfileDirectory: "default.release",
+              sourceContainerId: 0,
+              targetProfileId: DEFAULT_BROWSER_PROFILE_ID,
+            },
+          ],
+        },
+      });
+      const updated = yield* Deferred.await(zenHeaderSeen);
+      expect(updated).toEqual({
+        "console.catpaw.sankuai.com": "zen=fresh",
+      });
+    }).pipe(
+      Effect.provide([
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(BrowserCookieReader, {
+          readCookies: (_urls, _profileId, runtime, zenCookieAutoSync) =>
+            Effect.succeed(
+              runtime === "desktop"
+                ? zenCookieAutoSync?.enabled && zenCookieAutoSync.mappings.length > 0
+                  ? { "https://console.catpaw.sankuai.com/": "zen=fresh" }
+                  : {}
+                : { "https://console.catpaw.sankuai.com/": "dedicated=old" },
+            ),
+          registerFallback: () => Effect.void,
+          isDesktopAvailable: () => true,
+        }),
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [UsageLimitSourceId.make("http-proxy")]: {
+              kind: "http",
+              url: "http://uiliugang.ide:8082/v1/usage",
+              managementKey: "usage-token",
+              cookieDomains: ["console.catpaw.sankuai.com"],
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  }),
+);
+
+it.effect(
+  "falls back to dedicated and default cookies when Zen cookie sync is enabled on a headless server",
+  () => {
+    const seenHeaders: Array<Record<string, string>> = [];
+    const readCalls: Array<{
+      readonly urls: ReadonlyArray<string>;
+      readonly profileId: string | undefined;
+      readonly runtime: "desktop" | "server" | undefined;
+    }> = [];
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        seenHeaders.push(
+          JSON.parse(request.headers["x-usage-browser-cookies"] ?? "{}") as Record<string, string>,
+        );
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            JSON.stringify({
+              version: 1,
+              accounts: [
+                {
+                  id: "catpaw",
+                  label: "Catpaw",
+                  windows: [{ id: "daily", kind: "other", label: "Daily", usedPercent: 30 }],
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }),
+    );
+    return Effect.gen(function* () {
+      const sources = yield* UsageLimitSources.make;
+      yield* sources.refresh;
+      expect(seenHeaders[0]).toEqual({
+        "console.catpaw.sankuai.com": "playwright_default=1",
+        "friday.sankuai.com": "dedicated_friday=1",
+      });
+      expect(readCalls).toEqual([
+        {
+          urls: ["https://console.catpaw.sankuai.com/", "https://friday.sankuai.com/"],
+          profileId: undefined,
+          runtime: "desktop",
+        },
+        {
+          urls: ["https://console.catpaw.sankuai.com/", "https://friday.sankuai.com/"],
+          profileId: expect.stringMatching(/^quota-/),
+          runtime: "server",
+        },
+        {
+          urls: ["https://console.catpaw.sankuai.com/"],
+          profileId: undefined,
+          runtime: undefined,
+        },
+      ]);
+    }).pipe(
+      Effect.provide([
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(BrowserCookieReader, {
+          readCookies: (urls, profileId, runtime) =>
+            Effect.sync(() => {
+              readCalls.push({ urls, profileId, runtime });
+              if (runtime === "desktop") return {};
+              if (runtime === "server" && profileId?.startsWith("quota-")) {
+                return { "https://friday.sankuai.com/": "dedicated_friday=1" };
+              }
+              return { "https://console.catpaw.sankuai.com/": "playwright_default=1" };
+            }),
+          registerFallback: () => Effect.void,
+          isDesktopAvailable: () => false,
+        }),
+        ServerSettings.layerTest({
+          zenCookieAutoSync: {
+            enabled: true,
+            mappings: [
+              {
+                sourceId: "zen",
+                sourceProfileDirectory: "default.release",
+                sourceContainerId: 0,
+                targetProfileId: DEFAULT_BROWSER_PROFILE_ID,
+              },
+            ],
+          },
           usageLimitSources: {
             [UsageLimitSourceId.make("http-proxy")]: {
               kind: "http",

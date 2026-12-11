@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ZenCookieAutoSyncSettings } from "./browserImport.ts";
 
 const TabKey = {
   threadId: TrimmedNonEmptyString,
@@ -64,6 +65,7 @@ export const DesktopBrowserCommand = Schema.Union([
     environmentId: TrimmedNonEmptyString,
     urls: Schema.Array(TrimmedNonEmptyString),
     profileId: Schema.optional(TrimmedNonEmptyString),
+    zenCookieAutoSync: Schema.optional(ZenCookieAutoSyncSettings),
   }),
 ]);
 export type DesktopBrowserCommand = typeof DesktopBrowserCommand.Type;

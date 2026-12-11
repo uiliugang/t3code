@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Stands in for an Electron debugger.
 import { describe, expect, it, vi } from "@effect/vitest";
-import { DesktopBrowserEvent } from "@t3tools/contracts";
+import { BrowserProfileId, DesktopBrowserEvent } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -12,6 +12,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as NodeEvents from "node:events";
 
 import * as BrowserSession from "./BrowserSession.ts";
+import * as ZenCookieAutoSync from "./BrowserImport/ZenCookieAutoSync.ts";
 import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(DesktopBrowserEvent));
@@ -1198,6 +1199,101 @@ describe("DesktopBrowserHost", () => {
         requestId: "req-1",
         cookies: {
           "https://console.catpaw.sankuai.com/": "518aba86d4_ssoid=catpaw-123; moa_deviceId=dev-1",
+        },
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("configures Zen cookie auto-sync from readCookies before reading the partition", () =>
+    Effect.gen(function* () {
+      const order: Array<string> = [];
+      let synced = false;
+      const configure = vi.fn((input: ZenCookieAutoSync.ZenCookieAutoSyncConfigureInput) =>
+        Effect.sync(() => {
+          order.push(`configure:${input.environmentId}:${input.enabled}:${input.mappings.length}`);
+          synced = input.enabled && input.mappings.length > 0;
+        }),
+      );
+      const syncBeforeNavigate = vi.fn((scopeKey?: string) =>
+        Effect.sync(() => {
+          order.push(`syncBeforeNavigate:${scopeKey ?? ""}`);
+        }),
+      );
+      const getSession = vi.fn(() =>
+        Effect.succeed({
+          cookies: {
+            get: vi.fn(async () => {
+              order.push(`cookies.get:${synced}`);
+              return synced ? [{ name: "sso", value: "zen-fresh" }] : [];
+            }),
+          },
+        } as unknown as Electron.Session),
+      );
+      const host = yield* DesktopBrowserHost.make.pipe(
+        Effect.provide(
+          Layer.merge(
+            Layer.mock(BrowserSession.BrowserSession)({
+              getSession,
+              isPartition: () => true,
+            }),
+            Layer.succeed(ZenCookieAutoSync.ZenCookieAutoSync, {
+              configure,
+              syncBeforeNavigate,
+              syncNow: () =>
+                Effect.succeed({ imported: 0, skipped: 0, syncedAt: "2026-12-11T00:00:00.000Z" }),
+              getStatus: Effect.succeed({
+                enabled: synced,
+                syncing: false,
+                lastSyncedAt: null,
+                lastImported: 0,
+                lastError: null,
+              }),
+            }),
+          ),
+        ),
+      );
+      const events = yield* Queue.unbounded<DesktopBrowserEvent>();
+      yield* host.events.pipe(
+        Stream.runForEach((line) =>
+          Queue.offer(events, decodeEvent(new TextDecoder().decode(line))),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+
+      const workProfile = BrowserProfileId.make("work");
+      yield* host.handleCommandLine(
+        encodeJson({
+          type: "readCookies",
+          requestId: "req-zen",
+          environmentId: "env-local",
+          urls: ["https://console.catpaw.sankuai.com/"],
+          profileId: workProfile,
+          zenCookieAutoSync: {
+            enabled: true,
+            mappings: [
+              {
+                sourceId: "zen",
+                sourceProfileDirectory: "default.release",
+                sourceContainerId: 0,
+                targetProfileId: workProfile,
+              },
+            ],
+          },
+        }),
+      );
+
+      const event = yield* Queue.take(events);
+      expect(order).toEqual([
+        "configure:env-local:true:1",
+        `syncBeforeNavigate:${JSON.stringify(["env-local", "work"])}`,
+        "cookies.get:true",
+      ]);
+      expect(event).toEqual({
+        type: "cookies",
+        requestId: "req-zen",
+        cookies: {
+          "https://console.catpaw.sankuai.com/": "sso=zen-fresh",
         },
       });
     }).pipe(Effect.scoped),

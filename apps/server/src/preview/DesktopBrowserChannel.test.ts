@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Exercises Node pipe backpressure and closure.
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { DEFAULT_BROWSER_PROFILE_ID } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -94,13 +95,16 @@ it.effect("reads cookies from the desktop browser over the control pipe", () =>
   Effect.gen(function* () {
     const { peer, input, layer } = desktopPipes(yield* ServerConfig.ServerConfig);
     const lines = NodeReadline.createInterface({ input: peer });
+    let seenSyncConfig: unknown;
     lines.on("line", (line) => {
       const command = JSON.parse(line) as {
         type: string;
         requestId?: string;
         urls?: Array<string>;
+        zenCookieAutoSync?: unknown;
       };
       if (command.type === "readCookies" && command.requestId) {
+        seenSyncConfig = command.zenCookieAutoSync;
         input.write(
           `${JSON.stringify({
             type: "cookies",
@@ -114,13 +118,26 @@ it.effect("reads cookies from the desktop browser over the control pipe", () =>
     });
     yield* Effect.gen(function* () {
       const channel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
+      const zenCookieAutoSync = {
+        enabled: true,
+        mappings: [
+          {
+            sourceId: "zen" as const,
+            sourceProfileDirectory: "default.release",
+            sourceContainerId: 0,
+            targetProfileId: DEFAULT_BROWSER_PROFILE_ID,
+          },
+        ],
+      };
       const cookies = yield* channel.readCookies({
         environmentId: "env-local",
         urls: ["https://console.catpaw.sankuai.com/"],
+        zenCookieAutoSync,
       });
       expect(cookies).toEqual({
         "https://console.catpaw.sankuai.com/": "ssoid=catpaw",
       });
+      expect(seenSyncConfig).toEqual(zenCookieAutoSync);
     }).pipe(Effect.ensuring(Effect.sync(() => lines.close())), Effect.provide(layer));
   }).pipe(Effect.provide(configLayer)),
 );
@@ -263,6 +280,20 @@ describe("BrowserCookieReader", () => {
         "https://friday.example/": "server=1",
       });
       expect(fallback).toHaveBeenCalledWith(urls, undefined);
+      expect(reader.isDesktopAvailable?.()).toBe(false);
+    }).pipe(Effect.provide(cookieReaderLayer(false, {}))),
+  );
+
+  it.effect("never launches Playwright for desktop-only reads when desktop is detached", () =>
+    Effect.gen(function* () {
+      const fallback = vi.fn(() => Effect.succeed({ "https://catpaw.example/": "server=1" }));
+      const reader = yield* BrowserCookieReader.BrowserCookieReader;
+      yield* reader.registerFallback(fallback);
+
+      const cookies = yield* reader.readCookies(["https://catpaw.example/"], "work", "desktop");
+
+      expect(cookies).toEqual({});
+      expect(fallback).not.toHaveBeenCalled();
     }).pipe(Effect.provide(cookieReaderLayer(false, {}))),
   );
 });

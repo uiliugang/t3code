@@ -5,6 +5,7 @@ import {
   DesktopBrowserEvent,
   type DesktopBrowserEvent as DesktopBrowserEventType,
   type PreviewAutomationLoadError,
+  type ZenCookieAutoSyncSettings,
 } from "@t3tools/contracts";
 import { formatCookieHeader } from "@t3tools/shared/cookieHeader";
 import * as Context from "effect/Context";
@@ -1008,6 +1009,7 @@ export const make = Effect.gen(function* () {
     environmentId: string,
     urls: ReadonlyArray<string>,
     profileId: string | undefined,
+    zenCookieAutoSync: ZenCookieAutoSyncSettings | undefined,
   ) => {
     if (Option.isNone(browserSession)) {
       emit({ type: "cookies", requestId, cookies: {} });
@@ -1017,11 +1019,22 @@ export const make = Effect.gen(function* () {
     const service = browserSession.value;
     runFork(
       Effect.gen(function* () {
-        // Opt-in Zen/Firefox sync: the server reads these cookies next, so refresh them first.
-        yield* Option.match(cookieAutoSync, {
-          onNone: () => Effect.void,
-          onSome: (sync) => sync.syncBeforeNavigate(partitionScope.scope),
-        }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
+        // Opt-in Zen/Firefox sync: configure from the server's settings if the renderer bridge
+        // hasn't delivered them yet, then refresh before reading cookies.
+        if (Option.isSome(cookieAutoSync)) {
+          const sync = cookieAutoSync.value;
+          const syncStep =
+            zenCookieAutoSync === undefined
+              ? sync.syncBeforeNavigate(partitionScope.scope)
+              : sync
+                  .configure({
+                    environmentId,
+                    enabled: zenCookieAutoSync.enabled,
+                    mappings: zenCookieAutoSync.mappings,
+                  })
+                  .pipe(Effect.andThen(sync.syncBeforeNavigate(partitionScope.scope)));
+          yield* syncStep.pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
+        }
         const electronSession = yield* service.getSession(
           partitionScope.scope,
           partitionScope.persistent,
@@ -1063,6 +1076,7 @@ export const make = Effect.gen(function* () {
           command.value.environmentId,
           command.value.urls,
           command.value.profileId,
+          command.value.zenCookieAutoSync,
         );
         return;
       }
