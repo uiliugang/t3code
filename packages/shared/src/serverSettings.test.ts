@@ -189,6 +189,7 @@ describe("serverSettings helpers", () => {
     ).toEqual({
       worktreeAfterDays: null,
       worktreeSettledAfterDays: null,
+      worktreeSubagentSettledAfterDays: 1,
       worktreeOnMerge: true,
       worktreeOnDelete: false,
       worktreeUnchanged: false,

@@ -463,6 +463,7 @@ function CleanupSection() {
     const enabled = (rules: WorktreeCleanupRules) =>
       rules.worktreeAfterDays !== null ||
       rules.worktreeSettledAfterDays !== null ||
+      rules.worktreeSubagentSettledAfterDays !== null ||
       rules.worktreeOnMerge ||
       rules.worktreeOnDelete ||
       rules.worktreeUnchanged;
@@ -851,6 +852,37 @@ export function WorktreeCleanupSection() {
                         minimum={0}
                         onChange={(worktreeSettledAfterDays, onFailed) =>
                           updateWorktree({ worktreeSettledAfterDays }, { onFailed })
+                        }
+                      />
+                    }
+                  />
+                )}
+              {connectedEnvironments.length > 0 &&
+                connectedEnvironments.every(
+                  (environment) =>
+                    environment.serverConfig?.environment.capabilities
+                      .subagentSettledWorktreeCleanup === true,
+                ) && (
+                  <SettingsRow
+                    title={gt`Delete settled subagent worktrees`}
+                    managedPaths={lockablePath("worktreeSubagentSettledAfterDays")}
+                    status={[
+                      ruleStatus("worktreeSubagentSettledAfterDays"),
+                      environments.length > connectedEnvironments.length
+                        ? t("Offline machines will not get this setting")
+                        : undefined,
+                    ]
+                      .filter(Boolean)
+                      .join(". ")}
+                    description={gt`Remove isolated subagent worktrees this many days after both the subagent and its parent task settle. Branches and thread history are kept.`}
+                    serverScoped={!isProjectScope}
+                    control={
+                      <RetentionControl
+                        label={gt`Delete settled subagent worktrees`}
+                        value={settings.worktreeSubagentSettledAfterDays}
+                        minimum={0}
+                        onChange={(worktreeSubagentSettledAfterDays, onFailed) =>
+                          updateWorktree({ worktreeSubagentSettledAfterDays }, { onFailed })
                         }
                       />
                     }

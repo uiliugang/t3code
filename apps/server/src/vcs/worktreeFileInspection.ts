@@ -9,10 +9,48 @@ import { hasWorktreeSubmoduleFiles } from "./worktreeRemoval.ts";
 const errorCode = (error: PlatformError) =>
   error.cause instanceof Error && "code" in error.cause ? error.cause.code : undefined;
 
+const WORKTREE_SETUP_MARKER_FILES = new Set(["setup-running", "setup-done", "setup-failed"]);
+
 export const makeWorktreeFileInspection = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const git = yield* GitVcsDriver.GitVcsDriver;
+
+  /**
+   * Under `"any-local-files"`, ignore generated tooling artifacts and symlinks (such as
+   * `setup-worktree`'s `.t3/setup-done` marker, `.vite-hooks/`, and symlinked `.env` files)
+   * whose removal never discards unique user data.
+   */
+  const isDisposableIgnoredEntry = Effect.fn("StorageCleanup.isDisposableIgnoredEntry")(function* (
+    cwd: string,
+    entry: string,
+  ) {
+    if (/(^|\/)node_modules(\/|$)/.test(entry)) return true;
+    if (/(^|\/)\.vite-hooks(\/|$)/.test(entry)) return true;
+    const normalized = entry.replace(/\/+$/, "");
+    if (normalized === "") return false;
+    const target = path.join(cwd, normalized);
+    const stat = yield* fs.lstat(target).pipe(Effect.orElseSucceed(() => null));
+    if (stat === null) return false;
+    if (stat.type === "SymbolicLink") return true;
+    if (normalized === ".t3" && stat.type === "Directory") {
+      const children = yield* fs.readDirectory(target).pipe(Effect.orElseSucceed(() => null));
+      if (children === null) return false;
+      for (const name of children) {
+        if (!WORKTREE_SETUP_MARKER_FILES.has(name)) return false;
+        const childStat = yield* fs
+          .lstat(path.join(target, name))
+          .pipe(Effect.orElseSucceed(() => null));
+        if (childStat === null || childStat.type !== "File") return false;
+      }
+      return true;
+    }
+    if (normalized.startsWith(".t3/")) {
+      const rest = normalized.slice(".t3/".length);
+      return WORKTREE_SETUP_MARKER_FILES.has(rest) && stat.type === "File";
+    }
+    return false;
+  });
 
   // Git status and non-forced worktree removal both skip assume-unchanged and skip-worktree files.
   const hiddenTrackedChange = Effect.fn("StorageCleanup.hiddenTrackedChange")(function* (
@@ -150,9 +188,14 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
       appendTruncationMarker: true,
     });
     if (ignored.stdoutTruncated) return "ignored files exceed the inspection limit";
-    const file = ignored.stdout
-      .split("\0")
-      .find((entry) => entry !== "" && !/(^|\/)node_modules\/$/.test(entry));
+    const ignoredEntries = ignored.stdout.split("\0").filter((entry) => entry !== "");
+    let file: string | undefined;
+    for (const entry of ignoredEntries) {
+      if (!(yield* isDisposableIgnoredEntry(cwd, entry))) {
+        file = entry;
+        break;
+      }
+    }
     return file === undefined ? null : `has ignored files (${file})`;
   });
 
@@ -167,5 +210,5 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
-  return { localChangesReason, hasSubmoduleFiles };
+  return { localChangesReason, hasSubmoduleFiles, isDisposableIgnoredEntry };
 });

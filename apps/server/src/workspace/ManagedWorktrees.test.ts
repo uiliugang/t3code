@@ -1479,3 +1479,80 @@ it.live(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
+
+it.live(
+  "allows residual cleanup when workspace_preparations already finished for a deleted thread",
+  () =>
+    Effect.gen(function* () {
+      const container = "workspace-00000000-0000-4000-8000-000000000002";
+      const context = yield* fixture(false, container);
+      const { fs, path, sql, resources, thread, persist } = context;
+      const root = resources[0]!.checkoutRoot;
+      const parent = path.dirname(root);
+      yield* persist({ ...thread, deletedAt: thread.createdAt });
+      yield* sql`INSERT INTO workspace_preparations (thread_id, payload_json) VALUES (${thread.id}, ${JSON.stringify({ resources: [{ path: root, ready: true, setup: "running" }] })})`;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const targets = (yield* service.listResiduals).directories.filter((row) =>
+          resources.some((resource) => resource.checkoutRoot === row.path),
+        );
+        assert.equal(targets.length, resources.length);
+        for (const target of targets) assert.isNull(target.reason);
+        const removed = yield* service.removeResiduals({ targets });
+        assert.isTrue(removed.every((entry) => entry.outcome === "removed"));
+        // Once the last worktree inside the generated workspace container is removed, the empty parent is pruned too.
+        assert.isFalse(yield* fs.exists(parent));
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "surfaces and removes a settled thread's damaged worktree whose .git metadata is missing",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { fs, path, resources, thread, persist } = context;
+      const root = resources[0]!.checkoutRoot;
+      yield* persist({ ...thread, settledAt: thread.createdAt });
+      yield* fs.remove(path.join(root, ".git"));
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const target = (yield* service.listResiduals).directories.find((row) => row.path === root);
+        assert.isDefined(target);
+        assert.isNull(target!.reason);
+        assert.equal(target!.kind, "folder");
+        const [removed] = yield* service.removeResiduals({ targets: [target!] });
+        assert.equal(removed?.outcome, "removed");
+        assert.isFalse(yield* fs.exists(root));
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "keeps healthy settled workspace containers with extra files out of residuals and protects pinned damaged checkouts",
+  () =>
+    Effect.gen(function* () {
+      const container = "workspace-00000000-0000-4000-8000-000000000003";
+      const context = yield* fixture(false, container);
+      const { fs, path, resources, thread, persist } = context;
+      const root = resources[0]!.checkoutRoot;
+      const parent = path.dirname(root);
+      yield* persist({ ...thread, settledAt: thread.createdAt });
+      // A top-level file like macOS .DS_Store inside a healthy settled container must not surface it as a residual.
+      yield* fs.writeFileString(path.join(parent, ".DS_Store"), "finder");
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const listed = (yield* service.listResiduals).directories;
+        assert.isUndefined(listed.find((row) => row.path === parent));
+      }).pipe(Effect.provide(context.layer));
+
+      // Even if .git is missing, a pinned settled thread must stay protected.
+      yield* persist({ ...thread, settledAt: thread.createdAt, pinnedAt: thread.createdAt });
+      yield* fs.remove(path.join(root, ".git"));
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const listed = (yield* service.listResiduals).directories;
+        assert.isUndefined(listed.find((row) => row.path === root));
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);

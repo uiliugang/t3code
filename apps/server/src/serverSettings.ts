@@ -978,6 +978,7 @@ function decodeSettingsFile(
             worktreeKeepWhen: "any-local-files",
             worktreeAfterDays: null,
             worktreeSettledAfterDays: null,
+            worktreeSubagentSettledAfterDays: null,
             worktreeOnMerge: false,
             worktreeOnDelete: false,
             worktreeUnchanged: false,

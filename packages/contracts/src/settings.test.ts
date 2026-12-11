@@ -246,6 +246,7 @@ describe("storage cleanup settings", () => {
     expect(decodeServerSettings({}).storageCleanup).toEqual({
       worktreeAfterDays: null,
       worktreeSettledAfterDays: 7,
+      worktreeSubagentSettledAfterDays: 1,
       worktreeOnMerge: true,
       worktreeOnDelete: true,
       worktreeUnchanged: true,
@@ -259,6 +260,7 @@ describe("storage cleanup settings", () => {
       remoteBranchDisplayDays: 21,
       storageCleanup: {
         worktreeSettledAfterDays: null,
+        worktreeSubagentSettledAfterDays: null,
         worktreeOnMerge: false,
         worktreeOnDelete: false,
         worktreeUnchanged: false,

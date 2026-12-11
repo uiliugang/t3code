@@ -14591,6 +14591,8 @@
   "4b79ca149209a529": "Use each machine's worktree cleanup settings.",
   "cc60f718e80871cf": "Delete merged worktrees",
   "a13c935d29f2427f": "Remove worktrees whose pull request is merged and whose commits are included in the default branch.",
+  "b07db61c2970af24": "Delete settled subagent worktrees",
+  "e264b3ae8ea831ca": "Remove isolated subagent worktrees this many days after both the subagent and its parent task settle. Branches and thread history are kept.",
   "3a8efe91af5691da": "Includes ignored files, except node_modules.",
   "57b6da999c6ba69d": "Deletes untracked and ignored files, including .env.",
   "1076a32182269155": "Keeps edits and untracked files. Deletes ignored files, including .env.",

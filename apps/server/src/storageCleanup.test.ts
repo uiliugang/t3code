@@ -334,6 +334,7 @@ const disabledCleanup: StorageCleanupSettings = {
   worktreeKeepWhen: "uncommitted-changes",
   worktreeAfterDays: null,
   worktreeSettledAfterDays: null,
+  worktreeSubagentSettledAfterDays: null,
   worktreeOnMerge: false,
   worktreeOnDelete: false,
   worktreeUnchanged: false,
@@ -7494,4 +7495,329 @@ it.effect("reclaims the oldest provider logs above the total quota while keeping
       ]);
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   ),
+);
+
+it.live(
+  "prunes completed workspace_preparations rows while retaining in-progress preparations",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const fixture = yield* cleanupFixture(undefined, {}, sql);
+        fixture.setThreads([]);
+        const boundId = ThreadId.make("bound-thread");
+        const deletedId = ThreadId.make("deleted-thread");
+        const pendingId = ThreadId.make("pending-thread");
+        const unboundReadyId = ThreadId.make("unbound-ready-thread");
+        const staleAsyncSetupId = ThreadId.make("stale-async-setup-thread");
+        const insertThread = (id: ThreadId, deletedAt: string | null, workspace: unknown) =>
+          sql`INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+               created_at, updated_at, deleted_at, payload_json)
+              VALUES (${id}, 'project-1', ${id}, 'codex', 'full-access', 'default',
+                      '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', ${deletedAt}, ${JSON.stringify({ id, workspace })})`;
+        yield* insertThread(boundId, null, { id: "rev-1", resources: [] });
+        yield* insertThread(deletedId, "2026-06-02T00:00:00Z", null);
+        yield* insertThread(pendingId, null, null);
+        yield* insertThread(unboundReadyId, null, null);
+        yield* insertThread(staleAsyncSetupId, null, { id: "rev-2", resources: [] });
+        const prep = (ready: boolean, setup: string) =>
+          JSON.stringify({ resources: [{ path: "/tmp/wt", ready, setup }] });
+        yield* sql`INSERT INTO workspace_preparations VALUES (${boundId}, ${prep(true, "done")})`;
+        yield* sql`INSERT INTO workspace_preparations VALUES (${deletedId}, ${prep(true, "done")})`;
+        yield* sql`INSERT INTO workspace_preparations VALUES (${pendingId}, ${prep(false, "pending")})`;
+        yield* sql`INSERT INTO workspace_preparations VALUES (${unboundReadyId}, ${prep(true, "done")})`;
+        yield* sql`INSERT INTO workspace_preparations VALUES (${staleAsyncSetupId}, ${prep(true, "running")})`;
+        yield* fixture.service.runNow;
+        const remaining = (yield* sql<{
+          thread_id: string;
+        }>`SELECT thread_id FROM workspace_preparations ORDER BY thread_id`).map(
+          (row) => row.thread_id,
+        );
+        expect(remaining).toEqual([pendingId, unboundReadyId]);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+);
+
+it.live(
+  "exempts setup markers, .vite-hooks, and symlinked .env under any-local-files while preserving real local files",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeKeepWhen: "any-local-files",
+          worktreeAfterDays: 1,
+        });
+        const { fs, repo, worktree, command, service } = fixture;
+        yield* fs.writeFileString(`${repo}/.gitignore`, ".t3/\n.vite-hooks/\n.env\n");
+        yield* command(repo, ["add", ".gitignore"]);
+        yield* command(repo, ["commit", "-m", "ignore tooling"]);
+        yield* command(worktree, ["merge", "main"]);
+        yield* fs.writeFileString(`${repo}/.env`, "MAIN_ENV=1\n");
+        yield* fs.makeDirectory(`${worktree}/.t3`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/.t3/setup-done`, "");
+        yield* fs.makeDirectory(`${worktree}/.vite-hooks/_`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/.vite-hooks/_/hook`, "");
+        yield* fs.symlink(`${repo}/.env`, `${worktree}/.env`);
+
+        // A worktree with custom data inside .t3/ must still be retained under any-local-files.
+        yield* fs.makeDirectory(`${worktree}/.t3/userdata`, { recursive: true });
+        yield* fs.writeFileString(`${worktree}/.t3/userdata/state.sqlite`, "db");
+        const kept = yield* service.runNow;
+        expect(kept.entries.find((entry) => entry.kind === "worktree")).toMatchObject({
+          outcome: "kept",
+          reason: "Has ignored files (.t3/)",
+        });
+        expect(yield* fs.exists(worktree)).toBe(true);
+
+        // Once only setup markers, .vite-hooks, and symlinked .env remain, cleanup removes it.
+        yield* fs.remove(`${worktree}/.t3/userdata`, { recursive: true });
+        const removed = yield* service.runNow;
+        expect(removed.entries.find((entry) => entry.kind === "worktree")).toMatchObject({
+          outcome: "removed",
+        });
+        expect(yield* fs.exists(worktree)).toBe(false);
+        expect(yield* fs.readFileString(`${repo}/.env`)).toBe("MAIN_ENV=1\n");
+      }),
+    ),
+);
+
+it.effect(
+  "reclaims a settled isolated subagent worktree after worktreeSubagentSettledAfterDays only once its parent settles",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...disabledCleanup,
+        worktreeSettledAfterDays: 7,
+        worktreeSubagentSettledAfterDays: 1,
+      });
+      yield* fixture.fs.writeFileString(`${fixture.worktree}/tracked.txt`, "subagent commit\n");
+      yield* fixture.command(fixture.worktree, ["commit", "-am", "subagent commit"]);
+      const parent = shell({
+        branch: "parent-branch",
+        settledAt: null,
+        status: "completed",
+      });
+      const child = shell({
+        id: ThreadId.make("subagent-thread"),
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        settledAt: at(-2 * DAY_MS),
+        updatedAt: at(-2 * DAY_MS),
+        status: "completed",
+        lineage: {
+          parentThreadId: parent.id,
+          rootThreadId: parent.id,
+          relationshipToParent: "subagent",
+        },
+      });
+      fixture.setThreads([child, parent]);
+
+      // Parent is still unsettled: keep the subagent worktree.
+      const whileParentActive = yield* fixture.service.runNow;
+      expect(whileParentActive.entries.find((entry) => entry.threadId === child.id)).toMatchObject({
+        outcome: "kept",
+      });
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+
+      // Pinned archived root or freshly archived root must also keep the subagent worktree.
+      fixture.setThreads([
+        child,
+        {
+          ...parent,
+          archivedAt: at(-2 * DAY_MS),
+          pinnedAt: at(-2 * DAY_MS),
+          updatedAt: at(-2 * DAY_MS),
+        },
+      ]);
+      const whileRootPinned = yield* fixture.service.runNow;
+      expect(whileRootPinned.entries.find((entry) => entry.threadId === child.id)).toMatchObject({
+        outcome: "kept",
+      });
+
+      fixture.setThreads([
+        child,
+        { ...parent, archivedAt: at(-10 * 60 * 1_000), updatedAt: at(-10 * 60 * 1_000) },
+      ]);
+      const whileRootFreshlyArchived = yield* fixture.service.runNow;
+      expect(
+        whileRootFreshlyArchived.entries.find((entry) => entry.threadId === child.id),
+      ).toMatchObject({
+        outcome: "kept",
+      });
+
+      // A pinned nested sibling sharing the same worktree also prevents removal.
+      const nestedPinned = shell({
+        id: ThreadId.make("nested-subagent-thread"),
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        settledAt: at(-2 * DAY_MS),
+        pinnedAt: at(-2 * DAY_MS),
+        updatedAt: at(-2 * DAY_MS),
+        status: "completed",
+        lineage: {
+          parentThreadId: child.id,
+          rootThreadId: parent.id,
+          relationshipToParent: "subagent",
+        },
+      });
+      fixture.setThreads([
+        child,
+        nestedPinned,
+        { ...parent, settledAt: at(-2 * DAY_MS), updatedAt: at(-2 * DAY_MS) },
+      ]);
+      const whileSiblingPinned = yield* fixture.service.runNow;
+      expect(whileSiblingPinned.entries.find((entry) => entry.threadId === child.id)).toMatchObject(
+        {
+          outcome: "kept",
+        },
+      );
+
+      // Once the parent also settled >= 1 day ago, remove the subagent worktree (branch stays).
+      fixture.setThreads([
+        child,
+        { ...parent, settledAt: at(-2 * DAY_MS), updatedAt: at(-2 * DAY_MS) },
+      ]);
+      const afterParentSettled = yield* fixture.service.runNow;
+      expect(afterParentSettled.entries.find((entry) => entry.threadId === child.id)).toMatchObject(
+        {
+          outcome: "removed",
+          reason: "Subagent settled for 2 days",
+        },
+      );
+      expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      expect(
+        (yield* fixture.command(fixture.repo, ["rev-parse", "feature"])).stdout.trim(),
+      ).not.toBe("");
+    }).pipe(Effect.provide(cleanupTestLayer)),
+);
+
+it.effect(
+  "reclaims a workspace-group isolated subagent after worktreeSubagentSettledAfterDays once its root settles",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeSettledAfterDays: 7,
+          worktreeSubagentSettledAfterDays: 1,
+        });
+        const { second, workspace } = workspaceOnFixture(fixture);
+        yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+        const parent = shell({
+          branch: "parent-branch",
+          settledAt: null,
+          status: "completed",
+        });
+        const subagent = shell({
+          id: ThreadId.make("workspace-subagent-thread"),
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          workspace,
+          settledAt: at(-2 * DAY_MS),
+          updatedAt: at(-2 * DAY_MS),
+          status: "completed",
+          lineage: {
+            parentThreadId: parent.id,
+            rootThreadId: parent.id,
+            relationshipToParent: "subagent",
+          },
+        });
+        fixture.setThreads([subagent, parent]);
+
+        const whileParentActive = yield* fixture.service.runNow;
+        expect(fixture.workspaceRemovals()).toBe(0);
+        expect(
+          whileParentActive.entries.find((entry) => entry.threadId === subagent.id),
+        ).toMatchObject({
+          outcome: "kept",
+        });
+
+        fixture.setThreads([
+          subagent,
+          { ...parent, settledAt: at(-2 * DAY_MS), updatedAt: at(-2 * DAY_MS) },
+        ]);
+        const afterRootSettled = yield* fixture.service.runNow;
+        expect(fixture.workspaceRemovals()).toBe(1);
+        expect(
+          afterRootSettled.entries.find((entry) => entry.threadId === subagent.id),
+        ).toMatchObject({
+          outcome: "removed",
+        });
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "removes an isolated subagent worktree whose commit was cherry-picked onto its parent's squash-merged pull request",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...disabledCleanup,
+        worktreeOnMerge: true,
+        worktreeSettledAfterDays: 7,
+      });
+      const { repo, worktree, command, fs } = fixture;
+      const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+      yield* command(remote, ["init", "--bare", "-b", "main"]);
+      yield* command(repo, ["remote", "add", "origin", remote]);
+      yield* command(repo, ["push", "origin", "main"]);
+      yield* fs.writeFileString(`${worktree}/tracked.txt`, "cherry-picked subagent work\n");
+      yield* command(worktree, ["commit", "-am", "subagent work"]);
+      // Parent cherry-picks the subagent commit (rewriting SHA) and squash-merges its PR.
+      yield* command(repo, ["branch", "parent-branch", "main"]);
+      yield* command(repo, ["checkout", "parent-branch"]);
+      yield* fs.writeFileString(`${repo}/parent-extra.txt`, "parent work\n");
+      yield* command(repo, ["add", "parent-extra.txt"]);
+      yield* command(repo, ["commit", "-m", "parent commit"]);
+      yield* command(repo, ["cherry-pick", "feature"]);
+      const parentHead = (yield* command(repo, ["rev-parse", "parent-branch"])).stdout.trim();
+      yield* command(repo, ["checkout", "main"]);
+      yield* command(repo, ["merge", "--squash", "parent-branch"]);
+      yield* command(repo, ["commit", "-m", "squash parent PR"]);
+      yield* command(repo, ["push", "origin", "main"]);
+      fixture.setBranchPullRequests({
+        "parent-branch": {
+          number: 99,
+          title: "Parent PR",
+          url: "https://github.com/example/repo/pull/99",
+          baseRef: "main",
+          headRef: "parent-branch",
+          headSha: parentHead,
+          state: "merged",
+          repositoryKey: null,
+          updatedAt: "2026-06-08T12:00:00.000Z",
+        } as GitManager.GitBranchPullRequest,
+      });
+      const parent = shell({
+        branch: "parent-branch",
+        status: "completed",
+        settledAt: at(-2 * 60 * 60 * 1_000),
+        updatedAt: at(-2 * 60 * 60 * 1_000),
+      });
+      const child = shell({
+        id: ThreadId.make("child-cherry"),
+        branch: "feature",
+        worktreePath: worktree,
+        status: "completed",
+        settledAt: at(-2 * 60 * 60 * 1_000),
+        updatedAt: at(-2 * 60 * 60 * 1_000),
+        lineage: {
+          parentThreadId: parent.id,
+          rootThreadId: parent.id,
+          relationshipToParent: "subagent",
+        },
+      });
+      fixture.setThreads([child, parent]);
+      const report = yield* fixture.service.runNow;
+      expect(report.entries.find((entry) => entry.threadId === child.id)).toMatchObject({
+        outcome: "removed",
+        reason: "Parent's pull request was merged",
+      });
+      expect(yield* fs.exists(worktree)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer)),
 );

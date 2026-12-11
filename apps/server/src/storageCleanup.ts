@@ -185,6 +185,7 @@ function cleanupFailureReason(error: { readonly message: string }) {
 const worktreeCleanupEnabled = (rules: WorktreeCleanupRules) =>
   rules.worktreeAfterDays !== null ||
   rules.worktreeSettledAfterDays !== null ||
+  rules.worktreeSubagentSettledAfterDays !== null ||
   rules.worktreeOnMerge ||
   rules.worktreeOnDelete ||
   rules.worktreeUnchanged;
@@ -353,6 +354,63 @@ function worktreeSettlementChain(
     current = parent;
   }
   return chain;
+}
+
+/**
+ * Returns the full ancestor chain up to the owning non-subagent root when an isolated
+ * subagent and all of its ancestors are idle and the root itself has settled or archived.
+ */
+function subagentRootSettledAt(
+  thread: OrchestrationV2ThreadShell,
+  byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+  now: number,
+  settings: LimitRecoverySettings,
+): {
+  readonly chain: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly settledAt: number;
+} | null {
+  const finishTimestamp = (member: OrchestrationV2ThreadShell) =>
+    member.settledAt !== null
+      ? DateTime.toEpochMillis(member.settledAt)
+      : member.archivedAt !== null
+        ? DateTime.toEpochMillis(member.archivedAt)
+        : null;
+  if (
+    thread.lineage.relationshipToParent !== "subagent" ||
+    thread.settledOverride === "active" ||
+    thread.pinnedAt != null
+  )
+    return null;
+  const chain: OrchestrationV2ThreadShell[] = [thread];
+  let latestSettledAt = finishTimestamp(thread);
+  let current = thread;
+  while (current.lineage.relationshipToParent === "subagent") {
+    if (current.settledOverride === "active" || current.pinnedAt != null) return null;
+    const parentId = current.lineage.parentThreadId;
+    if (parentId === null) return null;
+    const parent = byId.get(parentId);
+    if (
+      parent === undefined ||
+      chain.some((member) => member.id === parent.id) ||
+      parent.projectId !== thread.projectId ||
+      parent.lineage.rootThreadId !== thread.lineage.rootThreadId ||
+      !threadIdle(parent, now, settings)
+    )
+      return null;
+    chain.push(parent);
+    const parentFinishedAt = finishTimestamp(parent);
+    if (parentFinishedAt !== null) {
+      latestSettledAt =
+        latestSettledAt === null ? parentFinishedAt : Math.max(latestSettledAt, parentFinishedAt);
+    }
+    current = parent;
+  }
+  if (current.settledOverride === "active" || current.pinnedAt != null) return null;
+  const rootFinishedAt = finishTimestamp(current);
+  if (rootFinishedAt === null) return null;
+  latestSettledAt =
+    latestSettledAt === null ? rootFinishedAt : Math.max(latestSettledAt, rootFinishedAt);
+  return { chain, settledAt: latestSettledAt };
 }
 
 /** Squash/rebase merges require the merged PR to name this exact head commit. */
@@ -696,7 +754,17 @@ const make = Effect.gen(function* () {
       ), paths(path) AS (
         SELECT json_extract(r.value, '$.checkoutRoot')
           FROM orchestration_v2_projection_workspace_revisions, json_each(payload_json, '$.resources') r
-        UNION SELECT json_extract(r.value, '$.path') FROM workspace_preparations, json_each(payload_json, '$.resources') r
+        UNION SELECT json_extract(r.value, '$.path') FROM workspace_preparations p, json_each(p.payload_json, '$.resources') r
+        WHERE json_extract(r.value, '$.ready') IS NOT 1
+          OR p.thread_id IN busy
+          OR NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads t
+            WHERE t.thread_id = p.thread_id
+              AND (
+                t.deleted_at IS NOT NULL
+                OR (json_valid(t.payload_json) AND json_extract(t.payload_json, '$.workspace') IS NOT NULL)
+              )
+          )
         UNION SELECT path FROM removed
       )
       SELECT path AS "worktreePath", path IN removed AS removed FROM paths WHERE path IS NOT NULL
@@ -1876,8 +1944,26 @@ const make = Effect.gen(function* () {
             args: ["merge-base", "--is-ancestor", head.commitSha, headSha],
             allowNonZeroExit: true,
           });
-          if (shipped.exitCode === 0)
-            return { eligible: true, reason: "parent's pull request was merged" };
+          const shippedByPatch =
+            shipped.exitCode === 0 ||
+            (yield* git
+              .execute({
+                operation: "StorageCleanup.shippedThroughParentPatches",
+                cwd: worktreePath,
+                args: [
+                  "rev-list",
+                  "--cherry-pick",
+                  "--right-only",
+                  `${headSha}...${head.commitSha}`,
+                ],
+                allowNonZeroExit: true,
+              })
+              .pipe(
+                Effect.map(
+                  (result) => result.exitCode === 0 && trimAsciiWhitespace(result.stdout) === "",
+                ),
+              ));
+          if (shippedByPatch) return { eligible: true, reason: "parent's pull request was merged" };
         }
       }
       return {
@@ -1948,9 +2034,18 @@ const make = Effect.gen(function* () {
         settledAt !== null &&
         rules.worktreeSettledAfterDays !== null &&
         now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
+      const subagentSettled =
+        rules.worktreeSubagentSettledAfterDays !== null
+          ? subagentRootSettledAt(member, threadsById, now, serverSettings)
+          : null;
+      const subagentSettledDue =
+        subagentSettled !== null &&
+        now - Math.max(subagentSettled.settledAt, activity) >=
+          rules.worktreeSubagentSettledAfterDays! * DAY_MS;
       if (
         !old &&
         !settled &&
+        !subagentSettledDue &&
         !rules.worktreeOnMerge &&
         !(rules.worktreeUnchanged && (settlement !== undefined || member.archivedAt !== null))
       )
@@ -2105,6 +2200,13 @@ const make = Effect.gen(function* () {
             let reason = "";
             const observed = new Map<ThreadId, OrchestrationV2ThreadShell>();
             const settlementChains = new Map<ThreadId, ReadonlyArray<ThreadId>>();
+            const subagentSettledChains = new Map<ThreadId, ReadonlyArray<ThreadId>>();
+            const allMembersSubagent =
+              members.length > 0 &&
+              members.every(
+                (member) =>
+                  member !== undefined && member.lineage.relationshipToParent === "subagent",
+              );
             const policies = members.flatMap((member) =>
               member
                 ? [resolveWorktreeCleanup(serverSettings, member.projectId).worktreeKeepWhen]
@@ -2128,20 +2230,32 @@ const make = Effect.gen(function* () {
                 now,
                 serverSettings,
               );
+              const subagentSettled =
+                allMembersSubagent && rules.worktreeSubagentSettledAfterDays !== null
+                  ? subagentRootSettledAt(member, threadsById, now, serverSettings)
+                  : null;
               // A queued settle script still needs its checkout. The idle checks above cover a
               // running thread but not one whose script waits for the server-wide slot.
               if (
                 pendingSettleScripts.has(member.id) ||
-                settlementChain.some((ancestor) => pendingSettleScripts.has(ancestor.id))
+                settlementChain.some((ancestor) => pendingSettleScripts.has(ancestor.id)) ||
+                (subagentSettled?.chain.some((ancestor) => pendingSettleScripts.has(ancestor.id)) ??
+                  false)
               )
                 return "settle script is queued";
               const settlement = settlementChain.at(-1);
               const settledAt =
                 settlement?.settledAt == null ? null : DateTime.toEpochMillis(settlement.settledAt);
+              const latestSettleBoundary = Math.max(
+                DateTime.toEpochMillis(member.updatedAt),
+                activity,
+                ...(subagentSettled?.chain
+                  .slice(1)
+                  .map((ancestor) => DateTime.toEpochMillis(ancestor.updatedAt)) ?? []),
+              );
               if (
-                settledAt !== null &&
-                now - Math.max(DateTime.toEpochMillis(member.updatedAt), activity) <
-                  SETTLE_SCRIPT_GRACE_MS
+                (settledAt !== null || subagentSettled !== null) &&
+                now - latestSettleBoundary < SETTLE_SCRIPT_GRACE_MS
               )
                 return "settled moments ago";
               const old =
@@ -2151,6 +2265,10 @@ const make = Effect.gen(function* () {
                 settledAt !== null &&
                 rules.worktreeSettledAfterDays !== null &&
                 now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
+              const subagentSettledDue =
+                subagentSettled !== null &&
+                now - Math.max(subagentSettled.settledAt, activity) >=
+                  rules.worktreeSubagentSettledAfterDays! * DAY_MS;
               for (const resource of workspaceGroup.resources) {
                 if (!resource.present) return "some working directories are missing";
                 const binding = bindings.get(resource.path);
@@ -2159,7 +2277,7 @@ const make = Effect.gen(function* () {
                 // A damaged checkout must be kept before git status turns it into a failure.
                 const pathReason = yield* worktreePathReason(resource.path);
                 if (pathReason !== null) return pathReason;
-                if (!old && !settled) {
+                if (!old && !settled && !subagentSettledDue) {
                   if (!rules.worktreeUnchanged && !rules.worktreeOnMerge)
                     return "no cleanup rule is due";
                   const integrated = yield* integrationReason(
@@ -2183,12 +2301,20 @@ const make = Effect.gen(function* () {
               }
               if (old) reason = "inactive retention expired";
               else if (settled) reason = "settled retention expired";
+              else if (subagentSettledDue) reason = "subagent settled retention expired";
               observed.set(member.id, member);
               for (const ancestor of settlementChain) observed.set(ancestor.id, ancestor);
               settlementChains.set(
                 member.id,
                 settlementChain.map((ancestor) => ancestor.id),
               );
+              if (subagentSettledDue && subagentSettled !== null) {
+                for (const ancestor of subagentSettled.chain) observed.set(ancestor.id, ancestor);
+                subagentSettledChains.set(
+                  member.id,
+                  subagentSettled.chain.map((ancestor) => ancestor.id),
+                );
+              }
             }
             const beforeRemove = Effect.gen(function* () {
               const currentSettings = yield* settingsService.getSettings;
@@ -2225,6 +2351,24 @@ const make = Effect.gen(function* () {
                 if (
                   !Equal.equals(
                     currentChain.map((ancestor) => ancestor.id),
+                    previousChain,
+                  )
+                )
+                  return yield* new ManagedWorktreeError({
+                    detail: "Parent settlement changed since inspection.",
+                  });
+              }
+              for (const [memberId, previousChain] of subagentSettledChains) {
+                const currentSubagent = subagentRootSettledAt(
+                  latest.get(memberId)!,
+                  latest,
+                  now,
+                  currentSettings,
+                );
+                if (
+                  currentSubagent === null ||
+                  !Equal.equals(
+                    currentSubagent.chain.map((ancestor) => ancestor.id),
                     previousChain,
                   )
                 )
@@ -2438,6 +2582,26 @@ const make = Effect.gen(function* () {
         ? []
         : worktreeSettlementChain(thread, threadsById, now, serverSettings);
       const settledThread = settlementChain.at(-1);
+      const subagentSettledEntries =
+        !deleted &&
+        group.length > 0 &&
+        group.every((member) => member.lineage.relationshipToParent === "subagent") &&
+        settings.worktreeSubagentSettledAfterDays !== null
+          ? group.map((member) => subagentRootSettledAt(member, threadsById, now, serverSettings))
+          : null;
+      const subagentSettled =
+        subagentSettledEntries !== null && subagentSettledEntries.every((entry) => entry !== null)
+          ? {
+              chain: [
+                ...new Map(
+                  subagentSettledEntries
+                    .flatMap((entry) => entry.chain)
+                    .map((member) => [member.id, member]),
+                ).values(),
+              ],
+              settledAt: Math.max(...subagentSettledEntries.map((entry) => entry.settledAt)),
+            }
+          : null;
       const members = deleted ? [thread, ...group] : group;
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
@@ -2504,10 +2668,14 @@ const make = Effect.gen(function* () {
         if (group.some((member) => member.branch !== thread.branch))
           return keep("a subagent thread's branch differs from this worktree's branch");
         if (yield* hasTerminal(guardedPaths)) return keep(waitForStop("open terminal"));
-        if (members.some((member) => pendingSettleScripts.has(member.id)))
+        if (
+          members.some((member) => pendingSettleScripts.has(member.id)) ||
+          (subagentSettled?.chain.some((ancestor) => pendingSettleScripts.has(ancestor.id)) ??
+            false)
+        )
           return keep(waitForStop("settle script is queued"));
         if (
-          [...group, ...settlementChain.slice(1)].some(
+          [...group, ...settlementChain.slice(1), ...(subagentSettled?.chain.slice(1) ?? [])].some(
             (member) =>
               member.settledAt !== null &&
               now - Math.max(DateTime.toEpochMillis(member.updatedAt), activityAt) <
@@ -2528,15 +2696,25 @@ const make = Effect.gen(function* () {
           settledFor !== null &&
           settings.worktreeSettledAfterDays !== null &&
           settledFor >= settings.worktreeSettledAfterDays * DAY_MS;
+        const subagentSettledFor =
+          subagentSettled === null ? null : now - Math.max(subagentSettled.settledAt, activityAt);
+        const subagentSettledDays =
+          subagentSettledFor === null ? null : Math.floor(subagentSettledFor / DAY_MS);
+        const subagentSettledDue =
+          subagentSettledFor !== null &&
+          settings.worktreeSubagentSettledAfterDays !== null &&
+          subagentSettledFor >= settings.worktreeSubagentSettledAfterDays * DAY_MS;
         // A worktree is unchanged before its first commit, so only finished threads qualify.
         const unchangedApplies =
           settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
-        let eligible = deleted || old || settled;
+        let eligible = deleted || old || settled || subagentSettledDue;
         let removalReason = deleted
           ? "thread was deleted"
           : old
             ? `inactive for ${formatDays(Math.floor((now - activityAt) / DAY_MS))}`
-            : `settled for ${formatDays(settledDays)}`;
+            : settled
+              ? `settled for ${formatDays(settledDays)}`
+              : `subagent settled for ${formatDays(subagentSettledDays)}`;
         const notDueReason =
           !deleted && settings.worktreeAfterDays !== null
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} of ${formatDays(settings.worktreeAfterDays)}`
@@ -2544,17 +2722,25 @@ const make = Effect.gen(function* () {
               ? settledFor === null
                 ? "not settled"
                 : `settled for ${settledDays} of ${formatDays(settings.worktreeSettledAfterDays)}`
-              : settings.worktreeOnMerge
-                ? "not merged"
-                : unchangedApplies
-                  ? "has commits beyond the default branch"
-                  : settings.worktreeUnchanged
-                    ? "not settled"
-                    : "no rules apply";
+              : settings.worktreeSubagentSettledAfterDays !== null &&
+                  group.length > 0 &&
+                  group.every((member) => member.lineage.relationshipToParent === "subagent")
+                ? subagentSettledFor === null
+                  ? "not settled"
+                  : `subagent settled for ${subagentSettledDays} of ${formatDays(settings.worktreeSubagentSettledAfterDays)}`
+                : settings.worktreeOnMerge
+                  ? "not merged"
+                  : unchangedApplies
+                    ? "has commits beyond the default branch"
+                    : settings.worktreeUnchanged
+                      ? "not settled"
+                      : "no rules apply";
         // The merge and unchanged rules read Git, which a scratch folder does not have.
         if (scratch && !eligible)
           return keep(
-            settings.worktreeAfterDays !== null || settings.worktreeSettledAfterDays !== null
+            settings.worktreeAfterDays !== null ||
+              settings.worktreeSettledAfterDays !== null ||
+              settings.worktreeSubagentSettledAfterDays !== null
               ? notDueReason
               : "no rules apply",
           );
@@ -2635,6 +2821,41 @@ const make = Effect.gen(function* () {
               latestSettlement?.id !== settledThread?.id ||
               !Equal.equals(latestSettlement?.settledAt, settledThread?.settledAt) ||
               !Equal.equals(latestSettlement?.updatedAt, settledThread?.updatedAt)
+            )
+              return "parent settlement changed since check";
+          }
+          if (subagentSettledDue && subagentSettled !== null) {
+            const groupIds = new Set(latestGroup.map((shell) => shell.id));
+            const ancestors = yield* Effect.forEach(
+              subagentSettled.chain.filter((ancestor) => !groupIds.has(ancestor.id)),
+              (ancestor) => projections.getThreadShell(ancestor.id),
+            );
+            const latestById = new Map(
+              [...latestGroup, ...ancestors.filter((ancestor) => ancestor !== null)].map(
+                (ancestor) => [ancestor.id, ancestor],
+              ),
+            );
+            const latestEntries = latestGroup.map((member) =>
+              subagentRootSettledAt(member, latestById, now, serverSettings),
+            );
+            const latestChainIds = latestEntries.every((entry) => entry !== null)
+              ? [
+                  ...new Set(
+                    latestEntries.flatMap((entry) => entry.chain.map((ancestor) => ancestor.id)),
+                  ),
+                ]
+              : null;
+            const latestSettledAt =
+              latestChainIds === null
+                ? null
+                : Math.max(...latestEntries.map((entry) => entry!.settledAt));
+            if (
+              latestChainIds === null ||
+              latestSettledAt !== subagentSettled.settledAt ||
+              !Equal.equals(
+                latestChainIds,
+                subagentSettled.chain.map((ancestor) => ancestor.id),
+              )
             )
               return "parent settlement changed since check";
           }
@@ -3189,6 +3410,11 @@ const make = Effect.gen(function* () {
             SELECT 1 FROM orchestration_v2_projection_threads t
             WHERE t.thread_id = w.thread_id
               AND t.deleted_at IS NULL AND t.archived_at IS NULL
+              AND (
+                json_extract(r.value, '$.ready') IS NOT 1
+                OR NOT json_valid(t.payload_json)
+                OR json_extract(t.payload_json, '$.workspace') IS NULL
+              )
           )
           UNION SELECT json_extract(r.value, '$.identity.checkoutRoot'),
             json_extract(r.value, '$.identity.commonDir'),
@@ -3708,6 +3934,36 @@ const make = Effect.gen(function* () {
     return { waitingOnSession, waitingOnTerminal };
   });
 
+  const cleanCompletedWorkspacePreparations = Effect.fn(
+    "StorageCleanup.cleanCompletedWorkspacePreparations",
+  )(function* () {
+    // Preparations stay durable only until their thread binds a workspace or is deleted.
+    yield* sql`
+      DELETE FROM workspace_preparations
+      WHERE json_valid(payload_json)
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(payload_json, '$.resources') r
+          WHERE json_extract(r.value, '$.ready') IS NOT 1
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs run
+          WHERE run.thread_id = workspace_preparations.thread_id
+            AND run.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM workspace_restores wr
+          WHERE wr.thread_id = workspace_preparations.thread_id AND wr.stage != 'complete'
+        )
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads t
+          WHERE t.thread_id = workspace_preparations.thread_id
+            AND (
+              t.deleted_at IS NOT NULL
+              OR (json_valid(t.payload_json) AND json_extract(t.payload_json, '$.workspace') IS NOT NULL)
+            )
+        )
+    `;
+  });
   const cleanCheckpointRefs = Effect.fn("StorageCleanup.cleanCheckpointRefs")(function* () {
     // Forks display their source history even after its thread is deleted. Keep
     // that ancestry, including deleted intermediate forks and archived children.
@@ -3854,6 +4110,11 @@ const make = Effect.gen(function* () {
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
+    yield* cleanCompletedWorkspacePreparations().pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("completed workspace preparation cleanup failed", { cause }),
+      ),
+    );
     const mergedBranches = yield* cleanMergedBranches(serverSettings, now, entries, trigger).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
