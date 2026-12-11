@@ -93,10 +93,12 @@ describe("ProviderSettingsForm helpers", () => {
       "modelNameReplacement",
     ]);
 
+    const commandField = localFields.find((field) => field.key === "commandPath");
     const patternField = localFields.find((field) => field.key === "modelNamePattern");
     const replacementField = localFields.find((field) => field.key === "modelNameReplacement");
-    expect(patternField).toBeDefined();
-    expect(replacementField).toBeDefined();
+    expect(commandField).toMatchObject({ layout: "stacked", font: "mono" });
+    expect(patternField).toMatchObject({ layout: "stacked", font: "mono" });
+    expect(replacementField).toMatchObject({ layout: "stacked", font: "mono" });
 
     expect(
       nextProviderConfigWithFieldValue({ source: "local" }, patternField!, "[unclosed"),

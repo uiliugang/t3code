@@ -42,6 +42,8 @@ export interface ProviderSettingsFieldModel {
   readonly placeholder?: string | undefined;
   readonly clearWhenEmpty: "omit" | "persist";
   readonly preserveWhitespace?: boolean | undefined;
+  readonly layout?: "inline" | "stacked" | undefined;
+  readonly font?: "mono" | undefined;
   /** Kept in the server's secret store: a saved value arrives as `SECRET_REDACTED` and never shows. */
   readonly secret?: boolean | undefined;
   /** Typed `SettingsSecretValue`: may name a secret provider reference instead of a value. */
@@ -384,6 +386,8 @@ export function deriveProviderSettingsFields(
               : {}),
           clearWhenEmpty: formAnnotation.clearWhenEmpty ?? "omit",
           ...(formAnnotation.preserveWhitespace ? { preserveWhitespace: true } : {}),
+          ...(formAnnotation.layout ? { layout: formAnnotation.layout } : {}),
+          ...(formAnnotation.font ? { font: formAnnotation.font } : {}),
           ...(isSecretSetting(fieldSchema) ? { secret: true } : {}),
           ...(acceptsSecretReference(fieldSchema) ? { acceptsSecretReference: true } : {}),
           ...(formAnnotation.control === "switch"
@@ -765,11 +769,17 @@ function ProviderSettingsTextInput({
     setRejectedState(null);
   }
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1 @min-[32rem]/settings-row:w-56">
+    <div
+      className={cn(
+        "flex w-full min-w-0 flex-col gap-1",
+        field.layout !== "stacked" && "@min-[32rem]/settings-row:w-72",
+      )}
+    >
       <DraftInput
         id={inputId}
         aria-describedby={descriptionId}
         size="sm"
+        font={field.font ?? "default"}
         className="w-full max-w-full"
         type={field.control === "password" ? "password" : undefined}
         autoComplete={field.control === "password" ? "off" : undefined}
@@ -844,6 +854,41 @@ function ProviderSettingsFieldRow({
     const descriptionId = field.description ? `${inputId}-description` : undefined;
     const secretConfigured =
       field.secret === true && readProviderConfigString(value, field.key).length > 0;
+    const isStackedText =
+      field.layout === "stacked" &&
+      field.control !== "switch" &&
+      field.control !== "select" &&
+      field.control !== "textarea" &&
+      !field.secret &&
+      !(field.acceptsSecretReference && environmentId !== undefined);
+    if (isStackedText) {
+      return (
+        <SettingsRow
+          title={<label htmlFor={inputId}>{t(field.label)}</label>}
+          description={
+            field.description ? <span id={descriptionId}>{t(field.description)}</span> : undefined
+          }
+          managed={managedReason}
+        >
+          <div
+            inert={managedReason !== undefined}
+            aria-disabled={managedReason !== undefined || undefined}
+            className={cn("mt-3 pb-1", managedReason !== undefined && "opacity-50 select-none")}
+          >
+            <ProviderSettingsTextInput
+              field={field}
+              value={value}
+              inputId={inputId}
+              descriptionId={descriptionId}
+              onFieldChange={updateField}
+            />
+            {managedReason !== undefined ? (
+              <p className="mt-1 text-2xs text-muted-foreground">{managedReason}</p>
+            ) : null}
+          </div>
+        </SettingsRow>
+      );
+    }
     const control =
       field.control === "switch" ? (
         <Switch
@@ -858,7 +903,7 @@ function ProviderSettingsFieldRow({
           value={value}
           inputId={inputId}
           size="sm"
-          className="w-full max-w-full @min-[32rem]/settings-row:w-56"
+          className="w-full max-w-full @min-[32rem]/settings-row:w-72"
           onFieldChange={updateField}
         />
       ) : field.control === "textarea" ? (
@@ -881,7 +926,7 @@ function ProviderSettingsFieldRow({
           onFieldChange={updateField}
         />
       ) : field.secret ? (
-        <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-56">
+        <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-72">
           <SecretInput
             id={inputId}
             aria-describedby={descriptionId}

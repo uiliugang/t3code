@@ -666,6 +666,9 @@ export interface ProviderSettingsFormAnnotation {
   readonly clearWhenEmpty?: "omit" | "persist" | undefined;
   /** Keep whitespace-only strings instead of treating them as empty (e.g. regex replacements like `" "`). */
   readonly preserveWhitespace?: boolean | undefined;
+  /** Place wide inputs (paths, regexes) full-width beneath the label instead of beside it. */
+  readonly layout?: "inline" | "stacked" | undefined;
+  readonly font?: "mono" | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
   /** Shows the field only while the named select field holds one of these values. */

@@ -149,11 +149,13 @@ export function ProviderUsageBadge({
   instanceId,
   displayName,
   limits,
+  hideWhenUnavailable = false,
 }: {
   environmentId: EnvironmentId | null;
   instanceId: ProviderInstanceId;
   displayName: string;
   limits: ServerProvider["usageLimits"];
+  hideWhenUnavailable?: boolean;
 }) {
   const language = useUiLanguage();
   const m = useMessages();
@@ -165,6 +167,9 @@ export function ProviderUsageBadge({
   const accessNotice = limits?.needsUsageAccess
     ? (limitsNotice(limits, m) ?? undefined)
     : undefined;
+  if (hideWhenUnavailable && summary.remaining === null && accessNotice === undefined) {
+    return null;
+  }
   return (
     <ProviderWeeklyUsageBadge
       displayName={displayName}

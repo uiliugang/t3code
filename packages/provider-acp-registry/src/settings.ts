@@ -85,7 +85,12 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
         title: "Executable override",
         description:
           "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.",
-        providerSettingsForm: { placeholder: "Registry default", clearWhenEmpty: "omit" },
+        providerSettingsForm: {
+          placeholder: "Registry default",
+          clearWhenEmpty: "omit",
+          layout: "stacked",
+          font: "mono",
+        },
       }),
     ),
     commandArgs: Schema.Array(Schema.String).pipe(
@@ -110,6 +115,8 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
         providerSettingsForm: {
           placeholder: "e.g. ^Fireworks:\\s*accounts/fireworks/models/",
           clearWhenEmpty: "omit",
+          layout: "stacked",
+          font: "mono",
         },
       }),
     ),
@@ -123,6 +130,8 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
           placeholder: "Leave empty to strip",
           clearWhenEmpty: "omit",
           preserveWhitespace: true,
+          layout: "stacked",
+          font: "mono",
         },
       }),
     ),
