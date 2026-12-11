@@ -160,8 +160,6 @@ function Harness({ overview }: { readonly overview: BotRouterOverviewSnapshot | 
         attentionCount={0}
         onOpenLedger={() => {}}
         onOpenWatchdog={() => {}}
-        onOpenLanes={() => {}}
-        onOpenLane={() => {}}
         onNewTask={() => {}}
         onOpenSettings={() => {}}
       />

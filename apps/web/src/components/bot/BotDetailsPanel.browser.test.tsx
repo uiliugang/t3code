@@ -238,14 +238,15 @@ it("pauses and resumes supervision from the Bot details card", async () => {
   expect(page.getByRole("button", { name: /Paused/ }).query()).toBeNull();
 });
 
-it("links the watchdog summary to the watchdog panel", async () => {
+it("renders the watchdog summary without a duplicate navigation row", async () => {
   setupState({ ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botThreadId: null });
 
   await using _screen = await renderBotDetailsPanel();
 
-  const link = page.getByRole("link", { name: /Open watchdog/ });
-  await expect.element(link).toBeVisible();
-  expect(link.element().getAttribute("href")).toContain("view=watchdog");
+  // Navigation lives in the Bot topbar only; the details summary stays a compact status card.
+  await expect.element(page.getByText("Watchdog", { exact: true })).toBeVisible();
+  expect(page.getByRole("link", { name: /Open watchdog/ }).query()).toBeNull();
+  expect(page.getByRole("link", { name: /watchdog/i }).query()).toBeNull();
 });
 
 it("explains how to opt in when no thread is supervised", async () => {

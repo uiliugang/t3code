@@ -352,7 +352,6 @@ function BotEnvironmentSession({
         attentionCount={attentionCount}
         openCircuits={openCircuits}
         onOpenLane={openLaneByThreadId}
-        onOpenLanes={() => go({ view: "lanes" })}
         onNewTask={startNewTask}
         onOpenSettings={openBotSettings}
         onOpenWatchdog={() => go({ view: "watchdog" })}
@@ -411,7 +410,6 @@ function BotRouterView({
   attentionCount,
   openCircuits,
   onOpenLane,
-  onOpenLanes,
   onNewTask,
   onOpenSettings,
   onOpenWatchdog,
@@ -428,7 +426,6 @@ function BotRouterView({
   readonly attentionCount: number;
   readonly openCircuits: number;
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
-  readonly onOpenLanes: () => void;
   readonly onNewTask: () => void;
   readonly onOpenSettings: () => void;
   readonly onOpenWatchdog: () => void;
@@ -549,8 +546,6 @@ function BotRouterView({
       attentionCount={attentionCount}
       onOpenLedger={onOpenLedger}
       onOpenWatchdog={onOpenWatchdog}
-      onOpenLanes={onOpenLanes}
-      onOpenLane={onOpenLane}
       onNewTask={onNewTask}
       onOpenSettings={onOpenSettings}
     />

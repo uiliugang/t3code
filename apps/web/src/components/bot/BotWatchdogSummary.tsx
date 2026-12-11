@@ -1,17 +1,10 @@
 import type { BotWatchdogHealthStatus, EnvironmentId } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
-import { ShieldAlertIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { ThreadDetailsControl } from "../chat/ThreadDetailsControl";
 import { ThreadDetailsSection } from "../chat/ThreadDetailsSection";
-import {
-  THREAD_DETAILS_PANEL_ICON_CLASS,
-  THREAD_DETAILS_PANEL_LABEL_CLASS,
-} from "../chat/threadDetailsPanelStyles";
 import { Spinner } from "../ui/spinner";
 import {
   countOpenCircuits,
@@ -105,21 +98,6 @@ export function BotWatchdogSummary({ environmentId }: { readonly environmentId: 
           </span>
         </div>
       </div>
-      <ThreadDetailsControl
-        size="sm"
-        variant="ghost"
-        part="row"
-        render={<Link to="/bot" search={{ env: environmentId, view: "watchdog" }} />}
-      >
-        <ShieldAlertIcon
-          aria-hidden
-          className={THREAD_DETAILS_PANEL_ICON_CLASS}
-          strokeWidth={1.5}
-        />
-        <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
-          {gt`Open watchdog`}
-        </span>
-      </ThreadDetailsControl>
     </ThreadDetailsSection>
   );
 }

@@ -14,15 +14,7 @@ import {
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
-import {
-  Menu,
-  MenuGroup,
-  MenuItem,
-  MenuItemDetail,
-  MenuPopup,
-  MenuSeparator,
-  MenuTrigger,
-} from "../ui/menu";
+import { Menu, MenuGroup, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { BotPetIcon } from "./BotPetIcon";
 import { contextUsagePercent, formatTokenUsage } from "./botSuperAgent.logic";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
@@ -105,8 +97,6 @@ export function BotRouterHeaderTrailing({
   attentionCount,
   onOpenLedger,
   onOpenWatchdog,
-  onOpenLanes,
-  onOpenLane,
   onNewTask,
   onOpenSettings,
 }: {
@@ -116,8 +106,6 @@ export function BotRouterHeaderTrailing({
   readonly attentionCount: number;
   readonly onOpenLedger: () => void;
   readonly onOpenWatchdog: () => void;
-  readonly onOpenLanes: () => void;
-  readonly onOpenLane: (laneThreadId: ThreadId) => void;
   readonly onNewTask: () => void;
   readonly onOpenSettings: () => void;
 }) {
@@ -126,19 +114,17 @@ export function BotRouterHeaderTrailing({
     overview?.routerContextTokens ?? null,
     overview?.routerContextWindowTokens ?? null,
   );
-  const lanes = overview?.lanes ?? [];
   return (
     <span className="flex min-w-0 shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
       <Button
         type="button"
         size="xs"
         variant="ghost"
-        aria-label={gt`Delivery ledger`}
+        aria-label={gt`Ledger`}
         onClick={onOpenLedger}
       >
         <ClipboardListIcon aria-hidden strokeWidth={1.5} />
-        <span className="max-sm:hidden">{gt`Delivery ledger`}</span>
-        <span className="hidden max-sm:inline">{gt`Ledger`}</span>
+        {gt`Ledger`}
       </Button>
       <Button
         type="button"
@@ -207,25 +193,6 @@ export function BotRouterHeaderTrailing({
             <SquarePenIcon aria-hidden strokeWidth={1.5} />
             {gt`New task`}
           </MenuItem>
-          <MenuItem onClick={onOpenLanes}>
-            <ShieldAlertIcon aria-hidden strokeWidth={1.5} />
-            {gt`Supervision lanes`}
-            <MenuItemDetail>{lanes.length}</MenuItemDetail>
-          </MenuItem>
-          {lanes.slice(0, 3).map((lane) => (
-            <MenuItem
-              key={String(lane.targetThreadId)}
-              onClick={() => onOpenLane(lane.laneThreadId)}
-            >
-              <span
-                aria-hidden
-                className={cn("size-1.5 shrink-0 rounded-full", laneDotClass(lane))}
-              />
-              <span data-privacy="title" className="min-w-0 truncate">
-                {lane.targetTitle}
-              </span>
-            </MenuItem>
-          ))}
           <MenuSeparator />
           <MenuItem onClick={onOpenSettings}>
             <SlidersHorizontalIcon aria-hidden strokeWidth={1.5} />
