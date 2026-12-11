@@ -44,8 +44,14 @@ export function effectiveHiddenNavigationTabs(
 ) {
   const botEnabled = options?.botEnabled === true;
   const hidden = resolveHiddenNavigationTabs(saved);
-  const withAvailability =
-    !botEnabled && !hidden.includes("bot") ? ([...hidden, "bot"] as const) : hidden;
+  // Bot and Requirements are two presentations of the same board; only one can hold a tab.
+  const withAvailability: readonly NavigationTab[] = botEnabled
+    ? hidden.includes("requirements")
+      ? hidden
+      : [...hidden, "requirements"]
+    : hidden.includes("bot")
+      ? hidden
+      : [...hidden, "bot"];
   // The shared slot only exists while both tabs are registered. A fork that leaves one out must
   // not let a saved slot preference hide the tab that is still there.
   const sharesSlot = SHARED_SLOT_TABS.every((slot) =>

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { BotSupervisionView } from "@t3tools/client-runtime/bot-inbox";
+import { BOT_SUPERVISION_VIEWS, type BotSupervisionView } from "@t3tools/client-runtime/bot-inbox";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -18,13 +18,16 @@ import {
 } from "@t3tools/contracts";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { ChevronDownIcon, MonitorIcon, ShieldAlertIcon } from "lucide-react";
+import { ChevronDownIcon, ClipboardListIcon, MonitorIcon, ShieldAlertIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
 import { m } from "../../i18n/messages";
+import { takeBotHandoff } from "../../lib/botHandoff";
 import { listBotTargets, resolveBotTarget } from "../../lib/bot";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { cn } from "../../lib/utils";
+import type { BotSearchPatch } from "../../routes/_chat.bot";
 import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import {
   useConnectedEnvironmentIds,
@@ -47,6 +50,7 @@ import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
 import { BotInboxStrip } from "./BotInboxStrip";
 import { BotLaneView } from "./BotLaneView";
+import { BotLedgerView } from "./BotLedgerView";
 import { BotPetIcon } from "./BotPetIcon";
 import { BotWatchdogPanel } from "./BotWatchdogPanel";
 import {
@@ -197,10 +201,25 @@ function BotEnvironmentSession({
   readonly environmentSelector: React.ReactNode;
 }) {
   const navigate = useNavigate();
-  const view = useSearch({
-    from: "/_chat/bot",
-    select: (search) => (search.view ?? "router") as BotSupervisionView,
-  });
+  const navigateBot = useNavigate({ from: "/bot" });
+  const search = useSearch({ from: "/_chat/bot" });
+  const view = (search.view ?? "router") as BotSupervisionView;
+  const updateSearch = (patch: BotSearchPatch) => {
+    void navigateBot({
+      search: (previous) => {
+        const view =
+          patch.view !== undefined &&
+          (BOT_SUPERVISION_VIEWS as readonly string[]).includes(patch.view)
+            ? (patch.view as BotSupervisionView)
+            : previous.view;
+        return Object.fromEntries(
+          Object.entries({ ...previous, ...patch, view }).filter(
+            ([, value]) => value !== undefined,
+          ),
+        ) as typeof previous;
+      },
+    });
+  };
   const lane = useSearch({
     from: "/_chat/bot",
     select: (search) => search.lane ?? null,
@@ -247,6 +266,32 @@ function BotEnvironmentSession({
       : laneInList
         ? normalizedLane
         : (lanes[0]?.targetThreadId ?? null);
+
+  if (view === "ledger") {
+    return (
+      <BotWorkspaceShell
+        environmentId={environmentId}
+        botName={botName}
+        botIcon={botIcon}
+        environmentSelector={environmentSelector}
+        view={view}
+        lane={normalizedLane}
+        lanes={lanes}
+        watchdogByThread={watchdogByThread}
+        attentionCount={attentionCount}
+        openCircuits={openCircuits}
+        inboxCount={inboxCount}
+        onGo={go}
+      >
+        <BotLedgerView
+          environmentId={environmentId}
+          search={search}
+          updateSearch={updateSearch}
+          onBack={() => go({ view: "router" })}
+        />
+      </BotWorkspaceShell>
+    );
+  }
 
   if (view === "watchdog") {
     return (
@@ -362,6 +407,7 @@ function BotEnvironmentSession({
           });
         }}
         onOpenWatchdog={() => go({ view: "watchdog" })}
+        onOpenLedger={() => go({ view: "ledger" })}
       />
     </BotWorkspaceShell>
   );
@@ -463,7 +509,21 @@ function BotWorkspaceShell(props: {
           lanes.map(laneButton)
         )}
 
-        <div className="mt-auto pt-3">
+        <div className="mt-auto flex flex-col gap-0.5 pt-3">
+          <button
+            type="button"
+            onClick={() => props.onGo({ view: "ledger" })}
+            aria-current={view === "ledger" ? "page" : undefined}
+            className={cn(
+              "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-xs transition-colors",
+              view === "ledger"
+                ? "bg-black/[0.06] text-foreground dark:bg-white/[0.08]"
+                : "text-muted-foreground hover:bg-black/[0.04] hover:text-foreground dark:hover:bg-white/[0.055]",
+            )}
+          >
+            <ClipboardListIcon aria-hidden strokeWidth={1.5} className="size-3.5 shrink-0" />
+            <span className="min-w-0 flex-1 truncate font-medium">{gt`Delivery ledger`}</span>
+          </button>
           <button
             type="button"
             onClick={() => props.onGo({ view: "watchdog" })}
@@ -531,6 +591,14 @@ function BotWorkspaceShell(props: {
           <ShieldAlertIcon aria-hidden strokeWidth={1.5} />
           {gt`Watchdog`}
         </Button>
+        <Button
+          size="xs"
+          variant={view === "ledger" ? "secondary" : "ghost"}
+          onClick={() => props.onGo({ view: "ledger" })}
+        >
+          <ClipboardListIcon aria-hidden strokeWidth={1.5} />
+          {gt`Ledger`}
+        </Button>
         {props.environmentSelector}
       </div>
     </div>
@@ -581,6 +649,7 @@ function BotRouterView({
   onRefreshOverview,
   onOpenLane,
   onOpenWatchdog,
+  onOpenLedger,
 }: {
   readonly environmentId: EnvironmentId;
   readonly configuredThreadId: ThreadId | null;
@@ -589,6 +658,7 @@ function BotRouterView({
   readonly onRefreshOverview: () => void;
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
   readonly onOpenWatchdog: () => void;
+  readonly onOpenLedger: () => void;
 }) {
   const gt = useGT();
   const canEnsureBot = useAtomValue(serverEnvironment.ensureBot.permissionAtom(environmentId));
@@ -629,6 +699,18 @@ function BotRouterView({
 
   useOpenThreadFamily(activeThreadRef, activeThreadRef !== null && activeThreadShell === null);
 
+  // A hand-off clicked before the Bot thread existed waits here until the thread is ready.
+  const readyThreadId = !needsEnsure ? activeThreadId : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drains a one-shot hand-off into the composer once the Bot thread exists
+  useEffect(() => {
+    if (readyThreadId === null) return;
+    const pending = takeBotHandoff(environmentId);
+    if (pending === null) return;
+    useComposerDraftStore
+      .getState()
+      .setPrompt(scopeThreadRef(environmentId, readyThreadId), pending);
+  }, [environmentId, readyThreadId]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures the environment's Bot thread exists on mount or retry when none is active
   useEffect(() => {
     if (!needsEnsure || !canEnsureBot) return;
@@ -654,8 +736,6 @@ function BotRouterView({
     };
   }, [attemptKey, canEnsureBot, configuredThreadId, ensureBot, environmentId, gt, needsEnsure]);
 
-  const readyThreadId = !needsEnsure ? activeThreadId : null;
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       <BotInboxStrip
@@ -664,6 +744,7 @@ function BotRouterView({
         onRefresh={onRefreshOverview}
         onOpenLane={onOpenLane}
         onOpenWatchdog={onOpenWatchdog}
+        onOpenLedger={onOpenLedger}
       />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {readyThreadId !== null && poppedOut && activeThreadRef !== null ? (

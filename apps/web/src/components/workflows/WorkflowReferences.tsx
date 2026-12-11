@@ -11,6 +11,7 @@ import { CircleCheckIcon, CircleDotIcon, ExternalLinkIcon, LinkIcon } from "luci
 import { isElectron } from "~/env";
 import { isTerminalFocused } from "../../lib/terminalFocus";
 import { cn } from "../../lib/utils";
+import { resolveRequirementsDestinationNow } from "../../lib/requirementsRoute";
 import { REQUIREMENTS_PANEL_REF, useRightPanelStore } from "../../rightPanelStore";
 import { IssueDetailPanel } from "../issue/IssueDetailPanel";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
@@ -117,9 +118,8 @@ export function useOpenReferencePage(
           key: issue.key,
           ...(reference.url === null ? {} : { url: reference.url }),
         });
-        void navigate({
-          to: "/requirements",
-          search: requirementsSearchFromIssuesSearch({
+        const destination = resolveRequirementsDestinationNow(
+          requirementsSearchFromIssuesSearch({
             ...readIssueListPreferences(),
             selectedEnvironmentId: environmentId,
             selectedProjectId: issue.projectId,
@@ -129,7 +129,11 @@ export function useOpenReferencePage(
             key: issue.key,
             ...(reference.url === null ? {} : { url: reference.url }),
           }),
-        });
+          environmentId,
+        );
+        void (destination.to === "/bot"
+          ? navigate({ to: "/bot", search: destination.search })
+          : navigate({ to: "/requirements", search: destination.search }));
       };
     }
     const pullRequest = workflowReferencePullRequest(reference);

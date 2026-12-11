@@ -822,6 +822,10 @@
     "./bot-inbox": {
       "types": "./src/botInbox.ts",
       "default": "./src/botInbox.ts"
+    },
+    "./bot-ledger": {
+      "types": "./src/botLedger.ts",
+      "default": "./src/botLedger.ts"
     }
   },
   "scripts": {

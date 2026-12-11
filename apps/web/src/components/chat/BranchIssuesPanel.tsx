@@ -12,7 +12,7 @@ import {
   type ThreadId,
   type WorkItemSummary,
 } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
+import { RequirementsLink } from "../RequirementsLink";
 import { randomUUID } from "~/lib/utils";
 import {
   ChevronDownIcon,
@@ -194,9 +194,8 @@ function ThreadIssueRow({
   }
   return (
     <div className="flex items-start gap-1 border-t border-border/50 px-4 py-2">
-      <Link
+      <RequirementsLink
         className="min-w-0 flex-1 text-left text-xs font-medium leading-snug text-foreground/90 wrap-anywhere hover:text-primary"
-        to="/requirements"
         search={
           issue
             ? {
@@ -210,7 +209,7 @@ function ThreadIssueRow({
         }
       >
         {item.title}
-      </Link>
+      </RequirementsLink>
       {issue ? (
         <Tooltip>
           <TooltipTrigger

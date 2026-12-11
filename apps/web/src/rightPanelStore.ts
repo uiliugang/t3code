@@ -51,7 +51,6 @@ const RIGHT_PANEL_KINDS = [
   "issue",
   "requirement-issue",
   "work-item",
-  "tasks",
   "thread",
   "linked-thread",
   "workflow-run",
@@ -114,7 +113,6 @@ export type RightPanelSurface =
       revealUrl?: string;
       detailTab?: PullRequestDetailTab;
     }
-  | { id: "tasks"; kind: "tasks" }
   | { id: "pull-requests"; kind: "pull-requests" }
   | { id: "subagents"; kind: "subagents" }
   /**
@@ -424,8 +422,6 @@ const singletonSurface = (
   >,
 ): RightPanelSurface => {
   switch (kind) {
-    case "tasks":
-      return { id: "tasks", kind };
     case "diff":
       return { id: "diff", kind };
     case "files":

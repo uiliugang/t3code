@@ -45,6 +45,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../state/server
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { reviewEnvironment } from "../state/review";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+import { resolveRequirementsDestinationNow } from "./requirementsRoute";
 
 export function usePullRequestPreviewTarget(
   environmentId: EnvironmentId | null,
@@ -170,15 +171,18 @@ export function useOpenChangeRequestLink(
             useRightPanelStore.getState().byThreadKey,
             resolvedPanelRef,
           );
-          void navigate({
-            from: "/requirements",
-            to: "/requirements",
-            search: (previous) =>
-              patchRequirementsSearch(
-                previous as RequirementSearchPatch,
-                requirementSelection(selected),
-              ),
-          });
+          const { pathname, search } = router.state.location;
+          const previous =
+            pathname === "/requirements" || pathname === "/bot"
+              ? (search as RequirementSearchPatch)
+              : ({} as RequirementSearchPatch);
+          const destination = resolveRequirementsDestinationNow(
+            patchRequirementsSearch(previous, requirementSelection(selected)),
+            project.environmentId,
+          );
+          void (destination.to === "/bot"
+            ? navigate({ to: "/bot", search: destination.search })
+            : navigate({ to: "/requirements", search: destination.search }));
         } else if (scopedThreadKey(resolvedPanelRef) === scopedThreadKey(PULL_REQUESTS_PANEL_REF)) {
           void navigate({
             from: "/pull-requests",

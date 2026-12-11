@@ -34,7 +34,15 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     defaultWidthFraction: 0.5,
   });
   if (!sheet) {
-    return <RightPanelTabs {...tabs} mode="inline" maximized={maximized} inlineSize={inlineSize} />;
+    return (
+      <RightPanelTabs
+        {...tabs}
+        mode="inline"
+        maximized={maximized}
+        inlineSize={inlineSize}
+        layoutControls={layoutControls}
+      />
+    );
   }
   return (
     <RightPanelSheet

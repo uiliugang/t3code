@@ -8,11 +8,10 @@ import {
 
 export function resolveWorkspaceTabOrder(
   saved: readonly unknown[] | undefined,
-  botEnabled = false,
+  // Bot and Requirements are mutually exclusive, so the bar always registers one fewer section.
+  _botEnabled = false,
 ) {
-  const registeredSections = botEnabled
-    ? NAVIGATION_TAB_ORDER.length
-    : NAVIGATION_TAB_ORDER.length - 1;
+  const registeredSections = NAVIGATION_TAB_ORDER.length - 1;
   return navigationCustomizationAvailable(registeredSections)
     ? resolveNavigationTabOrder(saved)
     : NAVIGATION_TAB_ORDER;

@@ -13,6 +13,7 @@ import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { m } from "../i18n/messages";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { resolveRequirementsDestinationNow } from "../lib/requirementsRoute";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
@@ -115,7 +116,10 @@ export function installCommandPaletteCommands(
       "requirements.open": (event) => {
         consume(event);
         dispatchCommandPalette({ _tag: "SetOpen", open: false });
-        void router.navigate({ to: "/requirements" });
+        const destination = resolveRequirementsDestinationNow({});
+        void (destination.to === "/bot"
+          ? router.navigate({ to: "/bot", search: destination.search })
+          : router.navigate({ to: "/requirements", search: destination.search }));
       },
       "commandPalette.toggle": toggleOverlay("commandPalette.toggle"),
       "filePicker.toggle": toggleOverlay("filePicker.toggle"),

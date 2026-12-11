@@ -53,13 +53,11 @@ describe("workspace root navigation", () => {
     expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"])).toEqual(
       resolveWorkspaceTabOrder(undefined),
     );
-    expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"], true)).toEqual([
-      "usage",
-      "threads",
-      "bot",
-      "requirements",
-      "pullRequests",
-    ]);
+    // Bot and Requirements are mutually exclusive, so customization stays unavailable even when
+    // Bot is on and the saved order is not applied.
+    expect(resolveWorkspaceTabOrder(["home", "usage", "issues", "threads"], true)).toEqual(
+      resolveWorkspaceTabOrder(undefined),
+    );
   });
 
   it("retains separate queries and positions across tabs, and cancels only the current search", () => {

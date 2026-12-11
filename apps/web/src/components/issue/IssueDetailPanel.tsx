@@ -90,6 +90,7 @@ import {
 import { IssueCommentComposer } from "./IssueCommentComposer";
 import { IssueDetailGhost } from "./IssueDetailGhost";
 import { IssueThreadLinks } from "./IssueThreadLinks";
+import { BotIssueHandoffActions } from "../bot/BotIssueHandoffActions";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
@@ -771,6 +772,13 @@ function IssueDetailContent({
               reference={{ ...reference, host: reference.host ?? detail.host }}
               issue={detail}
               threadRef={threadRef}
+            />
+            <BotIssueHandoffActions
+              environmentId={environmentId}
+              provider={reference.tracker}
+              issueId={detail.displayKey}
+              url={detail.url}
+              title={detail.title}
             />
             <Button
               size="icon-xs"

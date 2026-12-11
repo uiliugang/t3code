@@ -45,11 +45,6 @@ import {
   loadThreadPullRequestsPanel,
 } from "./rightPanelSurfacePreload";
 
-const ThreadWorkItemsPanel = lazy(() =>
-  import("../work-items/WorkItemsPage").then((module) => ({
-    default: module.ThreadWorkItemsPanel,
-  })),
-);
 const WorkItemDetailPanel = lazy(() =>
   import("../work-items/WorkItemsPage").then((module) => ({
     default: module.WorkItemDetailPanel,
@@ -134,12 +129,6 @@ export function RightPanelSurfaceContent(props: {
   const gt = useGT();
   if (surface === null) return null;
   switch (surface.kind) {
-    case "tasks":
-      return (
-        <Suspense fallback={null}>
-          <ThreadWorkItemsPanel threadRef={threadRef} />
-        </Suspense>
-      );
     case "preview":
       return (
         <Suspense fallback={null}>

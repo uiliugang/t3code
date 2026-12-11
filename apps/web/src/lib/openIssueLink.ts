@@ -4,7 +4,7 @@ import type {
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import { resolveIssueLinkTarget } from "@t3tools/client-runtime/issue-links";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import type { MouseEvent } from "react";
 
 import { readIssueListPreferences } from "../components/issue/issueListPreferences";
@@ -22,6 +22,7 @@ import {
   useRightPanelStore,
 } from "../rightPanelStore";
 import { useProjects, useServerConfigs } from "../state/entities";
+import { resolveRequirementsDestinationNow } from "./requirementsRoute";
 
 /**
  * Opens an issue link beside the thread, and says whether it did. Anything else — a host no
@@ -45,6 +46,14 @@ export function useOpenIssueLink(
   const allProjects = useProjects();
   const serverConfigs = useServerConfigs();
   const navigate = useNavigate();
+  const router = useRouter();
+  // Preserve the list's current filters when the link opens another tab on the same board.
+  const currentRequirementsPatch = () => {
+    const { pathname, search } = router.state.location;
+    return (
+      pathname === "/requirements" || pathname === "/bot" ? search : {}
+    ) as RequirementSearchPatch;
+  };
   return (event, targetUrl, targetEnvironmentId, trackers) => {
     // Shift and Alt keep their browser meaning (new window, download), as on commit links.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
@@ -82,23 +91,21 @@ export function useOpenIssueLink(
         useRightPanelStore.getState().byThreadKey,
         REQUIREMENTS_PANEL_REF,
       );
-      void navigate({
-        to: "/requirements",
-        search: (previous) =>
-          patchRequirementsSearch(
-            previous as RequirementSearchPatch,
-            requirementSelection(selected),
-          ),
-      });
+      const destination = resolveRequirementsDestinationNow(
+        patchRequirementsSearch(currentRequirementsPatch(), requirementSelection(selected)),
+        environmentId,
+      );
+      void (destination.to === "/bot"
+        ? navigate({ to: "/bot", search: destination.search })
+        : navigate({ to: "/requirements", search: destination.search }));
       return true;
     }
     if (resolvedPanelRef === PULL_REQUESTS_PANEL_REF || resolvedPanelRef === ISSUES_PANEL_REF) {
       useRightPanelStore
         .getState()
         .openIssue(REQUIREMENTS_PANEL_REF, { ...surface, environmentId });
-      void navigate({
-        to: "/requirements",
-        search: requirementsSearchFromIssuesSearch({
+      const destination = resolveRequirementsDestinationNow(
+        requirementsSearchFromIssuesSearch({
           ...readIssueListPreferences(),
           selectedEnvironmentId: environmentId,
           selectedProjectId: target.ref.projectId,
@@ -108,7 +115,11 @@ export function useOpenIssueLink(
           key: target.ref.key,
           url: targetUrl,
         }),
-      });
+        environmentId,
+      );
+      void (destination.to === "/bot"
+        ? navigate({ to: "/bot", search: destination.search })
+        : navigate({ to: "/requirements", search: destination.search }));
       return true;
     }
     useRightPanelStore.getState().openIssue(resolvedPanelRef, {

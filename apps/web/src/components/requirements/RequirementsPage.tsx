@@ -47,7 +47,8 @@ import {
   useEnvironments,
   usePrimaryEnvironmentId,
 } from "../../state/environments";
-import { useProjects } from "../../state/entities";
+import { useProjects, useServerConfigs } from "../../state/entities";
+import { resolveRequirementsDestination } from "../../lib/requirementsRoute";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -184,10 +185,34 @@ export function RequirementsPage() {
   const t = useUiTranslation();
   const search = useSearch({ from: "/_chat/requirements" });
   const navigate = useNavigate({ from: "/requirements" });
+  const redirect = useNavigate();
   const primary = usePrimaryEnvironmentId();
   const connected = useConnectedEnvironmentIds();
+  const serverConfigs = useServerConfigs();
   const environmentId =
     search.environmentId ?? primary ?? search.detailEnvironmentId ?? connected[0];
+  // Bot-owned environments fold the board into the ledger; keep the old URL working by handing
+  // the whole search over so deep links still open the same detail surface.
+  const destination = resolveRequirementsDestination({
+    connectedEnvironmentIds: connected,
+    serverConfigs,
+    preferredEnvironmentId: search.environmentId ?? search.detailEnvironmentId ?? primary,
+    search,
+  });
+  const redirectsToBot = destination.to === "/bot";
+  const redirectSearch = redirectsToBot ? JSON.stringify(destination.search) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors an external location change (Bot's ledger) into this route
+  useEffect(() => {
+    if (redirectSearch === null) return;
+    void redirect({ to: "/bot", search: JSON.parse(redirectSearch), replace: true });
+  }, [redirect, redirectSearch]);
+  if (redirectsToBot) {
+    return (
+      <SidebarInset className="flex h-dvh items-center justify-center overflow-hidden">
+        <Spinner />
+      </SidebarInset>
+    );
+  }
   return environmentId ? (
     <SidebarInset className="h-dvh overflow-hidden">
       <RequirementBoard
@@ -432,6 +457,18 @@ export function RequirementBoard({
   const [creatingIssue, setCreatingIssue] = useState<IssueProvider | null>(null);
   const [creatingTracker, setCreatingTracker] = useState<TrackerCreateTarget | null>(null);
   const [creatingLocal, setCreatingLocal] = useState<ProjectId | null>(null);
+  const [createMenuRequested, setCreateMenuRequested] = useState(false);
+  // The command palette's "new external issue" arrives as a search flag; keep the picker open
+  // until the reader closes it, then clear the flag so closing does not reopen it.
+  const createMenuOpen = search.create === "external" || createMenuRequested;
+  const setCreateMenuOpen = (open: boolean) => {
+    setCreateMenuRequested(open);
+    if (!open && search.create === "external") updateSearch({ create: undefined });
+  };
+  const onCreateMenuOpenChange = (open: boolean) => {
+    setCreateMenuRequested(open);
+    if (!open) updateSearch({ create: undefined });
+  };
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const retries = useRef(new Map<string, import("@t3tools/contracts").CommandId>());
@@ -861,15 +898,19 @@ export function RequirementBoard({
             <div className="flex shrink-0 items-center gap-1.5">
               {mode === "board" ? (
                 <RequirementCreateMenu
+                  open={createMenuOpen}
+                  onOpenChange={onCreateMenuOpenChange}
                   createTrackerIssue={(id, target) => {
                     setCreatingEnvironmentId(id);
                     setCreatingTracker(target);
+                    setCreateMenuOpen(false);
                   }}
                   environments={visibleEnvironments}
                   {...(search.projectId ? { projectId: search.projectId } : {})}
                   createIssue={(id, provider) => {
                     setCreatingEnvironmentId(id);
                     setCreatingIssue(provider);
+                    setCreateMenuOpen(false);
                   }}
                   createLocal={(id, projectId) => {
                     setCreatingEnvironmentId(id);
