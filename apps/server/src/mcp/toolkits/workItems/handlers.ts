@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as WorkItems from "../../../work-items/WorkItemService.ts";
 import { executionIsActive } from "../../../work-items/decide.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
+import { isBotCaller } from "../../McpInvocationContext.ts";
 import { assertTargetWithinLimits, readCaller, unavailable } from "../../threadAccess.ts";
 import { resolveRuntimeMode, resolveInteractionMode } from "../../delegatedTaskModes.ts";
 import { WorkItemToolkit } from "./tools.ts";
@@ -30,7 +31,8 @@ const mutate = Effect.fn("WorkItemMcp.mutate")(function* (input: WorkItemCommand
       );
     }
   }
-  if (context.caller !== undefined) {
+  // The Bot coordinates tasks across projects; a coding thread stays confined to its own.
+  if (context.caller !== undefined && !isBotCaller(context.scope)) {
     const target =
       input.type === "create"
         ? undefined
@@ -121,9 +123,10 @@ export const layer = McpToolAccess.toLayer(WorkItemToolkit, {
     Effect.gen(function* () {
       const context = yield* readCaller();
       const service = yield* WorkItems.WorkItemService;
-      return yield* service
-        .list({ ...input, projectId: input.projectId ?? context.caller?.projectId })
-        .pipe(Effect.mapError(unavailable));
+      const projectId = isBotCaller(context.scope)
+        ? input.projectId
+        : (input.projectId ?? context.caller?.projectId);
+      return yield* service.list({ ...input, projectId }).pipe(Effect.mapError(unavailable));
     }),
   ),
   work_item_get: McpToolAccess.reads((input) =>
@@ -131,6 +134,7 @@ export const layer = McpToolAccess.toLayer(WorkItemToolkit, {
       const context = yield* readCaller();
       const service = yield* WorkItems.WorkItemService;
       const item = yield* service.get(input.id).pipe(Effect.mapError(unavailable));
+      if (isBotCaller(context.scope)) return item;
       const projectId = input.projectId ?? context.caller?.projectId;
       if (
         projectId !== undefined &&

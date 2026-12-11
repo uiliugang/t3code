@@ -120,10 +120,9 @@ export const WorkItemToolkit = Toolkit.make(
       "Start only requested participants with the current specRevision. Each gets its own thread/checkout; providers/models may run concurrently. Retry with the same commandId.",
     parameters: start.mapFields(({ type: _type, participants: _participants, ...fields }) => ({
       ...fields,
-      participants: Schema.Array(WorkItemParticipant.mapFields(Struct.omit(["sideChatOf"]))).check(
-        Schema.isMinLength(1),
-        Schema.isMaxLength(20),
-      ),
+      participants: Schema.Array(
+        WorkItemParticipant.mapFields(Struct.omit(["sideChatOf", "readOnlyWorkspace"])),
+      ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
     })),
     success: WorkItemMutationResult,
   })

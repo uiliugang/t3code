@@ -1,12 +1,18 @@
 import {
+  BOT_ROUTER_INBOX_KIND_PRIORITY,
   BotLaneEnsureError,
   type BotLaneEnsureInput,
   type BotLaneEnsureResult,
+  type BotRouterConfirmIssueCreateResult,
   type BotRouterDismissInboxItemResult,
+  type BotRouterInboxDeliveryPayload,
+  type BotRouterInboxIssueCreatePayload,
   type BotRouterInboxItem,
   type BotRouterInboxItemKind,
   type BotRouterOverviewSnapshot,
   type BotSupervisionLaneSummary,
+  type BranchIssueRef,
+  type IssueSource,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ShellThreadStatus,
   type OrchestrationV2ThreadShell,
@@ -15,6 +21,7 @@ import {
   type ServerSettings,
   type ThreadId,
   CommandId,
+  WorkItemError,
   IsoDateTime,
   MessageId,
   NonNegativeInt,
@@ -22,6 +29,7 @@ import {
   botLaneTargetThreadId,
   botLaneThreadIdFor,
   isBotLaneThreadId,
+  parseBranchIssueUrl,
 } from "@t3tools/contracts";
 import { modelSelectionCommandType, modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -43,20 +51,18 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import * as DeliveryAutomation from "../work-items/DeliveryAutomationService.ts";
+import * as TrackerIssues from "../issue/IssueService.ts";
+import * as RequirementIssues from "../sourceControl/IssueService.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
+import * as WorkItems from "../work-items/WorkItemService.ts";
 import { BotLaneStateStore } from "./BotLaneStateStore.ts";
+import { deriveDeliveryAttention } from "./botDeliveryDerivation.ts";
 import { resolveBotModelSelection, resolveRuntimeModeForProvider } from "./BotService.ts";
 import { BOT_FOLDER } from "./botCharter.ts";
 
 const MAX_INBOX_ITEMS = 100;
-
-const INBOX_PRIORITY: Readonly<Record<BotRouterInboxItemKind, number>> = {
-  approval: 0,
-  user_input: 1,
-  watchdog_circuit_open: 2,
-  watchdog_confirmation: 3,
-  milestone_ready: 4,
-  mention: 5,
-};
+const MAX_DELIVERY_BLOCKERS = 20;
 
 interface LaneState {
   readonly targetThreadId: ThreadId;
@@ -73,14 +79,16 @@ interface InboxEntry {
   readonly id: string;
   readonly kind: BotRouterInboxItemKind;
   readonly dedupeKey: string;
-  readonly targetThreadId: ThreadId;
+  readonly targetThreadId: ThreadId | null;
   targetTitle: string;
   readonly laneThreadId: ThreadId | null;
   summary: string;
-  readonly detail: string | null;
+  detail: string | null;
   readonly requestId: RuntimeRequestId | null;
   readonly createdAtMs: number;
   resolvedAtMs: number | null;
+  readonly delivery?: BotRouterInboxDeliveryPayload | undefined;
+  issueCreate?: BotRouterInboxIssueCreatePayload | undefined;
 }
 
 export interface BotSupervisionLaneDispatchInput {
@@ -124,6 +132,18 @@ export class BotSupervisionLaneService extends Context.Service<
     readonly resolveInboxItems: (input: BotSupervisionResolveInboxInput) => Effect.Effect<void>;
     readonly dismissInboxItem: (itemId: string) => Effect.Effect<BotRouterDismissInboxItemResult>;
     readonly getRouterOverview: () => Effect.Effect<BotRouterOverviewSnapshot>;
+    /** Put a proposed external issue in the Router inbox for explicit confirmation. */
+    readonly proposeIssueCreate: (
+      input: BotRouterInboxIssueCreatePayload,
+    ) => Effect.Effect<BotRouterInboxItem>;
+    /** Claim and execute one `issue_create_confirm` card, idempotently. */
+    readonly confirmIssueCreate: (
+      itemId: string,
+    ) => Effect.Effect<BotRouterConfirmIssueCreateResult>;
+    /** Execute an explicitly confirmed proposal, resolving any matching pending card. */
+    readonly executeIssueCreateProposal: (
+      payload: BotRouterInboxIssueCreatePayload,
+    ) => Effect.Effect<BotRouterConfirmIssueCreateResult>;
   }
 >()("t3/assistant/BotSupervisionLaneService") {}
 
@@ -171,6 +191,13 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
+  const workItems = yield* Effect.serviceOption(WorkItems.WorkItemService);
+  const deliveryAutomation = yield* Effect.serviceOption(
+    DeliveryAutomation.DeliveryAutomationService,
+  );
+  const trackerIssues = yield* Effect.serviceOption(TrackerIssues.IssueService);
+  const requirementIssues = yield* Effect.serviceOption(RequirementIssues.IssueService);
+  const threadIssues = yield* Effect.serviceOption(ThreadIssueService.ThreadIssueService);
 
   const mutex = yield* Semaphore.make(1);
   const lanes = new Map<ThreadId, LaneState>();
@@ -185,6 +212,352 @@ const make = Effect.gen(function* () {
 
   const randomId = Effect.fnUntraced(function* () {
     return yield* random.uuidV4().pipe(Effect.orElseSucceed(() => "fallback"));
+  });
+
+  /** Proposal dedupe keys whose external creation is running, so both entry points share one claim. */
+  const issueCreateInFlight = new Set<string>();
+
+  const issueDedupeKey = (payload: BotRouterInboxIssueCreatePayload): string =>
+    [
+      "issue_create",
+      payload.projectId,
+      payload.tracker,
+      payload.scope ?? "",
+      payload.host ?? "",
+      payload.sourceThreadId ?? "",
+      payload.workItemId ?? "",
+      payload.title,
+    ].join("\0");
+
+  const supervisedLaneThreadId = (
+    threadId: ThreadId | null,
+    settings: Pick<
+      ServerSettings,
+      "botThreadId" | "botGlobalSupervision" | "botWatchedThreadIds" | "botExcludedThreadIds"
+    > | null,
+    byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+  ): ThreadId | null => {
+    if (threadId === null || settings === null) return null;
+    const shell = byId.get(threadId);
+    return shell !== undefined && isSupervisedTarget(shell, settings)
+      ? botLaneThreadIdFor(threadId)
+      : null;
+  };
+
+  const isSupervisedThread = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (settings === null) return false;
+    const shell = yield* projections
+      .getThreadShell(threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    return shell !== null && isSupervisedTarget(shell, settings);
+  });
+
+  const failedIssueCreate = (message: string): BotRouterConfirmIssueCreateResult => ({
+    ok: false,
+    workItemId: null,
+    issueUrl: null,
+    threadId: null,
+    sideChatThreadId: null,
+    message,
+  });
+
+  const failureMessage = (error: unknown): string =>
+    typeof (error as { readonly message?: unknown } | null)?.message === "string"
+      ? String((error as { readonly message: string }).message)
+      : "Could not create the issue.";
+
+  const attachGithubIssue = Effect.fnUntraced(function* (
+    payload: BotRouterInboxIssueCreatePayload,
+    issue: BranchIssueRef,
+  ) {
+    if (Option.isNone(workItems)) return null;
+    const service = workItems.value;
+    if (payload.workItemId !== undefined) {
+      const item = yield* service.get(payload.workItemId);
+      if (item.projectId !== payload.projectId)
+        return yield* new WorkItemError({
+          code: "invalid_request",
+          message: "The chosen task belongs to another project.",
+        });
+      yield* service.mutate({
+        type: "link_issue",
+        commandId: CommandId.make(`bot-issue-link:${item.id}:${issue.id}:${yield* randomId()}`),
+        id: item.id,
+        expectedVersion: item.version,
+        issue,
+      });
+      return item.id;
+    }
+    if (payload.sourceThreadId !== undefined) {
+      const thread = yield* threadManagement.getThreadShell(payload.sourceThreadId);
+      if (thread !== null && thread.projectId === payload.projectId) {
+        const linked = yield* service.associateIssue({
+          projectId: payload.projectId,
+          threadId: payload.sourceThreadId,
+          issue,
+          title: payload.title,
+        });
+        return linked.id;
+      }
+    }
+    const created = (yield* service.mutate({
+      type: "create",
+      commandId: CommandId.make(`bot-issue-work-item:${yield* randomId()}`),
+      projectId: payload.projectId,
+      title: payload.title,
+      description: payload.body ?? "",
+      constraints: [],
+      acceptanceCriteria: [],
+      priority: "P2",
+      sources: [],
+    })).item;
+    yield* service.mutate({
+      type: "link_issue",
+      commandId: CommandId.make(`bot-issue-link:${created.id}:${issue.id}:${yield* randomId()}`),
+      id: created.id,
+      expectedVersion: created.version,
+      issue,
+    });
+    return created.id;
+  });
+
+  const runIssueCreateProposal = (
+    payload: BotRouterInboxIssueCreatePayload,
+  ): Effect.Effect<BotRouterConfirmIssueCreateResult> =>
+    Effect.result(
+      Effect.gen(function* () {
+        const commandId = CommandId.make(`bot-issue-create:${yield* randomId()}`);
+        if (payload.tracker === "meituan") {
+          if (Option.isNone(requirementIssues) || Option.isNone(deliveryAutomation))
+            return failedIssueCreate("Issue creation is unavailable in this environment.");
+          const resolved = yield* requirementIssues.value.sources({
+            projectIds: [payload.projectId],
+          });
+          const source = (resolved[0]?.sources ?? []).find(
+            (candidate: IssueSource) =>
+              candidate.provider === "meituan" &&
+              (payload.scope === undefined || candidate.scope === payload.scope) &&
+              (payload.host === undefined || candidate.host === payload.host),
+          );
+          if (source === undefined)
+            return failedIssueCreate("Choose a Meituan issue source configured for this project.");
+          const created = yield* deliveryAutomation.value.createIssueFromProposal({
+            commandId,
+            projectId: payload.projectId,
+            source,
+            title: payload.title,
+            body: payload.body,
+            sourceThreadId: payload.sourceThreadId,
+          });
+          return {
+            ok: true,
+            workItemId: created.item.id,
+            issueUrl: created.item.delivery?.issue.url ?? null,
+            threadId: null,
+            sideChatThreadId: created.threadId,
+            message: "Creating the Meituan issue in its assigned side chat.",
+          } satisfies BotRouterConfirmIssueCreateResult;
+        }
+
+        if (Option.isNone(trackerIssues))
+          return failedIssueCreate("Issue creation is unavailable in this environment.");
+        const resolved = yield* trackerIssues.value.projectScope(
+          payload.projectId,
+          payload.scope === undefined ? undefined : { scope: payload.scope },
+        );
+        if (payload.tracker !== resolved.tracker)
+          return failedIssueCreate(`This project is not bound to the ${payload.tracker} tracker.`);
+        const created = yield* trackerIssues.value.create({
+          projectId: payload.projectId,
+          tracker: resolved.tracker,
+          host: resolved.host,
+          scope: resolved.scope,
+          title: payload.title,
+          body: payload.body ?? "",
+          labels: payload.labels ?? [],
+          assignees: payload.assignees ?? [],
+        });
+        // The external issue already exists, so resolving its card and the best-effort local
+        // association must finish even if this fiber is interrupted: otherwise a retry could
+        // create a duplicate external issue.
+        return yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* resolveIssueCreateCards(payload);
+            const parsed = parseBranchIssueUrl(created.url);
+            if (parsed !== null) {
+              const attached = yield* Effect.result(attachGithubIssue(payload, parsed));
+              const warning = attached._tag === "Failure" ? failureMessage(attached.failure) : null;
+              return {
+                ok: true,
+                workItemId: attached._tag === "Success" ? attached.success : null,
+                issueUrl: created.url,
+                threadId: payload.sourceThreadId ?? null,
+                sideChatThreadId: null,
+                message:
+                  warning === null
+                    ? `Created issue ${created.url}.`
+                    : `Created issue ${created.url}, but linking it locally failed: ${warning}`,
+              } satisfies BotRouterConfirmIssueCreateResult;
+            }
+            let warning: string | null = null;
+            if (payload.sourceThreadId !== undefined && Option.isSome(threadIssues)) {
+              const linked = yield* Effect.result(
+                threadIssues.value.link({
+                  threadId: payload.sourceThreadId,
+                  ref: {
+                    projectId: payload.projectId,
+                    tracker: resolved.tracker,
+                    host: resolved.host,
+                    scope: resolved.scope,
+                    key: created.key,
+                  },
+                  url: created.url,
+                  displayKey: created.displayKey,
+                  title: payload.title,
+                  source: "agent",
+                }),
+              );
+              if (linked._tag === "Failure") warning = failureMessage(linked.failure);
+            }
+            return {
+              ok: true,
+              workItemId: null,
+              issueUrl: created.url,
+              threadId: payload.sourceThreadId ?? null,
+              sideChatThreadId: null,
+              message:
+                warning === null
+                  ? `Created issue ${created.url}.`
+                  : `Created issue ${created.url}, but linking it locally failed: ${warning}`,
+            } satisfies BotRouterConfirmIssueCreateResult;
+          }),
+        );
+      }),
+    ).pipe(
+      Effect.map((result) =>
+        result._tag === "Success"
+          ? result.success
+          : failedIssueCreate(failureMessage(result.failure)),
+      ),
+    );
+
+  const resolveIssueCreateCards = Effect.fnUntraced(function* (
+    payload: BotRouterInboxIssueCreatePayload,
+  ) {
+    const dedupeKey = issueDedupeKey(payload);
+    const atMs = yield* nowMs();
+    // Resolution must complete even when the creating fiber is being interrupted: otherwise a
+    // created issue could leave its card pending and invite a duplicate retry.
+    yield* Effect.uninterruptible(
+      mutex.withPermit(
+        Effect.sync(() => {
+          for (const entry of inbox) {
+            if (entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null)
+              entry.resolvedAtMs = atMs;
+          }
+        }),
+      ),
+    );
+  });
+
+  const releaseIssueCreate = (dedupeKey: string) =>
+    mutex.withPermit(
+      Effect.sync(() => {
+        issueCreateInFlight.delete(dedupeKey);
+      }),
+    );
+
+  const executeIssueCreateProposal: BotSupervisionLaneService["Service"]["executeIssueCreateProposal"] =
+    Effect.fn("BotSupervisionLaneService.executeIssueCreateProposal")(function* (payload) {
+      const dedupeKey = issueDedupeKey(payload);
+      const claimed = yield* mutex.withPermit(
+        Effect.sync(() => {
+          if (issueCreateInFlight.has(dedupeKey)) return false;
+          issueCreateInFlight.add(dedupeKey);
+          return true;
+        }),
+      );
+      if (!claimed) return failedIssueCreate("This issue proposal is already being created.");
+      const result = yield* runIssueCreateProposal(payload).pipe(
+        Effect.tap((value) => (value.ok ? resolveIssueCreateCards(payload) : Effect.void)),
+        Effect.ensuring(releaseIssueCreate(dedupeKey)),
+      );
+      return result;
+    });
+
+  const proposeIssueCreate: BotSupervisionLaneService["Service"]["proposeIssueCreate"] = Effect.fn(
+    "BotSupervisionLaneService.proposeIssueCreate",
+  )(function* (input) {
+    const dedupeKey = issueDedupeKey(input);
+    const laneThreadId =
+      input.sourceThreadId !== undefined && (yield* isSupervisedThread(input.sourceThreadId))
+        ? botLaneThreadIdFor(input.sourceThreadId)
+        : null;
+    const atMs = yield* nowMs();
+    return yield* mutex.withPermit(
+      Effect.sync(() => {
+        const existing = inbox.find(
+          (entry) => entry.dedupeKey === dedupeKey && entry.resolvedAtMs === null,
+        );
+        if (existing !== undefined) {
+          existing.targetTitle = input.title;
+          existing.summary = `Create ${input.tracker} issue: ${input.title}`;
+          existing.detail = input.body === undefined ? null : truncate(input.body, 280);
+          existing.issueCreate = input;
+          return toInboxItemOf(existing);
+        }
+        inboxSequence += 1;
+        const entry: InboxEntry = {
+          id: `bot-router-inbox:${inboxSequence}`,
+          kind: "issue_create_confirm",
+          dedupeKey,
+          targetThreadId: input.sourceThreadId ?? null,
+          targetTitle: input.title,
+          laneThreadId,
+          summary: `Create ${input.tracker} issue: ${input.title}`,
+          detail: input.body === undefined ? null : truncate(input.body, 280),
+          requestId: null,
+          createdAtMs: atMs,
+          resolvedAtMs: null,
+          issueCreate: input,
+        };
+        inbox.push(entry);
+        trimInbox();
+        return toInboxItemOf(entry);
+      }),
+    );
+  });
+
+  const confirmIssueCreate: BotSupervisionLaneService["Service"]["confirmIssueCreate"] = Effect.fn(
+    "BotSupervisionLaneService.confirmIssueCreate",
+  )(function* (itemId) {
+    const claimed = yield* mutex.withPermit(
+      Effect.sync(() => {
+        const entry = inbox.find((candidate) => candidate.id === itemId);
+        if (
+          entry === undefined ||
+          entry.kind !== "issue_create_confirm" ||
+          entry.resolvedAtMs !== null ||
+          entry.issueCreate === undefined
+        )
+          return { tag: "missing" as const };
+        if (issueCreateInFlight.has(entry.dedupeKey)) return { tag: "busy" as const };
+        issueCreateInFlight.add(entry.dedupeKey);
+        return { tag: "claimed" as const, dedupeKey: entry.dedupeKey, payload: entry.issueCreate };
+      }),
+    );
+    if (claimed.tag !== "claimed")
+      return failedIssueCreate(
+        claimed.tag === "busy"
+          ? "This issue proposal is already being created."
+          : "This issue proposal is no longer pending.",
+      );
+    const result = yield* runIssueCreateProposal(claimed.payload).pipe(
+      Effect.tap((value) => (value.ok ? resolveIssueCreateCards(claimed.payload) : Effect.void)),
+      Effect.ensuring(releaseIssueCreate(claimed.dedupeKey)),
+    );
+    return result;
   });
 
   const stateFor = (targetThreadId: ThreadId, targetTitle: string): LaneState => {
@@ -721,15 +1094,20 @@ const make = Effect.gen(function* () {
   const dismissInboxItem: BotSupervisionLaneService["Service"]["dismissInboxItem"] = Effect.fn(
     "BotSupervisionLaneService.dismissInboxItem",
   )(function* (itemId) {
-    const entry = inbox.find((candidate) => candidate.id === itemId);
-    if (entry === undefined || entry.resolvedAtMs !== null) {
-      return { ok: false } satisfies BotRouterDismissInboxItemResult;
-    }
-    entry.resolvedAtMs = yield* nowMs();
-    return { ok: true } satisfies BotRouterDismissInboxItemResult;
+    const atMs = yield* nowMs();
+    return yield* mutex.withPermit(
+      Effect.sync(() => {
+        const entry = inbox.find((candidate) => candidate.id === itemId);
+        if (entry === undefined || entry.resolvedAtMs !== null) {
+          return { ok: false } satisfies BotRouterDismissInboxItemResult;
+        }
+        entry.resolvedAtMs = atMs;
+        return { ok: true } satisfies BotRouterDismissInboxItemResult;
+      }),
+    );
   });
 
-  const toInboxItem = (entry: InboxEntry): BotRouterInboxItem => ({
+  const toInboxItemOf = (entry: InboxEntry): BotRouterInboxItem => ({
     id: entry.id,
     kind: entry.kind,
     targetThreadId: entry.targetThreadId,
@@ -743,6 +1121,8 @@ const make = Effect.gen(function* () {
       entry.resolvedAtMs === null
         ? null
         : IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(entry.resolvedAtMs))),
+    ...(entry.delivery === undefined ? {} : { delivery: entry.delivery }),
+    ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
   });
 
   const laneSummaryFor = Effect.fnUntraced(function* (
@@ -824,14 +1204,59 @@ const make = Effect.gen(function* () {
             { concurrency: 1 },
           );
 
-    const inboxItems = inbox
-      .filter((entry) => entry.resolvedAtMs === null)
-      .toSorted(
-        (left, right) =>
-          INBOX_PRIORITY[left.kind] - INBOX_PRIORITY[right.kind] ||
-          right.createdAtMs - left.createdAtMs,
-      )
-      .map(toInboxItem);
+    // Delivery blockers are derived live from persisted tasks rather than held in memory, so a
+    // restart, a confirmation, or a sync never leaves a stale card behind.
+    const deliveryItems: Array<BotRouterInboxItem> = [];
+    if (Option.isSome(workItems) && settings !== null) {
+      const persisted = yield* workItems.value
+        .listActiveFull(100)
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const item of persisted) {
+        if (deliveryItems.length >= MAX_DELIVERY_BLOCKERS) break;
+        const attention = deriveDeliveryAttention(item);
+        if (attention === null) continue;
+        const targetThreadId = item.sources.at(-1)?.threadId ?? null;
+        deliveryItems.push({
+          id: `delivery:${item.id}:v${item.version}:${attention.reason}`,
+          kind: "delivery_attention",
+          targetThreadId,
+          targetTitle: item.title,
+          laneThreadId: supervisedLaneThreadId(targetThreadId, settings, byId),
+          summary: attention.summary,
+          detail: null,
+          requestId: null,
+          createdAt: item.updatedAt,
+          resolvedAt: null,
+          delivery: {
+            workItemId: item.id,
+            projectId: item.projectId,
+            workItemVersion: item.version,
+            scopeRevision: item.delivery!.scope.revision,
+            provider: item.delivery!.issue.provider,
+            issueId: item.delivery!.issue.id,
+            issueUrl: item.delivery!.issue.url,
+            repository: item.delivery!.issue.repository,
+            reason: attention.reason,
+            progress: attention.progress,
+            requiredPullRequests: NonNegativeInt.make(attention.requiredPullRequests),
+            mergedPullRequests: NonNegativeInt.make(attention.mergedPullRequests),
+            changedServices: NonNegativeInt.make(attention.changedServices),
+            releasedServices: NonNegativeInt.make(attention.releasedServices),
+            canConfirmScope: attention.canConfirmScope,
+            canRefreshDelivery: attention.canRefreshDelivery,
+          } satisfies BotRouterInboxDeliveryPayload,
+        } satisfies BotRouterInboxItem);
+      }
+    }
+
+    const inboxItems = [
+      ...inbox.filter((entry) => entry.resolvedAtMs === null).map(toInboxItemOf),
+      ...deliveryItems,
+    ].toSorted(
+      (left, right) =>
+        BOT_ROUTER_INBOX_KIND_PRIORITY[left.kind] - BOT_ROUTER_INBOX_KIND_PRIORITY[right.kind] ||
+        right.createdAt.localeCompare(left.createdAt),
+    );
 
     return {
       enabled: settings?.botEnabled ?? false,
@@ -856,6 +1281,9 @@ const make = Effect.gen(function* () {
     resolveInboxItems,
     dismissInboxItem,
     getRouterOverview,
+    proposeIssueCreate,
+    confirmIssueCreate,
+    executeIssueCreateProposal,
   });
 });
 

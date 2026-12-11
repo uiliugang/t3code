@@ -726,14 +726,27 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
-// The watchdog, its lane store, and the supervision lane share one instance: memoization is by
-// layer reference, so the reactor, watchdog, WS handlers, and MCP all see the same lane state.
-// The inspector and lane service are provided *under* the watchdog: as siblings they would never
-// be visible to `Effect.serviceOption` inside it, leaving production with `Option.none()`.
+// One memoized instance serves the reactor, watchdog, WS handlers, and MCP. Delivery automation
+// and tracker services are provided *under* the lane service, so its `Effect.serviceOption`
+// resolves to `Option.some` in production rather than building a second instance.
+const layerDeliveryAutomation = DeliveryAutomation.layer.pipe(
+  Layer.provide(layerSourceControlRepositoryService),
+);
+const layerIssueServiceWithSourceControl = layerIssueService.pipe(
+  Layer.provide(layerSourceControlRepositoryService),
+);
+
 const layerBotLaneServices = Layer.mergeAll(
   BotSemanticInspector.layer,
   BotSupervisionLaneService.layer,
-).pipe(Layer.provideMerge(BotLaneStateStore.layer), Layer.provideMerge(BotService.layer));
+).pipe(
+  Layer.provideMerge(BotLaneStateStore.layer),
+  Layer.provideMerge(BotService.layer),
+  Layer.provide(layerDeliveryAutomation),
+  Layer.provide(layerIssueServiceWithSourceControl),
+  Layer.provide(layerSourceControlRepositoryService),
+  Layer.provide(layerThreadIssueService),
+);
 
 const layerBotWatchdogServices = BotWatchdogService.layer.pipe(
   Layer.provideMerge(layerBotLaneServices),
@@ -814,7 +827,7 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
-  DeliveryAutomation.layer.pipe(Layer.provide(layerSourceControlRepositoryService)),
+  layerDeliveryAutomation,
   DeliverySync.layer.pipe(
     Layer.provide(layerSourceControlRepositoryService),
     Layer.provide(McmRelease.layer.pipe(Layer.provide(ProcessRunner.layer))),
@@ -1115,7 +1128,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
   Layer.provide(layerPullRequestService),
   Layer.provide(layerThreadIssueService),
-  Layer.provide(layerIssueService.pipe(Layer.provide(layerSourceControlRepositoryService))),
+  Layer.provide(layerIssueServiceWithSourceControl),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
     Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(

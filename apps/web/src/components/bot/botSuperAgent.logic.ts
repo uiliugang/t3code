@@ -1,6 +1,6 @@
+import { rankBotRouterInboxItems } from "@t3tools/client-runtime/bot-inbox";
 import type {
   BotRouterInboxItem,
-  BotRouterInboxItemKind,
   BotWatchdogHealthStatus,
   BotWatchdogTargetSnapshot,
 } from "@t3tools/contracts";
@@ -212,30 +212,7 @@ export function countOpenCircuits(targets: readonly BotWatchdogTargetSnapshot[])
   return targets.filter((target) => target.circuitState === "open").length;
 }
 
-function inboxItemRank(kind: BotRouterInboxItemKind): number {
-  switch (kind) {
-    case "watchdog_circuit_open":
-      return 0;
-    case "watchdog_confirmation":
-      return 1;
-    case "approval":
-      return 2;
-    case "user_input":
-      return 3;
-    case "milestone_ready":
-      return 4;
-    case "mention":
-      return 5;
-  }
-}
-
 /** Unresolved high-signal items, most urgent first; resolved items are dropped. */
 export function rankInboxItems(items: readonly BotRouterInboxItem[]): BotRouterInboxItem[] {
-  return items
-    .filter((item) => item.resolvedAt === null)
-    .sort((left, right) => {
-      const rankDelta = inboxItemRank(left.kind) - inboxItemRank(right.kind);
-      if (rankDelta !== 0) return rankDelta;
-      return right.createdAt.localeCompare(left.createdAt);
-    });
+  return rankBotRouterInboxItems(items);
 }

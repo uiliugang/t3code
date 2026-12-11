@@ -90,6 +90,28 @@ export class WorkItemService extends Context.Service<
       expectedVersion: number,
       delivery: WorkItemDelivery,
     ) => Effect.Effect<WorkItem, WorkItemError>;
+    /** Every unarchived item, newest first, read straight from SQL for live derivation. */
+    readonly listActiveFull: (
+      limit?: number,
+    ) => Effect.Effect<ReadonlyArray<WorkItem>, WorkItemError>;
+    /** Unarchived zero-form Todos, filtered in SQL so delivery items never crowd them out. */
+    readonly listTodos: (input: {
+      readonly projectId?: ProjectId | undefined;
+      readonly includeDone?: boolean | undefined;
+      readonly limit?: number | undefined;
+    }) => Effect.Effect<ReadonlyArray<WorkItem>, WorkItemError>;
+    /** Bind a zero-form Todo to a launched thread and move it into progress. */
+    readonly attachTodoThread: (input: {
+      readonly id: WorkItemId;
+      readonly projectId: ProjectId;
+      readonly threadId: ThreadId;
+      readonly title: string;
+    }) => Effect.Effect<WorkItem, WorkItemError>;
+    /** Archive or unarchive a zero-form Todo that has no external delivery. */
+    readonly archiveTodo: (input: {
+      readonly id: WorkItemId;
+      readonly archived: boolean;
+    }) => Effect.Effect<WorkItem, WorkItemError>;
   }
 >()("t3/work-items/WorkItemService") {}
 
@@ -175,7 +197,7 @@ const make = Effect.gen(function* () {
     const eventJson = yield* encodeJson(payload);
     const activeCount = item.executions.filter(executionIsActive).length;
     yield* sql`INSERT INTO work_items (id, project_id, updated_at, active_count, item_json) VALUES (${item.id}, ${item.projectId}, ${item.updatedAt}, ${activeCount}, ${json})
-      ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, active_count = excluded.active_count, item_json = excluded.item_json`;
+      ON CONFLICT(id) DO UPDATE SET project_id = excluded.project_id, updated_at = excluded.updated_at, active_count = excluded.active_count, item_json = excluded.item_json`;
     yield* sql`INSERT INTO work_item_events (work_item_id, event_type, occurred_at, payload_json)
       VALUES (${item.id}, ${eventType}, ${item.updatedAt}, ${eventJson})`;
   });
@@ -260,6 +282,33 @@ const make = Effect.gen(function* () {
       nextCursor: items.length > limit && last ? { updatedAt: last.updatedAt, id: last.id } : null,
     };
   }, Effect.mapError(persistenceError));
+  const listActiveFull = Effect.fn("WorkItemService.listActiveFull")(function* (limit?: number) {
+    const rows = yield* sql<{
+      item_json: string;
+    }>`SELECT item_json FROM work_items WHERE json_extract(item_json, '$.archived') = 0 ORDER BY updated_at DESC, id DESC LIMIT ${limit ?? 100}`;
+    return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
+  }, Effect.mapError(persistenceError));
+  const listTodos = Effect.fn("WorkItemService.listTodos")(function* (input: {
+    projectId?: ProjectId | undefined;
+    includeDone?: boolean | undefined;
+    limit?: number | undefined;
+  }) {
+    const projectFilter =
+      input.projectId === undefined ? sql`1 = 1` : sql`project_id = ${input.projectId}`;
+    const doneFilter =
+      input.includeDone === true ? sql`1 = 1` : sql`json_extract(item_json, '$.status') <> 'done'`;
+    const rows = yield* sql<{
+      item_json: string;
+    }>`SELECT item_json FROM work_items
+      WHERE json_extract(item_json, '$.archived') = 0
+        AND json_extract(item_json, '$.delivery') IS NULL
+        AND ${projectFilter}
+        AND ${doneFilter}
+      ORDER BY updated_at DESC, id DESC
+      LIMIT ${input.limit ?? 100}`;
+    return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
+  }, Effect.mapError(persistenceError));
+
   const updateExecution = Effect.fn("WorkItemService.updateExecution")(function* (
     itemId: WorkItemId,
     executionId: WorkItemExecutionId,
@@ -680,6 +729,9 @@ const make = Effect.gen(function* () {
                               runtimeMode: execution.runtimeMode,
                               interactionMode: execution.interactionMode,
                               workspaceStrategy: execution.workspaceStrategy,
+                              ...(execution.readOnlyWorkspace === true
+                                ? { readOnlyWorkspace: true }
+                                : {}),
                               createdBy: caller === null ? "user" : "agent",
                               creationSource: "server",
                               initialMessage: {
@@ -1316,6 +1368,98 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  const attachTodoThread = Effect.fn("WorkItemService.attachTodoThread")(function* (input: {
+    id: WorkItemId;
+    projectId: ProjectId;
+    threadId: ThreadId;
+    title: string;
+  }) {
+    const result = yield* writes
+      .withPermits(1)(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const item = yield* get(input.id);
+            if (item.delivery !== undefined)
+              return yield* new WorkItemError({
+                code: "invalid_request",
+                message: "This task tracks an external delivery, not a simple Todo.",
+              });
+            if (item.archived || item.status === "done")
+              return yield* new WorkItemError({
+                code: "invalid_request",
+                message: "Start the conversation from an open Todo.",
+              });
+            yield* requireProject(input.projectId);
+            const thread = yield* threads.getThreadShell(input.threadId);
+            if (thread === null || thread.projectId !== input.projectId)
+              return yield* new WorkItemError({
+                code: "invalid_request",
+                message: "The launched conversation must belong to the target project.",
+              });
+            const now = yield* nowIso;
+            const sourceTitle = input.title.slice(0, 300);
+            const alreadyLinked = item.sources.some((source) => source.threadId === input.threadId);
+            const next: WorkItem = {
+              ...item,
+              projectId: input.projectId,
+              status: item.status === "todo" ? "in_progress" : item.status,
+              sources: alreadyLinked
+                ? item.sources
+                : [...item.sources, { threadId: input.threadId, title: sourceTitle }],
+              version: item.version + 1,
+              updatedAt: now,
+            };
+            yield* save(next, "todo.thread_attached", {
+              threadId: input.threadId,
+              projectId: input.projectId,
+            });
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(persistenceError));
+    yield* notify;
+    return result;
+  });
+
+  const archiveTodo = Effect.fn("WorkItemService.archiveTodo")(function* (input: {
+    id: WorkItemId;
+    archived: boolean;
+  }) {
+    const result = yield* writes
+      .withPermits(1)(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const item = yield* get(input.id);
+            if (item.delivery !== undefined)
+              return yield* new WorkItemError({
+                code: "invalid_request",
+                message: "This task tracks an external delivery, not a simple Todo.",
+              });
+            if (item.executions.some(executionIsActive))
+              return yield* new WorkItemError({
+                code: "invalid_request",
+                message: "Stop the running conversation before archiving this Todo.",
+              });
+            if (item.archived === input.archived) return item;
+            const next: WorkItem = {
+              ...item,
+              archived: input.archived,
+              version: item.version + 1,
+              updatedAt: yield* nowIso,
+            };
+            yield* save(next, input.archived ? "todo.archived" : "todo.unarchived", {
+              archived: input.archived,
+            });
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(persistenceError));
+    yield* notify;
+    return result;
+  });
+
   const subscribeList = (input: WorkItemListInput) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -1438,6 +1582,10 @@ const make = Effect.gen(function* () {
     drain: runPending,
     associateIssue,
     recordDelivery,
+    listActiveFull,
+    listTodos,
+    attachTodoThread,
+    archiveTodo,
   });
 });
 

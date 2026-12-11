@@ -3831,6 +3831,8 @@ export const layerWsRpc = (
         [WS_METHODS.botLaneEnsure]: (input) => botSupervision.ensureLane(input),
         [WS_METHODS.botRouterDismissInboxItem]: (input) =>
           botSupervision.dismissInboxItem(input.itemId),
+        [WS_METHODS.botRouterConfirmIssueCreate]: (input) =>
+          botSupervision.confirmIssueCreate(input.itemId),
         [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
         [WS_METHODS.serverReportClientActivity]: (input, metadata) =>
           Ref.update(rpcClientIds, (clientIds) => {

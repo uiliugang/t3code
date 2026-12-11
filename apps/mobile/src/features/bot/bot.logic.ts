@@ -1,3 +1,4 @@
+import { rankBotRouterInboxItems } from "@t3tools/client-runtime/bot-inbox";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import type {
   EnvironmentProject,
@@ -9,7 +10,6 @@ import {
   isListedThreadLineage,
   type BotIconId,
   type BotRouterInboxItem,
-  type BotRouterInboxItemKind,
   type BotWatchdogHealthStatus,
   type BotWatchdogTargetSnapshot,
   type EnvironmentId,
@@ -325,30 +325,8 @@ export function countMobileOpenCircuits(targets: readonly BotWatchdogTargetSnaps
   return targets.filter((target) => target.circuitState === "open").length;
 }
 
-function mobileInboxRank(kind: BotRouterInboxItemKind): number {
-  switch (kind) {
-    case "watchdog_circuit_open":
-      return 0;
-    case "watchdog_confirmation":
-      return 1;
-    case "approval":
-      return 2;
-    case "user_input":
-      return 3;
-    case "milestone_ready":
-      return 4;
-    case "mention":
-      return 5;
-  }
-}
-
 export function rankMobileInboxItems(items: readonly BotRouterInboxItem[]): BotRouterInboxItem[] {
-  return items
-    .filter((item) => item.resolvedAt === null)
-    .sort((left, right) => {
-      const delta = mobileInboxRank(left.kind) - mobileInboxRank(right.kind);
-      return delta !== 0 ? delta : right.createdAt.localeCompare(left.createdAt);
-    });
+  return rankBotRouterInboxItems(items);
 }
 
 export interface MobileBotStatus {

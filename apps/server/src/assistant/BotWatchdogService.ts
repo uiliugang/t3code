@@ -125,6 +125,7 @@ const HIGH_RISK_DYNAMIC_TOOLS: ReadonlySet<string> = new Set([
   "work_item_report_release",
   "work_item_create_issue",
   "work_item_associate_issue",
+  "t3_bot_propose_issue",
   "create_issue",
   "comment_on_issue",
   "pull_request_create",

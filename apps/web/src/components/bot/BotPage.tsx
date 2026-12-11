@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { BotSupervisionView } from "@t3tools/client-runtime/bot-inbox";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -56,8 +57,6 @@ import {
   withBotTarget,
   type WatchdogTone,
 } from "./botSuperAgent.logic";
-
-type BotView = "router" | "lanes" | "watchdog";
 
 const TONE_DOT: Readonly<Record<WatchdogTone, string>> = {
   healthy: "bg-muted-foreground/50",
@@ -200,7 +199,7 @@ function BotEnvironmentSession({
   const navigate = useNavigate();
   const view = useSearch({
     from: "/_chat/bot",
-    select: (search) => (search.view ?? "router") as BotView,
+    select: (search) => (search.view ?? "router") as BotSupervisionView,
   });
   const lane = useSearch({
     from: "/_chat/bot",
@@ -226,7 +225,7 @@ function BotEnvironmentSession({
   // `lane` may arrive already scoped (`bot:lane:<id>`) from a deep link; normalize before matching.
   const normalizedLane = lane !== null ? (botLaneTargetThreadId(lane) ?? lane) : null;
 
-  const go = (next: { view: BotView; lane?: ThreadId | null }) => {
+  const go = (next: { view: BotSupervisionView; lane?: ThreadId | null }) => {
     void navigate({
       to: "/bot",
       search: {
@@ -373,14 +372,14 @@ function BotWorkspaceShell(props: {
   readonly botName: string;
   readonly botIcon: Parameters<typeof BotPetIcon>[0]["icon"];
   readonly environmentSelector: React.ReactNode;
-  readonly view: BotView;
+  readonly view: BotSupervisionView;
   readonly lane: ThreadId | null;
   readonly lanes: ReadonlyArray<BotSupervisionLaneSummary>;
   readonly watchdogByThread: ReadonlyMap<string, BotWatchdogTargetSnapshot>;
   readonly attentionCount: number;
   readonly openCircuits: number;
   readonly inboxCount: number;
-  readonly onGo: (next: { view: BotView; lane?: ThreadId | null }) => void;
+  readonly onGo: (next: { view: BotSupervisionView; lane?: ThreadId | null }) => void;
   readonly children: React.ReactNode;
 }) {
   const gt = useGT();

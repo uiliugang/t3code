@@ -1,6 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { McpSchema, McpServer } from "effect/ai";
@@ -84,4 +84,118 @@ it.effect("refuses a task participant whose runtime exceeds the calling agent", 
       getClient: Effect.die("unused"),
     }),
   ),
+);
+
+it.effect("lets the Bot read tasks across projects while a coding thread stays confined", () =>
+  Effect.gen(function* () {
+    const callerThreadId = ThreadId.make("caller");
+    const otherProjectId = ProjectId.make("project:other");
+    const listInputs: Array<{ readonly projectId?: ProjectId | undefined }> = [];
+    const item = {
+      id: "task-other",
+      projectId: otherProjectId,
+      title: "Other project task",
+      description: "",
+      constraints: [],
+      acceptanceCriteria: [],
+      specRevision: 1,
+      version: 1,
+      status: "todo",
+      priority: "P2",
+      archived: false,
+      sources: [],
+      executions: [],
+      submission: null,
+      acceptedAt: null,
+      createdAt: "2026-08-20T00:00:00.000Z",
+      updatedAt: "2026-08-20T00:00:00.000Z",
+    } as never;
+    const client = McpSchema.McpServerClient.of({
+      clientId: 1,
+      protocolVersion: "2025-06-18",
+      clientCapabilities: {},
+      clientInfo: { name: "test", version: "1" },
+      initializePayload: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      },
+      getClient: Effect.die("unused"),
+    });
+    const baseScope = {
+      environmentId: EnvironmentId.make("test-environment"),
+      requestNamespace: "test-session",
+      issuedAt: 0,
+      thread: {
+        threadId: callerThreadId,
+        providerSessionId: "session",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      },
+      client: undefined,
+      capabilities: new Set(["orchestration"] as const),
+    };
+    const layer = McpHttpServer.layerWorkItemToolkit.pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(
+        Layer.mock(WorkItems.WorkItemService)({
+          list: (input) =>
+            Effect.sync(() => {
+              listInputs.push({ projectId: input.projectId });
+              return { items: [], candidates: [], nextCursor: null } as never;
+            }),
+          get: () => Effect.succeed(item),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(Threads.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+        }),
+      ),
+      Layer.provide(NodeCrypto.layer),
+      Layer.provide(Layer.mock(DeliveryAutomation.DeliveryAutomationService)({})),
+    );
+
+    yield* Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const call = (
+        name: "work_item_list" | "work_item_get",
+        args: Record<string, unknown>,
+        scope: Invocation.McpInvocationScope,
+      ) =>
+        server
+          .callTool({ name, arguments: args })
+          .pipe(
+            Effect.provideService(Invocation.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+      const botScope = { ...baseScope, botThreadId: callerThreadId };
+      const botList = yield* call("work_item_list", {}, botScope);
+      expect(botList.isError).not.toBe(true);
+      expect(listInputs.at(-1)?.projectId).toBeUndefined();
+
+      const botGet = yield* call("work_item_get", { id: "task-other" }, botScope);
+      expect(botGet.isError).not.toBe(true);
+
+      const codingList = yield* call(
+        "work_item_list",
+        {},
+        {
+          ...baseScope,
+          botThreadId: null,
+        },
+      );
+      expect(codingList.isError).not.toBe(true);
+      expect(listInputs.at(-1)?.projectId).toBe("project:mcp-test");
+
+      const codingGet = yield* call(
+        "work_item_get",
+        { id: "task-other" },
+        {
+          ...baseScope,
+          botThreadId: null,
+        },
+      );
+      expect(codingGet.isError).toBe(true);
+    }).pipe(Effect.provide(layer));
+  }),
 );
