@@ -1,22 +1,12 @@
-import type {
-  BotRouterOverviewSnapshot,
-  BotSupervisionLaneSummary,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { BotSupervisionLaneSummary, ThreadId } from "@t3tools/contracts";
 import { useGT, plural, part } from "gt-react";
-import {
-  ClipboardListIcon,
-  MoreHorizontalIcon,
-  ShieldAlertIcon,
-  SlidersHorizontalIcon,
-  SquarePenIcon,
-} from "lucide-react";
+import { BookMarkedIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
-import { Menu, MenuGroup, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { BotPetIcon } from "./BotPetIcon";
-import { contextUsagePercent, formatTokenUsage } from "./botSuperAgent.logic";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 
 function laneDotClass(lane: BotSupervisionLaneSummary): string {
@@ -77,129 +67,54 @@ export function BotRouterHeaderAddon({
   lanes,
   environmentSelector,
   onOpenLane,
+  bypassedCount,
+  pendingCount,
 }: {
   readonly lanes: ReadonlyArray<BotSupervisionLaneSummary>;
   readonly environmentSelector: React.ReactNode;
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
+  readonly bypassedCount: number;
+  readonly pendingCount: number;
 }) {
+  const gt = useGT();
   return (
-    <span className="flex min-w-0 items-center gap-1.5">
+    <span className="flex min-w-0 items-center gap-2">
       <ActiveLanesPill lanes={lanes} onOpenLane={onOpenLane} />
+      <span className="flex shrink-0 items-center gap-2.5 text-xs text-muted-foreground max-sm:hidden">
+        <span className="whitespace-nowrap">
+          {gt`Bypassed`}{" "}
+          <span className="font-medium tabular-nums text-foreground">{bypassedCount}</span>
+        </span>
+        <span className="whitespace-nowrap">
+          {gt`Needs a person`}{" "}
+          <span className="font-medium tabular-nums text-foreground">{pendingCount}</span>
+        </span>
+      </span>
       {environmentSelector}
     </span>
   );
 }
 
-export function BotRouterHeaderTrailing({
-  overview,
-  itemsCount,
-  openCircuits,
-  attentionCount,
-  onOpenLedger,
-  onOpenWatchdog,
-  onNewTask,
-  onOpenSettings,
-}: {
-  readonly overview: BotRouterOverviewSnapshot | null;
-  readonly itemsCount: number;
-  readonly openCircuits: number;
-  readonly attentionCount: number;
-  readonly onOpenLedger: () => void;
-  readonly onOpenWatchdog: () => void;
-  readonly onNewTask: () => void;
-  readonly onOpenSettings: () => void;
-}) {
+export function BotRouterHeaderTrailing({ onOpenLedger }: { readonly onOpenLedger: () => void }) {
   const gt = useGT();
-  const usagePercent = contextUsagePercent(
-    overview?.routerContextTokens ?? null,
-    overview?.routerContextWindowTokens ?? null,
-  );
   return (
     <span className="flex min-w-0 shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        aria-label={gt`Ledger`}
-        onClick={onOpenLedger}
+      <SharedTooltipTrigger
+        label={gt`Ledger`}
+        side="bottom"
+        render={<span className="flex shrink-0" />}
       >
-        <ClipboardListIcon aria-hidden strokeWidth={1.5} />
-        {gt`Ledger`}
-      </Button>
-      <Button
-        type="button"
-        size="xs"
-        variant="ghost"
-        aria-label={gt`Watchdog`}
-        onClick={onOpenWatchdog}
-      >
-        <ShieldAlertIcon aria-hidden strokeWidth={1.5} />
-        <span className="max-sm:hidden">{gt`Watchdog`}</span>
-        {openCircuits > 0 ? (
-          <span className="rounded-full bg-destructive/12 px-1.5 text-2xs font-medium tabular-nums text-destructive-foreground">
-            {openCircuits}
-          </span>
-        ) : attentionCount > 0 ? (
-          <span className="text-2xs font-medium tabular-nums text-warning-foreground">
-            {attentionCount}
-          </span>
-        ) : null}
-      </Button>
-      <Menu>
-        <MenuTrigger
-          render={
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`More Bot actions`}
-            />
-          }
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0 [-webkit-app-region:no-drag]"
+          aria-label={gt`Ledger`}
+          onClick={onOpenLedger}
         >
-          <MoreHorizontalIcon aria-hidden strokeWidth={1.5} />
-        </MenuTrigger>
-        <MenuPopup align="end" width="content">
-          <MenuGroup>
-            <div className="flex flex-col gap-1.5 px-2 py-1.5 text-xs">
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-muted-foreground">{gt`Router context`}</span>
-                <span className="tabular-nums text-foreground">
-                  {formatTokenUsage(
-                    overview?.routerContextTokens ?? null,
-                    overview?.routerContextWindowTokens ?? null,
-                  )}
-                </span>
-              </div>
-              <span className="relative block h-0.5 w-full overflow-hidden rounded-full bg-foreground/10">
-                <span
-                  className="absolute inset-y-0 left-0 rounded-full bg-foreground/45"
-                  style={{ width: `${usagePercent}%` }}
-                />
-              </span>
-              <div className="flex items-center justify-between gap-4 text-muted-foreground">
-                <span>{gt`Bypassed events`}</span>
-                <span className="tabular-nums text-foreground">
-                  {overview?.totalBypassedEventCount ?? 0}
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-4 text-muted-foreground">
-                <span>{gt`Needs a person`}</span>
-                <span className="tabular-nums text-foreground">{itemsCount}</span>
-              </div>
-            </div>
-          </MenuGroup>
-          <MenuSeparator />
-          <MenuItem onClick={onNewTask}>
-            <SquarePenIcon aria-hidden strokeWidth={1.5} />
-            {gt`New task`}
-          </MenuItem>
-          <MenuSeparator />
-          <MenuItem onClick={onOpenSettings}>
-            <SlidersHorizontalIcon aria-hidden strokeWidth={1.5} />
-            {gt`Bot settings`}
-          </MenuItem>
-        </MenuPopup>
-      </Menu>
+          <BookMarkedIcon className="size-4" aria-hidden strokeWidth={1.5} />
+        </Button>
+      </SharedTooltipTrigger>
     </span>
   );
 }

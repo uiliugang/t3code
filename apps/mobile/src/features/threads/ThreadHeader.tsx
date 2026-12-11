@@ -69,6 +69,11 @@ export function ThreadHeader(props: {
   readonly gitControls: ThreadGitControlsProps;
   readonly onReturnToThread?: () => void;
   readonly draft?: boolean;
+  /** New-thread draft: explicit Bot supervision with its effective value for this draft. */
+  readonly draftBotSupervision?: {
+    readonly supervised: boolean;
+    readonly onChange: (value: boolean) => void;
+  };
   readonly hasThreadCwd: boolean;
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
@@ -136,6 +141,14 @@ export function ThreadHeader(props: {
   }
   const botThread = !props.draft ? (props.thread ?? null) : null;
   const serverSettings = serverConfig?.settings ?? null;
+  const openBotChat = () => {
+    Keyboard.dismiss();
+    // Land the Bot page on the environment this thread belongs to, not the first one.
+    setPreferredBotEnvironmentId(environmentId);
+    // Push Bot over the current thread so Back returns to this thread instead of the list.
+    // The route parameter, unlike the tab entry, may open a temporarily offline host.
+    navigation.dispatch(StackActions.push("Bot", { environmentId }));
+  };
   const botSupervisionEligible =
     botThread !== null &&
     serverSettings !== null &&
@@ -162,14 +175,6 @@ export function ThreadHeader(props: {
           String(Cause.squash(result.cause)),
         );
       }
-    };
-    const openBotChat = () => {
-      Keyboard.dismiss();
-      // Land the Bot page on the environment this thread belongs to, not the first one.
-      setPreferredBotEnvironmentId(environmentId);
-      // Push Bot over the current thread so Back returns to this thread instead of the list.
-      // The route parameter, unlike the tab entry, may open a temporarily offline host.
-      navigation.dispatch(StackActions.push("Bot", { environmentId }));
     };
     botMenu = {
       title: botName,
@@ -203,6 +208,62 @@ export function ThreadHeader(props: {
               disabled: !canUpdateBotSettings || isUpdatingBotSupervision,
               onPress: () => {
                 void toggleBotSupervision("resume");
+              },
+            },
+        {
+          id: "bot:open",
+          title: gt`Open ${{ name: botName }}`,
+          icon: botMenuItemIcon,
+          onPress: openBotChat,
+        },
+      ],
+    };
+  }
+  if (
+    botMenu === null &&
+    props.draft === true &&
+    props.draftBotSupervision !== undefined &&
+    serverSettings?.botEnabled === true
+  ) {
+    const supervised = props.draftBotSupervision.supervised;
+    const botName = effectiveBotName(serverSettings.botName);
+    const botIcon = serverSettings.botIcon;
+    const botMenuItemIcon =
+      Platform.OS === "ios" ? botNativeIosSfSymbol(botIcon) : botSymbolName(botIcon);
+    botMenu = {
+      title: botName,
+      icon: botSymbolName(botIcon),
+      customIcon: BOT_MENU_ICON_RENDERERS[botIcon],
+      statusDot: supervised ? "active" : "inactive",
+      status: supervised
+        ? gt`${{ name: botName }} is supervising`
+        : gt`${{ name: botName }} supervision paused`,
+      onLongPress: () => {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        openBotChat();
+      },
+      primaryInCompactAndroid: true,
+      separateBackground: false,
+      items: [
+        supervised
+          ? {
+              id: "bot:pause",
+              title: gt`Pause ${{ name: botName }} supervision`,
+              icon: "eye.slash",
+              disabled: !canUpdateBotSettings,
+              onPress: () => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                props.draftBotSupervision?.onChange(false);
+              },
+            }
+          : {
+              id: "bot:resume",
+              title: gt`Resume ${{ name: botName }} supervision`,
+              icon: botMenuItemIcon,
+              disabled: !canUpdateBotSettings,
+              onPress: () => {
+                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                props.draftBotSupervision?.onChange(true);
               },
             },
         {

@@ -398,6 +398,49 @@ it("keeps the first line's indentation in a multiline first message", async () =
   expect(message?.text).toBe('    if ready:\n        print("go")');
 });
 
+it("carries an explicit Bot supervision choice into the queued creation", async () => {
+  using screen = setup();
+  mocks.serverConfig.mockReturnValue({
+    settings: DEFAULT_SERVER_SETTINGS,
+    providers: [
+      {
+        instanceId: "codex",
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        models: [{ slug: "test-model", name: "Test Model", isCustom: false, capabilities: null }],
+      },
+    ],
+  });
+  const project = screen.projects[0]!;
+  const draftId = mocks.createDraft({
+    environmentId: project.environmentId,
+    projectId: project.id,
+  });
+  mocks.writeSettings(draftId, {
+    text: "Ship the new flow",
+    modelSelection: { instanceId: "codex", model: "test-model" },
+    workspaceSelection: { mode: "local", branch: "main", worktreePath: null },
+    botSupervision: true,
+  });
+  await screen.render(true, undefined, draftId);
+  const metadata = {
+    commandId: "command-1",
+    messageId: "message-1",
+    threadId: "thread-1",
+    createdAt: "2026-10-26T00:00:00Z",
+  };
+
+  expect(screen.current.botSupervision).toBe(true);
+  expect(screen.current.buildPendingTaskMessage(metadata)?.creation?.botSupervision).toBe(true);
+
+  act(() => screen.current.setBotSupervision(false));
+  expect(screen.current.botSupervision).toBe(false);
+  expect(screen.current.buildPendingTaskMessage(metadata)?.creation?.botSupervision).toBe(false);
+});
+
 it("owns a status stream only while the draft is active, retaining draft choices on reopen", async () => {
   using screen = setup();
   await screen.render(false);

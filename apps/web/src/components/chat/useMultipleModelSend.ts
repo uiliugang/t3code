@@ -8,7 +8,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  settlePromise,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
 import { newMessageId } from "~/lib/utils";
@@ -22,6 +26,7 @@ import {
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
+import { applyDraftBotSupervision } from "../../lib/botSupervisionUpdates";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { threadEnvironment } from "../../state/threads";
@@ -142,6 +147,9 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
       const title = deriveComposerSendTitle(sendSnapshot);
+      const draftBotSupervision = draftId
+        ? useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision
+        : undefined;
       clearComposerDraftContent(composerDraftTarget);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
@@ -177,7 +185,27 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
             ]),
             model: target.selection.model,
             uncertainSubmissions: uncertainSubmissionsRef.current,
-            start: (targetThreadId) => {
+            start: async (targetThreadId) => {
+              const applied = await applyDraftBotSupervision(
+                environmentId,
+                targetThreadId,
+                draftBotSupervision,
+              );
+              // Never block or lose a fanout thread because the supervision write failed.
+              if (
+                applied !== null &&
+                applied.result._tag === "Failure" &&
+                !isAtomCommandInterrupted(applied.result)
+              ) {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "warning",
+                    title: m(msg`Failed to update ${{ name: applied.botName }} supervision`),
+                    description:
+                      thrownErrorMessage(squashAtomCommandFailure(applied.result), m) ?? undefined,
+                  }),
+                );
+              }
               return startThreadTurn({
                 environmentId,
                 input: {

@@ -493,6 +493,8 @@ export interface ComposerDraft {
   readonly interactionMode?: ProviderInteractionMode;
   /** `/clear` armed this draft: its next message starts a fresh provider session. */
   readonly freshContext?: boolean;
+  /** Explicit Bot supervision for the new thread; absent inherits the environment default. */
+  readonly botSupervision?: boolean;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
   readonly project?: ComposerDraftProject;
 }
@@ -567,6 +569,7 @@ export type ComposerDraftSettingsUpdate = Pick<
   | "runtimeMode"
   | "interactionMode"
   | "freshContext"
+  | "botSupervision"
   | "workspaceSelection"
   | "project"
 >;
@@ -602,6 +605,7 @@ const ComposerDraftSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeModeSchema),
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
   freshContext: Schema.optional(Schema.Boolean),
+  botSupervision: Schema.optional(Schema.Boolean),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
 });
@@ -1724,9 +1728,17 @@ export function updateComposerDraftSettings(
   settings: Partial<ComposerDraftSettingsUpdate>,
 ): void {
   updateComposerDrafts((current) => {
+    const existing = normalizeDraft(current[draftKey]);
+    // A supervision override belongs to the environment it was chosen on; retargeting the draft
+    // to another machine clears it unless the caller supplies a new value.
+    const retargeted =
+      settings.project !== undefined &&
+      existing.project !== undefined &&
+      settings.project.environmentId !== existing.project.environmentId;
     const draft = {
-      ...normalizeDraft(current[draftKey]),
+      ...existing,
       ...settings,
+      ...(retargeted && settings.botSupervision === undefined ? { botSupervision: undefined } : {}),
     };
     return withComposerDraft(current, draftKey, draft);
   });

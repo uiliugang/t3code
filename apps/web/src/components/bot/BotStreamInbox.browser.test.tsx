@@ -1,11 +1,19 @@
-import { ThreadId, type BotRouterOverviewSnapshot } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type BotRouterOverviewSnapshot,
+} from "@t3tools/contracts";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
+import { DraftBotSupervisionToggle } from "./DraftBotSupervisionToggle";
 import { BotQueueDock } from "./BotQueueDock";
 import { BotRouterHeaderAddon, BotRouterHeaderTrailing } from "./BotRouterHeader";
 import { BotStreamInbox } from "./BotStreamInbox";
+import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useBotInboxActions } from "./useBotInboxActions";
 
 const ENV = "env:test" as never;
@@ -16,9 +24,15 @@ const state = vi.hoisted(() => ({
   onOpenLane: vi.fn(),
   onFocusItem: vi.fn(),
   navigate: vi.fn(),
+  canUpdateBotSettings: true,
+  serverConfigs: new Map() as ReadonlyMap<string, { readonly settings: unknown }>,
 }));
 
-vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
+vi.mock("@effect/atom-react", () => ({ useAtomValue: () => state.canUpdateBotSettings }));
+vi.mock(import("../../state/entities"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useServerConfigs: (() => state.serverConfigs) as never,
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal()),
   useNavigate: () => state.navigate,
@@ -34,6 +48,7 @@ vi.mock(import("../../state/server"), async (importOriginal) => {
       refreshWorkItemDelivery: serverToken("refreshWorkItemDelivery"),
       botRouterConfirmIssueCreate: serverToken("confirmIssueCreate"),
       botRouterActOnTriage: serverToken("actOnTriage"),
+      updateSettings: serverToken("updateSettings"),
     } as never,
   };
 });
@@ -152,17 +167,10 @@ function Harness({ overview }: { readonly overview: BotRouterOverviewSnapshot | 
         lanes={inbox.lanes}
         environmentSelector={null}
         onOpenLane={(laneThreadId) => state.onOpenLane(laneThreadId)}
+        bypassedCount={overview?.totalBypassedEventCount ?? 0}
+        pendingCount={inbox.items.length}
       />
-      <BotRouterHeaderTrailing
-        overview={overview}
-        itemsCount={inbox.items.length}
-        openCircuits={0}
-        attentionCount={0}
-        onOpenLedger={() => {}}
-        onOpenWatchdog={() => {}}
-        onNewTask={() => {}}
-        onOpenSettings={() => {}}
-      />
+      <BotRouterHeaderTrailing onOpenLedger={() => {}} />
     </>
   );
 }
@@ -194,6 +202,8 @@ function reset() {
   state.onOpenLane.mockClear();
   state.onFocusItem.mockClear();
   state.navigate.mockClear();
+  state.canUpdateBotSettings = true;
+  state.serverConfigs = new Map();
 }
 
 const cardFor = (container: HTMLElement, itemId: string) =>
@@ -361,17 +371,115 @@ it("offers the imperative recovery action and settles to the past-tense receipt"
   expect(screen.container.textContent).toContain("Confirmed recovery · Attention");
 });
 
-it("keeps the narrow lane count and an accessible Watchdog name", async () => {
+function setupDraft(botEnabled: boolean, botGlobalSupervision: boolean) {
+  useComposerDraftStore.setState({
+    draftsByThreadKey: {},
+    draftThreadsByThreadKey: {},
+    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+  });
+  const environmentId = EnvironmentId.make("env:test");
+  const draftId = DraftId.make("draft:1");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(environmentId, ProjectId.make("proj:1")), draftId, {
+      threadId: ThreadId.make("thread:draft"),
+    });
+  state.serverConfigs = new Map([
+    [
+      environmentId,
+      {
+        settings: {
+          botEnabled,
+          botName: "Bot",
+          botIcon: "cat",
+          botGlobalSupervision,
+        },
+      },
+    ],
+  ]);
+  return { environmentId, draftId };
+}
+
+it("defaults the draft supervision switch to the environment and stores an override", async () => {
   reset();
-  state.overview = overview([], [lane]);
+  const { environmentId, draftId } = setupDraft(true, true);
+  await using _screen = await render(
+    <DraftBotSupervisionToggle
+      draftId={draftId}
+      environmentId={environmentId}
+      hasLeadingShoulder={false}
+    />,
+    { router: false },
+  );
+
+  const toggle = page.getByRole("switch");
+  await expect.element(toggle).toHaveAttribute("aria-checked", "true");
+  await userEvent.click(toggle);
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision).toBe(false);
+  await expect.element(toggle).toHaveAttribute("aria-checked", "false");
+});
+
+it("defaults the draft supervision switch off when the environment default is off", async () => {
+  reset();
+  const { environmentId, draftId } = setupDraft(true, false);
+  await using _screen = await render(
+    <DraftBotSupervisionToggle
+      draftId={draftId}
+      environmentId={environmentId}
+      hasLeadingShoulder={false}
+    />,
+    { router: false },
+  );
+  await expect.element(page.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+});
+
+it("hides the draft supervision switch when Bot is disabled", async () => {
+  reset();
+  const { environmentId, draftId } = setupDraft(false, true);
+  await using _screen = await render(
+    <DraftBotSupervisionToggle
+      draftId={draftId}
+      environmentId={environmentId}
+      hasLeadingShoulder={false}
+    />,
+    { router: false },
+  );
+  expect(page.getByRole("switch").query()).toBeNull();
+});
+
+it("disables the draft supervision switch without settings permission", async () => {
+  reset();
+  state.canUpdateBotSettings = false;
+  const { environmentId, draftId } = setupDraft(true, true);
+  await using _screen = await render(
+    <DraftBotSupervisionToggle
+      draftId={draftId}
+      environmentId={environmentId}
+      hasLeadingShoulder={false}
+    />,
+    { router: false },
+  );
+  const toggle = page.getByRole("switch");
+  expect(toggle.element().hasAttribute("disabled")).toBe(true);
+  (toggle.element() as HTMLElement).click();
+  expect(useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision).toBeUndefined();
+});
+
+it("shows lane count with bypassed/pending metrics and only the icon Ledger action", async () => {
+  reset();
+  state.overview = overview([approvalItem], [lane]);
   await using screen = await render(
     <Harness overview={state.overview as BotRouterOverviewSnapshot | null} />,
-    {
-      router: false,
-    },
+    { router: false },
   );
 
   const narrowCount = screen.container.querySelector('[class*="max-sm:inline"]');
   expect(narrowCount?.textContent).toBe("1");
-  await expect.element(page.getByRole("button", { name: "Watchdog" })).toBeVisible();
+  expect(screen.container.textContent).toContain("Bypassed");
+  expect(screen.container.textContent).toContain("Needs a person");
+  expect(screen.container.textContent).toContain("7");
+
+  await expect.element(page.getByRole("button", { name: "Ledger" })).toBeVisible();
+  expect(page.getByRole("button", { name: "Watchdog" }).query()).toBeNull();
+  expect(page.getByRole("button", { name: "More Bot actions" }).query()).toBeNull();
 });

@@ -188,6 +188,9 @@ type NewTaskFlowContextValue = {
   readonly availableBranches: ReadonlyArray<VcsRef>;
   readonly currentCheckoutBranchName: string | null;
   readonly runtimeMode: RuntimeMode;
+  /** Explicit Bot supervision for the new thread; absent inherits the environment default. */
+  readonly botSupervision: boolean | undefined;
+  readonly setBotSupervision: (value: boolean) => void;
   readonly expandedProvider: string | null;
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -843,6 +846,12 @@ export function NewTaskFlowProvider(
     }
   };
 
+  const setBotSupervision = (value: boolean) => {
+    if (selectedProjectDraftKey) {
+      updateComposerDraftSettings(selectedProjectDraftKey, { botSupervision: value });
+    }
+  };
+
   const worktreeCreation = (chosen: ReadonlyArray<string> | undefined) => {
     const repositories = resolveWorktreeRepositorySelection({
       choices: worktreeRepositoryChoices,
@@ -933,6 +942,7 @@ export function NewTaskFlowProvider(
           ? { startFromOrigin: true }
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
+        ...(draft.botSupervision !== undefined ? { botSupervision: draft.botSupervision } : {}),
       },
       createdAt: metadata.createdAt,
     };
@@ -1055,6 +1065,8 @@ export function NewTaskFlowProvider(
     availableBranches,
     currentCheckoutBranchName,
     runtimeMode,
+    botSupervision: selectedProjectDraft.botSupervision,
+    setBotSupervision,
     expandedProvider,
     environments,
     selectedProject,

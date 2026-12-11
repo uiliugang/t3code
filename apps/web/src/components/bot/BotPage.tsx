@@ -63,10 +63,8 @@ import {
 } from "./BotRouterHeader";
 import { BotStreamInbox } from "./BotStreamInbox";
 import { BotWatchdogPanel } from "./BotWatchdogPanel";
-import { useHandleNewThread } from "../../hooks/useHandleNewThread";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 import { useBotInboxActions, type BotInboxActions } from "./useBotInboxActions";
-import { countOpenCircuits, countWatchdogAttention, withBotTarget } from "./botSuperAgent.logic";
 
 export function BotPage() {
   const gt = useGT();
@@ -189,7 +187,6 @@ function BotEnvironmentSession({
 }) {
   const navigate = useNavigate();
   const navigateBot = useNavigate({ from: "/bot" });
-  const { defaultProjectRef, handleNewThread } = useHandleNewThread();
   const search = useSearch({ from: "/_chat/bot" });
   const view = (search.view ?? "router") as BotSupervisionView;
   const updateSearch = (patch: BotSearchPatch) => {
@@ -219,23 +216,12 @@ function BotEnvironmentSession({
   const overviewQuery = useEnvironmentQuery(
     serverEnvironment.botRouterOverview({ environmentId, input: {} }),
   );
-  const watchdogQuery = useEnvironmentQuery(
-    serverEnvironment.botWatchdogSnapshot({ environmentId, input: {} }),
-  );
   const overview = overviewQuery.data;
-  const watchdog = watchdogQuery.data;
-  const watchdogTargets = watchdog?.targets ?? [];
-  const botTarget = watchdog?.botTarget ?? null;
   const lanes = overview?.lanes ?? [];
-  const attentionCount = countWatchdogAttention(withBotTarget(botTarget, watchdogTargets));
-  const openCircuits = countOpenCircuits(withBotTarget(botTarget, watchdogTargets));
   const inbox = useBotInboxActions({
     environmentId,
     overview,
-    onRefresh: () => {
-      overviewQuery.refresh();
-      watchdogQuery.refresh();
-    },
+    onRefresh: () => overviewQuery.refresh(),
   });
   // `lane` may arrive already scoped (`bot:lane:<id>`) from a deep link; normalize before matching.
   const normalizedLane = lane !== null ? (botLaneTargetThreadId(lane) ?? lane) : null;
@@ -258,16 +244,6 @@ function BotEnvironmentSession({
       view: "lanes",
       lane: matched?.targetThreadId ?? botLaneTargetThreadId(laneThreadId) ?? laneThreadId,
     });
-  };
-  const startNewTask = () => {
-    if (defaultProjectRef !== null) {
-      void handleNewThread(defaultProjectRef);
-      return;
-    }
-    void navigate({ to: "/" });
-  };
-  const openBotSettings = () => {
-    void navigate({ to: "/settings/bot" });
   };
 
   const laneInList =
@@ -301,10 +277,7 @@ function BotEnvironmentSession({
         <BotWatchdogPanel
           environmentId={environmentId}
           onBack={() => go({ view: "router" })}
-          onMutated={() => {
-            overviewQuery.refresh();
-            watchdogQuery.refresh();
-          }}
+          onMutated={() => overviewQuery.refresh()}
         />
       </BotWorkspaceShell>
     );
@@ -349,12 +322,7 @@ function BotEnvironmentSession({
         overview={overview}
         inbox={inbox}
         lanes={lanes}
-        attentionCount={attentionCount}
-        openCircuits={openCircuits}
         onOpenLane={openLaneByThreadId}
-        onNewTask={startNewTask}
-        onOpenSettings={openBotSettings}
-        onOpenWatchdog={() => go({ view: "watchdog" })}
         onOpenLedger={() => go({ view: "ledger" })}
       />
     </BotWorkspaceShell>
@@ -407,12 +375,7 @@ function BotRouterView({
   overview,
   inbox,
   lanes,
-  attentionCount,
-  openCircuits,
   onOpenLane,
-  onNewTask,
-  onOpenSettings,
-  onOpenWatchdog,
   onOpenLedger,
 }: {
   readonly environmentId: EnvironmentId;
@@ -423,12 +386,7 @@ function BotRouterView({
   readonly overview: BotRouterOverviewSnapshot | null;
   readonly inbox: BotInboxActions;
   readonly lanes: ReadonlyArray<BotSupervisionLaneSummary>;
-  readonly attentionCount: number;
-  readonly openCircuits: number;
   readonly onOpenLane: (laneThreadId: ThreadId) => void;
-  readonly onNewTask: () => void;
-  readonly onOpenSettings: () => void;
-  readonly onOpenWatchdog: () => void;
   readonly onOpenLedger: () => void;
 }) {
   const gt = useGT();
@@ -536,20 +494,11 @@ function BotRouterView({
       lanes={lanes}
       environmentSelector={environmentSelector}
       onOpenLane={onOpenLane}
+      bypassedCount={overview?.totalBypassedEventCount ?? 0}
+      pendingCount={inbox.items.length}
     />
   );
-  const headerTrailing = (
-    <BotRouterHeaderTrailing
-      overview={overview}
-      itemsCount={inbox.items.length}
-      openCircuits={openCircuits}
-      attentionCount={attentionCount}
-      onOpenLedger={onOpenLedger}
-      onOpenWatchdog={onOpenWatchdog}
-      onNewTask={onNewTask}
-      onOpenSettings={onOpenSettings}
-    />
-  );
+  const headerTrailing = <BotRouterHeaderTrailing onOpenLedger={onOpenLedger} />;
   // Both slots render nothing in their empty state, but only a null slot keeps the timeline's
   // own empty placeholder, so decide here instead of after the child has rendered.
   const streamInbox =

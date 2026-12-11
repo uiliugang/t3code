@@ -150,6 +150,7 @@ import {
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../../threadRoutes";
 import { ComposerStashBadge } from "./ComposerStashBadge";
 import { BotComposerBadge } from "../bot/BotComposerBadge";
+import { DraftBotSupervisionToggle } from "../bot/DraftBotSupervisionToggle";
 import { ComposerStashMenu } from "./ComposerStashMenu";
 import { useComposerTriggerState } from "./useComposerTriggerState";
 import { useComposerMenuItems } from "./useComposerMenuItems";
@@ -4420,6 +4421,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
     },
   );
+  const showDraftBotSupervisionToggle =
+    routeKind === "draft" &&
+    draftId !== null &&
+    !backgroundThread &&
+    !props.hideBotBadge &&
+    settings.botEnabled === true;
   const composerForm = (
     <form
       ref={composerFormRef}
@@ -4519,9 +4526,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           pulseKey={stashPulseKey}
           onToggleMenu={toggleStashMenuStable}
         />
+        {showDraftBotSupervisionToggle && draftId !== null ? (
+          <DraftBotSupervisionToggle
+            draftId={draftId}
+            environmentId={environmentId}
+            hasLeadingShoulder={stashQueue.length > 0}
+            disabled={isSendBusy}
+          />
+        ) : null}
         {backgroundThread || props.hideBotBadge ? null : (
           <BotComposerBadge
-            hasLeadingShoulder={stashQueue.length > 0}
+            hasLeadingShoulder={stashQueue.length > 0 || showDraftBotSupervisionToggle}
             environmentId={environmentId}
           />
         )}

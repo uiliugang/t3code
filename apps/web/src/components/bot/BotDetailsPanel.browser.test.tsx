@@ -16,11 +16,13 @@ const state = vi.hoisted(() => ({
   projects: [] as unknown[],
   delegated: new Set<string>(),
   settings: null as Record<string, unknown> | null,
+  watchdog: null as unknown,
+  navigate: vi.fn(),
 }));
 
 vi.mock(import("@tanstack/react-router"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => state.navigate,
 }));
 // The permission atom resolves through the app registry, which this test does not build.
 vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
@@ -38,7 +40,7 @@ vi.mock(import("../../state/query"), async (importOriginal) => ({
   ...(await importOriginal()),
   // The panel only needs the query shape; the atom registry is not built in this test.
   useEnvironmentQuery: (() => ({
-    data: null,
+    data: state.watchdog,
     isPending: false,
     error: null,
     refresh: () => {},
@@ -121,6 +123,8 @@ function setupState(settings: Record<string, unknown>) {
   state.threads = [shell("alpha", { title: "Alpha" })];
   state.projects = [];
   state.delegated = new Set();
+  state.watchdog = null;
+  state.navigate.mockClear();
 }
 
 function setClientSettings(overrides: Partial<typeof DEFAULT_CLIENT_SETTINGS>) {
@@ -171,7 +175,7 @@ it("renders Bot details items independently of regular thread details items", as
     );
   });
 
-  for (const name of ["Lineage", "Supervised threads", "Watchdog", "Agent tasks", "Machine load"]) {
+  for (const name of ["Lineage", "Supervised threads", "Agent tasks", "Machine load"]) {
     await expect.element(page.getByRole("menuitemcheckbox", { name })).toBeVisible();
   }
   await expect.element(page.getByRole("menuitem", { name: "Reset to default" })).toBeVisible();
@@ -188,7 +192,6 @@ it("offers Choose what to show when every Bot item is hidden and restores one", 
     botDetailsItems: {
       lineage: false,
       supervisedThreads: false,
-      watchdog: false,
       tasks: false,
       machineLoad: false,
     },
@@ -238,15 +241,51 @@ it("pauses and resumes supervision from the Bot details card", async () => {
   expect(page.getByRole("button", { name: /Paused/ }).query()).toBeNull();
 });
 
-it("renders the watchdog summary without a duplicate navigation row", async () => {
-  setupState({ ...DEFAULT_SERVER_SETTINGS, botEnabled: true, botThreadId: null });
+it("merges Bot self-check and the Watchdog entry into the supervised threads section", async () => {
+  setupState({
+    ...DEFAULT_SERVER_SETTINGS,
+    botEnabled: true,
+    botThreadId: null,
+    botName: "Bot",
+  });
+  state.watchdog = {
+    botTarget: {
+      threadId: THREAD,
+      title: "Bot",
+      targetKind: "bot_router",
+      healthStatus: "healthy",
+      circuitState: "closed",
+      faultKind: null,
+      recoveryCount: 0,
+      maxRecoveryAttempts: 3,
+      lastErrorFingerprint: null,
+      lastErrorSummary: null,
+      nextRetryAt: null,
+      mutedUntil: null,
+      lastCheckedAt: null,
+      lastRecoveredAt: null,
+      lanePath: null,
+      confirmationReason: null,
+    },
+    targets: [],
+  };
 
   await using _screen = await renderBotDetailsPanel();
 
-  // Navigation lives in the Bot topbar only; the details summary stays a compact status card.
-  await expect.element(page.getByText("Watchdog", { exact: true })).toBeVisible();
-  expect(page.getByRole("link", { name: /Open watchdog/ }).query()).toBeNull();
-  expect(page.getByRole("link", { name: /watchdog/i }).query()).toBeNull();
+  const section = page.getByRole("region", { name: "Supervised threads" });
+  await expect.element(section).toBeVisible();
+  // No separate Watchdog section survives the merge.
+  expect(page.getByRole("region", { name: "Watchdog" }).query()).toBeNull();
+  await expect.element(section.getByText("Bot", { exact: true })).toBeVisible();
+  await expect.element(section.getByRole("button", { name: /Bot Healthy/ })).toBeVisible();
+
+  const watchdogButton = section.getByRole("button", { name: "Watchdog" });
+  await expect.element(watchdogButton).toBeVisible();
+  await watchdogButton.click();
+  expect(state.navigate).toHaveBeenCalledWith({
+    to: "/bot",
+    search: { env: ENV, view: "watchdog" },
+  });
 });
 
 it("explains how to opt in when no thread is supervised", async () => {

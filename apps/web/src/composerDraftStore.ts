@@ -430,6 +430,8 @@ const PersistedDraftThreadState = Schema.Struct({
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   group: Schema.optionalKey(ThreadGroup),
+  /** Explicit per-draft Bot supervision override; absent inherits the environment default. */
+  botSupervision: Schema.optionalKey(Schema.Boolean),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -544,6 +546,8 @@ export interface DraftSessionState {
    * own draft for the project: it is never the one an ordinary New thread opens.
    */
   group?: ThreadGroup;
+  /** Explicit Bot supervision for the new thread; absent inherits the environment default. */
+  botSupervision?: boolean;
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -670,6 +674,8 @@ interface ComposerDraftStoreState {
       selectedProjectIds?: readonly ProjectId[] | null;
       groupTitle?: string | null;
       worktreeRepositories?: ReadonlyArray<string> | null;
+      /** `null` clears the override back to the environment default. */
+      botSupervision?: boolean | null;
     },
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
@@ -1964,6 +1970,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     left.group?.id === right.group?.id &&
     left.group?.name === right.group?.name &&
+    left.botSupervision === right.botSupervision &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2109,6 +2116,12 @@ function normalizePersistedDraftThreads(
         selectedProjectIds && typeof candidateDraftThread.groupTitle === "string"
           ? candidateDraftThread.groupTitle
           : undefined;
+      const botSupervision =
+        candidateDraftThread.botSupervision === true
+          ? true
+          : candidateDraftThread.botSupervision === false
+            ? false
+            : undefined;
       draftThreadsByThreadKey[threadKey] = {
         threadId,
         environmentId: normalizedEnvironmentId,
@@ -2158,6 +2171,7 @@ function normalizePersistedDraftThreads(
             }
           : {}),
         ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
+        ...(botSupervision !== undefined ? { botSupervision } : {}),
         promotedTo,
       };
     }
@@ -2954,6 +2968,9 @@ function toHydratedDraftThreadState(
       ? { worktreeRepositories: persistedDraftThread.worktreeRepositories }
       : {}),
     ...(persistedDraftThread.group ? { group: persistedDraftThread.group } : {}),
+    ...(persistedDraftThread.botSupervision !== undefined
+      ? { botSupervision: persistedDraftThread.botSupervision }
+      : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -3238,6 +3255,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ? undefined
                   : existing.worktreeRepositories
                 : (options.worktreeRepositories ?? undefined);
+            // An override belongs to the environment it was chosen on; moving the draft to
+            // another machine must not carry it across.
+            const nextBotSupervision =
+              options.botSupervision === undefined
+                ? projectChanged
+                  ? undefined
+                  : existing.botSupervision
+                : (options.botSupervision ?? undefined);
             const nextDraftThread: DraftThreadState = {
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
@@ -3272,6 +3297,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
               ...(existing.group ? { group: existing.group } : {}),
+              ...(nextBotSupervision !== undefined ? { botSupervision: nextBotSupervision } : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -3298,6 +3324,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 nextDraftThread.worktreeRepositories,
                 existing.worktreeRepositories,
               ) &&
+              nextDraftThread.botSupervision === existing.botSupervision &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;

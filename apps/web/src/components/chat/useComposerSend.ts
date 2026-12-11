@@ -89,6 +89,7 @@ import {
   readDraftWorkspaceKey,
 } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { applyDraftBotSupervision } from "../../lib/botSupervisionUpdates";
 import {
   beginBackgroundDraftSubmissionByRef,
   clearBackgroundDraftSubmissionByRef,
@@ -1641,6 +1642,10 @@ export function useComposerSend(input: ComposerSendInput) {
         }),
       );
     }
+    const draftBotSupervision =
+      isLocalDraftThread && draftId !== null
+        ? useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision
+        : undefined;
     const sentDraftThreadRef = isLocalDraftThread
       ? scopeThreadRef(environmentId, threadIdForSend)
       : null;
@@ -1794,6 +1799,28 @@ export function useComposerSend(input: ComposerSendInput) {
           )
         : null;
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
+      if (isLocalDraftThread) {
+        const applied = await applyDraftBotSupervision(
+          environmentId,
+          threadIdForSend,
+          draftBotSupervision,
+        );
+        // Never block or lose the message because the supervision write failed.
+        if (
+          applied !== null &&
+          applied.result._tag === "Failure" &&
+          !isAtomCommandInterrupted(applied.result)
+        ) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "warning",
+              title: m(msg`Failed to update ${{ name: applied.botName }} supervision`),
+              description:
+                thrownErrorMessage(squashAtomCommandFailure(applied.result), m) ?? undefined,
+            }),
+          );
+        }
+      }
       const startPromise = startThreadTurn({
         environmentId,
         input: {
