@@ -20,7 +20,9 @@ export const BOT_ROUTER_INBOX_KIND_LABELS: Readonly<Record<BotRouterInboxItemKin
     mention: msg`Mention`,
     delivery_attention: msg`Delivery`,
     issue_create_confirm: msg`Create issue`,
-    triage_proposal: msg`New issue`,
+    triage_proposal: msg({
+      context: "bot inbox label for a newly triaged issue proposal",
+    })`New issue`,
   };
 
 /**

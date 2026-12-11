@@ -649,7 +649,9 @@ export function BotInboxStrip({
                       data-privacy="title"
                       className={cn(
                         "text-xs font-medium",
-                        triage !== undefined ? "min-w-0 flex-1 break-words" : "min-w-0 break-words",
+                        triage !== undefined
+                          ? "min-w-0 basis-full break-words sm:basis-auto sm:flex-1"
+                          : "min-w-0 break-words",
                       )}
                     >
                       {item.targetTitle}
@@ -673,7 +675,7 @@ export function BotInboxStrip({
                         </div>
                         <div className="grid gap-0.5 text-2xs leading-snug">
                           <div className="flex min-w-0 gap-1.5">
-                            <span className="w-12 shrink-0 font-medium text-muted-foreground">
+                            <span className="w-14 shrink-0 font-medium text-muted-foreground">
                               {gt`Problem`}
                             </span>
                             <span className="min-w-0 break-words text-foreground/90">
@@ -681,7 +683,7 @@ export function BotInboxStrip({
                             </span>
                           </div>
                           <div className="flex min-w-0 gap-1.5">
-                            <span className="w-12 shrink-0 font-medium text-muted-foreground">
+                            <span className="w-14 shrink-0 font-medium text-muted-foreground">
                               {gt({
                                 context: "triage summary label for suspected code files",
                               })`Files`}
@@ -693,7 +695,7 @@ export function BotInboxStrip({
                             </span>
                           </div>
                           <div className="flex min-w-0 gap-1.5">
-                            <span className="w-12 shrink-0 font-medium text-muted-foreground">
+                            <span className="w-14 shrink-0 font-medium text-muted-foreground">
                               {gt({
                                 context: "triage summary label for missing information",
                               })`Missing`}
