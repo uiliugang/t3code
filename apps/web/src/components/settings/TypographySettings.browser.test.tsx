@@ -10,6 +10,7 @@ import { userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 import { act, fakeTimers, render } from "../../../test/render";
 import {
+  __resetFontProbeContextForTests,
   isFontFamilyAvailable,
   isMonospaceFamily,
   TYPOGRAPHY_ADVANCED_STORAGE_KEY,
@@ -84,6 +85,35 @@ async function dispatchEscape(input: { element(): Element }) {
   return { defaultPrevented: event.defaultPrevented, propagated };
 }
 
+const SANS_CANDIDATES = [
+  "Arial",
+  "Helvetica",
+  "Helvetica Neue",
+  "Liberation Sans",
+  "DejaVu Sans",
+  "Segoe UI",
+  "Roboto",
+  "Noto Sans",
+  "Ubuntu",
+  "Cantarell",
+  "FreeSans",
+  "Times New Roman",
+  "Georgia",
+] as const;
+const MONO_CANDIDATES = [
+  "Menlo",
+  "Courier New",
+  "Liberation Mono",
+  "DejaVu Sans Mono",
+  "Consolas",
+  "Monaco",
+  "Ubuntu Mono",
+  "Roboto Mono",
+  "Noto Sans Mono",
+  "Cascadia Mono",
+  "FreeMono",
+] as const;
+
 describe("TypographySection", () => {
   it("trims whitespace from font family input before saving", async () => {
     using _storage = setup(null);
@@ -123,32 +153,24 @@ describe("TypographySection", () => {
 
   it("falls back to DOM probing when canvas hides installed fonts", async () => {
     using _storage = setup("terminal-font");
-    const installedSans = [
-      "Arial",
-      "Helvetica",
-      "Helvetica Neue",
-      "Liberation Sans",
-      "DejaVu Sans",
-      "Segoe UI",
-      "Roboto",
-      "Noto Sans",
-      "Times New Roman",
-      "Georgia",
-    ].find((family) => isFontFamilyAvailable(family) && !isMonospaceFamily(family));
-    const installedMono = [
-      "Menlo",
-      "Courier New",
-      "Liberation Mono",
-      "DejaVu Sans Mono",
-      "Consolas",
-      "Monaco",
-      "Ubuntu Mono",
-      "Roboto Mono",
-    ].find((family) => isFontFamilyAvailable(family) && isMonospaceFamily(family));
+    const installedSans = SANS_CANDIDATES.find(
+      (family) => isFontFamilyAvailable(family) && !isMonospaceFamily(family),
+    );
+    const installedMono = MONO_CANDIDATES.find(
+      (family) => isFontFamilyAvailable(family) && isMonospaceFamily(family),
+    );
     expect(installedSans).toBeDefined();
     expect(installedMono).toBeDefined();
     if (installedSans === undefined || installedMono === undefined) return;
 
+    const multiWordFamily = [...SANS_CANDIDATES, ...MONO_CANDIDATES].find(
+      (family) => family.includes(" ") && isFontFamilyAvailable(family),
+    );
+    const hiddenFamilies: string[] = [installedSans, installedMono, multiWordFamily].flatMap(
+      (name) => (name === undefined ? [] : [name]),
+    );
+
+    let interceptedCount = 0;
     const originalMeasureText = CanvasRenderingContext2D.prototype.measureText;
     using _measureText = vi
       .spyOn(CanvasRenderingContext2D.prototype, "measureText")
@@ -160,10 +182,9 @@ describe("TypographySection", () => {
         if (
           prefix !== undefined &&
           fontList !== undefined &&
-          [installedSans, installedMono].some((name) =>
-            fontList.toLowerCase().includes(name.toLowerCase()),
-          )
+          hiddenFamilies.some((name) => fontList.toLowerCase().includes(name.toLowerCase()))
         ) {
+          interceptedCount += 1;
           const generic = /\b(monospace|serif|sans-serif)\s*$/i.exec(fontList)?.[1] ?? "sans-serif";
           this.font = `${prefix}${generic}`;
           try {
@@ -178,9 +199,27 @@ describe("TypographySection", () => {
     expect(isFontFamilyAvailable(installedSans)).toBe(true);
     expect(isFontFamilyAvailable(installedMono)).toBe(true);
     expect(isFontFamilyAvailable("NoSuchFont_T3Test_XYZ")).toBe(false);
+    expect(isFontFamilyAvailable("ui-monospace")).toBe(true);
+    expect(isFontFamilyAvailable('"Arial" "Helvetica"')).toBe(false);
+    expect(isFontFamilyAvailable(`"${installedSans}" "${installedMono}"`)).toBe(false);
+    expect(isFontFamilyAvailable("inherit")).toBe(false);
+    expect(isFontFamilyAvailable('"Foo"bar"')).toBe(false);
+    expect(isFontFamilyAvailable('"Foo\\\\"')).toBe(false);
+    expect(isFontFamilyAvailable("Foo\\\\")).toBe(false);
+    expect(isFontFamilyAvailable(`"${installedSans}"`)).toBe(true);
+    expect(isFontFamilyAvailable(`"${installedMono}"`)).toBe(true);
+    expect(multiWordFamily).toBeDefined();
+    if (multiWordFamily !== undefined) {
+      expect(isFontFamilyAvailable(`"${multiWordFamily}"`)).toBe(true);
+    }
+    expect(isFontFamilyAvailable(`NoSuchFont_T3Test_XYZ, ${installedSans}`)).toBe(true);
+    expect(isMonospaceFamily(`NoSuchFont_T3Test_XYZ, ${installedSans}`)).toBe(false);
+    expect(isFontFamilyAvailable(`NoSuchFont_T3Test_XYZ, ${installedMono}`)).toBe(true);
+    expect(isMonospaceFamily(`NoSuchFont_T3Test_XYZ, ${installedMono}`)).toBe(true);
     expect(isMonospaceFamily(installedMono)).toBe(true);
     expect(isMonospaceFamily(installedSans)).toBe(false);
     expect(isMonospaceFamily(`${installedSans}, monospace`)).toBe(false);
+    expect(interceptedCount).toBeGreaterThan(0);
 
     await using screen = await render(<TypographySection />);
     const codeInput = screen.getByRole("textbox", { name: "Code font family" });
@@ -194,5 +233,37 @@ describe("TypographySection", () => {
     await userEvent.tab();
     await expect.element(codeInput).toHaveAttribute("aria-invalid", "true");
     expect(state.settings?.fontFamilyCode).toBe(installedMono);
+  });
+
+  it("falls back to DOM probing when 2D canvas is unavailable", () => {
+    using _storage = setup(null);
+    const installedSans = SANS_CANDIDATES.find(
+      (family) => isFontFamilyAvailable(family) && !isMonospaceFamily(family),
+    );
+    const installedMono = MONO_CANDIDATES.find(
+      (family) => isFontFamilyAvailable(family) && isMonospaceFamily(family),
+    );
+    expect(installedSans).toBeDefined();
+    expect(installedMono).toBeDefined();
+    if (installedSans === undefined || installedMono === undefined) return;
+
+    using _resetContext = {
+      [Symbol.dispose]: () => __resetFontProbeContextForTests(),
+    };
+    using _getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockImplementation(() => null);
+    __resetFontProbeContextForTests();
+
+    expect(isFontFamilyAvailable(installedSans)).toBe(true);
+    expect(isFontFamilyAvailable(installedMono)).toBe(true);
+    expect(isFontFamilyAvailable("NoSuchFont_T3Test_XYZ")).toBe(false);
+    expect(isFontFamilyAvailable('"Arial" "Helvetica"')).toBe(false);
+    expect(isFontFamilyAvailable("inherit")).toBe(false);
+    expect(isFontFamilyAvailable('"Foo"bar"')).toBe(false);
+    expect(isMonospaceFamily(installedMono)).toBe(true);
+    expect(isMonospaceFamily(installedSans)).toBe(false);
+    expect(isMonospaceFamily(`NoSuchFont_T3Test_XYZ, ${installedSans}`)).toBe(false);
+    expect(_getContext).toHaveBeenCalledWith("2d");
   });
 });
