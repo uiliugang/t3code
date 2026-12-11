@@ -45,11 +45,15 @@ function quoteFontFamilyName(name: string): string {
   return `"${bare.replaceAll('"', "")}"`;
 }
 
-function cssFontFamilies(input: string): string | null {
-  const families = input
+function parseCssFontFamilies(input: string): string[] {
+  return input
     .split(",")
     .map(quoteFontFamilyName)
     .filter((name) => name.length > 0);
+}
+
+function cssFontFamilies(input: string): string | null {
+  const families = parseCssFontFamilies(input);
   return families.length > 0 ? families.join(", ") : null;
 }
 
@@ -140,40 +144,127 @@ const FONT_PROBE_TEXT = "mmmmmmmmMMWli1O0@# fjord";
 // The widest single-digit `ol` marker; CSS can't measure it to size the list gutter.
 const LIST_MARKER_PROBE_TEXT = "0. ";
 const PROBE_FONT_SIZE = 16;
+const GENERIC_PROBE_FAMILIES = ["monospace", "serif", "sans-serif"] as const;
+const GENERIC_KEYWORD_RE = /^(system-ui|sans-serif|serif|monospace|ui-monospace)$/i;
 let fontProbeContext: CanvasRenderingContext2D | null | undefined;
 
-function probeWidth(fontList: string, text = FONT_PROBE_TEXT): number | null {
+function getFontProbeContext(): CanvasRenderingContext2D | null {
   if (fontProbeContext === undefined) {
     fontProbeContext = document.createElement("canvas").getContext("2d");
   }
-  if (fontProbeContext === null) return null;
-  fontProbeContext.font = `${PROBE_FONT_SIZE}px ${fontList}`;
-  return fontProbeContext.measureText(text).width;
+  return fontProbeContext;
 }
 
-/** Probes canvas metrics because document.fonts.check() accepts uninstalled families. */
+function probeWidth(fontList: string, text = FONT_PROBE_TEXT): number | null {
+  const context = getFontProbeContext();
+  if (context === null) return null;
+  context.font = `${PROBE_FONT_SIZE}px ${fontList}`;
+  return context.measureText(text).width;
+}
+
+interface DomProbeSpec {
+  readonly fontFamily: string;
+  readonly text: string;
+  readonly fontSize: number;
+  readonly fontStyle?: "normal" | "italic";
+  readonly fontWeight?: "400" | "700";
+}
+
+function measureDomProbeWidths(probes: readonly DomProbeSpec[]): number[] | null {
+  try {
+    const body = document.body;
+    if (!body) return null;
+    const container = document.createElement("div");
+    container.style.cssText =
+      "position:fixed;left:-9999px;top:0;visibility:hidden;pointer-events:none;white-space:pre;line-height:normal;letter-spacing:0;word-spacing:0;text-transform:none;font-kerning:none;font-variant-ligatures:none;font-feature-settings:normal;";
+    const spans = probes.map((probe) => {
+      const line = document.createElement("div");
+      const span = document.createElement("span");
+      span.style.fontFamily = probe.fontFamily;
+      span.style.fontSize = `${probe.fontSize}px`;
+      if (probe.fontStyle !== undefined) span.style.fontStyle = probe.fontStyle;
+      if (probe.fontWeight !== undefined) span.style.fontWeight = probe.fontWeight;
+      span.textContent = probe.text;
+      line.appendChild(span);
+      container.appendChild(line);
+      return span;
+    });
+    body.appendChild(container);
+    try {
+      return spans.map((span) => span.getBoundingClientRect().width);
+    } finally {
+      container.remove();
+    }
+  } catch {
+    return null;
+  }
+}
+
+function widthsMatch(left: number, right: number): boolean {
+  return Math.abs(left - right) < 0.01;
+}
+
+function isFontFamilyAvailableInCanvas(families: string): boolean {
+  for (const generic of GENERIC_PROBE_FAMILIES) {
+    const baseline = probeWidth(generic);
+    const candidate = probeWidth(`${families}, ${generic}`);
+    if (baseline === null || candidate === null) return false;
+    if (candidate !== baseline) return true;
+  }
+  return false;
+}
+
+function isFontFamilyAvailableInDom(families: string): boolean {
+  const widths = measureDomProbeWidths(
+    GENERIC_PROBE_FAMILIES.flatMap((generic) => [
+      { fontFamily: generic, text: FONT_PROBE_TEXT, fontSize: 100 },
+      { fontFamily: `${families}, ${generic}`, text: FONT_PROBE_TEXT, fontSize: 100 },
+    ]),
+  );
+  if (widths === null) return false;
+  for (let index = 0; index < GENERIC_PROBE_FAMILIES.length; index += 1) {
+    const baseline = widths[index * 2];
+    const candidate = widths[index * 2 + 1];
+    if (
+      baseline !== undefined &&
+      candidate !== undefined &&
+      baseline > 0 &&
+      candidate > 0 &&
+      !widthsMatch(baseline, candidate)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Probes canvas metrics (with DOM fallback when canvas hides local fonts) because document.fonts.check() accepts uninstalled families. */
 export function isFontFamilyAvailable(family: string): boolean {
   const families = cssFontFamilies(family);
   if (families === null) return false;
-  if (/^(system-ui|sans-serif|serif|monospace|ui-monospace)$/i.test(families)) return true;
+  if (GENERIC_KEYWORD_RE.test(families)) return true;
   try {
-    for (const generic of ["monospace", "serif", "sans-serif"]) {
-      const baseline = probeWidth(generic);
-      const candidate = probeWidth(`${families}, ${generic}`);
-      if (baseline === null || candidate === null) return false;
-      if (candidate !== baseline) return true;
-    }
-    return false;
+    return isFontFamilyAvailableInCanvas(families) || isFontFamilyAvailableInDom(families);
   } catch {
     return false;
   }
 }
 
-const MONOSPACE_PROBE_VARIANTS = ["normal 400", "normal 700", "italic 400", "italic 700"] as const;
+const MONOSPACE_PROBE_VARIANTS = [
+  { canvas: "normal 400", style: "normal", weight: "400" },
+  { canvas: "normal 700", style: "normal", weight: "700" },
+  { canvas: "italic 400", style: "italic", weight: "400" },
+  { canvas: "italic 700", style: "italic", weight: "700" },
+] as const;
 const MONOSPACE_PROBE_GLYPHS = ["i", "M", "W", "0", "@", "#", ".", " "] as const;
 const MONOSPACE_ADVANCE_TOLERANCE = 0.01;
+// DOM getBoundingClientRect() quantizes widths to 1/64px or 1/60px layout units.
+const MONOSPACE_DOM_ADVANCE_TOLERANCE = 0.05;
 
-function areFontAdvancesMonospace(advances: readonly number[]): boolean {
+function areFontAdvancesMonospace(
+  advances: readonly number[],
+  tolerance = MONOSPACE_ADVANCE_TOLERANCE,
+): boolean {
   const reference = advances[0];
   if (
     reference === undefined ||
@@ -182,20 +273,53 @@ function areFontAdvancesMonospace(advances: readonly number[]): boolean {
   ) {
     return true;
   }
-  return advances.every((advance) => Math.abs(advance - reference) < MONOSPACE_ADVANCE_TOLERANCE);
+  return advances.every((advance) => Math.abs(advance - reference) < tolerance);
+}
+
+function isMonospaceFamilyInDom(families: string): boolean | null {
+  const fontFamily = `${families}, monospace`;
+  const widths = measureDomProbeWidths(
+    MONOSPACE_PROBE_VARIANTS.flatMap((variant) =>
+      MONOSPACE_PROBE_GLYPHS.map((glyph) => ({
+        fontFamily,
+        text: glyph,
+        fontSize: 32,
+        fontStyle: variant.style,
+        fontWeight: variant.weight,
+      })),
+    ),
+  );
+  if (widths === null) return null;
+  const glyphCount = MONOSPACE_PROBE_GLYPHS.length;
+  for (let index = 0; index < MONOSPACE_PROBE_VARIANTS.length; index += 1) {
+    const advances = widths.slice(index * glyphCount, (index + 1) * glyphCount);
+    if (!areFontAdvancesMonospace(advances, MONOSPACE_DOM_ADVANCE_TOLERANCE)) return false;
+  }
+  return true;
+}
+
+function needsDomMonospaceProbe(familyList: readonly string[]): boolean {
+  for (const entry of familyList) {
+    if (GENERIC_KEYWORD_RE.test(entry)) return false;
+    if (isFontFamilyAvailableInCanvas(entry)) return false;
+    if (isFontFamilyAvailableInDom(entry)) return true;
+  }
+  return false;
 }
 
 export function isMonospaceFamily(family: string): boolean {
-  const families = cssFontFamilies(family);
-  if (families === null) return true;
+  const familyList = parseCssFontFamilies(family);
+  if (familyList.length === 0) return true;
+  const families = familyList.join(", ");
   try {
-    if (fontProbeContext === undefined) {
-      fontProbeContext = document.createElement("canvas").getContext("2d");
+    const context = getFontProbeContext();
+    if (context === null || needsDomMonospaceProbe(familyList)) {
+      const domResult = isMonospaceFamilyInDom(families);
+      if (domResult !== null) return domResult;
+      if (context === null) return true;
     }
-    if (fontProbeContext === null) return true;
-    const context = fontProbeContext;
     for (const variant of MONOSPACE_PROBE_VARIANTS) {
-      context.font = `${variant} 32px ${families}, monospace`;
+      context.font = `${variant.canvas} 32px ${families}, monospace`;
       const advances = MONOSPACE_PROBE_GLYPHS.map((glyph) => context.measureText(glyph).width);
       if (!areFontAdvancesMonospace(advances)) return false;
     }
@@ -233,25 +357,9 @@ const GENERIC_PROBE_TEXT = "RagIl10O@ fjord quiz";
 
 // Canvas generic-family mappings can differ from CSS, so measure the DOM.
 function measureDomProbeWidth(fontFamily: string): number | null {
-  try {
-    const body = document.body;
-    if (!body) return null;
-    const span = document.createElement("span");
-    span.style.cssText =
-      "position:absolute;left:-9999px;top:0;visibility:hidden;white-space:pre;font-size:100px;";
-    span.style.fontFamily = fontFamily;
-    span.textContent = GENERIC_PROBE_TEXT;
-    body.appendChild(span);
-    const width = span.getBoundingClientRect().width;
-    span.remove();
-    return width > 0 ? width : null;
-  } catch {
-    return null;
-  }
-}
-
-function widthsMatch(left: number, right: number): boolean {
-  return Math.abs(left - right) < 0.01;
+  const widths = measureDomProbeWidths([{ fontFamily, text: GENERIC_PROBE_TEXT, fontSize: 100 }]);
+  const width = widths?.[0];
+  return width !== undefined && width > 0 ? width : null;
 }
 
 function resolveGenericFamilyLabel(generic: string): string | null {
