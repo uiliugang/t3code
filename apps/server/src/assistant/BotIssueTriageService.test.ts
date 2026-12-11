@@ -16,8 +16,11 @@ import {
   type ServerSettings as ServerSettingsType,
   type WorkItem,
 } from "@t3tools/contracts";
+import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as Path from "effect/Path";
@@ -156,6 +159,12 @@ function makeHarness(input: {
   withTextGenerator?: boolean;
   launches?: Array<Record<string, unknown>>;
   mutations?: Array<Record<string, unknown>>;
+  /** Holds issue detail reads so a test can change settings mid-sweep. */
+  detailGate?: Deferred.Deferred<void>;
+  detailEntered?: Deferred.Deferred<void>;
+  /** Holds the thread launch so a test can race a second action against it. */
+  launchGate?: Deferred.Deferred<void>;
+  launchEntered?: Deferred.Deferred<void>;
 }): Harness {
   const listCalls: Array<IssueListInput> = [];
   const mutations = input.mutations ?? [];
@@ -206,7 +215,13 @@ function makeHarness(input: {
             listCalls.push(call);
             return result;
           }),
-        detail: () => Effect.succeed({ body: input.detailBody ?? "" } as never),
+        detail: () =>
+          Effect.gen(function* () {
+            if (input.detailEntered !== undefined)
+              yield* Deferred.succeed(input.detailEntered, undefined);
+            if (input.detailGate !== undefined) yield* Deferred.await(input.detailGate);
+            return { body: input.detailBody ?? "" } as never;
+          }),
       }),
     ),
     Layer.provide(
@@ -228,8 +243,11 @@ function makeHarness(input: {
       Layer.mock(ThreadLaunchService.ThreadLaunchService)({
         isNonGitProject: () => Effect.succeed(input.nonGit ?? false),
         launch: (launch) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
             launches.push(launch as unknown as Record<string, unknown>);
+            if (input.launchEntered !== undefined)
+              yield* Deferred.succeed(input.launchEntered, undefined);
+            if (input.launchGate !== undefined) yield* Deferred.await(input.launchGate);
             return { threadId: ThreadId.make("thread-launched") } as never;
           }),
       }),
@@ -682,6 +700,414 @@ describe("BotIssueTriageService scout", () => {
         );
         assert.deepEqual(proposal!.triage!.suspectedFiles, ["src/upload.ts"]);
         assert.equal(proposal!.triage!.clarificationPrompt, "Which upload sizes fail?");
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("BotIssueTriageService boundaries", () => {
+  it.effect("detects a newly assigned old issue only while the baseline is complete", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-assigned-" });
+      yield* TestClock.setTime(T0);
+      const assigned = entry({
+        key: "80",
+        createdAt: iso(T0 - 5 * HOUR),
+        updatedAt: iso(T0 + 30 * 60 * 1000),
+        title: "Reassigned to me",
+      });
+      const harness = makeHarness({
+        baseDir,
+        settings: enabledSettings,
+        list: (call) => (call.limit === 100 ? listResult([]) : listResult([assigned])),
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        yield* triage.syncSettings({
+          ...DEFAULT_SERVER_SETTINGS,
+          ...harness.settings,
+        } as ServerSettingsType);
+        yield* TestClock.adjust(HOUR);
+        yield* triage.sweepNewIssues();
+        const proposals = yield* triage.listPendingInboxItems(new Set());
+        assert.deepEqual(
+          proposals.map((proposal) => proposal.triage?.issueKey),
+          ["80"],
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("never backfills a newly assigned issue when the baseline is incomplete", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-incomplete-" });
+      yield* TestClock.setTime(T0);
+      const assigned = entry({
+        key: "81",
+        createdAt: iso(T0 - 5 * HOUR),
+        updatedAt: iso(T0 + 30 * 60 * 1000),
+      });
+      const harness = makeHarness({
+        baseDir,
+        settings: enabledSettings,
+        // A next page on the last allowed page proves the snapshot is incomplete.
+        list: (call) =>
+          call.limit === 100
+            ? { ...listResult([]), nextCursors: { github: "cursor-1" } }
+            : listResult([assigned]),
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        yield* triage.syncSettings({
+          ...DEFAULT_SERVER_SETTINGS,
+          ...harness.settings,
+        } as ServerSettingsType);
+        yield* TestClock.adjust(HOUR);
+        yield* triage.sweepNewIssues();
+        assert.deepEqual(yield* triage.listPendingInboxItems(new Set()), []);
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("drops newly-assigned detection once the seen set overflows its cap", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-overflow-" });
+      yield* TestClock.setTime(T0);
+      const seenUrls: Record<string, string> = {};
+      for (let index = 0; index < 500; index += 1) {
+        seenUrls[`https://github.com/acme/app/issues/seen-${index}`] = iso(T0);
+      }
+      const stateFile = `${baseDir}/bot/triage-state.json`;
+      yield* fs.makeDirectory(`${baseDir}/bot`, { recursive: true });
+      yield* fs.writeFileString(
+        stateFile,
+        JSON.stringify({
+          version: 1,
+          watermarkIso: iso(T0),
+          baselineComplete: true,
+          seenUrls,
+          ignoredUrls: {},
+          pendingProposals: [],
+        }),
+      );
+
+      const sweeps = [
+        entry({ key: "82", createdAt: iso(T0 - 5 * HOUR), updatedAt: iso(T0 + HOUR) }),
+        entry({ key: "83", createdAt: iso(T0 - 5 * HOUR), updatedAt: iso(T0 + 2 * HOUR) }),
+      ];
+      const harness = makeHarness({
+        baseDir,
+        settings: enabledSettings,
+        list: (call) => (call.limit === 100 ? listResult([]) : listResult([sweeps.shift()!])),
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        yield* triage.syncSettings({
+          ...DEFAULT_SERVER_SETTINGS,
+          ...harness.settings,
+        } as ServerSettingsType);
+        yield* TestClock.adjust(HOUR);
+        yield* triage.sweepNewIssues();
+        assert.deepEqual(
+          (yield* triage.listPendingInboxItems(new Set())).map(
+            (proposal) => proposal.triage?.issueKey,
+          ),
+          ["82"],
+        );
+        const persisted = JSON.parse(yield* fs.readFileString(stateFile)) as {
+          baselineComplete: boolean;
+        };
+        assert.isFalse(persisted.baselineComplete);
+
+        yield* TestClock.adjust(HOUR);
+        yield* triage.sweepNewIssues();
+        assert.deepEqual(
+          (yield* triage.listPendingInboxItems(new Set())).map(
+            (proposal) => proposal.triage?.issueKey,
+          ),
+          ["82"],
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("does not persist a proposal when the switch turns off mid-analysis", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-race-" });
+      yield* TestClock.setTime(T0);
+      const fresh = [entry({ key: "84", createdAt: iso(T0 + HOUR), title: "Racy issue" })];
+      const detailGate = yield* Deferred.make<void>();
+      const detailEntered = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        baseDir,
+        settings: enabledSettings,
+        list: (call) => (call.limit === 100 ? listResult([]) : listResult(fresh)),
+        detailGate,
+        detailEntered,
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        yield* triage.syncSettings(yield* settingsService.getSettings);
+        yield* TestClock.adjust(HOUR);
+
+        const sweep = yield* triage.sweepNewIssues().pipe(Effect.forkChild);
+        yield* Deferred.await(detailEntered);
+        yield* settingsService.updateSettings({ botAutoTriageNewIssues: false });
+        yield* triage.syncSettings(yield* settingsService.getSettings);
+        yield* Deferred.succeed(detailGate, undefined);
+        yield* Fiber.join(sweep);
+
+        assert.deepEqual(yield* triage.listPendingInboxItems(new Set()), []);
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("resets the watermark when the whole Bot is switched off", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-bot-off-" });
+      yield* TestClock.setTime(T0);
+      const harness = makeHarness({
+        baseDir,
+        settings: enabledSettings,
+        list: () => listResult([]),
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        yield* triage.syncSettings(yield* settingsService.getSettings);
+        yield* settingsService.updateSettings({ botEnabled: false });
+        yield* TestClock.adjust(HOUR);
+        yield* triage.syncSettings(yield* settingsService.getSettings);
+
+        const persisted = JSON.parse(
+          yield* fs.readFileString(`${baseDir}/bot/triage-state.json`),
+        ) as { watermarkIso: string | null };
+        assert.isNull(persisted.watermarkIso);
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("links a non-GitHub tracker when starting a lane", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-linear-" });
+      yield* TestClock.setTime(T0);
+      const linear = {
+        ...entry({ key: "ABC-1", createdAt: iso(T0 + HOUR), title: "Linear issue" }),
+        tracker: "linear",
+        host: "linear.app",
+        scope: "acme",
+        displayKey: "ABC-1",
+        url: "https://linear.app/acme/issue/ABC-1/linear-issue",
+      } as IssueListEntry;
+      const harness = makeHarness({
+        baseDir,
+        settings: enabledSettings,
+        list: (call) => (call.limit === 100 ? listResult([]) : listResult([linear])),
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        yield* triage.syncSettings({
+          ...DEFAULT_SERVER_SETTINGS,
+          ...harness.settings,
+        } as ServerSettingsType);
+        yield* TestClock.adjust(HOUR);
+        yield* triage.sweepNewIssues();
+        const [proposal] = yield* triage.listPendingInboxItems(new Set());
+        assert.isDefined(proposal);
+        const started = yield* triage.actOnProposal(proposal!.id, "start_lane");
+        assert.isTrue(started.ok);
+        assert.equal(harness.links.length, 1);
+        assert.deepEqual((harness.links[0]!.ref as { tracker: string }).tracker, "linear");
+        assert.equal(harness.associations.length, 0);
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("skips unsafe or oversized persisted proposals instead of failing the inbox", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-decode-" });
+      yield* TestClock.setTime(T0);
+      const proposal = (overrides: Record<string, unknown>) => ({
+        id: "triage:1",
+        createdAt: iso(T0),
+        projectId: "project-app",
+        projectTitle: "App",
+        tracker: "github",
+        host: "github.com",
+        scope: "acme/app",
+        issueKey: "1",
+        displayKey: "#1",
+        issueUrl: "https://github.com/acme/app/issues/1",
+        title: "Issue 1",
+        problemSummary: "Problem",
+        suspectedFiles: [],
+        missingInfo: "Missing",
+        clarificationPrompt: "Prompt",
+        ...overrides,
+      });
+      yield* fs.makeDirectory(`${baseDir}/bot`, { recursive: true });
+      yield* fs.writeFileString(
+        `${baseDir}/bot/triage-state.json`,
+        JSON.stringify({
+          version: 1,
+          watermarkIso: iso(T0),
+          baselineComplete: true,
+          seenUrls: {},
+          ignoredUrls: {},
+          pendingProposals: [
+            proposal({ id: "triage:valid" }),
+            proposal({ id: "triage:js", issueUrl: "javascript:alert(1)" }),
+            proposal({ id: "triage:big", problemSummary: "x".repeat(321) }),
+          ],
+        }),
+      );
+      const harness = makeHarness({
+        baseDir,
+        settings: enabledSettings,
+        list: () => listResult([]),
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        const items = yield* triage.listPendingInboxItems(new Set());
+        assert.deepEqual(
+          items.map((item) => item.id),
+          ["triage:valid"],
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps the deterministic lines when the model returns blank fields", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-blank-" });
+      yield* TestClock.setTime(T0);
+      const fresh = [entry({ key: "85", createdAt: iso(T0 + HOUR), title: "Blank model fields" })];
+      const harness = makeHarness({
+        baseDir,
+        settings: enabledSettings,
+        list: (call) => (call.limit === 100 ? listResult([]) : listResult([fresh[0]!])),
+        withTextGenerator: true,
+        textReply: {
+          problemSummary: "   ",
+          suspectedFiles: [],
+          missingInfo: "",
+          clarificationPrompt: "  ",
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        yield* triage.syncSettings({
+          ...DEFAULT_SERVER_SETTINGS,
+          ...harness.settings,
+        } as ServerSettingsType);
+        yield* TestClock.adjust(HOUR);
+        yield* triage.sweepNewIssues();
+        const [proposal] = yield* triage.listPendingInboxItems(new Set());
+        assert.isDefined(proposal);
+        assert.equal(proposal!.triage!.problemSummary, "Blank model fields");
+        assert.isAtLeast(proposal!.triage!.missingInfo.length, 1);
+        assert.include(proposal!.triage!.clarificationPrompt, "Blank model fields");
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.skipIf(!symlinksSupported)(
+    "ignores workspace symlinks that point outside the project",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-symlink-" });
+        const outside = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-outside-" });
+        yield* TestClock.setTime(T0);
+        yield* fs.makeDirectory(`${baseDir}/app/src`, { recursive: true });
+        yield* fs.writeFileString(`${baseDir}/app/src/login-handler.ts`, "export {};\n");
+        yield* fs.writeFileString(`${outside}/login-secret.ts`, "export {};\n");
+        yield* fs.symlink(outside, `${baseDir}/app/leaked`);
+        const fresh = [entry({ key: "86", createdAt: iso(T0 + HOUR), title: "Login is broken" })];
+        const harness = makeHarness({
+          baseDir,
+          settings: enabledSettings,
+          list: (call) => (call.limit === 100 ? listResult([]) : listResult([fresh[0]!])),
+        });
+
+        yield* Effect.gen(function* () {
+          const triage = yield* BotIssueTriageService;
+          yield* triage.syncSettings({
+            ...DEFAULT_SERVER_SETTINGS,
+            ...harness.settings,
+          } as ServerSettingsType);
+          yield* TestClock.adjust(HOUR);
+          yield* triage.sweepNewIssues();
+          const [proposal] = yield* triage.listPendingInboxItems(new Set());
+          assert.isDefined(proposal);
+          assert.include(proposal!.triage!.suspectedFiles, "src/login-handler.ts");
+          assert.isFalse(
+            proposal!.triage!.suspectedFiles.some((file) => file.includes("login-secret")),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("BotIssueTriageService concurrency", () => {
+  it.effect("rejects a second start_lane while the first launch is still running", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "bot-triage-double-" });
+      yield* TestClock.setTime(T0);
+      const fresh = [entry({ key: "87", createdAt: iso(T0 + HOUR), title: "Double click" })];
+      const launchGate = yield* Deferred.make<void>();
+      const launchEntered = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        baseDir,
+        settings: { ...enabledSettings, botGlobalSupervision: false },
+        list: (call) => (call.limit === 100 ? listResult([]) : listResult([fresh[0]!])),
+        launchGate,
+        launchEntered,
+      });
+
+      yield* Effect.gen(function* () {
+        const triage = yield* BotIssueTriageService;
+        yield* triage.syncSettings({
+          ...DEFAULT_SERVER_SETTINGS,
+          ...harness.settings,
+        } as ServerSettingsType);
+        yield* TestClock.adjust(HOUR);
+        yield* triage.sweepNewIssues();
+        const [proposal] = yield* triage.listPendingInboxItems(new Set());
+        assert.isDefined(proposal);
+
+        const firstFiber = yield* triage
+          .actOnProposal(proposal!.id, "start_lane")
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(launchEntered);
+        assert.equal(harness.launches.length, 1);
+
+        const second = yield* triage.actOnProposal(proposal!.id, "start_lane");
+        assert.isFalse(second.ok);
+        assert.include(second.message ?? "", "already being handled");
+
+        yield* Deferred.succeed(launchGate, undefined);
+        const first = yield* Fiber.join(firstFiber);
+        assert.isTrue(first.ok);
+        assert.equal(harness.launches.length, 1);
       }).pipe(Effect.provide(harness.layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );

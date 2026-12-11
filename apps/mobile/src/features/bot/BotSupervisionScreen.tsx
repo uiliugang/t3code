@@ -16,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   type BotRouterInboxItem,
+  type BotRouterTriageAction,
   type BotSupervisionLaneSummary,
   type BotWatchdogTargetSnapshot,
   type EnvironmentId,
@@ -197,7 +198,8 @@ export function BotSupervisionScreen({
       project.environmentId === environmentId && !project.isScratch && project.archivedAt === null,
   );
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [triageBusy, setTriageBusy] = useState<string | null>(null);
+  // One in-flight action per card: card A never blocks card B, while one card stays single-flight.
+  const [triageBusy, setTriageBusy] = useState<Record<string, BotRouterTriageAction>>({});
   const [includeHistory, setIncludeHistory] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const [todoTitle, setTodoTitle] = useState("");
@@ -329,23 +331,24 @@ export function BotSupervisionScreen({
       fail(gt`Could not create the issue`, squashAtomCommandFailure(result));
   };
 
-  const runTriageAction = async (
-    item: BotRouterInboxItem,
-    action: "start_lane" | "clarify" | "add_todo" | "ignore",
-  ) => {
-    if (!canActOnTriage || triageBusy !== null) return;
-    setTriageBusy(`${item.id}:${action}`);
+  const runTriageAction = async (item: BotRouterInboxItem, action: BotRouterTriageAction) => {
+    if (!canActOnTriage || triageBusy[item.id] !== undefined) return;
+    setTriageBusy((current) => ({ ...current, [item.id]: action }));
     const result = await actOnTriage({
       environmentId,
       input: { itemId: item.id, action },
     });
-    setTriageBusy(null);
+    setTriageBusy((current) => {
+      const next = { ...current };
+      delete next[item.id];
+      return next;
+    });
     if (result._tag === "Success") {
       refresh();
       if (result.value.ok === false) {
         fail(
           gt`Could not handle the issue proposal`,
-          new Error(result.value.message ?? "Could not handle the issue proposal."),
+          new Error(result.value.message ?? gt`Could not handle the issue proposal.`),
         );
         return;
       }
@@ -357,7 +360,8 @@ export function BotSupervisionScreen({
       }
       if (action === "clarify") {
         const prompt = result.value.clarificationPrompt;
-        const botThreadId = overview?.botThreadId ?? null;
+        // Prefer the thread the server just answered with: the overview may be one refresh behind.
+        const botThreadId = result.value.threadId ?? overview?.botThreadId ?? null;
         if (prompt === null || prompt.trim() === "") return;
         if (botThreadId === null) {
           Dialog.alert(gt`Ask the Bot to clarify`, prompt);
@@ -622,7 +626,9 @@ export function BotSupervisionScreen({
                             </View>
                             <View className="flex-row gap-2">
                               <Text className="w-14 text-2xs font-t3-medium text-foreground-muted">
-                                {gt`Files`}
+                                {gt({
+                                  context: "triage summary label for suspected code files",
+                                })`Files`}
                               </Text>
                               <Text className="min-w-0 flex-1 text-2xs text-foreground">
                                 {item.triage.suspectedFiles.length === 0
@@ -632,7 +638,9 @@ export function BotSupervisionScreen({
                             </View>
                             <View className="flex-row gap-2">
                               <Text className="w-14 text-2xs font-t3-medium text-foreground-muted">
-                                {gt`Missing`}
+                                {gt({
+                                  context: "triage summary label for missing information",
+                                })`Missing`}
                               </Text>
                               <Text className="min-w-0 flex-1 text-2xs text-foreground">
                                 {item.triage.missingInfo}
@@ -713,35 +721,37 @@ export function BotSupervisionScreen({
                         canActOnTriage ? (
                           <>
                             <Button
-                              label={gt`Start lane`}
+                              label={gt({
+                                context: "start a coding thread for a triaged issue",
+                              })`Start lane`}
                               size="compact"
                               tone="secondary"
-                              loading={triageBusy === `${item.id}:start_lane`}
-                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              loading={triageBusy[item.id] === "start_lane"}
+                              disabled={triageBusy[item.id] !== undefined}
                               onPress={() => void runTriageAction(item, "start_lane")}
                             />
                             <Button
                               label={gt`Clarify`}
                               size="compact"
                               tone="secondary"
-                              loading={triageBusy === `${item.id}:clarify`}
-                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              loading={triageBusy[item.id] === "clarify"}
+                              disabled={triageBusy[item.id] !== undefined}
                               onPress={() => void runTriageAction(item, "clarify")}
                             />
                             <Button
                               label={gt`Add to Todo`}
                               size="compact"
                               tone="secondary"
-                              loading={triageBusy === `${item.id}:add_todo`}
-                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              loading={triageBusy[item.id] === "add_todo"}
+                              disabled={triageBusy[item.id] !== undefined}
                               onPress={() => void runTriageAction(item, "add_todo")}
                             />
                             <Button
                               label={gt`Ignore`}
                               size="compact"
                               tone="text"
-                              loading={triageBusy === `${item.id}:ignore`}
-                              disabled={triageBusy?.startsWith(`${item.id}:`) === true}
+                              loading={triageBusy[item.id] === "ignore"}
+                              disabled={triageBusy[item.id] !== undefined}
                               onPress={() => void runTriageAction(item, "ignore")}
                             />
                           </>

@@ -10,7 +10,7 @@ import {
   MessageId,
   type BotRouterActOnTriageResult,
   type BotRouterInboxItem,
-  type BotRouterInboxTriagePayload,
+  BotRouterInboxTriagePayload,
   type BotRouterTriageAction,
   type IssueListEntry,
   type IssueTrackerKind,
@@ -107,6 +107,7 @@ const TriageState = Schema.Struct({
 type TriageState = typeof TriageState.Type;
 
 const decodeTriageState = Schema.decodeUnknownOption(Schema.fromJsonString(TriageState));
+const decodeInboxTriagePayload = Schema.decodeOption(BotRouterInboxTriagePayload);
 const encodeTriageState = Schema.encodeSync(fromJsonStringPretty(TriageState));
 
 const TriageReply = Schema.Struct({
@@ -151,6 +152,16 @@ export function canonicalizeIssueUrl(raw: string): string {
   }
 }
 
+/** Only `http:` and `https:` links may become a clickable issue URL anywhere in the UI. */
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 const failure = (action: BotRouterTriageAction, message: string): BotRouterActOnTriageResult => ({
   ok: false,
   action,
@@ -164,6 +175,11 @@ const failure = (action: BotRouterTriageAction, message: string): BotRouterActOn
 function truncate(value: string, max: number): string {
   const normalized = value.trim().replace(/\s+/gu, " ");
   return normalized.length <= max ? normalized : `${normalized.slice(0, max - 1)}…`;
+}
+
+/** Caps a multi-line value without collapsing its line breaks. */
+function capText(value: string, max: number): string {
+  return value.length <= max ? value : value.slice(0, max);
 }
 
 function firstMeaningfulLine(value: string): string {
@@ -247,7 +263,13 @@ const make = Effect.gen(function* () {
       return state;
     }
     const decoded = Option.getOrElse(decodeTriageState(contents), emptyState);
-    state = decoded;
+    // A persisted card with a non-HTTP link must never reach the UI as a clickable target.
+    state = {
+      ...decoded,
+      pendingProposals: decoded.pendingProposals.filter((proposal) =>
+        isSafeHttpUrl(proposal.issueUrl),
+      ),
+    };
     return state;
   });
 
@@ -328,10 +350,14 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const current = yield* loadState();
         if (current.watermarkIso !== started) return;
+        const mergedSeen = { ...current.seenUrls, ...seen };
+        // Once the snapshot outgrows the cap, eviction can hide old issues from deduplication, so
+        // "newly assigned" detection must fall back to the conservative created-at comparison.
+        const evicted = Object.keys(mergedSeen).length > MAX_SEEN_URLS;
         const next: TriageState = {
           ...current,
-          baselineComplete,
-          seenUrls: trimRecord({ ...current.seenUrls, ...seen }, MAX_SEEN_URLS),
+          baselineComplete: baselineComplete && !evicted,
+          seenUrls: trimRecord(mergedSeen, MAX_SEEN_URLS),
         };
         state = next;
         yield* persist(next);
@@ -341,13 +367,14 @@ const make = Effect.gen(function* () {
 
   const syncSettings: BotIssueTriageService["Service"]["syncSettings"] = Effect.fnUntraced(
     function* (settings) {
-      if (!settings.botAutoTriageNewIssues) {
+      if (!settings.botAutoTriageNewIssues || !settings.botEnabled) {
         yield* stateMutex.withPermit(
           Effect.gen(function* () {
             const current = yield* loadState();
             if (current.watermarkIso === null && !current.baselineComplete) return;
             // Keep ignores and pending cards: only the watermark is invalidated, so turning the
-            // switch back on starts from that moment instead of replaying the backlog.
+            // switch back on starts from that moment instead of replaying the backlog. Turning the
+            // whole Bot off runs the same reset, so a long pause cannot backfill those issues.
             const next: TriageState = {
               ...current,
               watermarkIso: null,
@@ -359,7 +386,6 @@ const make = Effect.gen(function* () {
         );
         return;
       }
-      if (!settings.botEnabled) return;
       yield* initializeWatermark();
     },
   );
@@ -389,15 +415,19 @@ const make = Effect.gen(function* () {
       for (const name of names) {
         if (found.length >= MAX_SCAN_PATHS || visited >= MAX_SCAN_ENTRIES) return;
         if (name.startsWith(".") && name !== ".github") continue;
+        if (SKIPPED_DIRECTORIES.has(name)) continue;
         const absolute = path.join(directory, name);
-        const info = yield* fileSystem.stat(absolute).pipe(Effect.orElseSucceed(() => null));
+        // `lstat` never follows a link, so a symlink cannot pull paths from outside the workspace
+        // into a proposal.
+        const info = yield* fileSystem.lstat(absolute).pipe(Effect.orElseSucceed(() => null));
         if (info === null) continue;
         visited += 1;
+        if (info.type === "SymbolicLink") continue;
         if (info.type === "Directory") {
-          if (SKIPPED_DIRECTORIES.has(name)) continue;
           yield* walk(absolute, depth + 1);
           continue;
         }
+        if (info.type !== "File") continue;
         const relative = path.relative(root, absolute);
         const base = name.toLowerCase().replace(/\.[^.]+$/u, "");
         let score = 0;
@@ -425,6 +455,8 @@ const make = Effect.gen(function* () {
   ): BotRouterInboxTriagePayload => {
     const problem = firstMeaningfulLine(body);
     const hasDetail = body.trim().length >= 120;
+    // Trackers occasionally return a blank title; the display key is a stable, useful fallback.
+    const title = entry.title.trim().length > 0 ? entry.title : entry.displayKey;
     return {
       projectId: entry.projectId,
       projectTitle: entry.projectTitle,
@@ -434,21 +466,27 @@ const make = Effect.gen(function* () {
       issueKey: entry.key,
       displayKey: entry.displayKey,
       issueUrl: entry.url,
-      title: truncate(entry.title, 300),
-      problemSummary: truncate(problem.length > 0 ? problem : entry.title, 320),
+      title: truncate(title, 300),
+      problemSummary: truncate(problem.length > 0 ? problem : title, 320),
       suspectedFiles: files
         .map((file) => truncate(file, 200))
         .filter((file) => file.length > 0)
         .slice(0, 8),
-      missingInfo: hasDetail
-        ? "Confirm which surfaces are in scope and how the fix should be verified."
-        : "The issue has little or no detail, so reproduction, expected behavior, and scope are unclear.",
-      clarificationPrompt: [
-        `Before starting on ${entry.displayKey} "${truncate(entry.title, 200)}" (${entry.url}), please clarify:`,
+      missingInfo: truncate(
         hasDetail
-          ? "- Which surfaces are in scope, and how should the fix be verified?"
-          : "- What is the reproduction, expected behavior, and scope?",
-      ].join("\n"),
+          ? "Confirm which surfaces are in scope and how the fix should be verified."
+          : "The issue has little or no detail, so reproduction, expected behavior, and scope are unclear.",
+        320,
+      ),
+      clarificationPrompt: capText(
+        [
+          `Before starting on ${entry.displayKey} "${truncate(title, 200)}" (${entry.url}), please clarify:`,
+          hasDetail
+            ? "- Which surfaces are in scope, and how should the fix be verified?"
+            : "- What is the reproduction, expected behavior, and scope?",
+        ].join("\n"),
+        1_200,
+      ),
     };
   };
 
@@ -533,15 +571,22 @@ const make = Effect.gen(function* () {
     );
     if (reply === null) return fallback;
 
+    // A blank model field is a failed generation, not a valid empty answer; keep the useful
+    // deterministic line instead of overwriting it with an empty string.
+    const preferable = (candidate: string, fallbackValue: string) =>
+      candidate.trim().length > 0 ? candidate : fallbackValue;
     return {
       ...fallback,
-      problemSummary: truncate(reply.problemSummary, 320),
+      problemSummary: truncate(preferable(reply.problemSummary, fallback.problemSummary), 320),
       suspectedFiles: reply.suspectedFiles
         .map((file) => truncate(file, 200))
         .filter((file) => file.length > 0)
         .slice(0, 8),
-      missingInfo: truncate(reply.missingInfo, 320),
-      clarificationPrompt: reply.clarificationPrompt.slice(0, 1_200),
+      missingInfo: truncate(preferable(reply.missingInfo, fallback.missingInfo), 320),
+      clarificationPrompt: capText(
+        preferable(reply.clarificationPrompt, fallback.clarificationPrompt),
+        1_200,
+      ),
     } satisfies BotRouterInboxTriagePayload;
   });
 
@@ -554,6 +599,28 @@ const make = Effect.gen(function* () {
       if (url !== undefined) urls.add(canonicalizeIssueUrl(url));
     }
     return urls;
+  });
+
+  /**
+   * Re-reads the live switch and watermark before analyzing one candidate, so a settings change
+   * during a slow sweep never produces a card from the previous snapshot.
+   */
+  const sweepCandidateStillCurrent = Effect.fnUntraced(function* (
+    snapshot: TriageState,
+    key: string,
+  ) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (settings === null || !settings.botEnabled || !settings.botAutoTriageNewIssues) return false;
+    return yield* stateMutex.withPermit(
+      Effect.gen(function* () {
+        const live = yield* loadState();
+        return (
+          live.watermarkIso === snapshot.watermarkIso &&
+          live.ignoredUrls[key] === undefined &&
+          live.seenUrls[key] === undefined
+        );
+      }),
+    );
   });
 
   const sweepNewIssues: BotIssueTriageService["Service"]["sweepNewIssues"] = Effect.fnUntraced(
@@ -601,6 +668,7 @@ const make = Effect.gen(function* () {
             .filter((entry) => {
               const key = seenKey(entry);
               if (key.length === 0) return false;
+              if (!isSafeHttpUrl(entry.url)) return false;
               if (candidatesInBatch.has(key)) return false;
               if (current.seenUrls[key] !== undefined) return false;
               if (current.ignoredUrls[key] !== undefined) return false;
@@ -633,14 +701,30 @@ const make = Effect.gen(function* () {
               Effect.gen(function* () {
                 const shell = shellById.get(String(entry.projectId));
                 if (shell === undefined) return;
-                const payload = yield* analyzeEntry(entry, settings, shell.workspaceRoot);
                 const key = seenKey(entry);
+                // Generating a summary can take seconds. If the switch flipped off or the
+                // watermark moved while it ran, this card would belong to a stale snapshot.
+                const stillCurrent = yield* sweepCandidateStillCurrent(current, key);
+                if (!stillCurrent) return;
+                const payload = yield* analyzeEntry(entry, settings, shell.workspaceRoot);
                 const id = `triage:${yield* random
                   .uuidV4()
                   .pipe(Effect.orElseSucceed(() => `${entry.key}-${candidatesInBatch.size}`))}`;
                 yield* stateMutex.withPermit(
                   Effect.gen(function* () {
+                    const liveSettings = yield* serverSettings.getSettings.pipe(
+                      Effect.orElseSucceed(() => null),
+                    );
+                    if (
+                      liveSettings === null ||
+                      !liveSettings.botEnabled ||
+                      !liveSettings.botAutoTriageNewIssues
+                    )
+                      return;
                     const live = yield* loadState();
+                    if (live.watermarkIso !== current.watermarkIso) return;
+                    if (live.ignoredUrls[key] !== undefined) return;
+                    if (live.seenUrls[key] !== undefined) return;
                     if (live.pendingProposals.length >= MAX_PENDING_PROPOSALS) return;
                     if (
                       live.pendingProposals.some(
@@ -656,12 +740,14 @@ const make = Effect.gen(function* () {
                     const pendingProposals = [...live.pendingProposals, proposal].slice(
                       -MAX_PENDING_PROPOSALS,
                     );
+                    const mergedSeen = { ...live.seenUrls, [key]: entry.updatedAt };
+                    // Evicting a seen URL makes an old issue look new; drop "newly assigned"
+                    // detection so the trimmed snapshot can never re-propose the backlog.
+                    const evicted = Object.keys(mergedSeen).length > MAX_SEEN_URLS;
                     const next: TriageState = {
                       ...live,
-                      seenUrls: trimRecord(
-                        { ...live.seenUrls, [key]: entry.updatedAt },
-                        MAX_SEEN_URLS,
-                      ),
+                      baselineComplete: live.baselineComplete && !evicted,
+                      seenUrls: trimRecord(mergedSeen, MAX_SEEN_URLS),
                       pendingProposals,
                     };
                     state = next;
@@ -682,32 +768,38 @@ const make = Effect.gen(function* () {
       const items: Array<BotRouterInboxItem> = [];
       for (const proposal of current.pendingProposals) {
         if (trackedDeliveryUrls.has(canonicalizeIssueUrl(proposal.issueUrl))) continue;
+        // Validate every persisted card against the wire contract: one malformed legacy entry must
+        // be skipped, never fail the whole `bot.router.getOverview` RPC.
+        const decoded = decodeInboxTriagePayload({
+          projectId: ProjectId.make(proposal.projectId),
+          projectTitle: proposal.projectTitle,
+          tracker: proposal.tracker as IssueTrackerKind,
+          host: proposal.host,
+          scope: proposal.scope,
+          issueKey: proposal.issueKey,
+          displayKey: proposal.displayKey,
+          issueUrl: proposal.issueUrl,
+          title: proposal.title,
+          problemSummary: proposal.problemSummary,
+          suspectedFiles: proposal.suspectedFiles,
+          missingInfo: proposal.missingInfo,
+          clarificationPrompt: proposal.clarificationPrompt,
+        });
+        if (Option.isNone(decoded)) continue;
+        const triage = decoded.value;
+        if (!isSafeHttpUrl(triage.issueUrl)) continue;
         items.push({
           id: proposal.id,
           kind: "triage_proposal",
           targetThreadId: null,
-          targetTitle: proposal.title,
+          targetTitle: triage.title,
           laneThreadId: null,
-          summary: `${proposal.displayKey} · ${proposal.title}`,
+          summary: `${triage.displayKey} · ${triage.title}`,
           detail: null,
           requestId: null,
           createdAt: proposal.createdAt,
           resolvedAt: null,
-          triage: {
-            projectId: ProjectId.make(proposal.projectId),
-            projectTitle: proposal.projectTitle,
-            tracker: proposal.tracker as IssueTrackerKind,
-            host: proposal.host,
-            scope: proposal.scope,
-            issueKey: proposal.issueKey,
-            displayKey: proposal.displayKey,
-            issueUrl: proposal.issueUrl,
-            title: proposal.title,
-            problemSummary: proposal.problemSummary,
-            suspectedFiles: proposal.suspectedFiles,
-            missingInfo: proposal.missingInfo,
-            clarificationPrompt: proposal.clarificationPrompt,
-          },
+          triage,
         });
       }
       return items;
@@ -975,7 +1067,9 @@ const make = Effect.gen(function* () {
             );
           workItemId = linked?.id ?? null;
         }
-        if (issue !== null && Option.isSome(threadIssues)) {
+        // The thread issue link takes the tracker identity from the proposal itself, so it works
+        // for Linear, GitLab, and GitHub Enterprise URLs that `parseBranchIssueUrl` does not parse.
+        if (Option.isSome(threadIssues)) {
           yield* threadIssues.value
             .link({
               threadId: launched.threadId,
@@ -993,8 +1087,13 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.ignore);
         }
-        if (!settings.botGlobalSupervision) {
-          const watched = settings.botWatchedThreadIds;
+        // Re-read settings after the launch: a concurrent settings change must not be clobbered by
+        // the snapshot taken before the thread existed.
+        const latestSettings = yield* serverSettings.getSettings.pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (latestSettings !== null && !latestSettings.botGlobalSupervision) {
+          const watched = latestSettings.botWatchedThreadIds;
           if (!watched.includes(launched.threadId)) {
             yield* serverSettings
               .updateSettings({ botWatchedThreadIds: [...watched, launched.threadId] })

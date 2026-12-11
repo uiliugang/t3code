@@ -1079,7 +1079,7 @@ const zhCN: Readonly<Record<string, string>> = {
   "Last synced": "最近同步",
   "Issue management": "需求管理",
   "Issue details": "需求详情",
-  "New issue": "新建需求",
+  "New issue": "新需求",
   Title: "标题",
   "Load more": "加载更多",
   "Search people": "搜索人员",
