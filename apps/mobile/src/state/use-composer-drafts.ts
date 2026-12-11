@@ -1853,6 +1853,7 @@ export function clearComposerDraftContentState(
     modelSelection,
     workspaceSelection,
     project: _project,
+    botSupervision: _botSupervision,
     ...retained
   } = existing;
   const draft = {
@@ -2018,6 +2019,7 @@ export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): bool
     a.runtimeMode === b.runtimeMode &&
     a.interactionMode === b.interactionMode &&
     a.freshContext === b.freshContext &&
+    a.botSupervision === b.botSupervision &&
     a.workspaceSelection === b.workspaceSelection
   );
 }
@@ -2048,6 +2050,7 @@ export function undoComposerDraftMergeState(
       | "runtimeMode"
       | "interactionMode"
       | "freshContext"
+      | "botSupervision"
       | "workspaceSelection",
   >(
     key: K,
@@ -2069,6 +2072,7 @@ export function undoComposerDraftMergeState(
     runtimeMode: undoSetting("runtimeMode"),
     interactionMode: undoSetting("interactionMode"),
     freshContext: undoSetting("freshContext"),
+    botSupervision: undoSetting("botSupervision"),
     workspaceSelection: undoSetting("workspaceSelection"),
   };
   return withComposerDraft(current, draftKey, draft);
