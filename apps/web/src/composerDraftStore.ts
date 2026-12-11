@@ -634,6 +634,8 @@ interface ComposerDraftStoreState {
       groupTitle?: string | null;
       /** Omitted keeps the draft's group. */
       group?: ThreadGroup | null;
+      /** `null` clears the override back to the environment default. */
+      botSupervision?: boolean | null;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -1821,8 +1823,11 @@ function createDraftThreadState(
     selectedProjectIds?: readonly ProjectId[] | null;
     groupTitle?: string | null;
     group?: ThreadGroup | null;
+    botSupervision?: boolean | null;
   },
 ): DraftThreadState {
+  const environmentChanged =
+    existingThread !== undefined && existingThread.environmentId !== projectRef.environmentId;
   const projectChanged =
     existingThread !== undefined &&
     (existingThread.environmentId !== projectRef.environmentId ||
@@ -1865,6 +1870,14 @@ function createDraftThreadState(
     ? null
     : resolveCheckoutPullRequest(existingThread, options?.checkoutPullRequest, projectChanged);
   const group = options?.group === undefined ? existingThread?.group : options.group;
+  // A same-environment project change (such as materializing an ad-hoc group) keeps the choice;
+  // only moving the draft to another machine drops it.
+  const nextBotSupervision =
+    options?.botSupervision === undefined
+      ? environmentChanged
+        ? undefined
+        : existingThread?.botSupervision
+      : (options.botSupervision ?? undefined);
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1903,6 +1916,7 @@ function createDraftThreadState(
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
     ...(group ? { group } : {}),
+    ...(nextBotSupervision !== undefined ? { botSupervision: nextBotSupervision } : {}),
     promotedTo: null,
   };
 }
@@ -3208,9 +3222,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             ) {
               return state;
             }
+            const environmentChanged = nextProjectRef.environmentId !== existing.environmentId;
             const projectChanged =
-              nextProjectRef.environmentId !== existing.environmentId ||
-              nextProjectRef.projectId !== existing.projectId;
+              environmentChanged || nextProjectRef.projectId !== existing.projectId;
             const nextSelectedProjectIds =
               options.selectedProjectIds !== undefined
                 ? normalizeSelectedProjectIds(options.selectedProjectIds)
@@ -3255,11 +3269,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ? undefined
                   : existing.worktreeRepositories
                 : (options.worktreeRepositories ?? undefined);
-            // An override belongs to the environment it was chosen on; moving the draft to
-            // another machine must not carry it across.
+            // An override belongs to the environment it was chosen on; a same-environment
+            // project change keeps it, and only moving machines must clear it.
             const nextBotSupervision =
               options.botSupervision === undefined
-                ? projectChanged
+                ? environmentChanged
                   ? undefined
                   : existing.botSupervision
                 : (options.botSupervision ?? undefined);

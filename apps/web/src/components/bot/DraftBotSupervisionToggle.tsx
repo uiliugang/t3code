@@ -76,7 +76,7 @@ export function DraftBotSupervisionToggle({
             <span
               className={cn(
                 "size-2.5 rounded-full bg-background shadow-xs transition-transform duration-150",
-                supervised ? "translate-x-2.5" : "translate-x-0",
+                supervised ? "translate-x-2.5 rtl:-translate-x-2.5" : "translate-x-0",
               )}
             />
           </span>

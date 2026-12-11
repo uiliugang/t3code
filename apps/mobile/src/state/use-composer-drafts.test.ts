@@ -1641,6 +1641,38 @@ describe("mobile composer drafts", () => {
     });
   });
 
+  it("keeps Bot supervision on same-machine retargets and drops it across machines", () => {
+    const from = {
+      environmentId: EnvironmentId.make("environment-1"),
+      projectId: ProjectId.make("project-1"),
+    };
+    const sameMachine = {
+      environmentId: EnvironmentId.make("environment-1"),
+      projectId: ProjectId.make("project-2"),
+    };
+    const otherMachine = {
+      environmentId: EnvironmentId.make("environment-2"),
+      projectId: ProjectId.make("project-1"),
+    };
+    const key = createNewTaskDraft(from);
+    updateComposerDraftSettings(key, { botSupervision: false });
+
+    retargetNewTaskDraft(key, sameMachine);
+    expect(getComposerDraftSnapshot(key).botSupervision).toBe(false);
+
+    retargetNewTaskDraft(key, otherMachine);
+    expect(getComposerDraftSnapshot(key).botSupervision).toBeUndefined();
+  });
+
+  it("persists and decodes a draft whose only content is a Bot supervision choice", () => {
+    const document = {
+      schemaVersion: 1,
+      drafts: { "plain:key": { text: "", attachments: [], botSupervision: false } },
+    };
+    const decoded = decodePersistedComposerState(document);
+    expect(decoded.drafts["plain:key"]?.botSupervision).toBe(false);
+  });
+
   it("flush waits for pending hydration instead of clobbering disk", async () => {
     vi.useFakeTimers();
     composerDraftFileMocks.setDocument({

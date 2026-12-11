@@ -552,6 +552,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           ? { interactionMode: queuedMessage.interactionMode }
           : {}),
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        ...(queuedMessage.creation?.botSupervision !== undefined
+          ? { botSupervision: queuedMessage.creation.botSupervision }
+          : {}),
         ...(queuedMessage.creation
           ? {
               workspaceSelection: {
@@ -1220,17 +1223,27 @@ export function createThreadOutboxDelivery(): {
       const desired = creation.botSupervision;
       // Supervision is a preference, not a delivery gate: a failed write must never crash or
       // block the turn that carries the user's message.
-      yield* Effect.promise(async () => {
-        try {
-          await updateMobileBotSupervision(
-            queuedMessage.environmentId,
-            queuedMessage.threadId,
-            desired ? "resume" : "pause",
-          );
-        } catch {
-          // Deliberately swallowed; see above.
-        }
-      });
+      yield* Effect.interruptible(
+        Effect.promise(async () => {
+          try {
+            await updateMobileBotSupervision(
+              queuedMessage.environmentId,
+              queuedMessage.threadId,
+              desired ? "resume" : "pause",
+            );
+          } catch {
+            // Deliberately swallowed; see above.
+          }
+        }),
+      );
+      // The write is an await: the message may have been edited, withdrawn or replaced by then.
+      if (!isQueuedMessagePayloadCurrent(persistedMessage, deliveryRevision) || !hasAccess()) {
+        return;
+      }
+      if (isEditingQueuedMessage(queuedMessage.messageId)) {
+        yield* preserveUploadedAttachmentsForEditor(queuedMessage, persistedMessage);
+        return;
+      }
     }
     const deliveryResult = yield* deliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,

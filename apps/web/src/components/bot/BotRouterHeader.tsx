@@ -80,7 +80,7 @@ export function BotRouterHeaderAddon({
   return (
     <span className="flex min-w-0 items-center gap-2">
       <ActiveLanesPill lanes={lanes} onOpenLane={onOpenLane} />
-      <span className="flex shrink-0 items-center gap-2.5 text-xs text-muted-foreground max-sm:hidden">
+      <span className="flex shrink-0 items-center gap-2.5 text-xs text-muted-foreground @max-[34rem]/chat-header:hidden">
         <span className="whitespace-nowrap">
           {gt`Bypassed`}{" "}
           <span className="font-medium tabular-nums text-foreground">{bypassedCount}</span>
@@ -132,13 +132,14 @@ export function BotRouterFallbackHeader({
   readonly trailing: React.ReactNode;
 }) {
   return (
-    <header data-chat-header className={cn(BOT_TOPBAR_ROW_CLASS, "relative")}>
+    <header
+      data-chat-header
+      className={cn(BOT_TOPBAR_ROW_CLASS, "relative @container/chat-header")}
+    >
       <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
           <BotPetIcon icon={botIcon} />
-          <h2 className="min-w-0 shrink-0 truncate text-sm font-semibold text-foreground">
-            {botName}
-          </h2>
+          <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{botName}</h2>
           {addon}
         </div>
         {trailing}
