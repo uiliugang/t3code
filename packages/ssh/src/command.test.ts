@@ -338,6 +338,17 @@ describe("ssh command", () => {
       stderr: changedKeyStderr,
       expected: ["has changed", "`ssh-keygen -R`", "`ssh devbox`", "-R 'devbox'"],
     },
+    {
+      name: "strips OpenSSH post-quantum advisory lines from the error message",
+      target: { alias: "devbox", username: null },
+      stderr: [
+        "** WARNING: connection is not using a post-quantum key exchange algorithm.",
+        '** This session may be vulnerable to "store now, decrypt later" attacks.',
+        "** The server may need to be upgraded. See https://openssh.com/pq.html",
+        "Permission denied (publickey).",
+      ].join("\n"),
+      expected: ["Permission denied (publickey)."],
+    },
   ] as const)("$name", ({ target, stderr, expected }) => {
     const spawner = ChildProcessSpawner.make(() =>
       Effect.succeed(makeFailedProcess({ stdout: "", stderr })),
@@ -347,6 +358,9 @@ describe("ssh command", () => {
       Effect.map((error) => {
         assert.isTrue(isSshCommandError(error));
         for (const text of expected) assert.include(error.message, text);
+        if (stderr.includes("Permission denied (publickey).")) {
+          assert.equal(error.message, "Permission denied (publickey).");
+        }
         if (isSshCommandError(error)) assert.equal(error.stderr, stderr);
       }),
       Effect.provide(

@@ -22,6 +22,7 @@ import {
   turnItemCanChangeUserWait,
 } from "@t3tools/shared/agentAwareness";
 import { boundedAdd } from "@t3tools/shared/boundedSet";
+import { routineSpan } from "@t3tools/shared/observability";
 import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import {
@@ -669,9 +670,9 @@ export const make = Effect.gen(function* () {
     yield* Ref.set(publishedStateByThreadRef, new Map());
   });
 
-  const selectRelayConfig = Effect.fn("AgentAwarenessRelay.selectRelayConfig")(function* (
-    relayConfig: NonNullable<Effect.Success<typeof readRelayConfig>>,
-  ) {
+  const selectRelayConfig = Effect.fn("AgentAwarenessRelay.selectRelayConfig", {
+    attributes: routineSpan,
+  })(function* (relayConfig: NonNullable<Effect.Success<typeof readRelayConfig>>) {
     if (
       publishedRelayConfig?.url !== relayConfig.url ||
       publishedRelayConfig.issuer !== relayConfig.issuer ||

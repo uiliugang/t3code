@@ -252,18 +252,43 @@ function hostKeyVerificationMessage(input: {
   return `${guidance}\n\n${stderr.trim()}`;
 }
 
+// OpenSSH 10 prepends this advisory banner to stderr; keep real failure details on line 1.
+const OPENSSH_POST_QUANTUM_ADVISORY_PREFIXES = [
+  "** WARNING: connection is not using a post-quantum key exchange algorithm.",
+  '** This session may be vulnerable to "store now, decrypt later" attacks.',
+  "** The server may need to be upgraded. See https://openssh.com/pq.html",
+] as const;
+
+export function stripOpenSshAdvisories(stderr: string): string {
+  return stderr
+    .split(/\r?\n/u)
+    .filter(
+      (line) =>
+        !OPENSSH_POST_QUANTUM_ADVISORY_PREFIXES.some((prefix) =>
+          line.trimStart().startsWith(prefix),
+        ),
+    )
+    .join("\n")
+    .trim();
+}
+
 function normalizeSshErrorMessage(input: {
   readonly stdout?: string;
   readonly stderr: string;
   readonly fallbackMessage: string;
 }): string {
-  const cleanedStderr = input.stderr.trim();
+  const cleanedStderr = stripOpenSshAdvisories(input.stderr);
   if (cleanedStderr.length > 0) {
     return cleanedStderr;
   }
 
   const cleanedStdout = input.stdout?.trim() ?? "";
-  return cleanedStdout.length > 0 ? cleanedStdout : input.fallbackMessage;
+  if (cleanedStdout.length > 0) {
+    return cleanedStdout;
+  }
+
+  const rawStderr = input.stderr.trim();
+  return rawStderr.length > 0 ? rawStderr : input.fallbackMessage;
 }
 
 export function sshTargetLogFields(target: DesktopSshEnvironmentTarget) {

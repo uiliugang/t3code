@@ -28,6 +28,7 @@ import {
   compactDynamicToolOutput,
   omitToolOutputImageData,
   previewRecordingIdFromToolItem,
+  readToolOutputImage,
   toolOutputImageBlocks,
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
@@ -37,8 +38,10 @@ const MAX_WIRE_CHECKPOINT_FILES = 200;
 const MAX_DETAIL_STRING_BYTES = 32_768;
 const MAX_DYNAMIC_VALUE_BYTES = 16_384;
 const MAX_ON_DEMAND_BYTES = 256 * 1024;
-export const COLD_TURN_ITEM_BODY_MAX_BYTES = 16_384;
-export const COLD_TURN_ITEM_TRIGGER_BYTES = 32_768;
+export const COLD_TURN_ITEM_BODY_MAX_BYTES = 2_048;
+export const COLD_TURN_ITEM_TRIGGER_BYTES = 4_096;
+const COLD_REASONING_BODY_MAX_BYTES = 16_384;
+const COLD_REASONING_TRIGGER_BYTES = 32_768;
 // Even after discarding a partial UTF-8 character, an oversized item must still exceed the export limit.
 const MAX_STORED_BODY_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 4;
 const COMPACT_REASONING_THRESHOLD_CHARS = 240;
@@ -475,12 +478,64 @@ export function boundTurnItemForStorage(item: OrchestrationV2TurnItem): Orchestr
   }
 }
 
+const COMPACTED_IMAGE_PLACEHOLDER = {
+  type: "text",
+  text: "[image compacted from history]",
+} as const;
+
+function outputImageEntries(value: unknown): ReadonlyArray<unknown> {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "object" && value !== null && "content" in value) {
+    const content = (value as { readonly content?: unknown }).content;
+    if (Array.isArray(content)) return content;
+  }
+  return [value];
+}
+
+export function hasInlineToolOutputImage(value: unknown): boolean {
+  return outputImageEntries(value).some((block) => {
+    const image = readToolOutputImage(block);
+    return image?.data !== undefined && image.data.length > 0;
+  });
+}
+
+function stripInlineImageBlocksForColdStorage(value: unknown): unknown {
+  let stripped = false;
+  const replace = (block: unknown) => {
+    const image = readToolOutputImage(block);
+    if (image?.data === undefined || image.data.length === 0) return block;
+    stripped = true;
+    return COMPACTED_IMAGE_PLACEHOLDER;
+  };
+  if (Array.isArray(value)) {
+    const next = value.map(replace);
+    return stripped ? next : value;
+  }
+  if (typeof value === "object" && value !== null) {
+    if (readToolOutputImage(value) !== null) return replace(value);
+    if ("content" in value && Array.isArray((value as { readonly content?: unknown }).content)) {
+      const record = value as Record<string, unknown> & {
+        readonly content: ReadonlyArray<unknown>;
+      };
+      const next = record.content.map(replace);
+      return stripped ? { ...record, content: next } : value;
+    }
+  }
+  return value;
+}
+
+interface ColdStorageCompactionOptions {
+  readonly stripInlineImages?: boolean;
+}
+
 /**
  * Compacts oversized diagnostic/tool bodies on aged, idle threads while preserving messages,
- * command headers/tails, image blocks, MCP app payloads, and checkpoint totals.
+ * command headers/tails, image blocks (unless caller opts into stripping older screenshots),
+ * MCP app payloads, and checkpoint totals.
  */
 export function compactTurnItemForColdStorage(
   item: OrchestrationV2TurnItem,
+  options?: ColdStorageCompactionOptions,
 ): OrchestrationV2TurnItem {
   switch (item.type) {
     case "checkpoint":
@@ -494,14 +549,21 @@ export function compactTurnItemForColdStorage(
     }
     case "dynamic_tool": {
       const input = boundDynamicValue(item.input, COLD_TURN_ITEM_BODY_MAX_BYTES);
+      const hasImages = toolOutputImageBlocks(item.output).length > 0;
+      const isPreservedRichOutput =
+        hasMcpAppReference(item.output) || previewRecordingIdFromToolItem(item) !== undefined;
+      const candidateOutput =
+        options?.stripInlineImages === true && !isPreservedRichOutput
+          ? stripInlineImageBlocksForColdStorage(item.output)
+          : item.output;
+      const strippedImages = candidateOutput !== item.output;
       const output =
-        item.output === undefined ||
-        hasMcpAppReference(item.output) ||
-        toolOutputImageBlocks(item.output).length > 0 ||
-        compactDynamicToolOutput(item.output) !== undefined ||
-        previewRecordingIdFromToolItem(item) !== undefined
-          ? item.output
-          : boundDynamicValue(item.output, COLD_TURN_ITEM_BODY_MAX_BYTES);
+        candidateOutput === undefined ||
+        isPreservedRichOutput ||
+        (!strippedImages && hasImages) ||
+        compactDynamicToolOutput(candidateOutput) !== undefined
+          ? candidateOutput
+          : boundDynamicValue(candidateOutput, COLD_TURN_ITEM_BODY_MAX_BYTES);
       return input === item.input && output === item.output ? item : { ...item, input, output };
     }
     case "subagent": {
@@ -516,8 +578,8 @@ export function compactTurnItemForColdStorage(
         : { ...item, prompt, progress, result };
     }
     case "reasoning": {
-      if (fitsUtf8ByteLimit(item.text, COLD_TURN_ITEM_TRIGGER_BYTES)) return item;
-      const text = truncateDetail(item.text, COLD_TURN_ITEM_BODY_MAX_BYTES) ?? "";
+      if (fitsUtf8ByteLimit(item.text, COLD_REASONING_TRIGGER_BYTES)) return item;
+      const text = truncateDetail(item.text, COLD_REASONING_BODY_MAX_BYTES) ?? "";
       return text === item.text ? item : { ...item, text };
     }
     default:

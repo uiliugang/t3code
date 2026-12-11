@@ -32,6 +32,7 @@ import {
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
@@ -180,7 +181,9 @@ const make = Effect.gen(function* () {
     }
     return project.value;
   });
-  const get = Effect.fn("WorkItemService.get")(function* (id: WorkItemId) {
+  const get = Effect.fn("WorkItemService.get", { attributes: routineSpan })(function* (
+    id: WorkItemId,
+  ) {
     const rows = yield* sql<{
       item_json: string;
     }>`SELECT item_json FROM work_items WHERE id = ${id}`;

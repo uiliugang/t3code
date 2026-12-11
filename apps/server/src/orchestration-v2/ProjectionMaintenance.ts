@@ -14,7 +14,11 @@ import {
   EVENT_LOG_PRUNED_THROUGH,
 } from "../persistence/OrchestrationEventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { COLD_TURN_ITEM_TRIGGER_BYTES, compactTurnItemForColdStorage } from "./WireProjection.ts";
+import {
+  COLD_TURN_ITEM_TRIGGER_BYTES,
+  compactTurnItemForColdStorage,
+  hasInlineToolOutputImage,
+} from "./WireProjection.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<
   ProjectionMaintenanceError,
@@ -74,6 +78,9 @@ const REFERENCE_SCAN_WINDOW = 1000;
 const PURGE_BATCH_SIZE = 50;
 // Only oversized payloads cross the worker boundary, so 100 small rows stay cheap per page.
 const COLD_COMPACT_BATCH_SIZE = 100;
+// Keep the last two inline screenshots per cold thread so recent visual context stays intact.
+const COLD_PRESERVED_IMAGE_ITEMS_PER_THREAD = 2;
+const COLD_IMAGE_SCAN_BATCH_SIZE = 10;
 // Only the v2 migration made legacy receipts, so every later receipt has a higher rowid. This
 // holds the newest legacy thread receipt a pass left, and later passes read no further.
 const LEGACY_RECEIPTS_THROUGH = "legacy-receipts-through";
@@ -689,8 +696,67 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       `.pipe(NodeSqliteClient.readOnly);
       if (coldThreads.length === 0) return 0;
 
+      const findPreservedImageTurnItemIds = Effect.fnUntraced(function* (threadId: string) {
+        const preserved = new Set<string>();
+        let imageCursor: { readonly ordinal: number; readonly turnItemId: string } | undefined;
+        while (preserved.size < COLD_PRESERVED_IMAGE_ITEMS_PER_THREAD) {
+          const candidates = yield* (
+            imageCursor === undefined
+              ? sql<{
+                  readonly turn_item_id: string;
+                  readonly ordinal: number;
+                  readonly payload_json: string;
+                }>`
+                  SELECT ti.turn_item_id, ti.ordinal, ti.payload_json
+                  FROM orchestration_v2_projection_turn_items AS ti
+                  WHERE ti.thread_id = ${threadId}
+                    AND ti.type = 'dynamic_tool'
+                    AND instr(ti.payload_json, '"image"') > 0
+                  ORDER BY ti.ordinal DESC, ti.turn_item_id DESC
+                  LIMIT ${COLD_IMAGE_SCAN_BATCH_SIZE}
+                `
+              : sql<{
+                  readonly turn_item_id: string;
+                  readonly ordinal: number;
+                  readonly payload_json: string;
+                }>`
+                  SELECT ti.turn_item_id, ti.ordinal, ti.payload_json
+                  FROM orchestration_v2_projection_turn_items AS ti
+                  WHERE ti.thread_id = ${threadId}
+                    AND ti.type = 'dynamic_tool'
+                    AND instr(ti.payload_json, '"image"') > 0
+                    AND (
+                      ti.ordinal < ${imageCursor.ordinal}
+                      OR (ti.ordinal = ${imageCursor.ordinal} AND ti.turn_item_id < ${imageCursor.turnItemId})
+                    )
+                  ORDER BY ti.ordinal DESC, ti.turn_item_id DESC
+                  LIMIT ${COLD_IMAGE_SCAN_BATCH_SIZE}
+                `
+          ).pipe(NodeSqliteClient.readOnly);
+          if (candidates.length === 0) break;
+          for (const candidate of candidates) {
+            const decoded = yield* decodeTurnItemJson(candidate.payload_json).pipe(Effect.option);
+            if (
+              decoded._tag === "Some" &&
+              decoded.value.type === "dynamic_tool" &&
+              hasInlineToolOutputImage(decoded.value.output)
+            ) {
+              preserved.add(candidate.turn_item_id);
+              if (preserved.size >= COLD_PRESERVED_IMAGE_ITEMS_PER_THREAD) break;
+            }
+          }
+          yield* Effect.yieldNow;
+          yield* betweenPages;
+          if (candidates.length < COLD_IMAGE_SCAN_BATCH_SIZE) break;
+          const last = candidates.at(-1)!;
+          imageCursor = { ordinal: last.ordinal, turnItemId: last.turn_item_id };
+        }
+        return preserved;
+      });
+
       let compacted = 0;
       for (const { thread_id: threadId } of coldThreads) {
+        let preservedImageTurnItemIds: ReadonlySet<string> | undefined;
         let cursor: { readonly ordinal: number; readonly turnItemId: string } | undefined;
         for (;;) {
           const rows = yield* (
@@ -750,7 +816,15 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             if (row.payload_json === null) continue;
             const decoded = yield* decodeTurnItemJson(row.payload_json).pipe(Effect.option);
             if (decoded._tag === "None") continue;
-            const next = compactTurnItemForColdStorage(decoded.value);
+            let stripInlineImages = false;
+            if (
+              decoded.value.type === "dynamic_tool" &&
+              hasInlineToolOutputImage(decoded.value.output)
+            ) {
+              preservedImageTurnItemIds ??= yield* findPreservedImageTurnItemIds(threadId);
+              stripInlineImages = !preservedImageTurnItemIds.has(row.turn_item_id);
+            }
+            const next = compactTurnItemForColdStorage(decoded.value, { stripInlineImages });
             if (next === decoded.value) continue;
             const nextJson = yield* encodeTurnItemJson(next).pipe(Effect.option);
             if (nextJson._tag === "None") continue;

@@ -511,6 +511,7 @@ it("reports native quota only for an OpenAI login on a native route", () => {
     ["unreadable config", chatgpt, true, null, false],
     ["login not required", chatgpt, false, {}, false],
     ["api key", { type: "apiKey" }, true, {}, false],
+    ["unauthenticated", null, true, {}, false],
   ] as const;
   for (const [name, account, requiresOpenaiAuth, config, expected] of cases) {
     assert.strictEqual(

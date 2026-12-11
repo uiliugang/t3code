@@ -636,7 +636,10 @@ describe("live body deduper", () => {
     );
 
     const imageOutput = {
-      content: [{ type: "image", mimeType: "image/png", data: "A".repeat(80_000) }],
+      content: [
+        { type: "text", text: "snapshot metadata" },
+        { type: "image", mimeType: "image/png", data: "A".repeat(80_000) },
+      ],
     };
     const imageTool = {
       ...base,
@@ -645,6 +648,33 @@ describe("live body deduper", () => {
       output: imageOutput,
     };
     expect(compactTurnItemForColdStorage(imageTool)).toBe(imageTool);
+    const strippedImageTool = compactTurnItemForColdStorage(imageTool, {
+      stripInlineImages: true,
+    });
+    expect(strippedImageTool.type).toBe("dynamic_tool");
+    if (strippedImageTool.type === "dynamic_tool") {
+      expect(JSON.stringify(strippedImageTool.output)).not.toContain("AAAA");
+      expect(JSON.stringify(strippedImageTool.output)).toContain("image compacted from history");
+      expect(JSON.stringify(strippedImageTool.output)).toContain("snapshot metadata");
+    }
+
+    const manyImagesTool = {
+      ...imageTool,
+      output: {
+        content: Array.from({ length: 10 }, (_, index) => ({
+          type: "image",
+          mimeType: "image/png",
+          data: `${index}${"B".repeat(20_000)}`,
+        })),
+      },
+    };
+    const strippedManyImages = compactTurnItemForColdStorage(manyImagesTool, {
+      stripInlineImages: true,
+    });
+    expect(strippedManyImages.type).toBe("dynamic_tool");
+    if (strippedManyImages.type === "dynamic_tool") {
+      expect(JSON.stringify(strippedManyImages.output)).not.toContain("BBBB");
+    }
 
     const mcpAppOutput = {
       t3McpApp: {
@@ -653,6 +683,7 @@ describe("live body deduper", () => {
         tool: "render",
         resourceUri: "ui://app/index.html",
       },
+      content: [{ type: "image", mimeType: "image/png", data: "C".repeat(80_000) }],
       result: { text: "d".repeat(80_000) },
     };
     const mcpTool = {
@@ -662,6 +693,7 @@ describe("live body deduper", () => {
       output: mcpAppOutput,
     };
     expect(compactTurnItemForColdStorage(mcpTool)).toBe(mcpTool);
+    expect(compactTurnItemForColdStorage(mcpTool, { stripInlineImages: true })).toBe(mcpTool);
 
     const assistantMsg = {
       ...base,

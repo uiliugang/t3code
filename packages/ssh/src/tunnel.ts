@@ -54,6 +54,7 @@ import {
   runSshCommand,
   shellSingleQuote,
   sshTargetLogFields,
+  stripOpenSshAdvisories,
   targetConnectionKey,
 } from "./command.ts";
 import {
@@ -341,8 +342,10 @@ function buildRemoteNodeEngineCheckScript(): string {
 }
 
 function normalizeSshErrorMessage(stderr: string, fallbackMessage: string): string {
-  const cleaned = stderr.trim();
-  return cleaned.length > 0 ? cleaned : fallbackMessage;
+  const cleaned = stripOpenSshAdvisories(stderr);
+  if (cleaned.length > 0) return cleaned;
+  const raw = stderr.trim();
+  return raw.length > 0 ? raw : fallbackMessage;
 }
 
 function stripTrailingNewlines(value: string): string {

@@ -670,10 +670,10 @@ const makeReader = Effect.fnUntraced(function* (filename: string, pool: { unavai
 
 // A checkpoint copies WAL pages into the database and syncs it. On the writer's thread every
 // write would wait for that sync, so a second connection checkpoints beside the writes.
-const CHECKPOINT_FRAMES = 1000;
-// A short idle delay ran F_FULLFSYNC several times per second while output streamed. Two seconds
-// still restarts a quiet WAL, and writes of CHECKPOINT_FRAMES or more checkpoint immediately.
-const CHECKPOINT_IDLE_MS = 2_000;
+const CHECKPOINT_FRAMES = 4_000;
+// Coalesce bursty streaming writes in the WAL before flushing dirty pages back to the main DB
+// under checkpoint_fullfsync, while writes of CHECKPOINT_FRAMES or more still checkpoint immediately.
+const CHECKPOINT_IDLE_MS = 30_000;
 // If checkpoints fall behind constant writes, the writer checkpoints itself, delaying writes only.
 const WRITER_BACKSTOP_FRAMES = 10_000;
 
