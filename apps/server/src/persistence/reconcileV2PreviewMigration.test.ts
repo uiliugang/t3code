@@ -61,6 +61,7 @@ describe("V2 preview upgrade", () => {
           [152, "WorkflowRunResultPreviews"],
           [153, "DropCommandReceiptSequenceIndex"],
           [154, "StripStoredToolOutputImageBytes"],
+          [155, "SubagentOwedDeliveryIndex"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -93,6 +94,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowRunResultPreviews" },
             { name: "DropCommandReceiptSequenceIndex" },
             { name: "StripStoredToolOutputImageBytes" },
+            { name: "SubagentOwedDeliveryIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -141,6 +143,7 @@ describe("V2 preview upgrade", () => {
                 [152, "WorkflowRunResultPreviews"],
                 [153, "DropCommandReceiptSequenceIndex"],
                 [154, "StripStoredToolOutputImageBytes"],
+                [155, "SubagentOwedDeliveryIndex"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -157,6 +160,7 @@ describe("V2 preview upgrade", () => {
                 [152, "WorkflowRunResultPreviews"],
                 [153, "DropCommandReceiptSequenceIndex"],
                 [154, "StripStoredToolOutputImageBytes"],
+                [155, "SubagentOwedDeliveryIndex"],
               ],
         );
         assert.deepStrictEqual(
@@ -177,6 +181,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowRunResultPreviews" },
             { name: "DropCommandReceiptSequenceIndex" },
             { name: "StripStoredToolOutputImageBytes" },
+            { name: "SubagentOwedDeliveryIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -298,6 +303,7 @@ describe("V2 preview upgrade", () => {
         [152, "WorkflowRunResultPreviews"],
         [153, "DropCommandReceiptSequenceIndex"],
         [154, "StripStoredToolOutputImageBytes"],
+        [155, "SubagentOwedDeliveryIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -480,6 +486,7 @@ describe("V2 preview upgrade", () => {
         [152, "WorkflowRunResultPreviews"],
         [153, "DropCommandReceiptSequenceIndex"],
         [154, "StripStoredToolOutputImageBytes"],
+        [155, "SubagentOwedDeliveryIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
