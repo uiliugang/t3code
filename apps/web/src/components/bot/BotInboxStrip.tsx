@@ -338,7 +338,10 @@ export function BotInboxStrip({
                 const laneThreadId = item.laneThreadId;
                 const targetThreadId = item.targetThreadId;
                 return (
-                  <li key={item.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
+                  <li
+                    key={item.id}
+                    className="flex flex-col gap-1 py-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-1"
+                  >
                     <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                       <span className="shrink-0 text-2xs font-medium text-muted-foreground">
                         {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
@@ -348,7 +351,10 @@ export function BotInboxStrip({
                           {item.delivery.provider === "meituan" ? gt`ONES` : gt`GitHub`}
                         </span>
                       ) : null}
-                      <span data-privacy="title" className="shrink-0 text-xs font-medium">
+                      <span
+                        data-privacy="title"
+                        className="min-w-0 break-words text-xs font-medium"
+                      >
                         {item.targetTitle}
                       </span>
                       <span
@@ -358,7 +364,7 @@ export function BotInboxStrip({
                         {item.summary}
                       </span>
                     </div>
-                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-0.5">
+                    <div className="flex shrink-0 flex-wrap items-center gap-0.5 sm:justify-end">
                       {item.kind === "watchdog_circuit_open" && canAct ? (
                         <Button
                           size="xs"
