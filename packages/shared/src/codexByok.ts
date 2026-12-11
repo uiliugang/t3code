@@ -27,6 +27,14 @@ export function codexRuntimeSource(config: unknown): "auto" | "managed" | "local
       : "local";
 }
 
+export function codexCanInstall(config: unknown): boolean {
+  const source = codexRuntimeSource(config);
+  if (source === "managed") return true;
+  if (source === "local") return false;
+  const binaryPath = field(config, "binaryPath");
+  return typeof binaryPath !== "string" || ["", "codex"].includes(binaryPath.trim());
+}
+
 export function codexByokUrlError(value: string): string | null {
   const url = parseUrl(value.trim());
   if (!url) return "Enter an API base URL.";

@@ -111,9 +111,10 @@ import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { VirtualModelsSettings } from "./VirtualModelsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
+import { codexConnectionMode, codexRuntimeSource } from "@t3tools/shared/codexByok";
+import { isClaudeByok } from "@t3tools/shared/claudeByok";
 import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
-import { ClaudeInstallationSection } from "./ClaudeInstallationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
 import { providerClients } from "./providerDriverMeta";
@@ -1429,13 +1430,45 @@ function ProviderInstanceRow({
         onReset: () => actions.writeProjectOverride(instanceId, undefined),
       }
     : undefined;
+  const environmentCapabilities = useAtomValue(serverEnvironment.configValueAtom(environmentId))
+    ?.environment.capabilities;
+  const showsConnectionControls = Boolean(
+    (driver === "codex" || driver === "claudeAgent") &&
+    (environmentCapabilities?.providerConnectionProfiles ||
+      (driver === "codex" && environmentCapabilities?.codexByok)),
+  );
   const codexSetupMode = driver === "codex" ? readCodexSetupMode(instance.config) : null;
+  const codexManaged = driver === "codex" && codexSetupMode === "managed";
+  const codexByok = driver === "codex" && codexConnectionMode(instance.config) === "byok";
+  const codexSource = driver === "codex" ? codexRuntimeSource(instance.config) : null;
+  const claudeByok = driver === "claudeAgent" && isClaudeByok(instance.config);
   const claudeManaged =
     driver === "claudeAgent" &&
     instance.config !== null &&
     typeof instance.config === "object" &&
     "setupMode" in instance.config &&
     instance.config.setupMode === "managed";
+  const showCodexRuntimeInstall =
+    mode === "editor" &&
+    driver === "codex" &&
+    !readOnly &&
+    Boolean(liveProvider?.setup?.canInstall);
+  const showClaudeRuntimeInstall =
+    mode === "editor" &&
+    driver === "claudeAgent" &&
+    !readOnly &&
+    Boolean(claudeManaged || liveProvider?.setup?.canInstall);
+  const showsAccountInSetup =
+    mode === "editor" &&
+    !readOnly &&
+    liveProvider !== undefined &&
+    (codexManaged
+      ? Boolean(liveProvider.setup?.canAuthenticate)
+      : driver === "codex" || driver === "claudeAgent"
+        ? !codexByok && !claudeByok && Boolean(liveProvider.setup?.canAuthenticate)
+        : driver === "antigravity"
+          ? liveProvider.setup !== undefined && liveProvider.setup.canAuthenticate !== false
+          : Boolean(liveProvider.setup?.canAuthenticate));
   const recommendedVersion = liveProvider?.compatibilityAdvisory?.recommendedVersion;
   const canInstallRecommended =
     !readOnly &&
@@ -1461,39 +1494,21 @@ function ProviderInstanceRow({
       selected={selected}
       onSelect={mode === "list" ? () => actions.selectInstance(instanceId) : undefined}
       readOnly={readOnly}
+      showsConnectionControls={showsConnectionControls}
+      showsAccountInSetup={showsAccountInSetup}
       runtime={
-        mode === "editor" && codexSetupMode === "managed" ? (
+        mode === "editor" && codexManaged ? (
           <CodexManagedRuntimeFields
             environmentId={environmentId}
             instanceId={instanceId}
             provider={liveProvider}
+            hideRuntimeUpdate={showCodexRuntimeInstall}
           />
         ) : undefined
       }
       canWriteSettings={canWriteSettings}
-      setup={
-        mode === "editor" && claudeManaged ? (
-          <ClaudeInstallationSection
-            environmentId={environmentId}
-            instanceId={instanceId}
-            provider={liveProvider}
-            readOnly={readOnly}
-          />
-        ) : mode === "editor" && driver === "antigravity" ? (
-          <ProviderSetupSection
-            environmentId={environmentId}
-            environmentLabel={environmentLabel}
-            instanceId={instanceId}
-            provider={liveProvider}
-            binaryPath={configuredBinaryPath(instance.config)}
-            authMethod={readAntigravityAuthMethod(instance.config)}
-            enabled={resolveProviderInstanceEnabled(instance)}
-            readOnly={readOnly}
-            onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
-            displayName={driverOption?.label ?? "Antigravity"}
-            managedRuntime
-          />
-        ) : mode === "editor" && codexSetupMode === "managed" ? (
+      account={
+        mode === "editor" && codexManaged ? (
           <CodexSetupSection
             environmentId={environmentId}
             instanceId={instanceId}
@@ -1501,6 +1516,8 @@ function ProviderInstanceRow({
             mode={codexSetupMode}
             enabled={resolveProviderInstanceEnabled(instance)}
             readOnly={readOnly}
+            allowExistingCli={!showsConnectionControls}
+            hideRuntimeUpdate={showCodexRuntimeInstall}
             onModeChange={(setupMode) =>
               actions.enableInstance(instanceId, {
                 ...instance,
@@ -1520,7 +1537,69 @@ function ProviderInstanceRow({
               })
             }
           />
-        ) : mode === "editor" && !readOnly && liveProvider?.setup?.canInstall ? (
+        ) : mode === "editor" &&
+          (driver === "codex" || driver === "claudeAgent") &&
+          !codexByok &&
+          !claudeByok &&
+          !readOnly &&
+          liveProvider?.setup?.canAuthenticate ? (
+          <ProviderAuthenticationSection
+            key={`${environmentId}:${instanceId}`}
+            environmentId={environmentId}
+            environmentLabel={environmentLabel}
+            instanceId={instanceId}
+            provider={liveProvider}
+            readOnly={readOnly}
+          />
+        ) : null
+      }
+      runtimeInstall={
+        showCodexRuntimeInstall || showClaudeRuntimeInstall ? (
+          <ProviderSetupSection
+            environmentId={environmentId}
+            environmentLabel={environmentLabel}
+            instanceId={instanceId}
+            provider={liveProvider}
+            binaryPath={
+              driver === "codex"
+                ? codexSource === "managed"
+                  ? undefined
+                  : configuredBinaryPath(instance.config)
+                : claudeManaged
+                  ? undefined
+                  : configuredBinaryPath(instance.config)
+            }
+            enabled={resolveProviderInstanceEnabled(instance)}
+            readOnly={readOnly}
+            onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
+            displayName={driverOption?.label ?? liveProvider?.displayName ?? String(driver)}
+            managedRuntime={driver === "codex" ? codexSource === "managed" : claudeManaged}
+            showEnvironmentRow={false}
+            showAuthentication={false}
+          />
+        ) : null
+      }
+      setup={
+        mode === "editor" && driver === "antigravity" ? (
+          <ProviderSetupSection
+            environmentId={environmentId}
+            environmentLabel={environmentLabel}
+            instanceId={instanceId}
+            provider={liveProvider}
+            binaryPath={configuredBinaryPath(instance.config)}
+            authMethod={readAntigravityAuthMethod(instance.config)}
+            enabled={resolveProviderInstanceEnabled(instance)}
+            readOnly={readOnly}
+            onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
+            displayName={driverOption?.label ?? "Antigravity"}
+            managedRuntime
+            showEnvironmentRow={false}
+          />
+        ) : mode === "editor" &&
+          driver !== "codex" &&
+          driver !== "claudeAgent" &&
+          !readOnly &&
+          liveProvider?.setup?.canInstall ? (
           // The server offers install only for the default command, so no binary path is custom here.
           <ProviderSetupSection
             environmentId={environmentId}
@@ -1531,8 +1610,11 @@ function ProviderInstanceRow({
             readOnly={readOnly}
             onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}
             displayName={driverOption?.label ?? liveProvider.displayName ?? String(driver)}
+            showEnvironmentRow={false}
           />
         ) : mode === "editor" &&
+          driver !== "codex" &&
+          driver !== "claudeAgent" &&
           !readOnly &&
           liveProvider &&
           (liveProvider.setup?.canAuthenticate ||

@@ -41,6 +41,10 @@ interface ProviderSetupSectionProps {
   readonly displayName: string;
   // Antigravity can also download a runtime T3 Code manages, next to a CLI on PATH.
   readonly managedRuntime?: boolean;
+  /** Settings detail already sits inside a selected environment; wizards keep the environment row. */
+  readonly showEnvironmentRow?: boolean;
+  /** Set false when account sign-in is rendered in a dedicated Connection section above. */
+  readonly showAuthentication?: boolean;
 }
 
 export function readAntigravityAuthMethod(config: unknown): AntigravityAuthMethod {
@@ -58,28 +62,32 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
   const t = useUiTranslation();
   const gt = useGT();
   const name = props.displayName;
+  const showEnvironmentRow = props.showEnvironmentRow !== false;
+  const showAuthentication = props.showAuthentication !== false;
   return (
     <section
       aria-label={gt`${{ name }} setup`}
       className="@container/setup divide-y divide-border/50 text-xs [&_[data-slot=settings-row]]:rounded-none"
     >
-      <SettingsRow
-        className="@max-lg/setup:[&>div:first-child]:flex @max-lg/setup:[&>div:first-child]:items-stretch @max-lg/setup:[&>div:first-child]:gap-3"
-        title={t("Environment")}
-        description={t("Device that runs this provider.")}
-        control={
-          <div className="flex min-w-0 flex-col gap-2 sm:items-end">
-            <span className="text-muted-foreground [overflow-wrap:anywhere]">
-              {props.environmentLabel}
-            </span>
-            {!props.enabled && !props.readOnly ? (
-              <Button size="sm" variant="outline" onClick={props.onEnable}>
-                {gt`Enable ${{ name }}`}
-              </Button>
-            ) : null}
-          </div>
-        }
-      />
+      {showEnvironmentRow ? (
+        <SettingsRow
+          className="@max-lg/setup:[&>div:first-child]:flex @max-lg/setup:[&>div:first-child]:items-stretch @max-lg/setup:[&>div:first-child]:gap-3"
+          title={t("Environment")}
+          description={t("Device that runs this provider.")}
+          control={
+            <div className="flex min-w-0 flex-col gap-2 sm:items-end">
+              <span className="text-muted-foreground [overflow-wrap:anywhere]">
+                {props.environmentLabel}
+              </span>
+              {!props.enabled && !props.readOnly ? (
+                <Button size="sm" variant="outline" onClick={props.onEnable}>
+                  {gt`Enable ${{ name }}`}
+                </Button>
+              ) : null}
+            </div>
+          }
+        />
+      ) : null}
       {props.readOnly ? (
         <SettingsRow
           title={t("Setup unavailable")}
@@ -102,6 +110,7 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
           enabled={props.enabled}
           name={name}
           managedRuntime={props.managedRuntime ?? false}
+          showAuthentication={showAuthentication}
         />
       )}
     </section>
@@ -117,6 +126,7 @@ function ProviderSetupActions({
   binaryPath,
   name,
   managedRuntime,
+  showAuthentication,
 }: Pick<
   ProviderSetupSectionProps,
   "environmentId" | "environmentLabel" | "instanceId" | "enabled" | "binaryPath"
@@ -125,11 +135,12 @@ function ProviderSetupActions({
   readonly authMethod: AntigravityAuthMethod;
   readonly name: string;
   readonly managedRuntime: boolean;
+  readonly showAuthentication: boolean;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
   const target = { environmentId, input: { instanceId } };
-  const canAuthenticate = provider.setup?.canAuthenticate !== false;
+  const canAuthenticate = showAuthentication && provider.setup?.canAuthenticate !== false;
   const authQuery = useEnvironmentQuery(
     canAuthenticate ? serverEnvironment.providerAuthState(target) : null,
     useMessages(),
@@ -169,11 +180,10 @@ function ProviderSetupActions({
     !usesCustomBinary &&
     (managedRuntime ||
       !installed ||
-      // The vendor scripts (Claude Code, and Codex outside ChatGPT account mode)
-      // stop at an installed CLI, so they cannot reinstall it.
+      // Managed installs can update or reinstall; vendor scripts stop once a CLI is on PATH.
       (installation?.installedVersion &&
-        provider.driver !== "claudeAgent" &&
-        provider.driver !== "codex")),
+        (installation.source === "managed" ||
+          (provider.driver !== "claudeAgent" && provider.driver !== "codex")))),
   );
   const showPrimaryAction = showCancelButton || showInstallButton;
   const showRemoveAction = Boolean(installation?.canRemove && !installActive);

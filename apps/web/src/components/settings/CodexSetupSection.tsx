@@ -63,6 +63,8 @@ interface CodexSetupSectionProps {
   readonly autoStart?: boolean;
   readonly onAutoStartConsumed?: () => void;
   readonly onSignInCancelled?: (() => void) | undefined;
+  readonly allowExistingCli?: boolean;
+  readonly hideRuntimeUpdate?: boolean;
 }
 
 export function CodexSetupSection(props: CodexSetupSectionProps) {
@@ -128,11 +130,13 @@ function ManagedCodexSetup({
   autoStart,
   onAutoStartConsumed,
   allowExistingCli = true,
+  hideRuntimeUpdate = false,
   onSignInCancelled,
 }: CodexSetupSectionProps & {
   readonly autoStart: boolean;
   readonly onAutoStartConsumed: () => void;
   readonly allowExistingCli?: boolean;
+  readonly hideRuntimeUpdate?: boolean;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -729,7 +733,7 @@ function ManagedCodexSetup({
               </Button>
             ) : authenticated ? (
               <>
-                {updateAvailable ? (
+                {!hideRuntimeUpdate && updateAvailable ? (
                   <Button
                     size="sm"
                     variant="outline"
@@ -830,10 +834,12 @@ export function CodexManagedRuntimeFields({
   environmentId,
   instanceId,
   provider,
+  hideRuntimeUpdate = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
   readonly provider: ServerProvider | undefined;
+  readonly hideRuntimeUpdate?: boolean;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -868,7 +874,7 @@ export function CodexManagedRuntimeFields({
     compareSemverVersions(installation.data.installedVersion, installation.data.version) < 0;
   return (
     <>
-      {installation.data?.source === "managed" ? (
+      {!hideRuntimeUpdate && installation.data?.source === "managed" ? (
         <SettingsRow
           title={t("Codex runtime")}
           description={

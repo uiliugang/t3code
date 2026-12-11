@@ -248,17 +248,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const proxySourceEndpoint = proxy
       ? URL.parse(sourceEnvironment.ANTHROPIC_BASE_URL ?? "")?.origin
       : undefined;
-    // The vendor install script puts `claude` where the default binary path finds it.
-    const canInstall = ["", "claude"].includes(config.binaryPath.trim());
+    // Managed installs always support T3 installation; vendor installs require the default binary path.
+    const byok = effectiveConfig.customModelsOnly;
+    const canInstall =
+      config.setupMode === "managed" || ["", "claude"].includes(config.binaryPath.trim());
     const stampIdentity = (snapshot: Parameters<typeof stampInstanceIdentity>[0]) => ({
       ...stampInstanceIdentity(snapshot),
       ...(proxySourceEndpoint && snapshot.auth.type === "customEndpoint"
         ? { auth: { ...snapshot.auth, endpoint: proxySourceEndpoint } }
         : {}),
-      ...(config.setupMode === "managed"
-        ? { setup: { canAuthenticate: false, canInstall: true } }
-        : { setup: { canAuthenticate: true, canInstall } }),
-      ...(effectiveConfig.customModelsOnly ? { customModelsOnly: true } : {}),
+      setup: { canAuthenticate: !byok, canInstall },
+      ...(byok ? { customModelsOnly: true } : {}),
     });
 
     const scopedLimitNames = yield* makeClaudeScopedLimitNames;
@@ -567,26 +567,28 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     );
     readCurrentSnapshot = snapshot.getSnapshot;
 
-    const auth = yield* makeClaudeAuth({
-      instanceId,
-      credentialKey: continuationGroupKey,
-      binaryPath: effectiveConfig.binaryPath,
-      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderDriverError({
-              driver: DRIVER_KIND,
-              instanceId,
-              detail: cause.message,
-              cause,
-            }),
-        ),
-      ),
-      onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
-        Effect.andThen(snapshot.refresh),
-        Effect.ignore,
-      ),
-    });
+    const auth = byok
+      ? undefined
+      : yield* makeClaudeAuth({
+          instanceId,
+          credentialKey: continuationGroupKey,
+          binaryPath: effectiveConfig.binaryPath,
+          environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv).pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProviderDriverError({
+                  driver: DRIVER_KIND,
+                  instanceId,
+                  detail: cause.message,
+                  cause,
+                }),
+            ),
+          ),
+          onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
+            Effect.andThen(snapshot.refresh),
+            Effect.ignore,
+          ),
+        });
 
     // Same rules as Codex: serialised on the config directory that holds the
     // login, one request id kept until Claude answers (a cooldown or rate
@@ -747,7 +749,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       ),
       consumeResetCredit,
-      auth,
+      ...(auth ? { auth } : {}),
     } satisfies ProviderInstance;
   }),
 };

@@ -1,4 +1,5 @@
 import {
+  codexCanInstall,
   codexConnectionMode,
   codexRuntimeSource,
   codexByokUrlError,
@@ -264,16 +265,15 @@ export const CodexDriver: ProviderDriver<
       accentColor,
       continuationGroupKey: continuationIdentity.continuationKey,
     });
+    const canInstall = codexCanInstall(config);
     const stampIdentity: typeof stampInstance = (draft) => ({
       ...stampInstance(draft),
-      // The vendor installer puts `codex` on PATH, so it cannot fill a custom binary path.
-      // BYOK instances manage their API key and runtime source in dedicated connection settings.
-      setup: byok
-        ? { canAuthenticate: false, canInstall: false }
-        : {
-            canAuthenticate: true,
-            canInstall: ["", "codex"].includes(config.binaryPath.trim()),
-          },
+      // Match providerInstallation.ts: local runtimeSource rejects managed installs, while BYOK
+      // uses API credentials instead of CLI account sign-in.
+      setup: {
+        canAuthenticate: !byok,
+        canInstall,
+      },
     });
     yield* materializeCodexShadowHome(homeLayout).pipe(
       Effect.mapError(

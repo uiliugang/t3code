@@ -1,6 +1,6 @@
 import { ProviderModelChecks } from "./ProviderModelChecks";
 import { codexConnectionMode, CODEX_BYOK_ENVIRONMENT_NAMES } from "@t3tools/shared/codexByok";
-import { CodexConnectionSettings } from "./CodexConnectionSettings";
+import { CodexRuntimeSourceRow, ProviderConnectionModeRow } from "./CodexConnectionSettings";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { Spinner } from "~/components/ui/spinner";
 
@@ -736,6 +736,10 @@ interface ProviderInstanceCardProps {
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => Promise<boolean>;
   readonly onDelete?: (() => void) | undefined;
   readonly headerAction?: ReactNode | undefined;
+  readonly account?: ReactNode;
+  readonly runtimeInstall?: ReactNode;
+  readonly showsConnectionControls?: boolean | undefined;
+  readonly showsAccountInSetup?: boolean | undefined;
   readonly setup?: ReactNode;
   readonly runtime?: ReactNode;
   readonly hiddenModels: ReadonlyArray<string>;
@@ -854,6 +858,10 @@ export function ProviderInstanceCard({
   onUpdate,
   onDelete,
   headerAction,
+  account,
+  runtimeInstall,
+  showsConnectionControls = false,
+  showsAccountInSetup = false,
   setup,
   runtime,
   hiddenModels,
@@ -1116,7 +1124,7 @@ export function ProviderInstanceCard({
         : gt`Limited support`
     : summary.detail;
   const editorStatusNode =
-    isAuthenticated && authEmail ? (
+    isAuthenticated && authEmail && !showsAccountInSetup ? (
       <>
         {needsAttention ? statusDotNode : null}
         <span className="min-w-0 max-w-full">
@@ -1457,6 +1465,38 @@ export function ProviderInstanceCard({
     />
   );
 
+  const isManagedConnectionDriver =
+    instance.driver === "codex" || instance.driver === "claudeAgent";
+  const hasConnectionSelector =
+    isManagedConnectionDriver && Boolean(environmentId) && showsConnectionControls;
+  const connectionControlDisabled =
+    readOnly ||
+    connectionDirty ||
+    !!instanceLocks?.configKeys.size ||
+    !!instanceLocks?.wholeEnvironment ||
+    !!instanceLocks?.environmentNames.size;
+  const connectionBody =
+    isByok && environmentId ? (
+      <ProviderByokSettings
+        onDirtyChange={(dirty) => setConnectionDraft({ fingerprint: connectionFingerprint, dirty })}
+        onSaved={() => setCheckRevision((value) => value + 1)}
+        key={connectionFingerprint}
+        instance={instance}
+        instanceId={instanceId}
+        environmentId={environmentId}
+        readOnly={
+          readOnly ||
+          !!instanceLocks?.wholeEnvironment ||
+          [...byokNames].some((name) => instanceLocks?.environmentNames.has(name))
+        }
+        secretSources={secretSources}
+      />
+    ) : (
+      account
+    );
+  const showCodexRuntimeSource =
+    instance.driver === "codex" && Boolean(environmentId) && showsConnectionControls;
+
   return (
     <>
       <header
@@ -1529,42 +1569,35 @@ export function ProviderInstanceCard({
         ) : null}
       </SettingsSection>
 
-      {(instance.driver === "codex" || instance.driver === "claudeAgent") && environmentId ? (
-        <CodexConnectionSettings
-          codex={instance.driver === "codex"}
-          environmentId={environmentId}
-          instanceId={instanceId}
-          config={instance.config}
-          disabled={
-            readOnly ||
-            connectionDirty ||
-            !!instanceLocks?.configKeys.size ||
-            !!instanceLocks?.wholeEnvironment ||
-            !!instanceLocks?.environmentNames.size
-          }
-          onChange={updateConfig}
-        />
-      ) : null}
-      {isByok && environmentId ? (
-        <SettingsSection title={t("API connection")}>
-          <ProviderByokSettings
-            onDirtyChange={(dirty) =>
-              setConnectionDraft({ fingerprint: connectionFingerprint, dirty })
-            }
-            onSaved={() => setCheckRevision((value) => value + 1)}
-            key={connectionFingerprint}
-            instance={instance}
-            instanceId={instanceId}
-            environmentId={environmentId}
-            readOnly={
-              readOnly ||
-              !!instanceLocks?.wholeEnvironment ||
-              [...byokNames].some((name) => instanceLocks?.environmentNames.has(name))
-            }
-            secretSources={secretSources}
-          />
+      {hasConnectionSelector || connectionBody ? (
+        <SettingsSection title={hasConnectionSelector ? t("Connection") : gt`Setup`}>
+          {hasConnectionSelector && environmentId ? (
+            <ProviderConnectionModeRow
+              codex={instance.driver === "codex"}
+              environmentId={environmentId}
+              instanceId={instanceId}
+              config={instance.config}
+              disabled={connectionControlDisabled}
+              onChange={updateConfig}
+            />
+          ) : null}
+          {connectionBody}
         </SettingsSection>
       ) : null}
+
+      {showCodexRuntimeSource || runtimeInstall ? (
+        <SettingsSection title={t("Runtime")}>
+          {showCodexRuntimeSource ? (
+            <CodexRuntimeSourceRow
+              config={instance.config}
+              disabled={connectionControlDisabled}
+              onChange={updateConfig}
+            />
+          ) : null}
+          {runtimeInstall}
+        </SettingsSection>
+      ) : null}
+
       {setup || environmentFields.length > 0 ? (
         <SettingsSection title={gt`Setup`}>
           {setup}
@@ -1607,7 +1640,7 @@ export function ProviderInstanceCard({
           <FoldedSettingsSection
             key={instanceId}
             id={`provider-instance-${instanceId}-runtime`}
-            title={t("Runtime")}
+            title={showCodexRuntimeSource || runtimeInstall ? t("Advanced settings") : t("Runtime")}
             headerPlacement="outside"
           >
             {runtime ?? runtimeFields}

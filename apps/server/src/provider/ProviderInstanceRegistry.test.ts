@@ -468,7 +468,9 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         });
         const instance = yield* registry.getInstance(instanceId);
         expect(instance).toBeDefined();
+        expect(instance!.auth).toBeUndefined();
         const snapshot = yield* instance!.snapshot.refresh;
+        expect(snapshot.setup).toEqual({ canAuthenticate: false, canInstall: false });
         expect(snapshot.auth).toMatchObject({
           type: "customEndpoint",
           endpoint: "https://gateway.example",
