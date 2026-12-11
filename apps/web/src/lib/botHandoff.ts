@@ -17,6 +17,19 @@ export function takeBotHandoff(environmentId: EnvironmentId): string | null {
   return prompt;
 }
 
+/**
+ * Appends a hand-off to an unsent draft instead of replacing what the reader already typed. A blank
+ * draft (or a blank incoming prompt) keeps the other side verbatim.
+ */
+export function mergeBotHandoffPrompt(
+  existing: string | null | undefined,
+  incoming: string,
+): string {
+  if (incoming.trim() === "") return existing ?? "";
+  const current = existing ?? "";
+  return current.trim() === "" ? incoming : `${current}\n\n${incoming}`;
+}
+
 export type BotHandoffIntent = "research" | "implement";
 
 /** A structured instruction so the Bot knows the work item and what is being asked of it. */

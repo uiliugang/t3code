@@ -43,6 +43,28 @@ describe("requirementsSearchToBotLedgerSearch", () => {
       issueUrl: "https://github.com/acme/repo/issues/17",
       pullRequest: search.pullRequest,
     });
+    // `mode` is a requirements-board concept; the Bot ledger sub-tab owns it and the raw field must
+    // not survive to bounce the ledger back to the issues list.
+    expect(result.mode).toBeUndefined();
+  });
+
+  it("keeps a cross-environment detail target while routing to the Bot environment", () => {
+    const result = requirementsSearchToBotLedgerSearch(
+      {
+        environmentId: asEnvironmentId("env-cross"),
+        detailEnvironmentId: asEnvironmentId("env-detail"),
+        workItemId: "item-1" as WorkItemId,
+      },
+      asEnvironmentId("env-current"),
+    );
+
+    expect(result).toMatchObject({
+      env: "env-current",
+      view: "ledger",
+      environmentId: "env-cross",
+      detailEnvironmentId: "env-detail",
+      workItemId: "item-1",
+    });
   });
 
   it("leaves the ledger tab implied for board-mode links", () => {

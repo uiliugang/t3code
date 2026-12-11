@@ -23,7 +23,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { isElectron } from "../../env";
 import { m } from "../../i18n/messages";
-import { takeBotHandoff } from "../../lib/botHandoff";
+import { mergeBotHandoffPrompt, takeBotHandoff } from "../../lib/botHandoff";
+import { prepareBotLedgerSearchPatch } from "../../lib/botLedgerRoute";
 import { listBotTargets, resolveBotTarget } from "../../lib/bot";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { cn } from "../../lib/utils";
@@ -220,6 +221,10 @@ function BotEnvironmentSession({
       },
     });
   };
+  // The ledger subtabs live in `ledgerTab`; the requirements board's `mode` must not leak into the
+  // `/bot` URL and bounce the ledger back to the issues list.
+  const updateLedgerSearch = (patch: BotSearchPatch) =>
+    updateSearch(prepareBotLedgerSearchPatch(patch));
   const lane = useSearch({
     from: "/_chat/bot",
     select: (search) => search.lane ?? null,
@@ -286,7 +291,7 @@ function BotEnvironmentSession({
         <BotLedgerView
           environmentId={environmentId}
           search={search}
-          updateSearch={updateSearch}
+          updateSearch={updateLedgerSearch}
           onBack={() => go({ view: "router" })}
         />
       </BotWorkspaceShell>
@@ -706,9 +711,10 @@ function BotRouterView({
     if (readyThreadId === null) return;
     const pending = takeBotHandoff(environmentId);
     if (pending === null) return;
-    useComposerDraftStore
-      .getState()
-      .setPrompt(scopeThreadRef(environmentId, readyThreadId), pending);
+    const store = useComposerDraftStore.getState();
+    const target = scopeThreadRef(environmentId, readyThreadId);
+    // Never clobber something the reader was already composing: append the hand-off instead.
+    store.setPrompt(target, mergeBotHandoffPrompt(store.getComposerDraft(target)?.prompt, pending));
   }, [environmentId, readyThreadId]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- ensures the environment's Bot thread exists on mount or retry when none is active

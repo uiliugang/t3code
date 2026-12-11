@@ -192,6 +192,11 @@ export function BotSupervisionScreen({
   const [includeHistory, setIncludeHistory] = useState(false);
   const [showClosed, setShowClosed] = useState(false);
   const [todoTitle, setTodoTitle] = useState("");
+  const [selectedTodoProjectId, setSelectedTodoProjectId] = useState<ProjectId | null>(null);
+  const todoProjectId =
+    ledgerProjects.find((project) => project.id === selectedTodoProjectId)?.id ??
+    ledgerProjects[0]?.id ??
+    null;
   const [nowMs] = useState(() => Date.now());
   const ledgerItems = workItemsQuery.data?.items ?? [];
   const ledger = useMemo(
@@ -318,7 +323,7 @@ export function BotSupervisionScreen({
   const confirmLedgerScope = async (delivery: BotLedgerDelivery) => {
     const summary = delivery.item.deliverySummary;
     if (!canMutateWorkItem || busyId !== null || summary === undefined) return;
-    setBusyId(delivery.item.id);
+    setBusyId(`${delivery.item.id}:confirm`);
     const result = await mutateWorkItem({
       environmentId,
       input: {
@@ -337,7 +342,7 @@ export function BotSupervisionScreen({
 
   const refreshLedgerDelivery = async (item: WorkItemSummary) => {
     if (!canRefreshDelivery || busyId !== null) return;
-    setBusyId(item.id);
+    setBusyId(`${item.id}:refresh`);
     const result = await refreshDelivery({
       environmentId,
       input: { id: item.id as WorkItemId },
@@ -350,15 +355,15 @@ export function BotSupervisionScreen({
 
   const createLedgerTodo = async () => {
     const title = todoTitle.trim();
-    const projectId = ledgerProjects[0]?.id;
-    if (!title || projectId === undefined || !canCreateWorkItem || busyId !== null) return;
+    const projectId = todoProjectId;
+    if (!title || projectId === null || !canCreateWorkItem || busyId !== null) return;
     setBusyId("new-todo");
     const result = await mutateWorkItem({
       environmentId,
       input: {
         type: "create",
         commandId: CommandId.make(uuidv4()),
-        projectId: projectId as ProjectId,
+        projectId,
         title: title.slice(0, 300),
         description: "",
         constraints: [],
@@ -658,7 +663,8 @@ export function BotSupervisionScreen({
                   summary.error !== null ||
                   summary.progress === "awaiting_release" ||
                   summary.progress === "partially_released";
-                const busy = busyId === delivery.item.id;
+                const busyConfirm = busyId === `${delivery.item.id}:confirm`;
+                const busyRefresh = busyId === `${delivery.item.id}:refresh`;
                 return (
                   <View key={delivery.item.id} className="gap-1 border-b border-border/60 pb-3">
                     <View className="flex-row flex-wrap items-center gap-2">
@@ -696,7 +702,7 @@ export function BotSupervisionScreen({
                             label={gt`Confirm scope`}
                             size="compact"
                             tone="secondary"
-                            loading={busy}
+                            loading={busyConfirm}
                             onPress={() => void confirmLedgerScope(delivery)}
                           />
                         ) : null}
@@ -705,7 +711,7 @@ export function BotSupervisionScreen({
                             label={gt`Refresh`}
                             size="compact"
                             tone="secondary"
-                            loading={busy}
+                            loading={busyRefresh}
                             onPress={() => void refreshLedgerDelivery(delivery.item)}
                           />
                         ) : null}
@@ -717,13 +723,40 @@ export function BotSupervisionScreen({
             )}
 
             <Text className="text-xs font-t3-semibold text-foreground-muted">{gt`Todos`}</Text>
+            {ledgerProjects.length > 1 ? (
+              <View className="flex-row flex-wrap gap-2">
+                {ledgerProjects.map((project) => {
+                  const selected = project.id === todoProjectId;
+                  return (
+                    <Pressable
+                      key={project.id}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                      onPress={() => setSelectedTodoProjectId(project.id)}
+                    >
+                      <Text
+                        className={cn(
+                          "max-w-48 rounded-full border px-3 py-1 text-xs",
+                          selected
+                            ? "border-primary bg-secondary text-foreground"
+                            : "border-border text-foreground-muted",
+                        )}
+                        numberOfLines={1}
+                      >
+                        {project.title}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
             <View className="flex-row items-center gap-2">
               <TextInput
                 value={todoTitle}
                 onChangeText={setTodoTitle}
-                editable={canCreateWorkItem && ledgerProjects.length > 0 && busyId === null}
+                editable={canCreateWorkItem && todoProjectId !== null && busyId === null}
                 placeholder={
-                  ledgerProjects.length === 0 ? gt`Add a project to create a todo` : gt`Add a todo`
+                  todoProjectId === null ? gt`Add a project to create a todo` : gt`Add a todo`
                 }
                 placeholderTextColorClassName="accent-placeholder"
                 returnKeyType="done"
@@ -735,7 +768,12 @@ export function BotSupervisionScreen({
                 size="compact"
                 tone="secondary"
                 loading={busyId === "new-todo"}
-                disabled={todoTitle.trim() === "" || ledgerProjects.length === 0}
+                disabled={
+                  todoTitle.trim() === "" ||
+                  todoProjectId === null ||
+                  !canCreateWorkItem ||
+                  busyId !== null
+                }
                 onPress={() => void createLedgerTodo()}
               />
             </View>
@@ -763,13 +801,16 @@ export function BotSupervisionScreen({
                         {projectTitle} · {m(LEDGER_STATUS_LABELS[item.status])}
                       </Text>
                     </View>
-                    <Button
-                      label={gt`Archive`}
-                      size="compact"
-                      tone="text"
-                      loading={busyId === item.id}
-                      onPress={() => void archiveLedgerTodo(item)}
-                    />
+                    {canCreateWorkItem ? (
+                      <Button
+                        label={gt`Archive`}
+                        size="compact"
+                        tone="text"
+                        loading={busyId === item.id}
+                        disabled={busyId !== null}
+                        onPress={() => void archiveLedgerTodo(item)}
+                      />
+                    ) : null}
                   </View>
                 );
               })

@@ -1,4 +1,3 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -6,7 +5,6 @@ import { BotIcon } from "lucide-react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { buildBotIssuePrompt, queueBotHandoff } from "../../lib/botHandoff";
-import { useComposerDraftStore } from "../../composerDraftStore";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
@@ -35,13 +33,9 @@ export function BotIssueHandoffActions({
 
   const handOff = (intent: "research" | "implement") => {
     const prompt = buildBotIssuePrompt({ title, provider, issueId, url, intent });
-    if (settings.botThreadId !== null) {
-      useComposerDraftStore
-        .getState()
-        .setPrompt(scopeThreadRef(environmentId, settings.botThreadId), prompt);
-    } else {
-      queueBotHandoff(environmentId, prompt);
-    }
+    // The Bot page drains this into the thread it actually ends up using, so a stale configured
+    // thread cannot swallow the prompt.
+    queueBotHandoff(environmentId, prompt);
     toastManager.add({
       type: "info",
       title: gt`Prompt ready for Bot`,

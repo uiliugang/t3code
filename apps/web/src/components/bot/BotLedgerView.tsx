@@ -3,7 +3,7 @@ import {
   partitionBotLedgerItems,
   type BotLedgerDelivery,
 } from "@t3tools/client-runtime/bot-ledger";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -33,13 +33,17 @@ import {
 } from "lucide-react";
 import { Suspense, lazy, useEffect, useState } from "react";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { m } from "../../i18n/messages";
-import { buildBotWorkItemPrompt, queueBotHandoff, takeBotHandoff } from "../../lib/botHandoff";
+import { buildBotWorkItemPrompt, queueBotHandoff } from "../../lib/botHandoff";
+import {
+  resolveBotLedgerIssueUrlTarget,
+  resolveDetailEnvironmentId,
+} from "../../lib/botLedgerRoute";
 import { randomUUID } from "../../lib/utils";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import {
+  isUnscopedLinearIssue,
   REQUIREMENTS_PANEL_REF,
   selectActiveRightPanelSurface,
   selectSelectedRightPanelSurface,
@@ -47,7 +51,6 @@ import {
   useRightPanelStore,
   type RightPanelSurface,
 } from "../../rightPanelStore";
-import { useComposerDraftStore } from "../../composerDraftStore";
 import { useProjects } from "../../state/entities";
 import { useConnectedEnvironmentIds, useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -121,7 +124,6 @@ export function BotLedgerView({
   const navigate = useNavigate();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const projects = useProjects();
-  const environmentSettings = useEnvironmentSettings(environmentId, (settings) => settings);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const { environments: allEnvironments } = useEnvironments();
   const narrow = useMediaQuery("max-sm");
@@ -247,7 +249,7 @@ export function BotLedgerView({
 
   // Mirror requirements deep links: an incoming selection opens its detail surface, and an empty
   // one closes the panel left over from a previous surface.
-  const detailEnvironmentId = search.detailEnvironmentId ?? environmentId;
+  const detailEnvironmentId = resolveDetailEnvironmentId(search, environmentId);
   const { workItemId, issueId, issueProjectId, issueScope, pullRequest } = search;
   const issueProvider = search.issueProvider ?? search.provider ?? "meituan";
   const issueTracker = search.issueTracker;
@@ -259,7 +261,14 @@ export function BotLedgerView({
         environmentId: detailEnvironmentId,
         workItemId,
       });
-    else if (issueId && issueProjectId) {
+    else if (
+      issueId &&
+      issueProjectId &&
+      !isUnscopedLinearIssue(
+        issueTracker && issueScope ? issueTracker : issueProvider,
+        search.issueUrl,
+      )
+    ) {
       const target = {
         environmentId: detailEnvironmentId,
         projectId: issueProjectId,
@@ -290,7 +299,31 @@ export function BotLedgerView({
         ...(pullRequest.target ? { target: pullRequest.target } : {}),
         ...(pullRequest.url ? { url: pullRequest.url } : {}),
       });
-    else if (selectActiveRightPanelSurface(panels.byThreadKey, REQUIREMENTS_PANEL_REF) !== null)
+    else if (search.issueUrl) {
+      const target = resolveBotLedgerIssueUrlTarget({
+        issueUrl: search.issueUrl,
+        isPending: workItemsQuery.isPending,
+        items,
+        issueProjectId,
+        environmentId: detailEnvironmentId,
+      });
+      if (target === null || target.kind === "wait") return;
+      if (target.kind === "work-item")
+        panels.openWorkItem(REQUIREMENTS_PANEL_REF, {
+          environmentId: target.environmentId,
+          workItemId: target.workItemId,
+          title: target.title,
+        });
+      else
+        panels.openIssue(REQUIREMENTS_PANEL_REF, {
+          environmentId: target.environmentId,
+          projectId: target.projectId,
+          tracker: target.tracker,
+          scope: target.scope,
+          key: target.key,
+          url: target.url,
+        });
+    } else if (selectActiveRightPanelSurface(panels.byThreadKey, REQUIREMENTS_PANEL_REF) !== null)
       panels.close(REQUIREMENTS_PANEL_REF);
   }, [
     detailEnvironmentId,
@@ -299,22 +332,13 @@ export function BotLedgerView({
     issueProvider,
     issueScope,
     issueTracker,
+    items,
     pullRequest,
     search.issueHost,
     search.issueUrl,
     workItemId,
+    workItemsQuery.isPending,
   ]);
-
-  // The Bot page ensures its thread while this view is mounted; drain a hand-off queued before it
-  // existed once that thread is known.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the composer draft store in step with a one-shot hand-off
-  useEffect(() => {
-    const botThreadId = environmentSettings.botThreadId;
-    if (botThreadId === null) return;
-    const pending = takeBotHandoff(environmentId);
-    if (pending === null) return;
-    useComposerDraftStore.getState().setPrompt(scopeThreadRef(environmentId, botThreadId), pending);
-  }, [environmentId, environmentSettings.botThreadId]);
 
   const confirmScope = async (delivery: BotLedgerDelivery) => {
     const summary = delivery.item.deliverySummary;
@@ -401,6 +425,12 @@ export function BotLedgerView({
     });
     setBusyId(null);
     if (result._tag === "Success") workItemsQuery.refresh();
+    else if (!isAtomCommandInterrupted(result))
+      toastManager.add({
+        type: "error",
+        title: gt`Could not archive the todo`,
+        description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`Try again.`,
+      });
   };
 
   const handOffWorkItem = (item: WorkItemSummary) => {
@@ -413,14 +443,9 @@ export function BotLedgerView({
       projectTitle,
       intent: "implement",
     });
-    const botThreadId = environmentSettings.botThreadId;
-    if (botThreadId !== null) {
-      useComposerDraftStore
-        .getState()
-        .setPrompt(scopeThreadRef(environmentId, botThreadId), prompt);
-    } else {
-      queueBotHandoff(environmentId, prompt);
-    }
+    // The Bot page drains this into whatever thread it settles on, so a stale configured thread
+    // cannot swallow the prompt.
+    queueBotHandoff(environmentId, prompt);
     void navigate({ to: "/bot", search: { env: environmentId, view: "router" } });
   };
 
@@ -842,6 +867,7 @@ function TodoRow({
   item,
   projectTitle,
   busy,
+  canArchive,
   onOpen,
   onHandOff,
   onArchive,
@@ -849,6 +875,7 @@ function TodoRow({
   readonly item: WorkItemSummary;
   readonly projectTitle: string;
   readonly busy: boolean;
+  readonly canArchive: boolean;
   readonly onOpen: () => void;
   readonly onHandOff: () => void;
   readonly onArchive: () => void;
@@ -875,15 +902,17 @@ function TodoRow({
           <BotIcon aria-hidden strokeWidth={1.5} />
           {gt`Hand to Bot`}
         </Button>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label={gt`Archive`}
-          disabled={busy}
-          onClick={onArchive}
-        >
-          <ArchiveIcon aria-hidden strokeWidth={1.5} />
-        </Button>
+        {canArchive ? (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Archive`}
+            disabled={busy}
+            onClick={onArchive}
+          >
+            <ArchiveIcon aria-hidden strokeWidth={1.5} />
+          </Button>
+        ) : null}
       </div>
     </div>
   );
@@ -1040,7 +1069,8 @@ function LedgerBody({
                 key={item.id}
                 item={item}
                 projectTitle={projectTitle(item.projectId)}
-                busy={busyId === item.id}
+                busy={busyId !== null}
+                canArchive={canCreate}
                 onOpen={() => onOpen(item)}
                 onHandOff={() => onHandOff(item)}
                 onArchive={() => onArchiveTodo(item)}
@@ -1089,11 +1119,6 @@ function LedgerBody({
                       {m(LEDGER_STATUS_LABELS[item.status])}
                     </span>
                   </button>
-                  <ExternalLinkIcon
-                    aria-hidden
-                    strokeWidth={1.5}
-                    className="size-3 text-muted-foreground"
-                  />
                 </div>
               ))}
             </div>

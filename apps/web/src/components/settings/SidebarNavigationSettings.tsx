@@ -39,7 +39,8 @@ export function SidebarNavigationSettings() {
     preferredEnvironmentId: primaryEnvironmentId,
   });
   const availableEntries = OPTIONAL_NAVIGATION_ENTRIES.filter(
-    (entry) => entry !== "bot" || botTarget !== null,
+    (entry) =>
+      (entry !== "bot" || botTarget !== null) && (entry !== "issues" || botTarget === null),
   );
   const visibleCount = availableEntries.filter((entry) => !hidden.includes(entry)).length;
   return (
