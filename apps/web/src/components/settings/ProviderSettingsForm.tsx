@@ -1,6 +1,6 @@
 import { codexConnectionMode } from "@t3tools/shared/codexByok";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -41,6 +41,9 @@ export interface ProviderSettingsFieldModel {
   readonly description?: string | undefined;
   readonly placeholder?: string | undefined;
   readonly clearWhenEmpty: "omit" | "persist";
+  readonly preserveWhitespace?: boolean | undefined;
+  readonly layout?: "inline" | "stacked" | undefined;
+  readonly font?: "mono" | undefined;
   /** Kept in the server's secret store: a saved value arrives as `SECRET_REDACTED` and never shows. */
   readonly secret?: boolean | undefined;
   /** Typed `SettingsSecretValue`: may name a secret provider reference instead of a value. */
@@ -120,6 +123,8 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Registry agent ID", msg("Registry agent ID")],
   ["Executable override", msg("Executable override")],
   ["Authentication method", msg("Authentication method")],
+  ["Model name regex", msg("Model name regex")],
+  ["Model name replacement", msg("Model name replacement")],
   ["Server URL", msg("Server URL")],
   ["Server password", msg("Server password")],
   ["Access token", msg("Access token")],
@@ -202,6 +207,18 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
     ),
   ],
   [
+    "Optional regex matched against discovered model names to rewrite them in the UI (model IDs stay unchanged). Supports plain patterns or /pattern/flags.",
+    msg(
+      "Optional regex matched against discovered model names to rewrite them in the UI (model IDs stay unchanged). Supports plain patterns or /pattern/flags.",
+    ),
+  ],
+  [
+    "Replacement text for matches of Model name regex (supports $1, $2 capture groups). Leave empty to strip matched text.",
+    msg(
+      "Replacement text for matches of Model name regex (supports $1, $2 capture groups). Leave empty to strip matched text.",
+    ),
+  ],
+  [
     "Path to the fx binary. All fx instances on this machine share its fx login.",
     msg("Path to the fx binary. All fx instances on this machine share its fx login."),
   ],
@@ -255,6 +272,11 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Google account", msg("Google account")],
   ["Gemini API key", msg("Gemini API key")],
   ["Local command", msg("Local command")],
+  [
+    "e.g. ^Fireworks:\\s*accounts/fireworks/models/",
+    msg("e.g. ^Fireworks:\\s*accounts/fireworks/models/"),
+  ],
+  ["Leave empty to strip", msg("Leave empty to strip")],
 ]);
 
 function packageFieldText(text: string, resolve: MessageResolver): string {
@@ -330,7 +352,15 @@ export function deriveProviderSettingsFields(
       ) {
         return [];
       }
-      if (isLocalAcp && key !== "source" && key !== "commandPath") return [];
+      if (
+        isLocalAcp &&
+        key !== "source" &&
+        key !== "commandPath" &&
+        key !== "modelNamePattern" &&
+        key !== "modelNameReplacement"
+      ) {
+        return [];
+      }
 
       const annotatedTitle = readFieldAnnotationString(fieldSchema, "title");
       const annotatedDescription = readFieldAnnotationString(fieldSchema, "description");
@@ -355,6 +385,9 @@ export function deriveProviderSettingsFields(
               ? { placeholder: packageFieldText(formAnnotation.placeholder, resolve) }
               : {}),
           clearWhenEmpty: formAnnotation.clearWhenEmpty ?? "omit",
+          ...(formAnnotation.preserveWhitespace ? { preserveWhitespace: true } : {}),
+          ...(formAnnotation.layout ? { layout: formAnnotation.layout } : {}),
+          ...(formAnnotation.font ? { font: formAnnotation.font } : {}),
           ...(isSecretSetting(fieldSchema) ? { secret: true } : {}),
           ...(acceptsSecretReference(fieldSchema) ? { acceptsSecretReference: true } : {}),
           ...(formAnnotation.control === "switch"
@@ -446,9 +479,11 @@ function configuredCommandArgs(value: ProviderSettingsFormProps["value"]) {
 
 function ProviderCommandArguments({
   value,
-  onChange,
+  onEdit,
   managedReason,
-}: Pick<ProviderSettingsFormProps, "value" | "onChange"> & {
+}: {
+  readonly value: ProviderSettingsFormProps["value"];
+  readonly onEdit: (apply: (current: unknown) => Record<string, unknown> | undefined) => void;
   readonly managedReason: string | undefined;
 }) {
   const t = useUiTranslation();
@@ -464,9 +499,13 @@ function ProviderCommandArguments({
   const updateArguments = (nextRows: typeof rows) => {
     const next = nextRows.map((row) => row.value);
     setDraft({ rows: nextRows, seen: draft.seen, lastPublished: next });
-    const config =
-      value !== null && typeof value === "object" ? { ...(value as Record<string, unknown>) } : {};
-    onChange({ ...config, commandArgs: next });
+    onEdit((current) => {
+      const config =
+        current !== null && typeof current === "object"
+          ? { ...(current as Record<string, unknown>) }
+          : {};
+      return { ...config, commandArgs: next };
+    });
   };
 
   return (
@@ -564,8 +603,8 @@ export function nextProviderConfigWithFieldValue(
     return Object.keys(base).length > 0 ? base : undefined;
   }
 
-  const trimmed = value.trim();
-  if (field.clearWhenEmpty === "omit" && trimmed.length === 0) {
+  const isEmpty = field.preserveWhitespace ? value.length === 0 : value.trim().length === 0;
+  if (field.clearWhenEmpty === "omit" && isEmpty) {
     delete base[field.key];
   } else if (field.accepts?.(value) !== false) {
     base[field.key] = value;
@@ -578,11 +617,95 @@ interface ProviderSettingsFormProps {
   readonly value: unknown;
   readonly idPrefix: string;
   readonly variant: "card" | "dialog" | "settings";
-  readonly onChange: (nextConfig: Record<string, unknown> | undefined) => void;
+  readonly onChange: (nextConfig: Record<string, unknown> | undefined) => void | Promise<unknown>;
   /** Config keys an administrator's policy pins, shown inert with the reason. */
   readonly managed?: { readonly keys: ReadonlySet<string>; readonly reason: string } | undefined;
   /** Where the secret providers offered for `SettingsSecretValue` fields are configured. */
   readonly environmentId?: EnvironmentId | undefined;
+}
+
+type ProviderSettingsFieldValue = string | boolean | SecretReference;
+type ProviderConfigUpdater = (current: unknown) => Record<string, unknown> | undefined;
+
+let pendingConfigEditId = 0;
+const nextPendingConfigEditId = () => ++pendingConfigEditId;
+
+/**
+ * A stable key for a provider config. Plain-object keys are sorted and `undefined` properties are
+ * dropped, and `undefined` and an empty plain object share the key `"{}"`. The server can echo the
+ * same config with a different key order or an omitted empty object; neither is a real change.
+ */
+export function canonicalProviderConfigKey(value: unknown): string {
+  // Only the root collapses with `{}`; inside arrays and objects, `undefined` keeps JSON meaning.
+  if (value === undefined) return "{}";
+  const normalize = (input: unknown): unknown => {
+    if (Array.isArray(input)) return input.map(normalize);
+    if (input !== null && typeof input === "object") {
+      const result: Record<string, unknown> = {};
+      for (const key of Object.keys(input as Record<string, unknown>).sort()) {
+        const entry = (input as Record<string, unknown>)[key];
+        if (entry === undefined) continue;
+        result[key] = normalize(entry);
+      }
+      return result;
+    }
+    return input;
+  };
+  return JSON.stringify(normalize(value));
+}
+
+export interface PendingConfigEdit {
+  readonly id: number;
+  readonly scope: string;
+  /** The canonical config key the server will echo once this edit lands. */
+  readonly expectedKey: string;
+  readonly settled: boolean;
+  /** Another writer changed the config first, so this edit's echo may never come. */
+  readonly raced?: true;
+  readonly apply: ProviderConfigUpdater;
+}
+
+export interface PendingConfigState {
+  readonly scope: string;
+  readonly storedKey: string;
+  readonly edits: ReadonlyArray<PendingConfigEdit>;
+}
+
+/**
+ * Drops edits the stored config has echoed. An echo settles its edit and every one before it, so a
+ * later in-flight edit survives even after its save replied; any other change means another writer
+ * moved the config and our in-flight echoes may never arrive.
+ */
+export function reconcilePendingConfigState(
+  state: PendingConfigState,
+  scope: string,
+  storedKey: string,
+): PendingConfigState {
+  if (state.scope !== scope) return { scope, storedKey, edits: [] };
+  if (state.storedKey === storedKey) return state;
+  const echoed = state.edits.findLastIndex((edit) => edit.expectedKey === storedKey);
+  if (echoed >= 0) return { scope, storedKey, edits: state.edits.slice(echoed + 1) };
+  return {
+    scope,
+    storedKey,
+    edits: state.edits.flatMap((edit) => (edit.settled ? [] : [{ ...edit, raced: true as const }])),
+  };
+}
+
+/** A failed or raced edit is dropped; a successful one waits for its echo. */
+export function settlePendingConfigEdit(
+  edits: ReadonlyArray<PendingConfigEdit>,
+  id: number,
+  saved: boolean,
+): ReadonlyArray<PendingConfigEdit> {
+  if (!edits.some((edit) => edit.id === id)) return edits;
+  return edits.flatMap((edit) =>
+    edit.id !== id ? [edit] : saved && !edit.raced ? [{ ...edit, settled: true }] : [],
+  );
+}
+
+function applyPendingConfigEdits(value: unknown, edits: ReadonlyArray<PendingConfigEdit>): unknown {
+  return edits.reduce<unknown>((current, edit) => edit.apply(current), value);
 }
 
 function SecretSettingsControl({
@@ -591,14 +714,14 @@ function SecretSettingsControl({
   inputId,
   descriptionId,
   environmentId,
-  onChange,
+  onFieldChange,
 }: {
   readonly field: ProviderSettingsFieldModel;
   readonly value: unknown;
   readonly inputId: string;
   readonly descriptionId: string | undefined;
   readonly environmentId: EnvironmentId;
-  readonly onChange: ProviderSettingsFormProps["onChange"];
+  readonly onFieldChange: (nextValue: ProviderSettingsFieldValue) => void;
 }) {
   const gt = useGT();
   const sources = useSecretSources(environmentId);
@@ -620,17 +743,15 @@ function SecretSettingsControl({
         configured={reference === undefined && configured}
         sources={sources}
         environmentId={environmentId}
-        onCommit={(next) => onChange(nextProviderConfigWithFieldValue(value, field, next))}
-        onSecretChange={(secret) =>
-          onChange(nextProviderConfigWithFieldValue(value, field, secret ?? ""))
-        }
+        onCommit={(next) => onFieldChange(next)}
+        onSecretChange={(secret) => onFieldChange(secret ?? "")}
       />
       {configured ? (
         <Button
           type="button"
           size="icon-sm"
           variant="ghost-destructive"
-          onClick={() => onChange(nextProviderConfigWithFieldValue(value, field, ""))}
+          onClick={() => onFieldChange("")}
           aria-label={gt`Clear ${{ field: field.label }}`}
         >
           <XIcon className="size-3.5" />
@@ -646,14 +767,14 @@ function ProviderSettingsSelect({
   inputId,
   size,
   className,
-  onChange,
+  onFieldChange,
 }: {
   readonly field: ProviderSettingsFieldModel;
   readonly value: unknown;
   readonly inputId: string;
   readonly size: "sm" | "xs";
   readonly className?: string | undefined;
-  readonly onChange: ProviderSettingsFormProps["onChange"];
+  readonly onFieldChange: (nextValue: ProviderSettingsFieldValue) => void;
 }) {
   const t = useUiTranslation();
   const options = field.options ?? [];
@@ -665,7 +786,7 @@ function ProviderSettingsSelect({
       value={current}
       onValueChange={(next) => {
         if (typeof next !== "string") return;
-        onChange(nextProviderConfigWithFieldValue(value, field, next === fallback ? "" : next));
+        onFieldChange(next === fallback ? "" : next);
       }}
     >
       <SelectTrigger id={inputId} size={size} className={className} aria-label={t(field.label)}>
@@ -687,13 +808,13 @@ function ProviderSettingsTextInput({
   value,
   inputId,
   descriptionId,
-  onChange,
+  onFieldChange,
 }: {
   readonly field: ProviderSettingsFieldModel;
   readonly value: unknown;
   readonly inputId: string;
   readonly descriptionId: string | undefined;
-  readonly onChange: ProviderSettingsFormProps["onChange"];
+  readonly onFieldChange: (nextValue: ProviderSettingsFieldValue) => void;
 }) {
   const persisted = readProviderConfigString(value, field.key);
   const [rejectedState, setRejectedState] = useState<{
@@ -706,24 +827,31 @@ function ProviderSettingsTextInput({
     setRejectedState(null);
   }
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1 @min-[32rem]/settings-row:w-56">
+    <div
+      className={cn(
+        "flex w-full min-w-0 flex-col gap-1",
+        field.layout !== "stacked" && "@min-[32rem]/settings-row:w-72",
+      )}
+    >
       <DraftInput
         id={inputId}
         aria-describedby={descriptionId}
         size="sm"
+        font={field.font ?? "default"}
         className="w-full max-w-full"
         type={field.control === "password" ? "password" : undefined}
         autoComplete={field.control === "password" ? "off" : undefined}
         value={rejected ?? persisted}
         placeholder={field.placeholder}
         onCommit={(next) => {
-          const clears = field.clearWhenEmpty === "omit" && next.trim().length === 0;
+          const isEmpty = field.preserveWhitespace ? next.length === 0 : next.trim().length === 0;
+          const clears = field.clearWhenEmpty === "omit" && isEmpty;
           if (!clears && field.accepts?.(next) === false) {
             setRejectedState({ persisted, value: next });
             return;
           }
           setRejectedState(null);
-          onChange(nextProviderConfigWithFieldValue(value, field, next));
+          onFieldChange(next);
         }}
         aria-invalid={rejected !== null || undefined}
         spellCheck={false}
@@ -752,7 +880,7 @@ interface ProviderSettingsFieldRowProps {
   readonly value: unknown;
   readonly idPrefix: string;
   readonly variant: ProviderSettingsFormProps["variant"];
-  readonly onChange: ProviderSettingsFormProps["onChange"];
+  readonly onEdit: (apply: ProviderConfigUpdater) => void;
   readonly managedReason?: string | undefined;
   readonly environmentId: EnvironmentId | undefined;
 }
@@ -762,13 +890,15 @@ function ProviderSettingsFieldRow({
   value,
   idPrefix,
   variant,
-  onChange,
+  onEdit,
   managedReason,
   environmentId,
 }: ProviderSettingsFieldRowProps) {
   const t = useUiTranslation();
   const gt = useGT();
   const inputId = `${idPrefix}-${field.key}`;
+  const updateField = (nextValue: ProviderSettingsFieldValue) =>
+    onEdit((current) => nextProviderConfigWithFieldValue(current, field, nextValue));
   const descriptionClassName =
     variant === "dialog"
       ? "text-2xs text-muted-foreground"
@@ -782,13 +912,48 @@ function ProviderSettingsFieldRow({
     const descriptionId = field.description ? `${inputId}-description` : undefined;
     const secretConfigured =
       field.secret === true && readProviderConfigString(value, field.key).length > 0;
+    const isStackedText =
+      field.layout === "stacked" &&
+      field.control !== "switch" &&
+      field.control !== "select" &&
+      field.control !== "textarea" &&
+      !field.secret &&
+      !(field.acceptsSecretReference && environmentId !== undefined);
+    if (isStackedText) {
+      return (
+        <SettingsRow
+          title={<label htmlFor={inputId}>{t(field.label)}</label>}
+          description={
+            field.description ? <span id={descriptionId}>{t(field.description)}</span> : undefined
+          }
+          managed={managedReason}
+        >
+          <div className="mt-3 pb-1">
+            <div
+              inert={managedReason !== undefined}
+              aria-disabled={managedReason !== undefined || undefined}
+              className={cn(managedReason !== undefined && "opacity-50 select-none")}
+            >
+              <ProviderSettingsTextInput
+                field={field}
+                value={value}
+                inputId={inputId}
+                descriptionId={descriptionId}
+                onFieldChange={updateField}
+              />
+            </div>
+            {managedReason !== undefined ? (
+              <p className="mt-1 text-2xs text-muted-foreground">{managedReason}</p>
+            ) : null}
+          </div>
+        </SettingsRow>
+      );
+    }
     const control =
       field.control === "switch" ? (
         <Switch
           checked={readProviderConfigBoolean(value, field.key, field.defaultBooleanValue)}
-          onCheckedChange={(checked) =>
-            onChange(nextProviderConfigWithFieldValue(value, field, Boolean(checked)))
-          }
+          onCheckedChange={(checked) => updateField(Boolean(checked))}
           aria-label={t(field.label)}
           aria-describedby={descriptionId}
         />
@@ -798,8 +963,8 @@ function ProviderSettingsFieldRow({
           value={value}
           inputId={inputId}
           size="sm"
-          className="w-full max-w-full @min-[32rem]/settings-row:w-56"
-          onChange={onChange}
+          className="w-full max-w-full @min-[32rem]/settings-row:w-72"
+          onFieldChange={updateField}
         />
       ) : field.control === "textarea" ? (
         <Textarea
@@ -807,9 +972,7 @@ function ProviderSettingsFieldRow({
           aria-describedby={descriptionId}
           className="w-full max-w-full @min-[32rem]/settings-row:w-[min(24rem,50cqw)]"
           value={readProviderConfigString(value, field.key)}
-          onChange={(event) =>
-            onChange(nextProviderConfigWithFieldValue(value, field, event.target.value))
-          }
+          onChange={(event) => updateField(event.target.value)}
           placeholder={field.placeholder ? t(field.placeholder) : undefined}
           spellCheck={false}
         />
@@ -820,10 +983,10 @@ function ProviderSettingsFieldRow({
           inputId={inputId}
           descriptionId={descriptionId}
           environmentId={environmentId}
-          onChange={onChange}
+          onFieldChange={updateField}
         />
       ) : field.secret ? (
-        <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-56">
+        <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-72">
           <SecretInput
             id={inputId}
             aria-describedby={descriptionId}
@@ -831,14 +994,14 @@ function ProviderSettingsFieldRow({
             className="min-w-0 flex-1"
             configured={secretConfigured}
             value=""
-            onCommit={(next) => onChange(nextProviderConfigWithFieldValue(value, field, next))}
+            onCommit={(next) => updateField(next)}
           />
           {secretConfigured ? (
             <Button
               type="button"
               size="icon-sm"
               variant="ghost-destructive"
-              onClick={() => onChange(nextProviderConfigWithFieldValue(value, field, ""))}
+              onClick={() => updateField("")}
               aria-label={gt`Clear ${{ field: field.label }}`}
             >
               <XIcon className="size-3.5" />
@@ -851,7 +1014,7 @@ function ProviderSettingsFieldRow({
           value={value}
           inputId={inputId}
           descriptionId={descriptionId}
-          onChange={onChange}
+          onFieldChange={updateField}
         />
       );
 
@@ -883,9 +1046,7 @@ function ProviderSettingsFieldRow({
           </div>
           <Switch
             checked={readProviderConfigBoolean(value, field.key, field.defaultBooleanValue)}
-            onCheckedChange={(checked) =>
-              onChange(nextProviderConfigWithFieldValue(value, field, Boolean(checked)))
-            }
+            onCheckedChange={(checked) => updateField(Boolean(checked))}
             aria-label={t(field.label)}
           />
         </div>
@@ -904,7 +1065,7 @@ function ProviderSettingsFieldRow({
             inputId={inputId}
             size="sm"
             className={cn("w-full", variant === "card" && "mt-1.5")}
-            onChange={onChange}
+            onFieldChange={updateField}
           />
           {description}
         </label>
@@ -921,9 +1082,7 @@ function ProviderSettingsFieldRow({
             id={inputId}
             className={cn(variant === "card" && "mt-1.5")}
             value={readProviderConfigString(value, field.key)}
-            onChange={(event) =>
-              onChange(nextProviderConfigWithFieldValue(value, field, event.target.value))
-            }
+            onChange={(event) => updateField(event.target.value)}
             placeholder={field.placeholder ? t(field.placeholder) : undefined}
             spellCheck={false}
           />
@@ -948,7 +1107,7 @@ function ProviderSettingsFieldRow({
             type={field.secret ? undefined : type}
             autoComplete={!field.secret && field.control === "password" ? "off" : undefined}
             value={readProviderConfigString(value, field.key)}
-            onCommit={(next) => onChange(nextProviderConfigWithFieldValue(value, field, next))}
+            onCommit={(next) => updateField(next)}
             placeholder={field.placeholder ? t(field.placeholder) : undefined}
             spellCheck={false}
           />
@@ -958,9 +1117,7 @@ function ProviderSettingsFieldRow({
             type={field.secret ? undefined : type}
             autoComplete={!field.secret && field.control === "password" ? "off" : undefined}
             value={readProviderConfigString(value, field.key)}
-            onChange={(event) =>
-              onChange(nextProviderConfigWithFieldValue(value, field, event.target.value))
-            }
+            onChange={(event) => updateField(event.target.value)}
             placeholder={field.placeholder ? t(field.placeholder) : undefined}
             spellCheck={false}
           />
@@ -981,15 +1138,82 @@ export function ProviderSettingsForm({
   environmentId,
 }: ProviderSettingsFormProps) {
   const resolve = useMessages();
-  const fields = deriveProviderSettingsFields(definition, value ?? {}, resolve).filter(
+  // Layer in-flight async commits so back-to-back sibling edits (e.g. regex then replacement) do not
+  // overwrite each other until the config stream echoes each one.
+  const [pendingState, setPendingState] = useState<PendingConfigState>(() => ({
+    scope: idPrefix,
+    storedKey: canonicalProviderConfigKey(value),
+    edits: [],
+  }));
+  const storedKey = canonicalProviderConfigKey(value);
+  const activePendingState = reconcilePendingConfigState(pendingState, idPrefix, storedKey);
+  if (activePendingState !== pendingState) {
+    setPendingState(activePendingState);
+  }
+  const pendingStateRef = useRef(activePendingState);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the reconciled queue so commitEdit reads the same edits the render derived
+  useLayoutEffect(() => {
+    pendingStateRef.current = activePendingState;
+  }, [activePendingState]);
+  const effectiveValue = applyPendingConfigEdits(value, activePendingState.edits);
+
+  const commitEdit = (apply: ProviderConfigUpdater) => {
+    const current = reconcilePendingConfigState(pendingStateRef.current, idPrefix, storedKey);
+    const currentEffective = applyPendingConfigEdits(value, current.edits);
+    const nextConfig = apply(currentEffective);
+    // Nothing changed, e.g. whitespace typed into an empty `omit` field; do not echo or queue it.
+    if (canonicalProviderConfigKey(nextConfig) === canonicalProviderConfigKey(currentEffective)) {
+      return;
+    }
+    const result = onChange(nextConfig);
+    if (
+      result === null ||
+      result === undefined ||
+      typeof (result as PromiseLike<unknown>).then !== "function"
+    ) {
+      return;
+    }
+    const id = nextPendingConfigEditId();
+    const nextState: PendingConfigState = {
+      scope: idPrefix,
+      storedKey,
+      edits: [
+        ...current.edits,
+        {
+          id,
+          scope: idPrefix,
+          expectedKey: canonicalProviderConfigKey(nextConfig),
+          settled: false,
+          apply,
+        },
+      ],
+    };
+    pendingStateRef.current = nextState;
+    setPendingState(nextState);
+    // Settle on the latest queue so an echo that already pruned this edit cannot be revived.
+    const settle = (saved: boolean) => {
+      const latest = pendingStateRef.current;
+      const edits = settlePendingConfigEdit(latest.edits, id, saved);
+      if (edits === latest.edits) return;
+      const settledState: PendingConfigState = { ...latest, edits };
+      pendingStateRef.current = settledState;
+      setPendingState(settledState);
+    };
+    void Promise.resolve(result).then(
+      (outcome) => settle(outcome !== false),
+      () => settle(false),
+    );
+  };
+
+  const fields = deriveProviderSettingsFields(definition, effectiveValue ?? {}, resolve).filter(
     (field) =>
       definition.driverKind !== "codex" ||
-      codexConnectionMode(value) !== "byok" ||
+      codexConnectionMode(effectiveValue) !== "byok" ||
       !["homePath", "shadowHomePath", "launchArgs"].includes(field.key),
   );
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
-    readProviderConfigString(value, "source") === "local";
+    readProviderConfigString(effectiveValue, "source") === "local";
 
   if (fields.length === 0) {
     return null;
@@ -1001,18 +1225,18 @@ export function ProviderSettingsForm({
         <ProviderSettingsFieldRow
           key={field.key}
           field={field}
-          value={value}
+          value={effectiveValue}
           idPrefix={idPrefix}
           variant={variant}
-          onChange={onChange}
+          onEdit={commitEdit}
           managedReason={managed?.keys.has(field.key) ? managed.reason : undefined}
           environmentId={environmentId}
         />
       ))}
       {isLocalAcp ? (
         <ProviderCommandArguments
-          value={value}
-          onChange={onChange}
+          value={effectiveValue}
+          onEdit={commitEdit}
           managedReason={managed?.keys.has("commandArgs") ? managed.reason : undefined}
         />
       ) : null}

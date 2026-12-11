@@ -1326,11 +1326,59 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 /* Sections in the provider detail pane sit flat in its card instead of nesting cards inside
-   it. Headings and row dividers still separate them. */
+   it. A single hairline separates major sections while rows inside each section stay airy and borderless. */
+[data-provider-detail] [data-provider-detail-sections] > :is(section, div) {
+  padding-block: 1rem;
+}
+
+[data-provider-detail] [data-provider-detail-sections] section > [data-settings-scroll-target] {
+  margin-bottom: 0.25rem;
+}
+
 [data-provider-detail] [data-slot="settings-group"] {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
+}
+
+[data-provider-detail] [data-slot="settings-group"] > :not(:first-child),
+[data-provider-detail] [data-slot="settings-group"] .divide-y > * {
+  border-top-width: 0;
+  border-bottom-width: 0;
+}
+
+[data-provider-detail] [data-settings-scroll-target]:not([data-slot="settings-group"]),
+[data-provider-detail] [data-slot="settings-row"] {
+  padding-inline: 1rem;
+}
+
+[data-provider-detail] [data-slot="settings-row"] {
+  padding-block: 0.75rem;
+}
+
+[data-provider-detail] [data-slot="settings-row"] p {
+  text-wrap: pretty;
+}
+
+@media (min-width: 640px) {
+  [data-provider-detail] [data-settings-scroll-target]:not([data-slot="settings-group"]),
+  [data-provider-detail] [data-slot="settings-row"] {
+    padding-inline: 1.5rem;
+  }
+}
+
+[data-provider-detail] section > [data-settings-scroll-target] > div > h2,
+[data-provider-detail] section [data-settings-scroll-target] > h2 > button {
+  min-height: 1.25rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+
+[data-provider-detail] section [data-settings-scroll-target] > h2 > button svg {
+  width: 0.875rem;
+  height: 0.875rem;
 }
 
 /* A diff header's copy button shows on file hover or focus. */
