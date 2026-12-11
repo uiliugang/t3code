@@ -902,4 +902,72 @@ describe("EnvironmentProviderSettings CLI maintenance", () => {
       input: { provider: "codex", instanceId: codexId },
     });
   });
+
+  it("layers back-to-back ACP regex and replacement edits while the first save is in flight", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("acpRegistry_fireworks");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          enabled: true,
+          displayName: "Fireworks ACP",
+          config: { source: "local", commandPath: "fw-acp" },
+        },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId,
+        driver: ProviderDriverKind.make("acpRegistry"),
+        displayName: "Fireworks ACP",
+      },
+    ]);
+
+    let resolveFirst!: (value: AsyncResult.AsyncResult<Record<string, unknown>>) => void;
+    state.mutateProviderInstance.mockImplementationOnce(
+      () =>
+        new Promise<AsyncResult.AsyncResult<Record<string, unknown>>>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+
+    const patternInput = page.getByLabelText("Model name regex");
+    const replacementInput = page.getByLabelText("Model name replacement");
+
+    await userEvent.fill(patternInput, "[-_]+");
+    await userEvent.keyboard("{Enter}");
+    expect(state.mutateProviderInstance).toHaveBeenCalledTimes(1);
+
+    await userEvent.fill(replacementInput, " ");
+    await userEvent.keyboard("{Enter}");
+    expect(state.mutateProviderInstance).toHaveBeenCalledTimes(2);
+
+    expect(state.mutateProviderInstance).toHaveBeenLastCalledWith(
+      {
+        operation: "upsert",
+        instanceId,
+        instance: {
+          driver: "acpRegistry",
+          enabled: true,
+          displayName: "Fireworks ACP",
+          config: {
+            source: "local",
+            commandPath: "fw-acp",
+            modelNamePattern: "[-_]+",
+            modelNameReplacement: " ",
+          },
+        },
+      },
+      {},
+    );
+
+    await act(async () => {
+      resolveFirst(AsyncResult.success({}));
+    });
+  });
 });
