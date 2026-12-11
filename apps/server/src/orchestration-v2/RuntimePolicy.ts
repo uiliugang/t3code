@@ -228,10 +228,13 @@ export const layerFromProjectStore: Layer.Layer<
                 AND (i.run_id IS NULL OR r.status <> 'rolled_back')
             )
             OR t.thread_id IN (
+              -- Pinned: without SQLite stats the planner scans every turn item instead of owed subagents.
               SELECT task.thread_id
               FROM orchestration_v2_projection_subagents task
-              JOIN orchestration_v2_projection_runs r ON r.run_id = task.run_id
-              JOIN orchestration_v2_projection_turn_items i
+                INDEXED BY orchestration_v2_projection_subagents_owed_delivery_idx
+              CROSS JOIN orchestration_v2_projection_runs r ON r.run_id = task.run_id
+              CROSS JOIN orchestration_v2_projection_turn_items i
+                INDEXED BY orchestration_v2_projection_turn_items_node_ordinal_idx
                 ON i.node_id = task.subagent_id
                 AND i.thread_id = task.thread_id
                 AND i.type = 'subagent'

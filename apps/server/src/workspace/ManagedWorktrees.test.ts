@@ -22,6 +22,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Tracer from "effect/Tracer";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -1360,12 +1361,48 @@ it.live("blocks a group with a pending background task without scanning every th
     yield* sql`INSERT INTO orchestration_v2_projection_provider_threads (provider_thread_id, thread_id, provider, status, updated_at, payload_json) VALUES ('provider-thread-1', ${thread.id}, 'codex', 'ready', 'now', ${JSON.stringify({ pendingBackgroundTasks: [{ taskId: "task-1", kind: "command" }] })})`;
     yield* Ref.set(context.backgroundShellThreads, new Set([thread.id]));
     yield* Effect.gen(function* () {
+      const statements: Array<string> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            const query = span.attributes.get("db.query.text");
+            if (typeof query === "string") statements.push(query);
+          };
+          return span;
+        },
+      });
       const service = yield* ManagedWorktrees.ManagedWorktrees;
-      const [group] = yield* service.list({});
+      const [group] = yield* service.list({}).pipe(Effect.withTracer(tracer));
       assert.equal(group?.status, "blocked");
       assert.equal(group?.reason, `${thread.title}: background tasks are still running.`);
       // One indexed candidate was confirmed through the projection store.
       assert.equal(yield* Ref.get(context.threadShellReads), 1);
+
+      const backgroundQuery = statements.find((statement) =>
+        statement.includes("FROM orchestration_v2_projection_subagents task"),
+      );
+      assert.isDefined(backgroundQuery);
+      const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${backgroundQuery}`,
+      )).map((row) => row.detail);
+      assert.isFalse(plan.includes("SCAN i"));
+      const taskStep = plan.findIndex(
+        (detail) => detail.startsWith("SCAN task") || detail.startsWith("SEARCH task "),
+      );
+      assert.isAtLeast(taskStep, 0);
+      const [taskLookup, runLookup, itemLookup] = plan.slice(taskStep, taskStep + 3);
+      assert.include(taskLookup ?? "", "orchestration_v2_projection_subagents_owed_delivery_idx");
+      assert.include(
+        runLookup ?? "",
+        "SEARCH r USING INDEX sqlite_autoindex_orchestration_v2_projection_runs_1",
+      );
+      assert.include(
+        itemLookup ?? "",
+        "SEARCH i USING INDEX orchestration_v2_projection_turn_items_node_ordinal_idx",
+      );
     }).pipe(Effect.provide(context.layer));
   }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
