@@ -201,17 +201,18 @@ const make = Effect.gen(function* () {
       : path.resolve(config.baseDir, BOT_FOLDER, LANE_FOLDER);
   });
 
-  const lanePathFor: BotLaneStateStore["Service"]["lanePathFor"] = Effect.fn(
-    "BotLaneStateStore.lanePathFor",
-  )(function* (threadId) {
-    const lanesDir = path.resolve(yield* resolveLanesDir());
-    const target = path.resolve(lanesDir, safeLaneFileName(String(threadId)));
-    const prefix = lanesDir.endsWith(path.sep) ? lanesDir : `${lanesDir}${path.sep}`;
-    if (!target.startsWith(prefix)) {
-      return yield* Effect.die(new Error(`Bot lane path escapes lanes directory: ${target}`));
-    }
-    return target;
-  });
+  // Pure path resolution helper called on every watchdog probe and covered by outer lane operations.
+  const lanePathFor: BotLaneStateStore["Service"]["lanePathFor"] = Effect.fnUntraced(
+    function* (threadId) {
+      const lanesDir = path.resolve(yield* resolveLanesDir());
+      const target = path.resolve(lanesDir, safeLaneFileName(String(threadId)));
+      const prefix = lanesDir.endsWith(path.sep) ? lanesDir : `${lanesDir}${path.sep}`;
+      if (!target.startsWith(prefix)) {
+        return yield* Effect.die(new Error(`Bot lane path escapes lanes directory: ${target}`));
+      }
+      return target;
+    },
+  );
 
   const readLaneContent = Effect.fnUntraced(function* (targetPath: string) {
     const exists = yield* fileSystem.exists(targetPath).pipe(Effect.orElseSucceed(() => false));
