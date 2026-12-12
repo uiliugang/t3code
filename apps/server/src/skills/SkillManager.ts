@@ -58,6 +58,9 @@ const compactJobInput = (input: SkillAction): SkillAction => {
     ...(input.delete === true ? { delete: true } : {}),
   };
 };
+const portableCopyOrigin = <A extends { readonly source: { readonly kind: SkillSource["kind"] } }>(
+  origin: A | undefined,
+) => (origin && origin.source.kind !== "local" ? origin : undefined);
 const initial: SkillCatalog = {
   lastFailure: null,
   skills: [],
@@ -301,7 +304,11 @@ const make = Effect.gen(function* () {
     current: SkillCatalog,
   ) => {
     const copied = current.copiedOrigins?.find((entry) => entry.directory === description.identity);
-    return copied ? { ...description, origin: copied.origin } : description;
+    if (!copied) return description;
+    const source = current.sources.find((entry) => entry.id === copied.origin.sourceId);
+    return source && source.kind !== "local"
+      ? { ...description, origin: copied.origin }
+      : description;
   };
   const versionPath = (id: string, digest: string) => path.join(root, "versions", id, digest);
   const baselinePath = (id: string, digest: string) => path.join(root, "baselines", id, digest);
@@ -1552,20 +1559,19 @@ const make = Effect.gen(function* () {
   ) {
     const current = yield* Ref.get(state);
     const copiedDirectory = path.join(directory, input.name);
+    const origin = portableCopyOrigin(input.origin);
     let source =
-      input.origin &&
+      origin &&
       current.sources.find(
-        (entry) =>
-          entry.kind === input.origin?.source.kind &&
-          entry.registry === input.origin.source.registry,
+        (entry) => entry.kind === origin.source.kind && entry.registry === origin.source.registry,
       );
-    if (input.origin && !source) {
+    if (origin && !source) {
       source = {
-        ...input.origin.source,
-        id: current.sources.some((entry) => entry.id === input.origin?.source.id)
+        ...origin.source,
+        id: current.sources.some((entry) => entry.id === origin.source.id)
           ? yield* random.uuidV4().pipe(Effect.orDie)
-          : input.origin.source.id,
-        executable: input.origin.source.kind === "mtskills" ? "mtskills" : "",
+          : origin.source.id,
+        executable: origin.source.kind === "mtskills" ? "mtskills" : "",
       };
     }
     yield* save({
@@ -1576,14 +1582,14 @@ const make = Effect.gen(function* () {
           : current.sources,
       copiedOrigins: [
         ...(current.copiedOrigins ?? []).filter((entry) => entry.directory !== copiedDirectory),
-        ...(input.origin && source
+        ...(origin && source
           ? [
               {
                 directory: copiedDirectory,
                 origin: {
                   sourceId: source.id,
-                  locator: input.origin.locator,
-                  skill: input.origin.skill,
+                  locator: origin.locator,
+                  skill: origin.skill,
                   evidence: path.join(copiedDirectory, "SKILL.md"),
                 },
               },
@@ -1939,6 +1945,10 @@ const make = Effect.gen(function* () {
                   reason: "needs-source",
                 });
             }
+            const preserveNonOriginFailure =
+              skill.bindings.some((binding) => binding.status !== "linked") ||
+              skill.failureReason === "conflict" ||
+              skill.failureReason === "local-changes";
             yield* replace({
               ...skill,
               sourceId: source.id,
@@ -1948,9 +1958,12 @@ const make = Effect.gen(function* () {
               snapshotOnly: false,
               checkedAt: null,
               availableDigest: null,
-              ...(skill.status === "pending" && { status: "ready", phase: "prepared" }),
-              failure: null,
-              failureReason: null,
+              ...((skill.status === "pending" ||
+                (skill.status === "failed" && skill.activeDigest && !preserveNonOriginFailure)) && {
+                status: "ready",
+                phase: "prepared",
+              }),
+              ...(!preserveNonOriginFailure ? { failure: null, failureReason: null } : {}),
               cancelledDigest: null,
             });
             if (skill.status === "pending") {
@@ -2974,7 +2987,8 @@ const make = Effect.gen(function* () {
         const pkg = yield* copies.exportPackage(directory);
         return {
           ...pkg,
-          ...(origin && source
+          // Local source paths are private to the exporting machine and break updates elsewhere.
+          ...(origin && source && source.kind !== "local"
             ? {
                 origin: {
                   source: {
@@ -3014,13 +3028,14 @@ const make = Effect.gen(function* () {
         });
         const workKey = yield* random.uuidV4().pipe(Effect.orDie);
         yield* copies.stage(input.package, workKey);
+        const origin = portableCopyOrigin(input.package.origin);
         yield* enqueue({
           type: "copy",
           name: input.package.name,
           directory: preview.directory,
           digest: input.package.digest,
           workKey,
-          ...(input.package.origin ? { origin: input.package.origin } : {}),
+          ...(origin ? { origin } : {}),
         }).pipe(Effect.onError(() => copies.discard(workKey).pipe(Effect.ignore)));
       },
       Effect.mapError((cause) =>
