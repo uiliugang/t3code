@@ -290,7 +290,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     ]);
     const running = yield* Ref.get(runningRef);
     const daemon = running?.agentDevice
-      ? yield* readDaemonFile().pipe(Effect.option)
+      ? yield* readDaemonFile().pipe(Effect.orElseSucceed(() => Option.none()))
       : Option.none();
     const hubAlive = running
       ? yield* running.hub.child.isRunning.pipe(Effect.orElseSucceed(() => false))
@@ -568,8 +568,15 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const daemonFilePath = () => path.join(agentDeviceStateDir(path, config.stateDir), "daemon.json");
 
   const readDaemonFile = Effect.fn("LocalDeviceHost.readDaemonFile")(function* () {
-    const raw = yield* fs.readFileString(daemonFilePath());
-    return yield* decodeDaemonFile(raw);
+    const raw = yield* fs.readFileString(daemonFilePath()).pipe(
+      Effect.asSome,
+      Effect.catchIf(
+        (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+        () => Effect.succeedNone,
+      ),
+    );
+    if (Option.isNone(raw)) return Option.none();
+    return Option.some(yield* decodeDaemonFile(raw.value));
   });
 
   const startAgentDeviceDaemon = Effect.fn("LocalDeviceHost.startAgentDeviceDaemon")(function* (
@@ -583,7 +590,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   > {
     const stateDir = agentDeviceStateDir(path, config.stateDir);
     yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
-    const existing = yield* readDaemonFile().pipe(Effect.option);
+    const existing = yield* readDaemonFile().pipe(Effect.orElseSucceed(() => Option.none()));
     const daemonEnvironment: NodeJS.ProcessEnv = {
       ...(yield* currentHostEnvironment),
       AGENT_DEVICE_STATE_DIR: stateDir,
@@ -633,7 +640,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       .pipe(Effect.result);
     // A failed run can stop the previous daemon and leave its file. Keep that registration
     // only while it still answers; a successful run has published the endpoint it reached.
-    const started = yield* readDaemonFile().pipe(Effect.option);
+    const started = yield* readDaemonFile().pipe(Effect.orElseSucceed(() => Option.none()));
     if (started._tag === "Some") {
       const runSucceeded =
         runResult._tag === "Success" && !runResult.success.timedOut && runResult.success.code === 0;
@@ -687,7 +694,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     }
     const deadline = (yield* Clock.currentTimeMillis) + DAEMON_READY_TIMEOUT_MS;
     while (true) {
-      const file = yield* readDaemonFile().pipe(Effect.option);
+      const file = yield* readDaemonFile().pipe(Effect.orElseSucceed(() => Option.none()));
       if (file._tag === "Some") return toEndpoint(file.value);
       if ((yield* Clock.currentTimeMillis) > deadline) {
         return yield* new DeviceHost.DeviceHostTimeoutError({
@@ -703,7 +710,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   // older pin), so stop it with the CLI of its recorded version when that is installed.
   const stopAgentDeviceDaemon = Effect.gen(function* () {
     if (!(yield* fs.exists(daemonFilePath()))) return;
-    const recorded = yield* readDaemonFile().pipe(Effect.option);
+    const recorded = yield* readDaemonFile().pipe(Effect.orElseSucceed(() => Option.none()));
     if (
       Option.isSome(recorded) &&
       recorded.value.pid &&
@@ -953,12 +960,12 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     function* (session: string, deviceId: string) {
       const ready = yield* current;
       if (ready?.releaseAgentSession) return yield* ready.releaseAgentSession(session, deviceId);
-      if (!(yield* fs.exists(daemonFilePath()))) return;
       const daemon = yield* readDaemonFile();
-      if (daemon.pid && !(yield* isProcessAlive(daemon.pid))) return;
+      if (Option.isNone(daemon)) return;
+      if (daemon.value.pid && !(yield* isProcessAlive(daemon.value.pid))) return;
       yield* releaseAgentDeviceSession(httpClient, {
-        baseUrl: `http://127.0.0.1:${daemon.httpPort}`,
-        token: daemon.token,
+        baseUrl: `http://127.0.0.1:${daemon.value.httpPort}`,
+        token: daemon.value.token,
       })(session);
     },
     Effect.mapError(
