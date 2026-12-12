@@ -798,7 +798,8 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  const publishThreadUnsafe = Effect.fn("publishThreadUnsafe")(function* (threadId: ThreadId) {
+  // Untraced: its sole caller wraps it in the AgentAwarenessRelay.publishThread span.
+  const publishThreadUnsafe = Effect.fnUntraced(function* (threadId: ThreadId) {
     const publishAgentActivity = yield* readPublishAgentActivityEnabled;
     if (!publishAgentActivity) {
       yield* cancelPublishRetries;
@@ -1194,7 +1195,7 @@ export const make = Effect.gen(function* () {
           yield* schedulePublishRetry(threadId);
         });
       }),
-      Effect.withSpan("AgentAwarenessRelay.publishThread"),
+      Effect.withSpan("AgentAwarenessRelay.publishThread", { attributes: routineSpan }),
     );
   });
 

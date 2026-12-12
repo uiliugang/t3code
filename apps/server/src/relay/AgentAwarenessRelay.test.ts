@@ -16,6 +16,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -29,6 +30,7 @@ import * as Ref from "effect/Ref";
 
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as HttpClientError from "effect/http/HttpClientError";
 
@@ -832,7 +834,17 @@ describe("AgentAwarenessRelay", () => {
 
   it.effect("deduplicates state and republishes title changes", () =>
     Effect.gen(function* () {
-      const { relay, currentShell, publications } = yield* makeTestRelay();
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const { relay, currentShell, publications } = yield* makeTestRelay().pipe(
+        Effect.withTracer(tracer),
+      );
       yield* relay.publishThread(THREAD_ID);
       yield* Ref.set(
         currentShell,
@@ -844,6 +856,16 @@ describe("AgentAwarenessRelay", () => {
       yield* relay.publishThread(THREAD_ID);
       assert.equal(publications.length, 2);
       assert.equal(publications[1]?.state?.threadTitle, "Renamed thread");
+      const publishSpans = spans.filter(
+        (span) => span.name === "AgentAwarenessRelay.publishThread",
+      );
+      assert.equal(publishSpans.length, 3);
+      assert.isTrue(
+        publishSpans.every((span) =>
+          Object.entries(routineSpan).every(([key, value]) => span.attributes.get(key) === value),
+        ),
+      );
+      assert.isEmpty(spans.filter((span) => span.name === "publishThreadUnsafe"));
     }),
   );
 
