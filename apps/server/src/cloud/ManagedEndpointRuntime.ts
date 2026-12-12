@@ -738,9 +738,9 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  const observeConnectorOutput = Effect.fn("observeConnectorOutput")((
-    connector: ActiveConnector,
-  ) => {
+  // Output stream lives for the child process lifetime; tracing it retains every log event in
+  // memory and emits a multi-hour span on exit.
+  const observeConnectorOutput = Effect.fnUntraced(function* (connector: ActiveConnector) {
     let rejectedRegistrations = 0;
     const transportWarnings = new Map<
       "QUIC timeouts" | "edge disconnects",
@@ -803,7 +803,7 @@ export const make = Effect.gen(function* () {
       yield* Effect.forkIn(switchToHttp2(connector, !registered), runtimeScope);
     });
 
-    return connector.child.all.pipe(
+    yield* connector.child.all.pipe(
       Stream.decodeText(),
       Stream.splitLines,
       Stream.map((line) => line.trim()),
