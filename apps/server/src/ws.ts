@@ -338,6 +338,7 @@ import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as BotLaneStateStore from "./assistant/BotLaneStateStore.ts";
 import * as BotService from "./assistant/BotService.ts";
+import * as BotWatchReactor from "./assistant/BotWatchReactor.ts";
 import * as BotSupervisionLaneService from "./assistant/BotSupervisionLaneService.ts";
 import * as BotWatchdogService from "./assistant/BotWatchdogService.ts";
 import * as TriageService from "./triage/TriageService.ts";
@@ -2064,7 +2065,8 @@ export const layerWsRpc = (
       );
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-      const intakeContext = yield* Effect.context<
+      const botWatchReactor = yield* Effect.serviceOption(BotWatchReactor.BotWatchReactor);
+      const baseIntakeContext = yield* Effect.context<
         | ThreadManagementService.ThreadManagementService
         | ThreadLaunchService.ThreadLaunchService
         | FileSystem.FileSystem
@@ -2072,6 +2074,9 @@ export const layerWsRpc = (
         | ServerSettings.ServerSettingsService
         | DocumentText.DocumentText
       >();
+      const intakeContext = Option.isSome(botWatchReactor)
+        ? Context.add(baseIntakeContext, BotWatchReactor.BotWatchReactor, botWatchReactor.value)
+        : baseIntakeContext;
       const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
       const projectStore = yield* ProjectStore.ProjectStoreV2;
       const projectService = yield* ProjectService.ProjectService;

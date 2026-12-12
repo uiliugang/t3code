@@ -40,7 +40,10 @@ import {
   ProviderThreadId,
   ThreadId,
   RunId,
+  TrimmedNonEmptyString,
   TurnItemId,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -60,6 +63,8 @@ import {
   resolveThreadSwitchTimeline,
   trimRememberedThreadTimelines,
   createLocalDispatchSnapshot,
+  deriveBotMentionReceiptMessageIds,
+  deriveCommittedServerUserMessageIds,
   deriveLockedProvider,
   hasServerAcknowledgedLocalDispatch,
   waitForRevertedMessage,
@@ -113,6 +118,90 @@ const readySession = {
   lastError: null,
   updatedAt: "2026-03-29T00:00:10.000Z",
 };
+
+const turnItemTime = DateTime.makeUnsafe(now);
+const turnItemBase = {
+  threadId,
+  runId: null,
+  nodeId: null,
+  providerThreadId: null,
+  providerTurnId: null,
+  nativeItemRef: null,
+  parentItemId: null,
+  ordinal: 0,
+  status: "completed" as const,
+  title: null,
+  startedAt: turnItemTime,
+  completedAt: turnItemTime,
+  updatedAt: turnItemTime,
+};
+
+function projectedTurnItem(item: OrchestrationV2TurnItem): OrchestrationV2ProjectedTurnItem {
+  return {
+    position: 0,
+    visibility: "local",
+    sourceThreadId: threadId,
+    sourceItemId: item.id,
+    item,
+  };
+}
+
+const serverUserMessageItem: OrchestrationV2TurnItem = {
+  ...turnItemBase,
+  id: TurnItemId.make("turn-item:user:1"),
+  type: "user_message",
+  createdBy: "user",
+  creationSource: "web",
+  messageId: MessageId.make("message:user-1"),
+  inputIntent: "turn_start",
+  text: "hello",
+  attachments: [],
+};
+
+const botMentionReceiptItem: OrchestrationV2TurnItem = {
+  ...turnItemBase,
+  id: TurnItemId.make("turn-item:bot-mention:message:mention-1"),
+  type: "system_notice",
+  level: "info",
+  message: "七喜 is now supervising this thread.",
+  botMentionReceipt: {
+    botName: TrimmedNonEmptyString.make("七喜"),
+    botThreadId: ThreadId.make("bot:coord-1"),
+    excerpt: "帮我盯着这个 PR",
+  },
+};
+
+const plainNoticeItem: OrchestrationV2TurnItem = {
+  ...turnItemBase,
+  id: TurnItemId.make("turn-item:notice:1"),
+  type: "system_notice",
+  level: "warning",
+  message: "The model changed its safety mode.",
+};
+
+describe("deriveCommittedServerUserMessageIds", () => {
+  it("includes user messages and Bot mention receipts, but not plain notices", () => {
+    expect([
+      ...deriveCommittedServerUserMessageIds([
+        projectedTurnItem(serverUserMessageItem),
+        projectedTurnItem(botMentionReceiptItem),
+        projectedTurnItem(plainNoticeItem),
+      ]),
+    ]).toEqual([MessageId.make("message:user-1"), MessageId.make("message:mention-1")]);
+  });
+});
+
+describe("deriveBotMentionReceiptMessageIds", () => {
+  it("collects only the message ids that Bot mention receipts acknowledge", () => {
+    expect([
+      ...deriveBotMentionReceiptMessageIds([
+        projectedTurnItem(serverUserMessageItem),
+        projectedTurnItem(botMentionReceiptItem),
+        projectedTurnItem(plainNoticeItem),
+      ]),
+    ]).toEqual([MessageId.make("message:mention-1")]);
+  });
+});
 
 describe("hasServerAcknowledgedLocalDispatch", () => {
   it("acknowledges a settled newer background turn", () => {
@@ -247,6 +336,91 @@ describe("hasServerAcknowledgedLocalDispatch", () => {
         threadError: null,
       }),
     ).toBe(true);
+  });
+
+  it.each(["ready", "running"] as const)(
+    "acknowledges the Bot mention receipt that names the dispatched message while %s",
+    (phase) => {
+      const runningRuntime = {
+        ...readySession,
+        status: "running" as const,
+        activeRunId: completedTurn.runId,
+      };
+      const runtime = phase === "running" ? runningRuntime : readySession;
+      const thread = makeThread({ latestRun: completedTurn, runtime });
+      const dispatchedMessageId = MessageId.make("message:mention-1");
+      const localDispatch = createLocalDispatchSnapshot(thread, {
+        latestUserMessageId: MessageId.make("message:before-mention"),
+        dispatchedMessageId,
+      });
+
+      const input = {
+        localDispatch,
+        phase,
+        latestRun: completedTurn,
+        latestUserMessageId: MessageId.make("message:before-mention"),
+        runtime,
+        hasPendingApproval: false,
+        hasPendingUserInput: false,
+        threadError: null,
+      };
+
+      // No new user message or run: only the matching receipt marks the send as committed.
+      expect(hasServerAcknowledgedLocalDispatch(input)).toBe(false);
+      expect(
+        hasServerAcknowledgedLocalDispatch({
+          ...input,
+          botMentionReceiptMessageIds: new Set([dispatchedMessageId]),
+        }),
+      ).toBe(true);
+      // A receipt from another device on the thread acknowledges a different message.
+      expect(
+        hasServerAcknowledgedLocalDispatch({
+          ...input,
+          botMentionReceiptMessageIds: new Set([MessageId.make("message:other-device")]),
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it("does not acknowledge a regular message send from an unrelated Bot mention receipt", () => {
+    const thread = makeThread({ latestRun: completedTurn, runtime: readySession });
+    const localDispatch = createLocalDispatchSnapshot(thread, {
+      latestUserMessageId: MessageId.make("message:before-send"),
+      dispatchedMessageId: MessageId.make("message:regular-send"),
+    });
+
+    expect(
+      hasServerAcknowledgedLocalDispatch({
+        localDispatch,
+        phase: "ready",
+        latestRun: completedTurn,
+        latestUserMessageId: MessageId.make("message:before-send"),
+        botMentionReceiptMessageIds: new Set([MessageId.make("message:mention-1")]),
+        runtime: readySession,
+        hasPendingApproval: false,
+        hasPendingUserInput: false,
+        threadError: null,
+      }),
+    ).toBe(false);
+  });
+
+  it("does not acknowledge a dispatch with no message id from a Bot mention receipt", () => {
+    const thread = makeThread({ latestRun: completedTurn, runtime: readySession });
+    const localDispatch = createLocalDispatchSnapshot(thread);
+
+    expect(
+      hasServerAcknowledgedLocalDispatch({
+        localDispatch,
+        phase: "ready",
+        latestRun: completedTurn,
+        botMentionReceiptMessageIds: new Set([MessageId.make("message:mention-1")]),
+        runtime: readySession,
+        hasPendingApproval: false,
+        hasPendingUserInput: false,
+        threadError: null,
+      }),
+    ).toBe(false);
   });
 });
 

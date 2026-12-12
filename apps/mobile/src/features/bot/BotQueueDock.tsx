@@ -2,20 +2,34 @@ import {
   BOT_ROUTER_INBOX_KIND_LABELS,
   hasQueueDockContent,
 } from "@t3tools/client-runtime/bot-inbox";
-import type { ThreadId } from "@t3tools/contracts";
+import type { BotRouterInboxItem, BotSupervisionLaneSummary, ThreadId } from "@t3tools/contracts";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { use, useState } from "react";
+import { Keyboard, Pressable, ScrollView, View } from "react-native";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { Sheet } from "../../components/ui/Sheet";
 import { cn } from "../../lib/cn";
+import { ComposerKeyboardVisibleContext } from "../threads/composerKeyboardContext";
 import { BotSettledReceiptRow } from "./BotInboxCard";
 import type { MobileBotInboxActions } from "./useMobileBotInboxActions";
 
+function inboxPriority(item: BotRouterInboxItem): number {
+  if (item.kind === "watchdog_circuit_open") return 0;
+  if (item.kind === "watchdog_confirmation") return 1;
+  return 2;
+}
+
+function lanePriority(lane: BotSupervisionLaneSummary): number {
+  return lane.laneStatus === "failed" ? 0 : 1;
+}
+
 /**
- * Manus-style one-line queue directly above the composer on the Bot tab. Collapsed by default;
- * expands into the pending decisions, settled receipts, and running lanes.
+ * Compact one-line queue above the composer on the Bot tab. Yields space while the keyboard is
+ * open when only background lanes are running, and opens into a native Sheet with prioritized
+ * sections and a pinned Supervision shortcut.
  */
 export function BotQueueDock({
   inbox,
@@ -28,6 +42,7 @@ export function BotQueueDock({
 }) {
   const gt = useGT();
   const m = useMessages();
+  const keyboardVisible = use(ComposerKeyboardVisibleContext);
   const [expanded, setExpanded] = useState(false);
   const items = inbox.items;
   const lanes = inbox.lanes;
@@ -35,149 +50,235 @@ export function BotQueueDock({
   // Settled receipts already render in place in the feed, so the dock only exists for pending
   // decisions or running lanes; otherwise it would leave an idle row above the composer.
   if (!hasQueueDockContent({ items: items.length, lanes: lanes.length })) return null;
+  // While typing, give vertical room back to the conversation unless a decision needs attention.
+  if (keyboardVisible && items.length === 0 && !expanded) return null;
 
-  const hasCircuit = items.some((item) => item.kind === "watchdog_circuit_open");
+  const sortedItems = [...items].sort((a, b) => inboxPriority(a) - inboxPriority(b));
+  const sortedLanes = [...lanes].sort((a, b) => lanePriority(a) - lanePriority(b));
+
+  const hasCircuit = sortedItems.some((item) => item.kind === "watchdog_circuit_open");
   const dotClass =
-    items.length > 0
+    sortedItems.length > 0
       ? hasCircuit
         ? "bg-danger-foreground"
         : "bg-warning-foreground"
-      : "bg-adaptive-emerald-600-400";
+      : sortedLanes.some((lane) => lane.laneStatus === "failed")
+        ? "bg-danger-foreground"
+        : "bg-adaptive-emerald-600-400";
   const parts = [
-    items.length > 0
+    sortedItems.length > 0
       ? gt`${plural(
-          { count: items.length },
+          { count: sortedItems.length },
           {
-            one: part`${{ count: items.length }} needing a decision`,
-            other: part`${{ count: items.length }} needing a decision`,
+            one: part`${{ count: sortedItems.length }} needing a decision`,
+            other: part`${{ count: sortedItems.length }} needing a decision`,
           },
         )}`
       : null,
-    lanes.length > 0
+    sortedLanes.length > 0
       ? gt`${plural(
-          { count: lanes.length },
+          { count: sortedLanes.length },
           {
-            one: part`${{ count: lanes.length }} lane running`,
-            other: part`${{ count: lanes.length }} lanes running`,
+            one: part`${{ count: sortedLanes.length }} lane running`,
+            other: part`${{ count: sortedLanes.length }} lanes running`,
           },
         )}`
       : null,
   ].filter((value): value is string => value !== null);
-  const summary = items[0]?.targetTitle ?? lanes[0]?.targetTitle ?? "";
+  const summary = sortedItems[0]?.targetTitle ?? sortedLanes[0]?.targetTitle ?? "";
+  const titleLabel = parts.length > 0 ? parts.join(" · ") : (settledReceipts[0]?.actionLabel ?? "");
+  const barSummary = parts.length > 0 ? parts.join(" · ") : summary !== "" ? summary : titleLabel;
+  const showSectionHeaders =
+    [sortedItems.length > 0, sortedLanes.length > 0, settledReceipts.length > 0].filter(Boolean)
+      .length > 1;
 
   return (
-    <View className="overflow-hidden rounded-2xl border border-input-border bg-card">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        onPress={() => setExpanded((value) => !value)}
-        className="min-h-10 flex-row items-center justify-between gap-3 px-3 py-2"
-      >
-        <View className="min-w-0 flex-1 flex-row items-center gap-2">
-          <View className={cn("size-2 shrink-0 rounded-full", dotClass)} />
-          <Text className="shrink-0 text-xs font-t3-semibold text-foreground tabular-nums">
-            {parts.length > 0 ? parts.join(" · ") : (settledReceipts[0]?.actionLabel ?? "")}
-          </Text>
-          <Text
-            data-privacy="title"
-            className="min-w-0 flex-1 text-xs text-foreground-muted"
-            numberOfLines={1}
-          >
-            {summary}
-          </Text>
-        </View>
-        <Text className="text-xs text-foreground-muted">{expanded ? "▾" : "▴"}</Text>
-      </Pressable>
-      {expanded ? (
-        <ScrollView
-          className="max-h-72 border-t border-border/60"
-          nestedScrollEnabled
-          keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ padding: 6 }}
+    <View className="px-3 pb-2">
+      <View className="overflow-hidden rounded-xl border border-input-border bg-card">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          onPress={() => {
+            Keyboard.dismiss();
+            setExpanded((value) => !value);
+          }}
+          className="min-h-9 flex-row items-center justify-between gap-2.5 px-3 py-1.5 active:bg-subtle"
         >
-          {items.map((item) => {
-            const primary = inbox.resolvePrimaryAction(item);
-            const laneExists =
-              item.laneThreadId !== null && inbox.existingLaneIds.has(String(item.laneThreadId));
-            // The prompt lives on the target thread for approvals and questions; only fall back to
-            // an existing lane when there is no target. Never push a lane the server never created.
-            const openId = item.targetThreadId ?? (laneExists ? item.laneThreadId : null);
-            return (
-              <View key={item.id} className="flex-row items-center gap-2 px-1.5 py-1.5">
-                <Text className="shrink-0 rounded-md bg-secondary px-1.5 py-0.5 text-2xs font-t3-medium text-foreground-muted">
-                  {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
-                </Text>
-                <Pressable
-                  className="min-w-0 flex-1"
-                  disabled={openId === null}
-                  onPress={() => {
-                    if (openId === null) return;
-                    setExpanded(false);
-                    onOpenThread(openId);
-                  }}
-                >
-                  <Text data-privacy="title" className="text-xs text-foreground" numberOfLines={1}>
-                    {item.targetTitle}
-                  </Text>
-                </Pressable>
-                {primary !== null ? (
-                  <Button
-                    label={primary.label}
-                    size="compact"
-                    tone="secondary"
-                    loading={primary.busy}
-                    disabled={primary.disabled}
-                    onPress={primary.run}
-                  />
-                ) : null}
-              </View>
-            );
-          })}
-          {settledReceipts.map((receipt) => (
-            <BotSettledReceiptRow key={receipt.id} receipt={receipt} />
-          ))}
-          {lanes.map((lane) => (
-            <View
-              key={String(lane.targetThreadId)}
-              className="flex-row items-center gap-2 px-1.5 py-1.5"
-            >
-              <View
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  lane.laneStatus === "failed"
-                    ? "bg-danger-foreground"
-                    : "bg-adaptive-emerald-600-400",
-                )}
-              />
+          <View className="min-w-0 flex-1 flex-row items-center gap-2">
+            <View className={cn("size-2 shrink-0 rounded-full", dotClass)} />
+            <Text className="shrink-0 text-xs font-t3-semibold text-foreground tabular-nums">
+              {titleLabel}
+            </Text>
+            {summary !== "" ? (
               <Text
-                className="min-w-0 flex-1 text-xs text-foreground"
                 data-privacy="title"
+                className="min-w-0 flex-1 text-xs text-foreground-muted"
                 numberOfLines={1}
               >
-                {lane.targetTitle}
+                {summary}
               </Text>
+            ) : null}
+          </View>
+          <SymbolView
+            name={expanded ? "chevron.down" : "chevron.up"}
+            size={12}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+        </Pressable>
+      </View>
+
+      {expanded ? (
+        <Sheet title={titleLabel || gt`Bot queue`} onClose={() => setExpanded(false)}>
+          <View className="flex-1">
+            {/* Pinned above the scroll area: Android lays the sheet out to its largest detent, so a
+                footer below a long list would fall off-screen at the 0.5 detent. */}
+            <View className="flex-row items-center justify-between gap-3 border-b border-border/60 px-4 py-2.5">
+              <View className="min-w-0 flex-1 flex-row items-center gap-2">
+                <View className={cn("size-2 shrink-0 rounded-full", dotClass)} />
+                {barSummary !== "" ? (
+                  <Text
+                    data-privacy="title"
+                    className="min-w-0 flex-1 text-xs text-foreground-muted"
+                    numberOfLines={1}
+                  >
+                    {barSummary}
+                  </Text>
+                ) : null}
+              </View>
               <Button
-                label={gt({ context: "verb, open a supervision lane" })`View`}
+                label={gt`Open supervision`}
                 size="compact"
-                tone="text"
+                tone="secondary"
                 onPress={() => {
                   setExpanded(false);
-                  onOpenThread(lane.laneExists ? lane.laneThreadId : lane.targetThreadId);
+                  onOpenSupervision();
                 }}
               />
             </View>
-          ))}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              setExpanded(false);
-              onOpenSupervision();
-            }}
-            className="min-h-10 justify-center px-1.5"
-          >
-            <Text className="text-xs font-t3-medium text-primary-text">{gt`Open supervision`}</Text>
-          </Pressable>
-        </ScrollView>
+            <ScrollView
+              className="flex-1"
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{
+                paddingHorizontal: 16,
+                paddingTop: 12,
+                paddingBottom: 64,
+                gap: 16,
+              }}
+            >
+              {sortedItems.length > 0 ? (
+                <View className="gap-1">
+                  {showSectionHeaders ? (
+                    <Text className="px-1 pb-1 text-xs font-t3-semibold text-foreground-muted">
+                      {gt`Needs decision`}
+                    </Text>
+                  ) : null}
+                  {sortedItems.map((item) => {
+                    const primary = inbox.resolvePrimaryAction(item);
+                    const laneExists =
+                      item.laneThreadId !== null &&
+                      inbox.existingLaneIds.has(String(item.laneThreadId));
+                    // The prompt lives on the target thread for approvals and questions; only fall
+                    // back to an existing lane when there is no target. Never push a lane the
+                    // server never created.
+                    const openId = item.targetThreadId ?? (laneExists ? item.laneThreadId : null);
+                    return (
+                      <View
+                        key={item.id}
+                        className="min-h-11 flex-row items-center gap-2.5 border-b border-border/50 py-2"
+                      >
+                        <Text className="shrink-0 rounded-md bg-secondary px-1.5 py-0.5 text-2xs font-t3-medium text-foreground-muted">
+                          {m(BOT_ROUTER_INBOX_KIND_LABELS[item.kind])}
+                        </Text>
+                        <Pressable
+                          className="min-w-0 flex-1"
+                          disabled={openId === null}
+                          onPress={() => {
+                            if (openId === null) return;
+                            setExpanded(false);
+                            onOpenThread(openId);
+                          }}
+                        >
+                          <Text
+                            data-privacy="title"
+                            className="text-sm text-foreground"
+                            numberOfLines={1}
+                          >
+                            {item.targetTitle}
+                          </Text>
+                        </Pressable>
+                        {primary !== null ? (
+                          <Button
+                            label={primary.label}
+                            size="compact"
+                            tone="secondary"
+                            loading={primary.busy}
+                            disabled={primary.disabled}
+                            onPress={primary.run}
+                          />
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {sortedLanes.length > 0 ? (
+                <View className="gap-1">
+                  {showSectionHeaders ? (
+                    <Text className="px-1 pb-1 text-xs font-t3-semibold text-foreground-muted">
+                      {gt`Running tasks`}
+                    </Text>
+                  ) : null}
+                  {sortedLanes.map((lane) => (
+                    <View
+                      key={String(lane.targetThreadId)}
+                      className="min-h-11 flex-row items-center gap-2.5 border-b border-border/50 py-2"
+                    >
+                      <View
+                        className={cn(
+                          "size-2 shrink-0 rounded-full",
+                          lane.laneStatus === "failed"
+                            ? "bg-danger-foreground"
+                            : "bg-adaptive-emerald-600-400",
+                        )}
+                      />
+                      <Text
+                        className="min-w-0 flex-1 text-sm text-foreground"
+                        data-privacy="title"
+                        numberOfLines={1}
+                      >
+                        {lane.targetTitle}
+                      </Text>
+                      <Button
+                        label={gt({ context: "verb, open a supervision lane" })`View`}
+                        size="compact"
+                        tone="text"
+                        onPress={() => {
+                          setExpanded(false);
+                          onOpenThread(lane.laneExists ? lane.laneThreadId : lane.targetThreadId);
+                        }}
+                      />
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+
+              {settledReceipts.length > 0 ? (
+                <View className="gap-1">
+                  {showSectionHeaders ? (
+                    <Text className="px-1 pb-1 text-xs font-t3-semibold text-foreground-muted">
+                      {gt`Recent`}
+                    </Text>
+                  ) : null}
+                  {settledReceipts.map((receipt) => (
+                    <BotSettledReceiptRow key={receipt.id} receipt={receipt} />
+                  ))}
+                </View>
+              ) : null}
+            </ScrollView>
+          </View>
+        </Sheet>
       ) : null}
     </View>
   );

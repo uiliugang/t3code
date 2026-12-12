@@ -37,6 +37,10 @@
       "types": "./src/boundedSet.ts",
       "import": "./src/boundedSet.ts"
     },
+    "./botMention": {
+      "types": "./src/botMention.ts",
+      "import": "./src/botMention.ts"
+    },
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
       "import": "./src/formatBytes.ts"

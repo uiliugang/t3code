@@ -13,6 +13,9 @@ import {
 } from "./work-log-layout";
 import { QuestionAnswerHistory } from "./QuestionAnswerHistory";
 import { McpSignInSheet, type McpSignInTarget } from "./McpSignInSheet";
+import { BotPetIcon } from "../bot/BotPetIcon";
+import { useEnvironmentServerConfig } from "../../state/entities";
+import { DEFAULT_BOT_ICON } from "@t3tools/contracts";
 import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
 import {
   getQuestionAnswerPreview,
@@ -1199,6 +1202,23 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       ? notificationChildThreadId(row.projectedItem.item.source)
       : undefined;
   const notice = row.projectedItem.item;
+  if (notice.type === "system_notice" && notice.botMentionReceipt !== undefined) {
+    return (
+      <MobileBotMentionReceiptRow
+        environmentId={props.environmentId}
+        botName={notice.botMentionReceipt.botName}
+        excerpt={notice.botMentionReceipt.excerpt}
+        createdAt={row.createdAt}
+        iconColor={props.iconSubtleColor}
+        onOpenBot={() =>
+          openLinkedThread({
+            environmentId: String(props.environmentId),
+            threadId: String(notice.botMentionReceipt!.botThreadId),
+          })
+        }
+      />
+    );
+  }
   const mcpSignInTarget: McpSignInTarget | null =
     canSignInToMcp &&
     notice.type === "system_notice" &&
@@ -1918,6 +1938,66 @@ function ToolActivityImage(props: {
         </View>
       ) : null}
     </View>
+  );
+}
+
+function MobileBotMentionReceiptRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly botName: string;
+  readonly excerpt: string;
+  readonly createdAt: string;
+  readonly iconColor: ColorValue | undefined;
+  readonly onOpenBot: () => void;
+}) {
+  const gt = useGT();
+  const serverConfig = useEnvironmentServerConfig(props.environmentId);
+  const botIcon = serverConfig?.settings.botIcon ?? DEFAULT_BOT_ICON;
+  const excerpt = props.excerpt.trim();
+  const label = gt`Sent to ${{ name: props.botName }} · supervision on (not added to this thread)`;
+  return (
+    <Animated.View
+      layout={WORK_LOG_LAYOUT_TRANSITION}
+      className="overflow-hidden"
+      {...(isFreshRow(props.createdAt) ? { entering: FadeIn.duration(200) } : {})}
+    >
+      <WorkLogPressable
+        accessibilityRole="link"
+        accessibilityLabel={excerpt.length > 0 ? `${label}: ${excerpt}` : label}
+        accessibilityHint={gt`Opens ${{ name: props.botName }}`}
+        onPress={props.onOpenBot}
+      >
+        <WorkLogIconSlot>
+          <BotPetIcon
+            icon={botIcon}
+            size={14}
+            color={typeof props.iconColor === "string" ? props.iconColor : undefined}
+          />
+        </WorkLogIconSlot>
+        <View className="min-w-0 flex-1 gap-0.5">
+          <Text className="text-sm text-foreground-muted">
+            <Text className="font-t3-medium text-foreground">
+              {gt`Sent to ${{ name: props.botName }}`}
+            </Text>{" "}
+            {gt`Supervision on · not added to this thread`}
+          </Text>
+          {excerpt.length > 0 ? (
+            <Text
+              data-privacy="message"
+              className="text-xs text-foreground-muted"
+              numberOfLines={2}
+            >
+              “{excerpt}”
+            </Text>
+          ) : null}
+        </View>
+        <SymbolView
+          name="chevron.right"
+          size={12}
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
+      </WorkLogPressable>
+    </Animated.View>
   );
 }
 

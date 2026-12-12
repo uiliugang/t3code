@@ -5,12 +5,16 @@ import {
   type ChatAttachment,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as BotWatchReactor from "../assistant/BotWatchReactor.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
@@ -244,6 +248,60 @@ export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(
           message: `Attachment '${attachment.name}' cannot be sent: attachment not found.`,
         });
       }
+    }
+  }
+  if (
+    command.type === "message.dispatch" &&
+    command.createdBy === "user" &&
+    command.notification === undefined &&
+    command.guestMessageId === undefined &&
+    command.dispatchMode?.type !== "defer_start"
+  ) {
+    const botWatchReactor = yield* Effect.serviceOption(BotWatchReactor.BotWatchReactor);
+    if (Option.isSome(botWatchReactor)) {
+      const attachmentContext = yield* Effect.context<
+        FileSystem.FileSystem | ServerConfig.ServerConfig | DocumentText.DocumentText
+      >();
+      const routed = yield* botWatchReactor.value.routeLeadingMention({
+        commandId: command.commandId,
+        messageId: command.messageId,
+        threadId: command.threadId,
+        text: command.text,
+        ...(command.context !== undefined ? { context: command.context } : {}),
+        ...(command.attachments !== undefined && command.attachments.length > 0
+          ? {
+              prepareAttachments: (botThreadId) =>
+                AttachmentClaims.claimPendingAttachments({
+                  threadId: botThreadId,
+                  attachments: command.attachments ?? [],
+                }).pipe(
+                  Effect.map((claimed) => ({
+                    attachments: claimed.attachments,
+                    ...(command.context !== undefined
+                      ? {
+                          context: remapComposerContextAttachments(
+                            command.context,
+                            command.attachments ?? [],
+                            claimed.attachments,
+                          ),
+                        }
+                      : {}),
+                  })),
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.interrupt
+                      : Effect.logWarning("Bot leading mention attachment claim failed", {
+                          botThreadId,
+                          sourceThreadId: command.threadId,
+                          cause,
+                        }).pipe(Effect.as(null)),
+                  ),
+                  Effect.provide(attachmentContext),
+                ),
+            }
+          : {}),
+      });
+      if (routed !== null) return routed;
     }
   }
   const claimed = yield* AttachmentClaims.claimPendingAttachments({

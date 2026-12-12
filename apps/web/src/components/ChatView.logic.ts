@@ -1,6 +1,7 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import { parseBotMentionReceiptMessageId } from "@t3tools/shared/botMention";
 import { msg, plural, part } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import {
@@ -44,7 +45,7 @@ import {
   type EnvironmentId,
   isProviderDriverKind,
   ProjectId,
-  type MessageId,
+  MessageId,
   type ModelSelection,
   type OrchestrationMessageContext,
   type PreviewAnnotationPayload,
@@ -1235,6 +1236,8 @@ export interface LocalDispatchSnapshot {
   /** The send's provider; the thread still names the previous one until the server switches. */
   providerInstanceId: ProviderInstanceId | null;
   latestUserMessageId: ChatMessage["id"] | null;
+  /** The message the send dispatched; a matching Bot mention receipt acknowledges a mention send. */
+  dispatchedMessageId: ChatMessage["id"] | null;
   latestRunId: RunId | null;
   latestRunRequestedAt: string | null;
   latestRunStartedAt: string | null;
@@ -1249,6 +1252,7 @@ export function createLocalDispatchSnapshot(
     environmentId?: EnvironmentId;
     preparingWorktree?: boolean;
     latestUserMessageId?: ChatMessage["id"] | null;
+    dispatchedMessageId?: ChatMessage["id"] | null;
     submissionIntent?: ComposerSubmissionIntent;
     providerInstanceId?: ProviderInstanceId;
   },
@@ -1264,6 +1268,7 @@ export function createLocalDispatchSnapshot(
     submissionIntent: options?.submissionIntent ?? "foreground",
     providerInstanceId: options?.providerInstanceId ?? null,
     latestUserMessageId: options?.latestUserMessageId ?? null,
+    dispatchedMessageId: options?.dispatchedMessageId ?? null,
     latestRunId: latestRun?.runId ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
@@ -1273,16 +1278,33 @@ export function createLocalDispatchSnapshot(
   };
 }
 
-/** Projection messages can precede visible turn items by one event; evict optimistic rows only when
- * visible. */
-export function deriveCommittedServerUserMessageIds(
+/** The message ids that Bot mention receipts acknowledge; a receipt replaces the user message. */
+export function deriveBotMentionReceiptMessageIds(
   visibleTurnItems: ReadonlyArray<ThreadStructureRow>,
 ): ReadonlySet<ChatMessage["id"]> {
   return new Set(
+    visibleTurnItems.flatMap((row) => {
+      if (row.item.type !== "system_notice" || row.item.botMentionReceipt === undefined) return [];
+      const messageId = parseBotMentionReceiptMessageId(row.item.id);
+      return messageId === null ? [] : [MessageId.make(messageId)];
+    }),
+  );
+}
+
+/** Projection messages can precede visible turn items by one event; evict optimistic rows only when
+ * visible. A leading Bot mention is committed as a receipt notice instead of a user message. */
+export function deriveCommittedServerUserMessageIds(
+  visibleTurnItems: ReadonlyArray<ThreadStructureRow>,
+): ReadonlySet<ChatMessage["id"]> {
+  const committed = new Set<ChatMessage["id"]>(
     visibleTurnItems.flatMap((row) =>
       row.item.type === "user_message" ? [row.item.messageId] : [],
     ),
   );
+  for (const messageId of deriveBotMentionReceiptMessageIds(visibleTurnItems)) {
+    committed.add(messageId);
+  }
+  return committed;
 }
 
 /**
@@ -1309,6 +1331,7 @@ export function hasServerAcknowledgedLocalDispatch(input: {
   phase: SessionPhase;
   latestRun: Thread["latestRun"] | null;
   latestUserMessageId?: ChatMessage["id"] | null;
+  botMentionReceiptMessageIds?: ReadonlySet<ChatMessage["id"]> | undefined;
   runtime: Thread["runtime"] | null;
   hasPendingApproval: boolean;
   hasPendingUserInput: boolean;
@@ -1322,6 +1345,15 @@ export function hasServerAcknowledgedLocalDispatch(input: {
   }
   const latestUserMessageChanged =
     input.localDispatch.latestUserMessageId !== (input.latestUserMessageId ?? null);
+  // A leading Bot mention commits only a receipt notice, without a user message or run. It
+  // acknowledges this send only when the receipt names the message this dispatch sent.
+  const dispatchedMessageId = input.localDispatch.dispatchedMessageId;
+  if (
+    dispatchedMessageId !== null &&
+    input.botMentionReceiptMessageIds?.has(dispatchedMessageId) === true
+  ) {
+    return true;
+  }
   if (input.phase === "connecting" || derivePhase(input.runtime ?? null) === "connecting") {
     // A message queued behind other work, such as an idle compaction the shell hides, has landed.
     return input.runtime?.status === "queued" && latestUserMessageChanged;
