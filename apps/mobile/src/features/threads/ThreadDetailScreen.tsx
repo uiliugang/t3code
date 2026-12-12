@@ -171,6 +171,7 @@ import {
 import { editPendingThreadMessage } from "../../state/edit-pending-thread-message";
 import { environmentCatalog } from "../../connection/catalog";
 import { useThreadDevicePreviewCount } from "../../state/device";
+import { ComposerKeyboardVisibleContext } from "./composerKeyboardContext";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
 import { previewEnvironment, useThreadServerBrowserTabCount } from "../../state/preview";
 import { useHtmlRenderTheme } from "./HtmlRenderWebView";
@@ -2145,7 +2146,9 @@ function ThreadDetailBody(
                   {!composerSlotHidden &&
                   props.botComposerAccessory !== null &&
                   props.botComposerAccessory !== undefined ? (
-                    <View className="w-full shrink-0 px-3 pb-2">{props.botComposerAccessory}</View>
+                    <ComposerKeyboardVisibleContext value={isKeyboardVisible}>
+                      <View className="w-full shrink-0">{props.botComposerAccessory}</View>
+                    </ComposerKeyboardVisibleContext>
                   ) : null}
                 </View>
 

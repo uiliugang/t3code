@@ -384,9 +384,11 @@ export const make = Effect.gen(function* () {
     get,
     list,
     findActiveByWorkspaceRoot,
-    getShell: Effect.fn("ProjectStoreV2.getShell")(function (projectId) {
-      return get(projectId).pipe(Effect.map(Option.map(toShell)));
-    }),
+    getShell: Effect.fn("ProjectStoreV2.getShell", { attributes: routineSpan })(
+      function (projectId) {
+        return get(projectId).pipe(Effect.map(Option.map(toShell)));
+      },
+    ),
     listShells: Effect.fn("ProjectStoreV2.listShells", { attributes: routineSpan })(
       function (options) {
         return list({

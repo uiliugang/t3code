@@ -9,6 +9,7 @@ import {
   SourceControlProviderKind as SourceControlProviderKindSchema,
   type SourceControlProviderKind,
 } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 
 const FALLBACK_COOLDOWN = Duration.seconds(30);
 const MAX_FALLBACK_COOLDOWN = Duration.minutes(15);
@@ -102,6 +103,7 @@ export const make = Effect.gen(function* () {
 
   const check: SourceControlRateLimit["Service"]["check"] = Effect.fn(
     "SourceControlRateLimit.check",
+    { attributes: routineSpan },
   )(function* (input, options) {
     const now = yield* Clock.currentTimeMillis;
     const key = normalizedKey(input, yield* CredentialScope);
@@ -158,6 +160,7 @@ export const make = Effect.gen(function* () {
 
   const recordSuccess: SourceControlRateLimit["Service"]["recordSuccess"] = Effect.fn(
     "SourceControlRateLimit.recordSuccess",
+    { attributes: routineSpan },
   )(function* (input) {
     const now = yield* Clock.currentTimeMillis;
     const key = normalizedKey(input, yield* CredentialScope);

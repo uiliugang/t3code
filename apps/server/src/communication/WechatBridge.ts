@@ -32,6 +32,7 @@ import * as Events from "../orchestration-v2/EventSink.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Client from "./WechatClient.ts";
 import * as Store from "./WechatStore.ts";
+import { routineSpan } from "@t3tools/shared/observability";
 
 const EMPTY: WechatState = {
   status: "unpaired",
@@ -62,6 +63,8 @@ const decodeIncoming = Schema.decodeEffect(Schema.fromJsonString(Store.Incoming)
 const encodeState = Schema.encodeEffect(Schema.fromJsonString(WechatState));
 const isMissingThread = Schema.is(ProjectionStore.ProjectionStoreThreadNotFoundError);
 const fail = (reason: WechatError["reason"]) => new WechatError({ reason });
+const CYCLE_ACTIVE_INTERVAL_MS = 2_000;
+const CYCLE_IDLE_INTERVAL_MS = 30_000;
 
 export class WechatBridge extends Context.Service<
   WechatBridge,
@@ -101,7 +104,9 @@ const make = Effect.gen(function* () {
   let runtimeStatus: WechatState["status"] | undefined;
   let error: WechatState["error"] = null;
 
-  const credential = Effect.fn("WechatBridge.credential")(function* (connection: Store.Connection) {
+  const credential = Effect.fn("WechatBridge.credential", { attributes: routineSpan })(function* (
+    connection: Store.Connection,
+  ) {
     const bytes = yield* secrets
       .get(secretName(connection.generation))
       .pipe(Effect.mapError(() => fail("storage")));
@@ -171,7 +176,7 @@ const make = Effect.gen(function* () {
     );
   };
   let lastPublished = "";
-  const publish = Effect.fn("WechatBridge.publish")(function* () {
+  const publish = Effect.fn("WechatBridge.publish", { attributes: routineSpan })(function* () {
     const connection = yield* store.connection;
     const previous = yield* SubscriptionRef.get(state);
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
@@ -212,7 +217,7 @@ const make = Effect.gen(function* () {
     }
   });
   let recovered = false;
-  const claim = Effect.fn("WechatBridge.claim")(function* () {
+  const claim = Effect.fn("WechatBridge.claim", { attributes: routineSpan })(function* () {
     if (!(yield* store.lease(owner, yield* Clock.currentTimeMillis))) return yield* fail("busy");
     if (!recovered) {
       yield* store.recover;
@@ -272,94 +277,96 @@ const make = Effect.gen(function* () {
       return yield* fail("target");
     return { ...records, threadId, projectId };
   });
-  const processInbox = Effect.fn("WechatBridge.processInbox")(function* (
-    connection: Store.Connection,
-  ) {
-    for (const row of yield* store.inbox(connection.generation)) {
-      const message = yield* decodeIncoming(row.payload).pipe(
-        Effect.mapError(() => fail("storage")),
-      );
-      const replyId = `inbound:${message.id}`;
-      if (!connection.activated || connection.activationMessageId === row.id) {
-        connection = { ...connection, activated: true, activationMessageId: row.id };
-        yield* store.save(connection);
-        const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
-        yield* enqueue(
-          connection,
-          replyId,
-          settings?.botEnabled === true
-            ? `微信已连接，默认对话已绑定至 ${effectiveBotName(settings.botName)}。直接发送文字即可下达任务；/status 查看状态，/stop 停止任务，/help 查看帮助。`
-            : "微信已连接。请在 T3 的通讯设置中选择会话，然后发送任务。/status 查看状态，/stop 停止任务，/help 查看帮助。",
+  const processInbox = Effect.fn("WechatBridge.processInbox", { attributes: routineSpan })(
+    function* (connection: Store.Connection) {
+      const rows = yield* store.inbox(connection.generation);
+      for (const row of rows) {
+        const message = yield* decodeIncoming(row.payload).pipe(
+          Effect.mapError(() => fail("storage")),
         );
-      } else if (message.text === "/help") {
-        yield* enqueue(
-          connection,
-          replyId,
-          "发送文字继续当前 T3 会话；任务忙碌时会排队。/status 查看状态，/stop 停止当前任务。审批和问答请回到 T3 处理。",
-        );
-      } else {
-        const selected = yield* target(connection).pipe(Effect.option);
-        if (Option.isNone(selected)) {
+        const replyId = `inbound:${message.id}`;
+        if (!connection.activated || connection.activationMessageId === row.id) {
+          connection = { ...connection, activated: true, activationMessageId: row.id };
+          yield* store.save(connection);
+          const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
           yield* enqueue(
             connection,
             replyId,
-            "目标会话不可用。请在 T3 → 设置 → 通讯中重新选择会话。",
+            settings?.botEnabled === true
+              ? `微信已连接，默认对话已绑定至 ${effectiveBotName(settings.botName)}。直接发送文字即可下达任务；/status 查看状态，/stop 停止任务，/help 查看帮助。`
+              : "微信已连接。请在 T3 的通讯设置中选择会话，然后发送任务。/status 查看状态，/stop 停止任务，/help 查看帮助。",
           );
-        } else if (message.text === "/status") {
-          const active = Threads.latestActiveRun(selected.value);
+        } else if (message.text === "/help") {
           yield* enqueue(
             connection,
             replyId,
-            `${selected.value.thread.title}\n${active ? "任务运行中" : "等待任务"}`,
+            "发送文字继续当前 T3 会话；任务忙碌时会排队。/status 查看状态，/stop 停止当前任务。审批和问答请回到 T3 处理。",
           );
-        } else if (message.text === "/stop") {
-          const stopId = CommandId.make(`wechat:${row.id}:stop`);
-          const accepted = yield* threads
-            .hasReceipt(stopId)
-            .pipe(Effect.mapError(() => fail("storage")));
-          const active = Threads.latestActiveRun(selected.value);
-          if (active && !accepted)
+        } else {
+          const selected = yield* target(connection).pipe(Effect.option);
+          if (Option.isNone(selected)) {
+            yield* enqueue(
+              connection,
+              replyId,
+              "目标会话不可用。请在 T3 → 设置 → 通讯中重新选择会话。",
+            );
+          } else if (message.text === "/status") {
+            const active = Threads.latestActiveRun(selected.value);
+            yield* enqueue(
+              connection,
+              replyId,
+              `${selected.value.thread.title}\n${active ? "任务运行中" : "等待任务"}`,
+            );
+          } else if (message.text === "/stop") {
+            const stopId = CommandId.make(`wechat:${row.id}:stop`);
+            const accepted = yield* threads
+              .hasReceipt(stopId)
+              .pipe(Effect.mapError(() => fail("storage")));
+            const active = Threads.latestActiveRun(selected.value);
+            if (active && !accepted)
+              yield* threads
+                .dispatch({
+                  type: "run.interrupt",
+                  commandId: stopId,
+                  threadId: selected.value.threadId,
+                  runId: active.id,
+                  holdQueue: true,
+                })
+                .pipe(Effect.mapError(() => fail("target")));
+            yield* enqueue(
+              connection,
+              replyId,
+              active ? "已请求停止当前任务，并暂停队列。" : "当前没有运行中的任务。",
+            );
+          } else if (message.text.startsWith("/")) {
+            yield* enqueue(connection, replyId, "未知微信命令。发送 /help 查看帮助。");
+          } else {
             yield* threads
-              .dispatch({
-                type: "run.interrupt",
-                commandId: stopId,
+              .sendToThread({
+                projectId: selected.value.projectId,
                 threadId: selected.value.threadId,
-                runId: active.id,
-                holdQueue: true,
+                commandId: CommandId.make(`wechat:${row.id}`),
+                messageId: MessageId.make(`wechat:${row.id}`),
+                text: message.text,
+                attachments: [],
+                mode: "queue",
+                createdBy: "user",
+                creationSource: "server",
               })
               .pipe(Effect.mapError(() => fail("target")));
-          yield* enqueue(
-            connection,
-            replyId,
-            active ? "已请求停止当前任务，并暂停队列。" : "当前没有运行中的任务。",
-          );
-        } else if (message.text.startsWith("/")) {
-          yield* enqueue(connection, replyId, "未知微信命令。发送 /help 查看帮助。");
-        } else {
-          yield* threads
-            .sendToThread({
-              projectId: selected.value.projectId,
-              threadId: selected.value.threadId,
-              commandId: CommandId.make(`wechat:${row.id}`),
-              messageId: MessageId.make(`wechat:${row.id}`),
-              text: message.text,
-              attachments: [],
-              mode: "queue",
-              createdBy: "user",
-              creationSource: "server",
-            })
-            .pipe(Effect.mapError(() => fail("target")));
-          yield* enqueue(connection, replyId, "已接收，任务已加入当前会话。");
+            yield* enqueue(connection, replyId, "已接收，任务已加入当前会话。");
+          }
         }
+        yield* store.complete(row.id);
       }
-      yield* store.complete(row.id);
-    }
-  });
-  const sendPending = Effect.fn("WechatBridge.sendPending")(function* (
+      return rows.length > 0;
+    },
+  );
+  const sendPending = Effect.fn("WechatBridge.sendPending", { attributes: routineSpan })(function* (
     connection: Store.Connection,
+    auth: typeof Credential.Type,
   ) {
     if (!connection.activated) return;
-    const auth = yield* credential(connection);
     const now = yield* Clock.currentTimeMillis;
     const pending = yield* store.pending(connection.generation, now);
     for (const delivery of pending) {
@@ -417,7 +424,7 @@ const make = Effect.gen(function* () {
       if (runtimeStatus === "reconnect_required") break;
     }
   });
-  const receive = Effect.fn("WechatBridge.receive")(function* () {
+  const receive = Effect.fn("WechatBridge.receive", { attributes: routineSpan })(function* () {
     const connection = yield* store.connection;
     if (!connection?.enabled || runtimeStatus === "reconnect_required") return;
     yield* claim();
@@ -483,8 +490,9 @@ const make = Effect.gen(function* () {
         );
         error = null;
         runtimeStatus = "connected";
-        yield* processInbox((yield* store.connection)!);
+        const processed = yield* processInbox((yield* store.connection)!);
         yield* publish();
+        if (allowed.length > 0 || processed) yield* wakeUp;
       }),
     );
   });
@@ -606,6 +614,7 @@ const make = Effect.gen(function* () {
         )
           return;
         yield* claim();
+        let enqueued = false;
         const event = stored.event;
         if (event.type === "runtime-request.updated" && event.payload.status !== "pending") {
           yield* store.discardRequest(connection.generation, event.payload.id);
@@ -682,10 +691,12 @@ const make = Effect.gen(function* () {
                 ? { threadId: event.threadId, requestId: event.payload.id }
                 : undefined,
             );
+            enqueued = true;
           }
         }
         yield* store.save({ ...connection, sequence: stored.sequence });
         yield* publish();
+        if (enqueued) yield* wakeUp;
       }),
     );
   });
@@ -698,6 +709,7 @@ const make = Effect.gen(function* () {
         const id = yield* random.uuidV4().pipe(Effect.mapError(() => fail("storage")));
         yield* enqueue(connection, `push:${id}`, text);
         yield* publish();
+        yield* wakeUp;
       }),
     );
   });
@@ -804,19 +816,32 @@ const make = Effect.gen(function* () {
     const current = yield* store.connection;
     return !current?.enabled || runtimeStatus === "reconnect_required";
   });
-  const cycle = Effect.fn("WechatBridge.cycle")(function* () {
+  const cycle = Effect.fn("WechatBridge.cycle", { attributes: routineSpan })(function* () {
     const current = yield* store.connection;
-    if (!qr && (!current?.enabled || runtimeStatus === "reconnect_required")) return;
+    if (!qr && (!current?.enabled || runtimeStatus === "reconnect_required")) {
+      return CYCLE_IDLE_INTERVAL_MS;
+    }
     yield* claim();
     if (qr) yield* login();
-    yield* mutex.withPermit(
+    return yield* mutex.withPermit(
       Effect.gen(function* () {
         const connection = yield* store.connection;
-        if (!connection?.enabled || runtimeStatus === "reconnect_required") return;
-        yield* credential(connection);
+        if (!connection?.enabled || runtimeStatus === "reconnect_required") {
+          return qr ? CYCLE_ACTIVE_INTERVAL_MS : CYCLE_IDLE_INTERVAL_MS;
+        }
+        const auth = yield* credential(connection);
         yield* processInbox(connection);
-        yield* sendPending((yield* store.connection)!);
+        const latest = (yield* store.connection)!;
+        yield* sendPending(latest, auth);
         yield* publish();
+        if (qr) return CYCLE_ACTIVE_INTERVAL_MS;
+        if (!latest.activated) return CYCLE_IDLE_INTERVAL_MS;
+        const nextAt = yield* store.nextPendingAt(latest.generation);
+        if (nextAt === null) return CYCLE_IDLE_INTERVAL_MS;
+        const now = yield* Clock.currentTimeMillis;
+        return nextAt <= now
+          ? CYCLE_ACTIVE_INTERVAL_MS
+          : Math.min(CYCLE_IDLE_INTERVAL_MS, nextAt - now);
       }),
     );
   });
@@ -840,8 +865,12 @@ const make = Effect.gen(function* () {
           yield* Deferred.await(gate);
           return;
         }
-        yield* cycle().pipe(Effect.catchTags({ WechatError: report }));
-        yield* Effect.sleep("2 seconds");
+        const delayMs = yield* cycle().pipe(
+          Effect.catchTags({
+            WechatError: (cause) => report(cause).pipe(Effect.as(CYCLE_ACTIVE_INTERVAL_MS)),
+          }),
+        );
+        yield* Deferred.await(gate).pipe(Effect.timeoutOption(`${delayMs} millis`));
       }),
     ).pipe(Effect.forkScoped);
     yield* Effect.forever(

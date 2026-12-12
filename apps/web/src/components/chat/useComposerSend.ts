@@ -1536,6 +1536,8 @@ export function useComposerSend(input: ComposerSendInput) {
     } else if (isCurrentRouteThread()) {
       beginLocalDispatch({
         providerInstanceId: ctxSelectedModelSelection.instanceId,
+        // A fan-out send has no single message id the server can acknowledge by receipt.
+        dispatchedMessageId: multipleModelSelections === null ? messageIdForSend : null,
         preparingWorktree: multipleModelSelections !== null || Boolean(baseBranchForWorktree),
         submissionIntent:
           submissionIntent === "background" && !isLocalDraftThread

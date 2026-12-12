@@ -56,3 +56,52 @@ it.effect("reuses an item's position without attempting another allocation inser
     );
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("anchors a run-scoped receipt after the run's items instead of before Turn 1", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const positions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const threadId = ThreadId.make("thread:receipt-anchor");
+    const runId = RunId.make("run:1");
+
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs (
+        run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at,
+        completed_at, payload_json
+      ) VALUES (
+        ${runId}, ${threadId}, 1, 'codex', NULL, 'completed', '2026-03-29T00:00:00.000Z',
+        '2026-03-29T00:00:10.000Z', '{}'
+      )
+    `;
+
+    const turnItemOrdinal = yield* positions.allocate({
+      threadId,
+      turnItemId: TurnItemId.make("item:turn-1"),
+      runId,
+    });
+    assert.equal(turnItemOrdinal, 1_000_001);
+
+    // A run-less receipt claims the reserved pre-Turn-1 range and leads the timeline.
+    const runlessReceipt = yield* positions.allocate({
+      threadId: ThreadId.make("thread:receipt-runless"),
+      turnItemId: TurnItemId.make("turn-item:bot-mention:msg:no-runs"),
+      runId: null,
+    });
+    assert.equal(runlessReceipt, 1);
+
+    const receiptOrdinal = yield* positions.allocate({
+      threadId,
+      turnItemId: TurnItemId.make("turn-item:bot-mention:msg:1"),
+      runId,
+    });
+    assert.isAbove(receiptOrdinal, turnItemOrdinal);
+
+    const nextRunOrdinal = yield* positions.allocate({
+      threadId,
+      turnItemId: TurnItemId.make("item:turn-2"),
+      runId: RunId.make("run:2"),
+      runOrdinal: 2,
+    });
+    assert.isAbove(nextRunOrdinal, receiptOrdinal);
+  }).pipe(Effect.provide(layerTest)),
+);

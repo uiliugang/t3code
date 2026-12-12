@@ -9,6 +9,7 @@ export const skillMessages: Readonly<Record<string, string>> = {
   "Remove locations": "移除位置",
   "Select up to 200 skills.": "一次最多选择 200 个技能。",
   "Copy skill": "复制技能",
+  "Edit skill files": "编辑技能文件",
   "Duplicate names selected: {names}. Close this dialog and select only one source for each name.":
     "所选技能存在同名来源：{names}。请关闭此窗口，每个名称只选择一个来源。",
   "Copy to environment...": "复制到其他环境…",

@@ -1000,7 +1000,9 @@ export const layer = Layer.effect(
     // pending_outcome columns again after a restart). A one-time task whose turn completed at
     // or after its runAt is spent, so it is removed; its thread stays. A paused task always
     // has a NULL next_run_at, so that alone proves nothing.
-    const recordRunOutcome = Effect.fn("ScheduledTaskService.recordRunOutcome")(function* (
+
+    // Background fiber forked into serviceScope waits up to 24h for a turn; avoid an open parent span.
+    const recordRunOutcome = Effect.fnUntraced(function* (
       taskId: ScheduledTaskId,
       startedAtIso: string,
       threadId: ThreadId,

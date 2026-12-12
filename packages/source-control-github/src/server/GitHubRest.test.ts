@@ -17,7 +17,8 @@ import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { ChildProcessSpawner } from "effect/process";
-import { VcsProcessTimeoutError } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS, VcsProcessTimeoutError } from "@t3tools/contracts";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { HttpClient, HttpClientError, HttpClientResponse, HttpClientRequest } from "effect/http";
 import { GraphQLClient } from "effect/graphql";
 
@@ -26,7 +27,7 @@ import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
 import * as GitHubQuota from "./GitHubQuota.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
-import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubHttpClient from "./GitHubHttpClient.ts";
@@ -658,5 +659,96 @@ describe("GitHubCredentials", () => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "checks saved secrets once per policy credential lookup while preserving disabled-host and skipSaved guards",
+    () => {
+      let secretLookups = 0;
+      let appRefreshFailed = false;
+      const baseHost = TestSourceControlHost.layer({
+        settings: applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+          sourceControlHosts: {
+            github: {
+              hosts: { "off.example": { enabled: false } },
+              tokens: { "saved.example": "saved-token" },
+            },
+          },
+        }),
+        process: {
+          run: (input) =>
+            Effect.succeed(
+              TestSourceControlHost.processOutput(
+                input.args[0] === "config" ? "personal\n" : "gh-token\n",
+              ),
+            ),
+        },
+      });
+      const host = Layer.effect(
+        SourceControlHost.SourceControlHost,
+        Effect.gen(function* () {
+          const original = yield* SourceControlHost.SourceControlHost;
+          return {
+            ...original,
+            settings: {
+              ...original.settings,
+              getWithSecrets: (kind) =>
+                Effect.sync(() => {
+                  secretLookups++;
+                }).pipe(Effect.andThen(original.settings.getWithSecrets(kind))),
+            },
+          };
+        }),
+      ).pipe(Layer.provide(baseHost));
+      const credentialsLayer = GitHubCredentials.layer.pipe(
+        Layer.provide(host),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(FileSystem.layerNoop({})),
+        Layer.provide(Layer.succeed(HttpClient.HttpClient, unexpectedHttp)),
+      );
+      const appSignIn = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
+        enabled: true,
+        token: (host) =>
+          appRefreshFailed
+            ? Effect.fail(new GitHubAppSignIn.GitHubAppSessionError({ host, cause: "offline" }))
+            : Effect.succeedNone,
+        invalidate: () => Effect.void,
+      });
+      const layer = GitHubRequestPolicy.layer.pipe(
+        Layer.provideMerge(credentialsLayer),
+        Layer.provide(Layer.mergeAll(appSignIn, GitHubQuota.layer, SourceControlRateLimit.layer)),
+      );
+      return Effect.gen(function* () {
+        const credentials = yield* GitHubCredentials.GitHubCredentials;
+        const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
+
+        const chosen = yield* policy.credential("github.com");
+        expect(chosen.source).toBe("gh");
+        expect(Redacted.value(chosen.token)).toBe("gh-token");
+        expect(secretLookups).toBe(1);
+
+        const personal = yield* policy.credential("github.com", { personal: true });
+        expect(personal.source).toBe("gh");
+        expect(secretLookups).toBe(2);
+
+        appRefreshFailed = true;
+        const fallback = yield* policy.credential("github.com");
+        expect(fallback.source).toBe("gh");
+        expect(secretLookups).toBe(3);
+
+        const skipped = yield* credentials.get("saved.example", { skipSaved: true });
+        expect(skipped.source).toBe("gh");
+        expect(Redacted.value(skipped.token)).toBe("gh-token");
+        expect(secretLookups).toBe(3);
+
+        expect((yield* Effect.flip(credentials.get("off.example", { skipSaved: true })))._tag).toBe(
+          "GitHubHostDisabledError",
+        );
+        expect(
+          (yield* Effect.flip(credentials.get("evil.com#.ghe.com", { skipSaved: true })))._tag,
+        ).toBe("GitHubNotSignedInError");
+        expect(secretLookups).toBe(3);
+      }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+    },
   );
 });

@@ -2309,7 +2309,9 @@ it.effect("routes a hosted reference to another repository through a project on 
         { recoverTransientFailure: false },
       );
     assert.isAbove(readsPerReference, 2);
-    yield* service.withSharedProjectReads(Effect.all([read(8), read(9), read(10)]));
+    yield* service.withSharedProjectReads(
+      Effect.all([read(8), read(9), read(10)], { concurrency: "unbounded" }),
+    );
     // One read of the project and one of the host's projects, for all three references.
     assert.strictEqual(projectReads, readsPerReference + 2);
     yield* read(11);

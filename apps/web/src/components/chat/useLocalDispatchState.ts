@@ -20,6 +20,7 @@ export function useLocalDispatchState(input: {
   activeThread: Thread | undefined;
   activeLatestRun: Thread["latestRun"] | null;
   latestUserMessageId: MessageId | null;
+  botMentionReceiptMessageIds?: ReadonlySet<MessageId>;
   phase: SessionPhase;
   activePendingApproval: RuntimeRequestId | null;
   activePendingUserInput: RuntimeRequestId | null;
@@ -41,6 +42,7 @@ export function useLocalDispatchState(input: {
     phase: input.phase,
     latestRun: input.activeLatestRun,
     latestUserMessageId: input.latestUserMessageId,
+    botMentionReceiptMessageIds: input.botMentionReceiptMessageIds,
     runtime: input.activeThread?.runtime ?? null,
     hasPendingApproval: input.activePendingApproval !== null,
     hasPendingUserInput: input.activePendingUserInput !== null,
@@ -51,6 +53,7 @@ export function useLocalDispatchState(input: {
     preparingWorktree?: boolean;
     submissionIntent?: ComposerSubmissionIntent;
     providerInstanceId?: ProviderInstanceId;
+    dispatchedMessageId?: MessageId | null;
   }) => {
     const preparingWorktree = Boolean(options?.preparingWorktree);
     setLocalDispatch((current) => {
@@ -58,11 +61,22 @@ export function useLocalDispatchState(input: {
       if (active) {
         const submissionIntent = options?.submissionIntent ?? active.submissionIntent;
         const providerInstanceId = options?.providerInstanceId ?? active.providerInstanceId;
+        const dispatchedMessageId =
+          options?.dispatchedMessageId === undefined
+            ? active.dispatchedMessageId
+            : options.dispatchedMessageId;
         return active.preparingWorktree === preparingWorktree &&
           active.submissionIntent === submissionIntent &&
-          active.providerInstanceId === providerInstanceId
+          active.providerInstanceId === providerInstanceId &&
+          active.dispatchedMessageId === dispatchedMessageId
           ? active
-          : { ...active, preparingWorktree, submissionIntent, providerInstanceId };
+          : {
+              ...active,
+              preparingWorktree,
+              submissionIntent,
+              providerInstanceId,
+              dispatchedMessageId,
+            };
       }
       return createLocalDispatchSnapshot(input.activeThread, {
         ...options,

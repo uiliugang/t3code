@@ -62,13 +62,17 @@ const DEFAULT_SLOW_SPAN_THRESHOLD_MS = 1_000;
 const TOP_LIMIT = 10;
 const RECENT_LIMIT = 20;
 
-// Spans that wrap a process, connection, or whole turn measure residency rather than one request.
+// Spans that wrap a process, connection, whole-turn wait, or long poll measure residency rather than one request.
 const LIFECYCLE_SPAN_NAMES: ReadonlySet<string> = new Set([
   "desktop.app",
   "runBackendProcess",
   "desktop.backendProcess.awaitExit",
   "LoopbackTunnel.serve",
   "session/prompt",
+  "ThreadManagementService.waitForThread",
+  "OrchestratorMcpService.waitForThread",
+  "WechatBridge.receive",
+  "WechatClient.updates",
 ]);
 
 function isLifecycleSpan(name: string): boolean {
@@ -78,6 +82,12 @@ function isLifecycleSpan(name: string): boolean {
 // A 101 response keeps a WebSocket open for as long as the client subscribes.
 function isUpgradeConnection(attributes: Readonly<Record<string, unknown>>): boolean {
   return attributes["http.response.status_code"] === 101;
+}
+
+function isLongPollRequest(attributes: Readonly<Record<string, unknown>>): boolean {
+  return (
+    attributes["t3.trace.long_poll"] === true || attributes["url.path"] === "/ilink/bot/getupdates"
+  );
 }
 
 /** The first line of a cause, so stack frames do not split one root cause into many entries. */
@@ -292,9 +302,14 @@ export function makeTraceDiagnosticsAggregator(
     spansByName.set(name, spanSummary);
 
     const spanItem = { name, durationMs, endedAt, traceId, spanId };
-    // Interrupted waits, upgrade connections, and process/turn wrappers last as long as the thing
-    // they cover, so their duration is not the latency of one request.
-    if (!isInterrupted && !isUpgradeConnection(attributes) && !isLifecycleSpan(name)) {
+    // Interrupted waits, upgrade connections, long-poll waits, and process/turn wrappers last as
+    // long as the thing they cover, so their duration is not the latency of one request.
+    if (
+      !isInterrupted &&
+      !isUpgradeConnection(attributes) &&
+      !isLongPollRequest(attributes) &&
+      !isLifecycleSpan(name)
+    ) {
       if (durationMs >= slowSpanThresholdMs) {
         slowSpanCount += 1;
       }

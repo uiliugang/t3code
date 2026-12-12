@@ -4,8 +4,10 @@ import { type Dispatch, type SetStateAction, useEffect } from "react";
 import { selectHandoffImageResources } from "../../session-logic";
 import type { useQuietThreadVisibleTurnItems } from "../../state/entities";
 import { useAssetUrls } from "../../assets/assetUrls";
+import { deriveBotMentionReceiptMessageIds } from "../ChatView.logic";
 import {
   dropOptimisticHandoff,
+  findReceiptReplacedHandoffs,
   loadedHandoffMessageIdsAtom,
   type OptimisticBlobPreviews,
   type OptimisticUserMessages,
@@ -39,6 +41,32 @@ export function useAttachmentPreviewHandoff(input: AttachmentPreviewHandoffInput
   // Blob URLs are a browser resource owned per thread; leaving the thread or the view ends them.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revokes the thread's blob preview URLs when the thread changes or the view unmounts
   useEffect(() => () => blobPreviews.revokeThread(threadId), [blobPreviews, threadId]);
+
+  // A Bot mention receipt acknowledges its message without a server user_message, so its blob
+  // previews never pair with a server copy; release them as soon as the receipt arrives.
+  const receiptReplacedHandoffsKey = JSON.stringify(
+    findReceiptReplacedHandoffs(
+      handoffByMessageId,
+      deriveBotMentionReceiptMessageIds(serverVisibleTurnItems),
+    ),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revokes optimistic blob preview URLs replaced by a Bot mention receipt that has no server user_message
+  useEffect(() => {
+    const replaced = JSON.parse(receiptReplacedHandoffsKey) as ReadonlyArray<
+      readonly [MessageId, ReadonlyArray<string>]
+    >;
+    if (replaced.length === 0) return;
+    blobPreviews.revoke(
+      threadId,
+      replaced.flatMap(([, previewUrls]) => previewUrls),
+    );
+    setOptimisticUserMessages((state) =>
+      replaced.reduce(
+        (next, [messageId]) => dropOptimisticHandoff(next, threadId, messageId),
+        state,
+      ),
+    );
+  }, [blobPreviews, receiptReplacedHandoffsKey, setOptimisticUserMessages, threadId]);
 
   const serverAttachmentResources = selectHandoffImageResources(
     Object.keys(handoffByMessageId).length === 0

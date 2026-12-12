@@ -35,9 +35,12 @@ import { Platform, Pressable, View } from "react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { KeyboardController, KeyboardStickyView } from "react-native-keyboard-controller";
 
+import * as Haptics from "expo-haptics";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   DEFAULT_PROVIDER_INTERACTION_MODE,
+  effectiveBotName,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   resolveEnvironmentMachineKind,
   workspaceConfigRequiresMultipleRoots,
@@ -107,6 +110,9 @@ import { ConnectionStatusDot } from "../connection/ConnectionStatusDot";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
 
+import { cn } from "../../lib/cn";
+import { BotPetIcon } from "../bot/BotPetIcon";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
 
 // Below this (keyboard up on iPad, phone landscape) the hero cannot fit above the composer,
@@ -213,6 +219,11 @@ export function NewTaskDraftScreen(props: {
     selectedProject?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
+  const canUpdateBotSettings = useEnvironmentScope(
+    selectedProject?.environmentId ?? null,
+    AuthSettingsWriteScope,
+  );
+  const { themeVariables } = useAppearancePreferences();
   const projectCloneState = useProjectClone(
     selectedProject
       ? { environmentId: selectedProject.environmentId, projectId: selectedProject.id }
@@ -941,6 +952,58 @@ export function NewTaskDraftScreen(props: {
     </View>
   );
 
+  const botSettings = selectedEnvironmentServerConfig?.settings ?? null;
+  const draftBotSupervisionControl =
+    botSettings?.botEnabled === true
+      ? (() => {
+          const supervised = flow.botSupervision ?? botSettings.botGlobalSupervision;
+          const botName = effectiveBotName(botSettings.botName);
+          const label = gt`${{ name: botName }} supervision`;
+          return (
+            <View className="min-w-0 shrink">
+              <ComposerInlineControl
+                accessibilityHint={
+                  supervised
+                    ? gt`Pauses ${{ name: botName }} supervision for this new thread`
+                    : gt`Enables ${{ name: botName }} supervision for this new thread`
+                }
+                accessibilityLabel={label}
+                disabled={isComposerInteractionLocked || !canUpdateBotSettings}
+                renderIcon={(size) => (
+                  <BotPetIcon
+                    icon={botSettings.botIcon}
+                    size={size}
+                    color={
+                      supervised
+                        ? themeVariables["--color-icon"]
+                        : themeVariables["--color-icon-muted"]
+                    }
+                  />
+                )}
+                label={label}
+                maxWidth="100%"
+                selected={supervised}
+                showChevron={false}
+                suffix={
+                  <View
+                    className={cn(
+                      "h-3.5 w-6 flex-row items-center rounded-full p-0.5",
+                      supervised ? "justify-end bg-primary" : "justify-start bg-foreground/20",
+                    )}
+                  >
+                    <View className="size-2.5 rounded-full bg-background" />
+                  </View>
+                }
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  flow.setBotSupervision(!supervised);
+                }}
+              />
+            </View>
+          );
+        })()
+      : null;
+
   const startsNewWorktree = flow.workspaceMode === "worktree";
   const offersRepositoryChoice =
     startsNewWorktree && (flow.worktreeRepositoryChoices?.length ?? 0) > 0;
@@ -1008,6 +1071,7 @@ export function NewTaskDraftScreen(props: {
           />
         </View>
       )}
+      {draftBotSupervisionControl}
     </View>
   );
 
@@ -1038,7 +1102,13 @@ export function NewTaskDraftScreen(props: {
         </View>
       ) : null}
       {viewportHeight < SHORT_DRAFT_VIEWPORT_HEIGHT ? contextControls : null}
-      {flow.canChooseWorkspace ? workspaceControls : null}
+      {flow.canChooseWorkspace ? (
+        workspaceControls
+      ) : draftBotSupervisionControl !== null ? (
+        <View className="flex-row flex-wrap items-center gap-x-1 px-2">
+          {draftBotSupervisionControl}
+        </View>
+      ) : null}
     </View>
   );
 
@@ -1087,25 +1157,12 @@ export function NewTaskDraftScreen(props: {
     },
     m,
   );
-  const draftBotSupervision =
-    selectedEnvironmentServerConfig?.settings.botEnabled === true
-      ? {
-          supervised:
-            flow.botSupervision ?? selectedEnvironmentServerConfig.settings.botGlobalSupervision,
-          onChange: flow.setBotSupervision,
-        }
-      : undefined;
   return (
     <>
       <ThreadScreenBinding
         environmentId={selectedProject.environmentId}
         header={
-          <DraftThreadHeader
-            thread={thread}
-            project={selectedProject}
-            cwd={flow.workspaceCwd}
-            draftBotSupervision={draftBotSupervision}
-          />
+          <DraftThreadHeader thread={thread} project={selectedProject} cwd={flow.workspaceCwd} />
         }
         draftMode={{
           content: heroViewport,

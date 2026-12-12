@@ -45,6 +45,34 @@ interface PackageFile {
   readonly hash: string;
   readonly text: string;
 }
+export const MAX_SKILL_TEXT_FILE_BYTES = 256 * 1024;
+// Reading a slice of a long document may inspect a bigger file, but never unbounded.
+const MAX_PAGED_SKILL_TEXT_FILE_BYTES = 4 * 1024 * 1024;
+const RESERVED_SKILL_SEGMENTS = new Set([".git", "node_modules", ".cache"]);
+/** A portable, package-relative path, or English diagnostics the caller can surface. */
+export function validateRelativeSkillPath(
+  relativePath: string,
+  options?: { readonly forbidReserved?: boolean },
+): string | null {
+  if (relativePath.length === 0) return "A skill file path is required.";
+  if (/^[/\\]|[/\\]$/.test(relativePath))
+    return "Skill file paths must be relative and cannot start or end with a separator.";
+  if (/[\\:\0]/.test(relativePath))
+    return "Skill file paths cannot contain a backslash, `:` or NUL bytes.";
+  const segments = relativePath.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === ".."))
+    return "Skill file paths cannot contain empty, `.` or `..` segments.";
+  if (options?.forbidReserved) {
+    const name = segments.at(-1) ?? "";
+    if (
+      segments.some((segment) => RESERVED_SKILL_SEGMENTS.has(segment)) ||
+      name === ".DS_Store" ||
+      (segments.at(-2) === "__pycache__" && name.endsWith(".pyc"))
+    )
+      return "This skill file path is reserved for skill tooling.";
+  }
+  return null;
+}
 interface PackageContents {
   readonly name: string;
   readonly description: string;
@@ -69,6 +97,7 @@ export class SkillPackages extends Context.Service<
     readonly readFileText: (
       directory: string,
       relativePath: string,
+      options?: { readonly startLine?: number; readonly maxLines?: number },
     ) => Effect.Effect<{ readonly text: string; readonly truncated: boolean }, SkillManagerError>;
     readonly matchesDigest: (
       pkg: PackageContents,
@@ -439,14 +468,16 @@ const make = Effect.gen(function* () {
   const readFileText = Effect.fn("SkillPackages.readFileText")(function* (
     directory: string,
     relativePath: string,
+    options?: { readonly startLine?: number; readonly maxLines?: number },
   ) {
+    const problem = validateRelativeSkillPath(relativePath);
+    if (problem)
+      return yield* new SkillManagerError({
+        operation: "inspect",
+        reason: "invalid-package",
+        diagnostics: problem,
+      });
     const segments = relativePath.split("/");
-    if (
-      segments.some(
-        (segment) => !segment || segment === "." || segment === ".." || /[\\:\0]/.test(segment),
-      )
-    )
-      return yield* new SkillManagerError({ operation: "inspect", reason: "invalid-package" });
     const sourceRoot = yield* fs.realPath(directory);
     const candidate = path.join(sourceRoot, ...segments);
     if (!(yield* fs.exists(candidate)))
@@ -457,11 +488,41 @@ const make = Effect.gen(function* () {
     const info = yield* fs.stat(real);
     if (info.type !== "File")
       return yield* new SkillManagerError({ operation: "inspect", reason: "invalid-package" });
-    const maxBytes = 256 * 1024;
-    if (Number(info.size) > maxBytes) return { text: "", truncated: true };
+    // Paging through a long document needs a much higher ceiling than a one-shot read,
+    // but still guards against unbounded files.
+    const paged = options?.startLine !== undefined || options?.maxLines !== undefined;
+    const limit = paged ? MAX_PAGED_SKILL_TEXT_FILE_BYTES : MAX_SKILL_TEXT_FILE_BYTES;
+    if (Number(info.size) > limit) return { text: "", truncated: true };
     const contents = yield* fs.readFile(real);
-    if (contents.length > maxBytes || contents.includes(0)) return { text: "", truncated: true };
-    return { text: new TextDecoder().decode(contents), truncated: false };
+    if (contents.length > limit || contents.includes(0)) return { text: "", truncated: true };
+    const fullText = new TextDecoder().decode(contents);
+    if (!paged) return { text: fullText, truncated: false };
+    const lines =
+      fullText === ""
+        ? []
+        : (fullText.match(/[^\r\n]*(?:\r?\n|$)/g) ?? []).filter(
+            (line, index, all) => !(index === all.length - 1 && line === ""),
+          );
+    const start = Math.max(0, (options.startLine ?? 1) - 1);
+    const end =
+      options.maxLines === undefined
+        ? lines.length
+        : Math.min(lines.length, start + options.maxLines);
+    const encoder = new TextEncoder();
+    let text = "";
+    let bytes = 0;
+    let truncated = end < lines.length;
+    for (let index = start; index < end; index++) {
+      const line = lines[index]!;
+      const lineBytes = encoder.encode(line).length;
+      if (bytes + lineBytes > MAX_SKILL_TEXT_FILE_BYTES) {
+        truncated = true;
+        break;
+      }
+      text += line;
+      bytes += lineBytes;
+    }
+    return { text, truncated };
   }, Effect.mapError(mapError));
   const matchesDigest = Effect.fn("SkillPackages.matchesDigest")(function* (
     pkg: PackageContents,

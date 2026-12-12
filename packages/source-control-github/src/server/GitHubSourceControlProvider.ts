@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts";
 import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 
@@ -1174,9 +1175,9 @@ export const make = Effect.gen(function* () {
     },
     kind: SourceControlProviderKind.make("github"),
     refineRepositoryIdentity,
-    resolveRemoteWebHost: Effect.fn("GitHubSourceControlProvider.resolveRemoteWebHost")(
-      ({ context }) => Effect.succeed(gitHubApiHostForRemote(context.remoteUrl)),
-    ),
+    resolveRemoteWebHost: Effect.fn("GitHubSourceControlProvider.resolveRemoteWebHost", {
+      attributes: routineSpan,
+    })(({ context }) => Effect.succeed(gitHubApiHostForRemote(context.remoteUrl))),
     // GitHub matches bare heads; read a full page to disambiguate forks by owner. A default branch
     // collides with most forks, so its owner-qualified lookup has GitHub filter by owner instead.
     headBranchProbe: ({ headSelectors, ownerHeadSelector }) => ({

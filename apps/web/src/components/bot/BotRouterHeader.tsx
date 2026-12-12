@@ -1,8 +1,9 @@
 import type { BotSupervisionLaneSummary, ThreadId } from "@t3tools/contracts";
 import { useGT, plural, part } from "gt-react";
-import { BookMarkedIcon } from "lucide-react";
+import { ArrowLeftIcon, BookMarkedIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
+import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -131,6 +132,8 @@ export function BotRouterFallbackHeader({
   readonly addon: React.ReactNode;
   readonly trailing: React.ReactNode;
 }) {
+  const gt = useGT();
+  const navigateToMainApp = useNavigateToMainApp();
   return (
     <header
       data-chat-header
@@ -138,6 +141,22 @@ export function BotRouterFallbackHeader({
     >
       <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+          <SharedTooltipTrigger
+            label={gt`Return from ${{ name: botName }}`}
+            side="bottom"
+            render={<span className="flex shrink-0" />}
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="shrink-0 [-webkit-app-region:no-drag]"
+              aria-label={gt`Return from ${{ name: botName }}`}
+              onClick={() => void navigateToMainApp()}
+            >
+              <ArrowLeftIcon className="size-4" aria-hidden strokeWidth={1.5} />
+            </Button>
+          </SharedTooltipTrigger>
           <BotPetIcon icon={botIcon} />
           <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{botName}</h2>
           {addon}

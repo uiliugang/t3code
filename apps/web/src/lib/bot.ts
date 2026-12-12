@@ -176,7 +176,7 @@ function isSettledThread(
  * Used by the drop target so a Bot dragged in from another environment still shows its mismatch
  * or read-only state instead of silently disappearing, and by the action menus.
  */
-export function isBotSupervisionThreadEligible(thread: BotSupervisionThread): boolean {
+function isBotSupervisionThreadEligible(thread: BotSupervisionThread): boolean {
   // Leftover `bot:` sessions do not belong to the ordinary thread list.
   if (thread.id.startsWith("bot:")) return false;
   return (
@@ -184,24 +184,6 @@ export function isBotSupervisionThreadEligible(thread: BotSupervisionThread): bo
     isListedThreadLineage(thread.lineage) &&
     !threadHandoffClosesComposer(thread.handoff) &&
     !isSettledThread(thread)
-  );
-}
-
-/** Whether a conversation view may present itself as a Bot supervision drop target. */
-export function canAcceptBotSupervisionDrop(input: {
-  readonly isServerThread: boolean;
-  readonly embedded: boolean;
-  readonly botPage: boolean;
-  readonly isActiveBot: boolean;
-  readonly thread: BotSupervisionThread | undefined;
-}): boolean {
-  return (
-    input.isServerThread &&
-    !input.embedded &&
-    !input.botPage &&
-    !input.isActiveBot &&
-    input.thread !== undefined &&
-    isBotSupervisionThreadEligible(input.thread)
   );
 }
 

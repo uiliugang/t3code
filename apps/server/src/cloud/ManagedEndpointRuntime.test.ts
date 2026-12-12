@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
@@ -262,6 +263,13 @@ describe("CloudManagedEndpointRuntime", () => {
 
   it.effect("logs a connection unregistration at info with the connector token redacted", () => {
     const logs: Array<{ readonly level: string; readonly message: unknown }> = [];
+    const spanNames: Array<string> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        spanNames.push(options.name);
+        return new Tracer.NativeSpan(options);
+      },
+    });
     const unregistrationLogged = Deferred.makeUnsafe<void>();
     const logger = Logger.make(({ logLevel, message }) => {
       logs.push({ level: logLevel, message });
@@ -327,7 +335,11 @@ describe("CloudManagedEndpointRuntime", () => {
       const logged = JSON.stringify(logs.map(({ message }) => message));
       expect(logged).not.toContain("secret-connector-token");
       expect(logged).not.toContain("Starting metrics server");
+      expect(spanNames).toContain("CloudManagedEndpointRuntime.applyConfig");
+      expect(spanNames).not.toContain("observeConnectorOutput");
     }).pipe(
+      Effect.withTracer(tracer),
+      Effect.withTracerEnabled(true),
       Effect.provide(
         Layer.merge(
           Logger.layer([logger], { mergeWithExisting: false }),

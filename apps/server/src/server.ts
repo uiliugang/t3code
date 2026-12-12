@@ -912,10 +912,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* (yield* BotWatchReactor.BotWatchReactor).start();
     }),
   ).pipe(
-    Layer.provide(BotWatchReactor.layer),
+    Layer.provideMerge(BotWatchReactor.layer),
     Layer.provide(BotService.layer),
     Layer.provide(layerBotWatchdogServices),
     Layer.provide(ProjectionStoreV2.layer),
+    Layer.provide(RuntimeLayer.layerEventSink),
+    Layer.provide(IdAllocator.layer),
     Layer.provide(layerServerEnvironment),
   ),
   Layer.effectDiscard(
