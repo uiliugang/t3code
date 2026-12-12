@@ -90,7 +90,22 @@ it("validates agent view and edit parameters", () => {
     { ...edit, replaceAll: true },
     { type: "edit", id: "review", digest: "digest", delete: true, file: "SKILL.md" },
     { type: "edit", id: "review", digest: "digest", delete: true },
+    { type: "edit", id: "review", digest: "digest", delete: true, file: "" },
     { type: "edit", id: "review", digest: "digest", oldText: "", newText: "b" },
+    {
+      type: "edit",
+      id: "review",
+      digest: "digest",
+      oldText: "x".repeat(256 * 1024 + 1),
+      newText: "b",
+    },
+    {
+      type: "edit",
+      id: "review",
+      digest: "digest",
+      oldText: "a",
+      newText: "x".repeat(256 * 1024 + 1),
+    },
     {
       type: "copy",
       name: "internal",
@@ -343,6 +358,7 @@ it.effect("denies skill tools to callers without full access", () =>
       threadCaller(supervisedThreadId),
       clientCaller("read-only"),
       clientCaller("approval-required", true),
+      clientCaller("full-access", true),
     ];
     for (const scope of cases) {
       const inspected = yield* call(layer, "inspect_skill", scope, {

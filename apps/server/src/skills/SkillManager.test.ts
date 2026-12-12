@@ -2899,6 +2899,109 @@ if (selected === "*" || !selected) {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
+  it.effect("never exposes edit bodies in snapshots while the edit is queued or running", () =>
+    Effect.gen(function* () {
+      const { fs, stateDir, manager, install, restartWithFileSystem } = yield* harness;
+      yield* install;
+      const skill = (yield* manager.snapshot).skills[0]!;
+      const digest = skill.activeDigest!;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const temporary = `${stateDir}/skills/active/${skill.id}.next`;
+      const blocked = yield* restartWithFileSystem({
+        ...fs,
+        symlink: (from, to) =>
+          to === temporary
+            ? Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.andThen(fs.symlink(from, to)),
+              )
+            : fs.symlink(from, to),
+      });
+      const edit = (body: string): SkillEditAction => ({
+        type: "edit",
+        id: skill.id,
+        digest,
+        content: `---\nname: review\ndescription: Edited\n---\n${body}\n`,
+      });
+      yield* blocked.mutate({
+        type: "batch",
+        operations: [edit("RUNNING-BODY-SECRET"), edit("QUEUED-BODY-SECRET")],
+      });
+      yield* Deferred.await(started);
+      const snapshot = yield* blocked.snapshot;
+      expect(
+        snapshot.jobs?.filter((job) => job.input.type === "edit").map((job) => job.status),
+      ).toEqual(["running", "queued"]);
+      const jobs = JSON.stringify(snapshot.jobs);
+      expect(jobs).not.toContain("RUNNING-BODY-SECRET");
+      expect(jobs).not.toContain("QUEUED-BODY-SECRET");
+      yield* Deferred.succeed(release, undefined);
+      yield* blocked.drain;
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("rolls back a failed edit instead of leaving the skill pending", () =>
+    Effect.gen(function* () {
+      const { fs, stateDir, target, manager, install } = yield* harness;
+      yield* install;
+      const skill = (yield* manager.snapshot).skills[0]!;
+      const digest = skill.activeDigest!;
+      const activeLink = `${stateDir}/skills/active/${skill.id}`;
+      const activeReal = yield* fs.realPath(activeLink);
+      yield* fs.remove(activeLink);
+      // A real directory inside managed storage cannot be atomically replaced by switchActive.
+      yield* fs.copy(activeReal, activeLink);
+      const result = yield* manager
+        .edit({
+          type: "edit",
+          id: skill.id,
+          digest,
+          content: "---\nname: review\ndescription: Edited\n---\nEdited\n",
+        })
+        .pipe(Effect.result);
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") expect(result.failure.reason).toBe("conflict");
+      const after = (yield* manager.snapshot).skills[0]!;
+      expect(after.status).toBe("ready");
+      expect(after.activeDigest).toBe(digest);
+      expect(after.pendingActivation).toBeUndefined();
+      expect((yield* manager.snapshot).lastFailureReason).toBe("conflict");
+      expect(yield* fs.readFileString(`${target}/review/SKILL.md`)).toContain("Review it.");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("rejects oversized replacement text before it reaches job history", () =>
+    Effect.gen(function* () {
+      const { manager, install } = yield* harness;
+      yield* install;
+      const skill = (yield* manager.snapshot).skills[0]!;
+      const jobsBefore = (yield* manager.snapshot).jobs?.length ?? 0;
+      const oversized = "x".repeat(SkillPackages.MAX_SKILL_TEXT_FILE_BYTES + 1);
+      for (const action of [
+        {
+          type: "edit" as const,
+          id: skill.id,
+          digest: skill.activeDigest!,
+          oldText: oversized,
+          newText: "y",
+        },
+        {
+          type: "edit" as const,
+          id: skill.id,
+          digest: skill.activeDigest!,
+          oldText: "Review it.",
+          newText: oversized,
+        },
+      ]) {
+        const result = yield* manager.edit(action).pipe(Effect.result);
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") expect(result.failure.reason).toBe("invalid-package");
+      }
+      expect((yield* manager.snapshot).jobs?.length ?? 0).toBe(jobsBefore);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("edits snapshot-only skills and applies edits queued inside a batch", () =>
     Effect.gen(function* () {
       const { fs, directory, source, manager } = yield* harness;

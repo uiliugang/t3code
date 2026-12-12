@@ -195,9 +195,9 @@ export const SkillEditAction = Schema.Struct({
   id: SkillKey,
   digest: SkillKey,
   file: Schema.optionalKey(Schema.String),
-  content: Schema.optionalKey(Schema.String),
-  oldText: Schema.optionalKey(Schema.String),
-  newText: Schema.optionalKey(Schema.String),
+  content: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256 * 1024))),
+  oldText: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256 * 1024))),
+  newText: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256 * 1024))),
   replaceAll: Schema.optionalKey(Schema.Boolean),
   delete: Schema.optionalKey(Schema.Boolean),
 });
@@ -212,7 +212,10 @@ const SkillAgentEditAction = SkillEditAction.pipe(
       if ([isDelete, hasContent, hasReplace].filter(Boolean).length !== 1) return false;
       if (isDelete)
         return (
-          action.file !== undefined && action.file !== "SKILL.md" && action.replaceAll === undefined
+          action.file !== undefined &&
+          action.file.length > 0 &&
+          action.file !== "SKILL.md" &&
+          action.replaceAll === undefined
         );
       if (hasContent) return action.replaceAll === undefined;
       return (
@@ -339,7 +342,7 @@ export const SkillAgentAction = Schema.Union([
   SkillAgentEditAction,
   Schema.Struct({ type: Schema.Literal("source.save"), source: SkillSourceInput }),
   ...SharedSkillActions,
-]).annotate({ identifier: "SkillAction" });
+]).annotate({ identifier: "SkillAgentAction" });
 export type SkillAgentAction = typeof SkillAgentAction.Type;
 export const SkillAgentMutation = Schema.Union([
   SkillAgentAction,

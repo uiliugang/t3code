@@ -46,6 +46,8 @@ interface PackageFile {
   readonly text: string;
 }
 export const MAX_SKILL_TEXT_FILE_BYTES = 256 * 1024;
+// Reading a slice of a long document may inspect a bigger file, but never unbounded.
+const MAX_PAGED_SKILL_TEXT_FILE_BYTES = 4 * 1024 * 1024;
 const RESERVED_SKILL_SEGMENTS = new Set([".git", "node_modules", ".cache"]);
 /** A portable, package-relative path, or English diagnostics the caller can surface. */
 export function validateRelativeSkillPath(
@@ -485,13 +487,15 @@ const make = Effect.gen(function* () {
     const info = yield* fs.stat(real);
     if (info.type !== "File")
       return yield* new SkillManagerError({ operation: "inspect", reason: "invalid-package" });
-    if (Number(info.size) > MAX_SKILL_TEXT_FILE_BYTES) return { text: "", truncated: true };
+    // Paging through a long document needs a much higher ceiling than a one-shot read,
+    // but still guards against unbounded files.
+    const paged = options?.startLine !== undefined || options?.maxLines !== undefined;
+    const limit = paged ? MAX_PAGED_SKILL_TEXT_FILE_BYTES : MAX_SKILL_TEXT_FILE_BYTES;
+    if (Number(info.size) > limit) return { text: "", truncated: true };
     const contents = yield* fs.readFile(real);
-    if (contents.length > MAX_SKILL_TEXT_FILE_BYTES || contents.includes(0))
-      return { text: "", truncated: true };
+    if (contents.length > limit || contents.includes(0)) return { text: "", truncated: true };
     const fullText = new TextDecoder().decode(contents);
-    if (options?.startLine === undefined && options?.maxLines === undefined)
-      return { text: fullText, truncated: false };
+    if (!paged) return { text: fullText, truncated: false };
     const lines =
       fullText === ""
         ? []
@@ -503,7 +507,22 @@ const make = Effect.gen(function* () {
       options.maxLines === undefined
         ? lines.length
         : Math.min(lines.length, start + options.maxLines);
-    return { text: lines.slice(start, end).join(""), truncated: end < lines.length };
+    const encoder = new TextEncoder();
+    let text = "";
+    let bytes = 0;
+    let truncated = end < lines.length;
+    for (let index = start; index < end; index++) {
+      const line = lines[index]!;
+      const lineBytes = encoder.encode(line).length;
+      if (lineBytes > MAX_SKILL_TEXT_FILE_BYTES) return { text: "", truncated: true };
+      if (bytes + lineBytes > MAX_SKILL_TEXT_FILE_BYTES) {
+        truncated = true;
+        break;
+      }
+      text += line;
+      bytes += lineBytes;
+    }
+    return { text, truncated };
   }, Effect.mapError(mapError));
   const matchesDigest = Effect.fn("SkillPackages.matchesDigest")(function* (
     pkg: PackageContents,

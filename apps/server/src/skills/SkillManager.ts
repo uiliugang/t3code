@@ -343,9 +343,12 @@ const make = Effect.gen(function* () {
         if (inside(root, candidate)) return path.relative(root, candidate);
         return undefined;
       };
+      // Strictly inside managed storage: the root itself is not a skill directory.
       const isManaged = (candidate: string) => {
         const relative = managedRelative(candidate);
-        return relative !== undefined && !externalPluginDirectory.test(relative);
+        return (
+          relative !== undefined && relative.length > 0 && !externalPluginDirectory.test(relative)
+        );
       };
       const outside = (candidate: string) =>
         new SkillManagerError({
@@ -371,12 +374,10 @@ const make = Effect.gen(function* () {
           return real.value;
         }
       }
-      const fallback = skill.workKey
-        ? path.join(root, "working", skill.id, skill.workKey)
-        : skill.activeDigest
-          ? yield* packagePath(skill.id, skill.activeDigest)
-          : undefined;
-      if (fallback) {
+      const fallbacks: Array<string> = [];
+      if (skill.workKey) fallbacks.push(path.join(root, "working", skill.id, skill.workKey));
+      if (skill.activeDigest) fallbacks.push(yield* packagePath(skill.id, skill.activeDigest));
+      for (const fallback of fallbacks) {
         const real = yield* fs.realPath(fallback).pipe(Effect.option);
         if (real._tag === "Some" && isManaged(real.value)) return real.value;
       }
@@ -507,13 +508,14 @@ const make = Effect.gen(function* () {
       return yield* invalid("Provide both a non-empty `oldText` and a `newText`.");
     for (const text of [input.content, input.oldText, input.newText])
       if (text?.includes("\0")) return yield* invalid("Skill text files cannot contain NUL bytes.");
-    if (
-      input.content !== undefined &&
-      new TextEncoder().encode(input.content).length > SkillPackages.MAX_SKILL_TEXT_FILE_BYTES
-    )
-      return yield* invalid(
-        `Skill text files are limited to ${SkillPackages.MAX_SKILL_TEXT_FILE_BYTES} bytes.`,
-      );
+    for (const text of [input.content, input.oldText, input.newText])
+      if (
+        text !== undefined &&
+        new TextEncoder().encode(text).length > SkillPackages.MAX_SKILL_TEXT_FILE_BYTES
+      )
+        return yield* invalid(
+          `Skill text files are limited to ${SkillPackages.MAX_SKILL_TEXT_FILE_BYTES} bytes.`,
+        );
   });
   const applyEdit = Effect.fn("SkillManager.applyEdit")(
     function* (input: SkillEditAction) {
@@ -651,33 +653,32 @@ const make = Effect.gen(function* () {
         yield* packages.inspect(stagedRoot, path.join(root, "working", skill.id, nextWorkKey));
         const versions = updatedSkill.versions.some((version) => version.digest === nextPkg.digest)
           ? updatedSkill.versions
-          : [...updatedSkill.versions, { digest: nextPkg.digest, createdAt: yield* now }];
+          : [
+              ...updatedSkill.versions,
+              {
+                digest: nextPkg.digest,
+                createdAt: yield* now,
+                ...(nextPkg.version ? { label: nextPkg.version } : {}),
+              },
+            ];
         const availableDigest =
           updatedSkill.availableDigest === nextPkg.digest ? null : updatedSkill.availableDigest;
-        const committed: ManagedSkill = {
-          ...updatedSkill,
-          description: nextPkg.description,
-          activeDigest: nextPkg.digest,
-          workKey: nextWorkKey,
-          availableDigest,
-          policy: "pinned",
-          policyOrigin: "explicit",
-          cancelledDigest: null,
-          versions,
-          status: "pending",
-          phase: "applying",
-          failure: null,
-          failureReason: null,
-          failureDiagnostics: null,
-        };
         const linked = yield* jobLock.withPermits(1)(
           Effect.gen(function* () {
-            yield* replace({
-              ...committed,
+            // Keep the healthy baseline until the switch succeeds so a failed edit rolls back
+            // cleanly instead of leaving the skill stuck in pending/applying.
+            const desired: ManagedSkill = {
+              ...updatedSkill,
               pendingActivation: { digest: nextPkg.digest, workKey: nextWorkKey },
-            });
-            const { pendingActivation: _pending, ...activation } = committed;
-            const linked = yield* switchActive(activation);
+              status: "pending",
+              phase: "applying",
+            };
+            yield* replace(desired);
+            const linked = yield* switchActive({
+              ...updatedSkill,
+              activeDigest: nextPkg.digest,
+              workKey: nextWorkKey,
+            }).pipe(Effect.tapError(() => replace(skill)));
             const failed = linked.bindings.some((binding) => binding.status !== "linked");
             yield* replace({
               ...linked,
@@ -2262,6 +2263,13 @@ const make = Effect.gen(function* () {
             : new SkillManagerError({ operation: input.type, reason: "io", cause });
           // A rejected edit leaves the healthy skill intact; only the job and its caller fail.
           if (input.type === "edit") {
+            const current = yield* Ref.get(state);
+            yield* save({
+              ...current,
+              lastFailure: error.message,
+              lastFailureReason: error.reason,
+              lastFailureDiagnostics: error.diagnostics ?? null,
+            });
             const finishedAt = yield* now;
             yield* saveJobs((jobs) =>
               jobs.map((entry) =>
@@ -2871,8 +2879,11 @@ const make = Effect.gen(function* () {
       incrementalLocationChanges: true,
       ...(current.jobs && {
         jobs: current.jobs.map((job) => {
-          const input = job.input;
-          if (input.type !== "configure") return job;
+          // Edit jobs carry whole file bodies until they finish; never echo those on the wire.
+          const compacted = compactJobInput(job.input);
+          if (compacted.type !== "configure")
+            return compacted === job.input ? job : { ...job, input: compacted };
+          const input = compacted;
           if (!input.locationChange && input.policy !== undefined && input.targetIds !== undefined)
             return job;
           const directories = input.locationChange?.directories;

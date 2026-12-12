@@ -414,7 +414,7 @@ const ListSkillsTool = Tool.make("list_managed_skills", {
 
 const InspectSkillsTool = Tool.make("inspect_skill", {
   description:
-    "Preview discovered skill adoption or bounded managed-skill file diffs, or view one skill's files. `type:'view'` reads by managed `id` or discovered `path`; `file` defaults to SKILL.md and `startLine`/`maxLines` page long text. Adoption/change resolution needs returned digest. Paths: this environment. Full access required.",
+    "Preview discovered skill adoption or bounded managed-skill file diffs, or view one skill's files. `type:'view'` reads by managed `id` or discovered `path`; `file` defaults to SKILL.md and `startLine`/`maxLines` page long text. Edit/adoption/change resolution needs returned digest. Paths: this environment. Full access required.",
   parameters: Schema.Struct({ inspection: SkillAgentInspect }),
   success: SkillInspection,
   failure: OrchestratorMcpFailure,
@@ -427,7 +427,7 @@ const InspectSkillsTool = Tool.make("inspect_skill", {
 }).annotate(Tool.Readonly, true);
 const ManageSkillsTool = Tool.make("manage_skills", {
   description:
-    "Manage skills/sources/targets here; full access required. New skills: daily idle updates. Policies: automatic checks/applies; notify checks only; pinned blocks updates; legacy manual unscheduled. IDs/job results: list_managed_skills; queued is not completed. Adoption: inspect_skill digest required; copy keeps originals, takeover backs up selected locations; external plugin skills ineligible. Local changes block updates. Unmanage keeps files/restores adoption backups; remove uninstalls. Rollback pins; change policy to resume automatic updates. `type:'edit'` rewrites one managed file at its inspected `digest` via `content`, `oldText`+`newText` (optionally `replaceAll`), or `delete` with a non-SKILL.md `file`; it returns the new digest.",
+    "Manage skills/sources/targets here; full access required. New skills: daily idle updates. Policies: automatic checks/applies; notify checks only; pinned blocks updates; legacy manual unscheduled. IDs/job results: list_managed_skills; queued is not completed. Adoption: inspect_skill digest required; copy keeps originals, takeover backs up selected locations; external plugin skills ineligible. Local changes block updates. Unmanage keeps files/restores adoption backups; remove uninstalls. Rollback pins; change policy to resume automatic updates. `type:'edit'` rewrites one managed file at its inspected `digest` via `content`, `oldText`+`newText` (optionally `replaceAll`), or `delete` with a non-SKILL.md `file`; `file` defaults to SKILL.md, applies immediately, pins, and returns the new digest.",
   parameters: Schema.Struct({ operation: SkillAgentMutation }),
   success: Schema.Struct({ queued: Schema.Boolean, digest: Schema.optionalKey(Schema.String) }),
   failure: OrchestratorMcpFailure,

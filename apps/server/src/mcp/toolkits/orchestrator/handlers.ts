@@ -31,6 +31,16 @@ const mapSkillError = (error: SkillManagerError) =>
     code: "orchestration_error",
     message: error.diagnostics ? `${error.message} ${error.diagnostics}` : error.message,
   });
+// Skills are installed per environment, so a linked caller manages its own side, not ours.
+const refuseLinkedSkillCaller = Effect.gen(function* () {
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  if (scope.client?.linked === true)
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "Skill tools act on this environment's local skills. A linked caller manages skills in its own environment.",
+    });
+});
 const skillInspectSource = (inspection: Extract<SkillAgentInspect, { type: "view" }>) => {
   if (inspection.id !== undefined) return { id: inspection.id } satisfies SkillCopySource;
   return { path: inspection.path ?? "" } satisfies SkillCopySource;
@@ -55,6 +65,7 @@ const handlers = {
   ),
   inspect_skill: McpToolAccess.writesEnvironment(({ inspection }) =>
     Effect.gen(function* () {
+      yield* refuseLinkedSkillCaller;
       const service = yield* SkillManager.SkillManager;
       return yield* service
         .inspect(toSkillInspect(inspection))
@@ -63,6 +74,7 @@ const handlers = {
   ),
   manage_skills: McpToolAccess.writesEnvironment(({ operation }) =>
     Effect.gen(function* () {
+      yield* refuseLinkedSkillCaller;
       const service = yield* SkillManager.SkillManager;
       if (operation.type === "edit") {
         const result = yield* service.edit(operation).pipe(Effect.mapError(mapSkillError));
