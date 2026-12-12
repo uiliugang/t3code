@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   EnvironmentId,
   ThreadId,
@@ -15,6 +16,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
@@ -187,6 +189,93 @@ describe("file metadata", () => {
       const count = h.batches.length;
       yield* h.read("/workspace/0");
       expect(h.batches).toHaveLength(count);
+    }),
+  );
+
+  it.effect("batches simultaneous missing-path refreshes and stops after resolution", () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const h = yield* makeHarness();
+      const paths = ["/workspace/missing-a", "/workspace/missing-b", "/workspace/missing-c"];
+      const unmounts = paths.map((path) => h.registry.mount(h.atom(path)));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const unmount of unmounts) unmount();
+        }),
+      );
+
+      expect(
+        yield* Effect.forEach(paths, (path) => h.read(path), { concurrency: "unbounded" }),
+      ).toEqual([null, null, null]);
+      expect(h.batches).toEqual([paths]);
+
+      yield* TestClock.adjust(60_000);
+      vi.advanceTimersByTime(60_000);
+      expect(
+        yield* Effect.forEach(paths, (path) => h.read(path), { concurrency: "unbounded" }),
+      ).toEqual([null, null, null]);
+      expect(h.batches).toEqual([paths, paths]);
+
+      // Manual refresh mid-interval must still hit the cached miss.
+      h.registry.refresh(h.atom(paths[0]!));
+      expect(yield* h.read(paths[0]!)).toBeNull();
+      expect(h.batches).toEqual([paths, paths]);
+
+      // A newly mounted mid-interval miss must stay cached on the next tick, while previously
+      // ticked misses still refresh even if the wall clock lags behind the 60s timer by a few ms.
+      const latePath = "/workspace/missing-late";
+      yield* TestClock.adjust(55_000);
+      unmounts.push(h.registry.mount(h.atom(latePath)));
+      expect(yield* h.read(latePath)).toBeNull();
+      expect(h.batches).toEqual([paths, paths, [latePath]]);
+
+      h.failure.denied = true;
+      yield* TestClock.adjust(4_995);
+      vi.advanceTimersByTime(60_000);
+      const failures = yield* Effect.forEach(paths, (path) => h.read(path).pipe(Effect.flip), {
+        concurrency: "unbounded",
+      });
+      expect(failures.every(Schema.is(EnvironmentAuthorizationError))).toBe(true);
+      expect(yield* h.read(latePath)).toBeNull();
+      expect(h.batches).toEqual([paths, paths, [latePath], paths]);
+
+      h.failure.denied = false;
+      h.values.set("/workspace/missing-a", { kind: "file", byteLength: 12 });
+      h.values.set("/workspace/missing-b", { kind: "directory" });
+      h.values.set(latePath, { kind: "file", byteLength: 7 });
+      yield* TestClock.adjust(60_000);
+      vi.advanceTimersByTime(60_000);
+      expect(
+        yield* Effect.forEach([...paths, latePath], (path) => h.read(path), {
+          concurrency: "unbounded",
+        }),
+      ).toEqual([
+        { kind: "file", byteLength: 12 },
+        { kind: "directory" },
+        null,
+        { kind: "file", byteLength: 7 },
+      ]);
+      expect(h.batches).toEqual([paths, paths, [latePath], paths, [...paths, latePath]]);
+
+      h.values.set("/workspace/missing-c", { kind: "file", byteLength: 3 });
+      yield* TestClock.adjust(60_000);
+      vi.advanceTimersByTime(60_000);
+      expect(yield* h.read("/workspace/missing-c")).toEqual({ kind: "file", byteLength: 3 });
+      expect(h.batches).toEqual([
+        paths,
+        paths,
+        [latePath],
+        paths,
+        [...paths, latePath],
+        ["/workspace/missing-c"],
+      ]);
+
+      yield* TestClock.adjust(60_000);
+      vi.advanceTimersByTime(60_000);
+      yield* Effect.yieldNow;
+      expect(h.batches).toHaveLength(6);
+      expect(vi.getTimerCount()).toBe(0);
     }),
   );
 });
