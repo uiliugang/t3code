@@ -43,6 +43,7 @@ import {
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
+import { routineSpan } from "@t3tools/shared/observability";
 import {
   addClaudeLedgerUsage,
   claudeLedgerDelta,
@@ -676,7 +677,11 @@ export function makeClaudeDescendantPoll(
                 );
               }),
             )
-            .pipe(Effect.withSpan("ClaudeAgentSdkQueryRunner.trackDescendants")),
+            .pipe(
+              Effect.withSpan("ClaudeAgentSdkQueryRunner.trackDescendants", {
+                attributes: routineSpan,
+              }),
+            ),
     ),
     track: (cliPid: number) => {
       const tracker = makeClaudeDescendantTracker(cliPid);

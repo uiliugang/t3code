@@ -7324,13 +7324,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
-    const getThread: ProjectionStoreV2Shape["getThread"] = Effect.fn("ProjectionStore.getThread")(
-      function* (threadId) {
-        const thread = yield* selectThread(threadId);
-        if (thread === null) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
-        return thread;
-      },
-    );
+    const getThread: ProjectionStoreV2Shape["getThread"] = Effect.fn("ProjectionStore.getThread", {
+      attributes: routineSpan,
+    })(function* (threadId) {
+      const thread = yield* selectThread(threadId);
+      if (thread === null) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+      return thread;
+    });
 
     const findThread: ProjectionStoreV2Shape["findThread"] = Effect.fn(
       "ProjectionStore.findThread",
@@ -7348,14 +7348,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       ),
     );
 
-    const requireThread = Effect.fn("ProjectionStore.requireThread")(function* (
-      threadId: ThreadId,
-    ) {
-      const rows = yield* sql<{ readonly thread_id: string }>`
+    const requireThread = Effect.fn("ProjectionStore.requireThread", { attributes: routineSpan })(
+      function* (threadId: ThreadId) {
+        const rows = yield* sql<{ readonly thread_id: string }>`
         SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} LIMIT 1
       `;
-      if (rows.length === 0) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
-    });
+        if (rows.length === 0) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+      },
+    );
     const controlReadError = (threadId: ThreadId) => (cause: unknown) =>
       isProjectionStoreThreadNotFoundError(cause)
         ? cause

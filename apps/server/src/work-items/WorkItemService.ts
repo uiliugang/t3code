@@ -441,10 +441,9 @@ const make = Effect.gen(function* () {
         };
   });
 
-  const refreshExecutions = Effect.fn("WorkItemService.refreshExecutions")(function* (
-    threadIds: ReadonlySet<ThreadId>,
-    checkpointThreadIds: ReadonlySet<ThreadId>,
-  ) {
+  const refreshExecutions = Effect.fn("WorkItemService.refreshExecutions", {
+    attributes: routineSpan,
+  })(function* (threadIds: ReadonlySet<ThreadId>, checkpointThreadIds: ReadonlySet<ThreadId>) {
     const evidenceFilter =
       checkpointThreadIds.size === 0
         ? sql`0 = 1`
@@ -661,7 +660,7 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const runPending = Effect.fn("WorkItemService.drain")(function* () {
+  const runPending = Effect.fn("WorkItemService.drain", { attributes: routineSpan })(function* () {
     yield* effects.withPermits(1)(
       Effect.gen(function* () {
         const rows = yield* sql<{
