@@ -13,6 +13,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import { readSourceControlHostSettings } from "@t3tools/source-control-core/shared/definition";
@@ -362,7 +363,9 @@ export const make = Effect.gen(function* () {
           : MISSING_TTL,
   });
 
-  const saved = Effect.fn("GitHubCredentials.saved")(function* (rawHost: string) {
+  const saved = Effect.fn("GitHubCredentials.saved", { attributes: routineSpan })(function* (
+    rawHost: string,
+  ) {
     const host = normalizeGitHubHost(rawHost);
     if (!isGitHubHost(host)) return yield* new GitHubNotSignedInError({ host });
     if ((yield* hostChoice(host))?.enabled === false) {
@@ -379,7 +382,7 @@ export const make = Effect.gen(function* () {
   });
 
   return GitHubCredentials.of({
-    get: Effect.fn("GitHubCredentials.get")(function* (
+    get: Effect.fn("GitHubCredentials.get", { attributes: routineSpan })(function* (
       rawHost,
       options?: { readonly skipSaved?: boolean },
     ) {
