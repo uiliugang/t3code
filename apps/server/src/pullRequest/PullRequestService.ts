@@ -1127,8 +1127,12 @@ export const make = Effect.gen(function* () {
       const existing = shared.reads.get(key);
       if (existing !== undefined) return existing;
       return Effect.cached(readWorkspaceProjects(filter, workspaceRoot)).pipe(
-        Effect.tap((read) => Effect.sync(() => shared.reads.set(key, read))),
-        Effect.flatten,
+        Effect.flatMap((read) => {
+          const cached = shared.reads.get(key);
+          if (cached !== undefined) return cached;
+          shared.reads.set(key, read);
+          return read;
+        }),
       );
     });
 
