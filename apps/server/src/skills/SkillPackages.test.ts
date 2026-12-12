@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as ServerConfig from "../config.ts";
 import * as SkillPackages from "./SkillPackages.ts";
@@ -325,5 +326,51 @@ process.exit(1);
       expect(result.failure.diagnostics).not.toMatch(/password|private|\u001b/);
       expect(result.failure.diagnostics!.length).toBeLessThanOrEqual(4100);
     }
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("emits a single SkillPackages.discover span across nested directories", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-discover-span-" });
+    const repository = `${directory}/repository`;
+    yield* fs.makeDirectory(`${repository}/nested/group/alpha`, { recursive: true });
+    yield* fs.makeDirectory(`${repository}/nested/empty/deep`, { recursive: true });
+    yield* fs.writeFileString(
+      `${repository}/nested/group/alpha/SKILL.md`,
+      "---\nname: alpha\ndescription: Nested skill\n---\n",
+    );
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    const result = yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      return yield* packages.fetchAll({
+        source: {
+          id: "local",
+          label: "Local",
+          kind: "local",
+          enabled: true,
+          executable: "",
+          registry: "",
+        },
+        locator: repository,
+        staging: `${directory}/staging`,
+      });
+    }).pipe(
+      Effect.withTracer(tracer),
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+    );
+    expect(result.candidates.map((candidate) => candidate.name)).toEqual(["alpha"]);
+    const discoverSpans = spans.filter((span) => span.name === "SkillPackages.discover");
+    expect(discoverSpans).toHaveLength(1);
+    expect(discoverSpans[0]?.status._tag).toBe("Ended");
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
