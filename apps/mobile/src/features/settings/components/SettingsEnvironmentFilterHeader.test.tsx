@@ -61,7 +61,12 @@ vi.mock("@expo/ui/jetpack-compose", () => {
   return {
     Box: () => <i data-check-slot="empty" />,
     Column: Slot,
+    HorizontalDivider: () => <hr />,
+    IconButton: ({ children }: { children: ReactNode }) => (
+      <button type="button">{children}</button>
+    ),
     RNHostView: Slot,
+    Row: Slot,
     DropdownMenu: Slot,
     DropdownMenuItem: Object.assign(
       ({

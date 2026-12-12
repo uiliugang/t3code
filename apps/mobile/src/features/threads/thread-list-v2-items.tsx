@@ -148,6 +148,8 @@ import { useCanMoveThreadWorkspace } from "./useThreadWorkspace";
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
 import { threadCanArchive } from "../home/threadArchive";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { useThreadContextMenuLayout } from "./thread-context-menu-layout";
+import type { ThreadContextMenuItemId } from "./threadContextMenuLayout";
 import {
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   threadListV2ShowMoreAccessibilityLabel,
@@ -159,6 +161,7 @@ import {
   resolveThreadListV2Status,
   resolveThreadListV2ProviderStack,
   resolveThreadListV2SwipeActions,
+  filterThreadListV2RowMenuActions,
   layoutThreadListV2RowMenuActions,
   threadListV2RowAccessibilityLabel,
   type ThreadListV2Status,
@@ -1595,196 +1598,157 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           ],
     [botMenuIcon, botName, botSupervisionState, canUpdateBotSettings, t],
   );
+  const menuLayout = useThreadContextMenuLayout();
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
-  const titleMenuItems = useMemo<MenuAction[]>(
-    () => [
-      {
-        id: "rename",
-        title: gt({ context: "verb, thread action" })`Rename`,
-        image: "square.and.pencil",
-      },
-      ...buildThreadTitleRegenerationMenuItems(
+  const titleRegenerationMenuItem = useMemo<MenuAction | undefined>(
+    () =>
+      buildThreadTitleRegenerationMenuItems(
         {
           supported: props.titleRegenerationSupported,
           isRegenerating: isRegeneratingTitle,
         },
         m,
-      ),
-      ...(thread.latestRun?.completedAt != null && threadCanArchive(thread.runtime)
-        ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
-        : []),
-      ...(canTurnIntoProject
-        ? [
-            {
-              id: "turn-into-project",
-              title: t("Turn into project"),
-              image: "folder.badge.plus",
-              attributes: { disabled: !threadCanArchive(thread.runtime) },
-            } satisfies MenuAction,
-          ]
-        : []),
-    ],
-    [
-      canTurnIntoProject,
-      gt,
-      m,
-      props.titleRegenerationSupported,
-      thread.latestRun,
-      thread.runtime,
-      isRegeneratingTitle,
-      t,
-    ],
+      )[0],
+    [isRegeneratingTitle, m, props.titleRegenerationSupported],
   );
   const menuActions = useMemo<MenuAction[]>(() => {
-    const nested = Platform.OS === "ios";
     const localized = (action: UnresolvedMenuAction): MenuAction => ({
       ...action,
       title: m(action.title),
     });
-    const direct: MenuAction[] = [
-      ...(onStartMultiSelect
-        ? [
-            {
-              id: "select",
-              title: gt({ context: "verb, enters multi-select mode for threads" })`Select`,
-              image: "checkmark.circle",
-            },
-          ]
-        : []),
-      ...(thread.branch
-        ? [
-            {
-              id: "new-thread-on-branch",
-              title: getThreadListV2NewBranchMenuTitle(thread.branch, m),
-              image: "square.and.pencil",
-            },
-          ]
-        : []),
-      { id: "copy-thread", title: gt`Copy thread`, image: "text.bubble" },
-      { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
-      ...(canShareWithGuest
-        ? [{ id: "share-guest", title: gt`Share with guest`, image: "person.badge.plus" }]
-        : []),
-      ...(canMoveWorkspace
-        ? [
-            {
-              id: "move-workspace",
-              title: gt`Move to project…`,
-              image: "folder",
-              attributes: { disabled: !threadCanArchive(thread.runtime) },
-            } satisfies MenuAction,
-          ]
-        : []),
-      ...(canContinueElsewhere
-        ? [
-            {
-              id: "continue-elsewhere",
-              title: gt`Continue on another machine`,
-              image: "arrow.up.right",
-              // The server refuses a move while a turn runs.
-              attributes: { disabled: !threadCanArchive(thread.runtime) },
-            } satisfies MenuAction,
-          ]
-        : []),
-    ];
-    if (snoozedRow) {
-      return layoutThreadListV2RowMenuActions(
-        {
-          nested,
-          direct: [...direct, localized(SNOOZED_MENU_ACTIONS[0]!)],
-          reorder: [],
-          pin: [],
-          secondary: [
-            ...titleMenuItems,
-            ...autoSettleMenuItems,
-            ...botMenuItems,
-            localized(LEGACY_MENU_ACTIONS[0]!),
-            localized(SNOOZED_MENU_ACTIONS[1]!),
-          ],
-        },
-        m,
-      );
-    }
-    if (!props.settlementSupported) {
-      return layoutThreadListV2RowMenuActions(
-        {
-          nested,
-          direct: [...direct, localized(LEGACY_MENU_ACTIONS[0]!)],
-          reorder: reorderMenuItems,
-          pin: pinMenuItems,
-          secondary: [...titleMenuItems, ...botMenuItems, localized(LEGACY_MENU_ACTIONS[1]!)],
-        },
-        m,
-      );
-    }
-    if (canUnsettle) {
-      return layoutThreadListV2RowMenuActions(
-        {
-          nested,
-          direct: [...direct, localized(SLIM_MENU_ACTIONS[0]!)],
-          reorder: reorderMenuItems.filter(
-            (action) => action.id !== "move-up" && action.id !== "move-down",
-          ),
-          pin: pinMenuItems,
-          secondary: [
-            ...titleMenuItems,
-            ...autoSettleMenuItems,
-            ...botMenuItems,
-            localized(LEGACY_MENU_ACTIONS[0]!),
-            localized(SLIM_MENU_ACTIONS[1]!),
-          ],
-        },
-        m,
-      );
-    }
-    return layoutThreadListV2RowMenuActions(
-      {
-        nested,
-        direct: [
-          ...direct,
-          localized(CARD_MENU_ACTIONS[0]!),
-          ...(swipeActions.secondary === "snooze"
-            ? [
-                {
-                  id: "snooze",
-                  title: gt({ context: "verb, thread action" })`Snooze`,
-                  image: "clock",
-                  subactions: snoozePresetActions,
-                },
-              ]
-            : []),
-        ],
-        reorder: reorderMenuItems,
-        pin: pinMenuItems,
-        secondary: [
-          ...titleMenuItems,
-          ...autoSettleMenuItems,
-          ...botMenuItems,
-          localized(LEGACY_MENU_ACTIONS[0]!),
-          localized(CARD_MENU_ACTIONS[1]!),
-        ],
+    const visibleReorderItems = snoozedRow
+      ? []
+      : canUnsettle
+        ? reorderMenuItems.filter((action) => action.id !== "move-up" && action.id !== "move-down")
+        : reorderMenuItems;
+    const arrangeAction: MenuAction | undefined =
+      visibleReorderItems.length > 1
+        ? {
+            id: "arrange-menu",
+            title: m(msg({ context: "submenu for reordering threads" })`Arrange`),
+            image: "arrow.up.arrow.down",
+            subactions: visibleReorderItems,
+          }
+        : visibleReorderItems[0];
+    const settleAction: MenuAction | undefined = snoozedRow
+      ? localized(SNOOZED_MENU_ACTIONS[0]!)
+      : !props.settlementSupported
+        ? undefined
+        : canUnsettle
+          ? localized(SLIM_MENU_ACTIONS[0]!)
+          : localized(CARD_MENU_ACTIONS[0]!);
+    const deleteAction: MenuAction = snoozedRow
+      ? localized(SNOOZED_MENU_ACTIONS[1]!)
+      : !props.settlementSupported
+        ? localized(LEGACY_MENU_ACTIONS[1]!)
+        : canUnsettle
+          ? localized(SLIM_MENU_ACTIONS[1]!)
+          : localized(CARD_MENU_ACTIONS[1]!);
+
+    const actionsBySlot: Partial<Record<ThreadContextMenuItemId, MenuAction>> = {
+      pin: snoozedRow ? undefined : pinMenuItems[0],
+      rename: {
+        id: "rename",
+        title: gt({ context: "verb, thread action" })`Rename`,
+        image: "pencil",
       },
-      m,
-    );
+      "copy-thread": {
+        id: "copy-thread",
+        title: gt`Copy thread`,
+        image: "doc.on.doc",
+      },
+      archive: localized(LEGACY_MENU_ACTIONS[0]!),
+      delete: deleteAction,
+      snooze:
+        !snoozedRow &&
+        props.settlementSupported &&
+        !canUnsettle &&
+        swipeActions.secondary === "snooze"
+          ? {
+              id: "snooze",
+              title: gt({ context: "verb, thread action" })`Snooze`,
+              image: "clock",
+              subactions: snoozePresetActions,
+            }
+          : undefined,
+      "new-thread-on-branch": thread.branch
+        ? {
+            id: "new-thread-on-branch",
+            title: getThreadListV2NewBranchMenuTitle(thread.branch, m),
+            image: "square.and.pencil",
+          }
+        : undefined,
+      "continue-elsewhere": canContinueElsewhere
+        ? {
+            id: "continue-elsewhere",
+            title: gt`Continue on another machine`,
+            image: "arrow.up.right",
+            // The server refuses a move while a turn runs.
+            attributes: { disabled: !threadCanArchive(thread.runtime) },
+          }
+        : undefined,
+      select: onStartMultiSelect
+        ? {
+            id: "select",
+            title: gt({ context: "verb, enters multi-select mode for threads" })`Select`,
+            image: "checkmark.circle",
+          }
+        : undefined,
+      "mark-unread":
+        thread.latestRun?.completedAt != null && threadCanArchive(thread.runtime)
+          ? { id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }
+          : undefined,
+      settle: settleAction,
+      "share-guest": canShareWithGuest
+        ? { id: "share-guest", title: gt`Share with guest`, image: "person.badge.plus" }
+        : undefined,
+      "move-workspace": canMoveWorkspace
+        ? {
+            id: "move-workspace",
+            title: gt`Move to project…`,
+            image: "folder",
+            attributes: { disabled: !threadCanArchive(thread.runtime) },
+          }
+        : undefined,
+      "turn-into-project": canTurnIntoProject
+        ? {
+            id: "turn-into-project",
+            title: t("Turn into project"),
+            image: "folder.badge.plus",
+            attributes: { disabled: !threadCanArchive(thread.runtime) },
+          }
+        : undefined,
+      "regenerate-title": titleRegenerationMenuItem,
+      "copy-thread-id": { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
+      arrange: arrangeAction,
+      "auto-settle": props.settlementSupported ? autoSettleMenuItems[0] : undefined,
+      bot: botMenuItems[0],
+    };
+
+    return layoutThreadListV2RowMenuActions({ actionsBySlot, layout: menuLayout }, m);
   }, [
     autoSettleMenuItems,
     botMenuItems,
-    canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
-    onStartMultiSelect,
-    thread.runtime,
+    canShareWithGuest,
+    canTurnIntoProject,
     canUnsettle,
+    gt,
+    m,
+    menuLayout,
+    onStartMultiSelect,
     pinMenuItems,
     props.settlementSupported,
     reorderMenuItems,
     snoozePresetActions,
     snoozedRow,
-    gt,
-    m,
     swipeActions.secondary,
+    t,
     thread.branch,
-    titleMenuItems,
+    thread.latestRun,
+    thread.runtime,
+    titleRegenerationMenuItem,
   ]);
   const handleMenuAction = useCallback(
     ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
@@ -2519,7 +2483,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             accessibilityLabel={rowAccessibilityLabel}
             actions={
               triageOnly
-                ? menuActions.filter((action) => TRIAGE_MENU_ACTION_IDS.has(action.id ?? ""))
+                ? filterThreadListV2RowMenuActions(menuActions, TRIAGE_MENU_ACTION_IDS)
                 : menuActions
             }
             longPressAccessibilityLabel={gt`More actions`}

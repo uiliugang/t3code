@@ -4,7 +4,10 @@ import {
   Column,
   DropdownMenu,
   DropdownMenuItem,
+  HorizontalDivider,
+  IconButton,
   RNHostView,
+  Row,
   Text,
 } from "@expo/ui/jetpack-compose";
 import {
@@ -16,7 +19,7 @@ import {
 } from "@expo/ui/jetpack-compose/modifiers";
 import type { MenuAction } from "@react-native-menu/menu";
 import { useGT } from "gt-react-native";
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import { Pressable } from "react-native";
 import { resolveScaledTextRole } from "../../lib/appearancePreferences";
 
@@ -64,6 +67,13 @@ function MenuIcon(props: {
   );
 }
 
+// Material 3 expressive corner radius for popup menus.
+const MENU_CORNER_RADIUS = 12;
+
+function visibleSubactions(action: PopupMenuAction): PopupMenuAction[] {
+  return (action.subactions ?? []).filter((item) => !item.attributes?.hidden);
+}
+
 export function MenuPopupItems(
   props: Pick<MenuPopupProps, "menuWidth" | "actions" | "title" | "parent" | "onPress" | "onBack">,
 ) {
@@ -82,24 +92,8 @@ export function MenuPopupItems(
   const muted = colors["--color-foreground-muted"];
   // A fixed native item height clips wrapped labels; a minimum lets each row grow.
   const itemModifiers = [width(props.menuWidth), defaultMinSize({ minHeight: menuItemHeight })];
-  function renderAction(action: PopupMenuAction, index: number, compact = false) {
+  function renderRow(action: PopupMenuAction, index: number, compact = false) {
     const key = action.id ?? `${index}-${action.title}`;
-    if (action.compactSection && action.subactions) {
-      const visibleActions = action.subactions.filter((item) => !item.attributes?.hidden);
-      if (visibleActions.length === 0) return null;
-      return (
-        <Fragment key={key}>
-          <Text
-            color={muted}
-            style={{ typography: "bodySmall", ...caption, fontFamily: fontFamilies.semibold }}
-            modifiers={[padding(16 * scale, 8 * scale, 16 * scale, 0)]}
-          >
-            {action.title}
-          </Text>
-          {visibleActions.map((item, index) => renderAction(item, index, true))}
-        </Fragment>
-      );
-    }
     const textOverflow = compact ? { maxLines: 1, overflow: "ellipsis" as const } : undefined;
     return (
       <DropdownMenuItem
@@ -175,29 +169,144 @@ export function MenuPopupItems(
     );
   }
 
+  function renderQuickActionStrip(items: readonly PopupMenuAction[], key: string) {
+    const buttonSize = Math.min(
+      menuItemHeight,
+      Math.max(36 * scale, Math.floor((props.menuWidth - 8 * scale) / items.length)),
+    );
+    return (
+      <Row
+        key={key}
+        horizontalArrangement="spaceEvenly"
+        verticalAlignment="center"
+        modifiers={[width(props.menuWidth), padding(4 * scale, 2 * scale, 4 * scale, 2 * scale)]}
+      >
+        {items.map((item, itemIndex) => (
+          <IconButton
+            key={item.id ?? `${key}-${itemIndex}-${item.title}`}
+            enabled={!item.attributes?.disabled}
+            onClick={() => props.onPress(item)}
+            modifiers={[
+              size(buttonSize, buttonSize),
+              semantics({ contentDescription: item.title }),
+            ]}
+          >
+            {item.image && isAppSymbolName(item.image) ? (
+              <MenuIcon
+                name={item.image}
+                color={item.imageColor}
+                onPress={() => props.onPress(item)}
+                destructive={item.attributes?.destructive}
+                disabled={item.attributes?.disabled}
+              />
+            ) : null}
+          </IconButton>
+        ))}
+      </Row>
+    );
+  }
+
+  type RenderedBlock = {
+    readonly key: string;
+    readonly isInlineSection: boolean;
+    readonly content: ReactNode;
+  };
+  const blocks: RenderedBlock[] = [];
+  for (let index = 0; index < props.actions.length; index += 1) {
+    const action = props.actions[index]!;
+    if (action.attributes?.hidden) continue;
+    const key = action.id ?? `${index}-${action.title}`;
+    if (action.compactSection && action.subactions) {
+      const visible = visibleSubactions(action);
+      if (visible.length === 0) continue;
+      blocks.push({
+        key,
+        isInlineSection: false,
+        content: (
+          <Fragment key={key}>
+            <Text
+              color={muted}
+              style={{ typography: "bodySmall", ...caption, fontFamily: fontFamilies.semibold }}
+              modifiers={[padding(16 * scale, 8 * scale, 16 * scale, 0)]}
+            >
+              {action.title}
+            </Text>
+            {visible.map((item, itemIndex) => renderRow(item, itemIndex, true))}
+          </Fragment>
+        ),
+      });
+      continue;
+    }
+    if (action.displayInline && action.subactions) {
+      const visible = visibleSubactions(action);
+      if (visible.length === 0) continue;
+      if (action.preferredElementSize === "small") {
+        blocks.push({
+          key,
+          isInlineSection: true,
+          content: renderQuickActionStrip(visible, key),
+        });
+      } else {
+        blocks.push({
+          key,
+          isInlineSection: true,
+          content: (
+            <Fragment key={key}>
+              {action.title ? (
+                <Text
+                  color={muted}
+                  style={{ typography: "bodySmall", ...caption, fontFamily: fontFamilies.semibold }}
+                  modifiers={[padding(16 * scale, 8 * scale, 16 * scale, 2 * scale)]}
+                >
+                  {action.title}
+                </Text>
+              ) : null}
+              {visible.map((item, itemIndex) => renderRow(item, itemIndex))}
+            </Fragment>
+          ),
+        });
+      }
+      continue;
+    }
+    blocks.push({
+      key,
+      isInlineSection: false,
+      content: renderRow(action, index),
+    });
+  }
+
   return (
     <>
       {props.parent ? (
-        <DropdownMenuItem
-          onClick={props.onBack}
-          modifiers={[...itemModifiers, semantics({ contentDescription: gt`Navigate up` })]}
-        >
-          <DropdownMenuItem.LeadingIcon>
-            <MenuIcon name="arrow.left" onPress={props.onBack} />
-          </DropdownMenuItem.LeadingIcon>
-          <DropdownMenuItem.Text>
-            <Column>
-              <Text color={foreground} style={{ typography: "bodyLarge", ...body }}>
-                {props.parent.title}
-              </Text>
-              {props.parent.subtitle ? (
-                <Text color={muted} style={{ typography: "bodySmall", ...caption }}>
-                  {props.parent.subtitle}
+        <>
+          <DropdownMenuItem
+            onClick={props.onBack}
+            modifiers={[...itemModifiers, semantics({ contentDescription: gt`Navigate up` })]}
+          >
+            <DropdownMenuItem.LeadingIcon>
+              <MenuIcon name="arrow.left" onPress={props.onBack} />
+            </DropdownMenuItem.LeadingIcon>
+            <DropdownMenuItem.Text>
+              <Column>
+                <Text color={foreground} style={{ typography: "bodyLarge", ...body }}>
+                  {props.parent.title}
                 </Text>
-              ) : null}
-            </Column>
-          </DropdownMenuItem.Text>
-        </DropdownMenuItem>
+                {props.parent.subtitle ? (
+                  <Text color={muted} style={{ typography: "bodySmall", ...caption }}>
+                    {props.parent.subtitle}
+                  </Text>
+                ) : null}
+              </Column>
+            </DropdownMenuItem.Text>
+          </DropdownMenuItem>
+          {blocks.length > 0 ? (
+            <HorizontalDivider
+              thickness={1}
+              color={colors["--color-border-subtle"]}
+              modifiers={[width(props.menuWidth), padding(0, 4 * scale, 0, 4 * scale)]}
+            />
+          ) : null}
+        </>
       ) : props.title ? (
         <Text
           color={muted}
@@ -207,13 +316,30 @@ export function MenuPopupItems(
           {props.title}
         </Text>
       ) : null}
-      {props.actions.map((action, index) => renderAction(action, index))}
+      {blocks.map((block, blockIndex) => {
+        const previous = blockIndex > 0 ? blocks[blockIndex - 1] : undefined;
+        const showDivider =
+          previous !== undefined && (previous.isInlineSection || block.isInlineSection);
+        return (
+          <Fragment key={block.key}>
+            {showDivider ? (
+              <HorizontalDivider
+                thickness={1}
+                color={colors["--color-border-subtle"]}
+                modifiers={[width(props.menuWidth), padding(0, 4 * scale, 0, 4 * scale)]}
+              />
+            ) : null}
+            {block.content}
+          </Fragment>
+        );
+      })}
     </>
   );
 }
 
 export function MenuPopup(props: MenuPopupProps) {
   const { themeVariables: colors } = useAppearancePreferences();
+  const { scale } = useAndroidControlSizing();
   const items = <MenuPopupItems {...props} />;
   if (props.inline) {
     return (
@@ -237,7 +363,12 @@ export function MenuPopup(props: MenuPopupProps) {
         height: props.anchor.height,
       }}
     >
-      <DropdownMenu expanded onDismissRequest={props.onClose} color={colors["--color-card-alt"]}>
+      <DropdownMenu
+        expanded
+        onDismissRequest={props.onClose}
+        color={colors["--color-card-alt"]}
+        cornerRadius={MENU_CORNER_RADIUS * scale}
+      >
         <DropdownMenu.Trigger>
           <Box modifiers={[size(props.anchor.width, props.anchor.height)]} />
         </DropdownMenu.Trigger>

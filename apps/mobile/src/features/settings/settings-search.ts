@@ -92,6 +92,16 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`hide`,
     msg({ context: "settings search keyword" })`row height`,
   ],
+  SettingsThreadMenu: [
+    msg({ context: "settings search keyword" })`context menu`,
+    msg({ context: "settings search keyword" })`long press`,
+    msg({ context: "settings search keyword" })`pinned icons`,
+    msg({ context: "settings search keyword" })`quick actions`,
+    msg({ context: "settings search keyword" })`primary menu`,
+    msg({ context: "settings search keyword" })`more menu`,
+    msg({ context: "settings search keyword" })`customize`,
+    msg({ context: "settings search keyword" })`reorder`,
+  ],
   SettingsNavigation: [
     msg({ context: "settings search keyword" })`tabs`,
     msg({ context: "settings search keyword" })`tab order`,

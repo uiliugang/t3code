@@ -53,6 +53,7 @@ export function SettingsAppearanceRouteScreen() {
             onValueChange={(value) => void savePreferences({ usageLimitsShowUsed: value })}
           />
           <SettingsRow icon="text.alignleft" label={gt`Thread rows`} target="SettingsThreadRows" />
+          <SettingsRow icon="ellipsis.circle" label={gt`Thread menu`} target="SettingsThreadMenu" />
         </SettingsSection>
       </ScrollView>
     </SettingsScreen>
