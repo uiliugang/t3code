@@ -4,7 +4,8 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 
 // Do not debounce upstream: its consumer can retain an older snapshot during a save.
-export const runCachePersistence = Effect.fn("runCachePersistence")(function* <A, E, R>(
+// Long-lived loop fiber stays untraced so it never accumulates span events or logs interrupt noise.
+export const runCachePersistence = Effect.fnUntraced(function* <A, E, R>(
   queue: Queue.Queue<A>,
   persist: (value: A) => Effect.Effect<void, E, R>,
   interval: Duration.Input = "10 seconds",
