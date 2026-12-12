@@ -10,11 +10,13 @@ import {
   ThreadWorkspaceRevision,
   WorkspaceCheckoutIdentity,
   WorkspaceRevisionId,
+  isOrchestrationV2WorkActive,
   type ManagedWorktreeGroup,
   type ManagedWorktreeResult,
   type ManagedWorktreesListInput,
   type ManagedWorktreesRemoveInput,
   type ManagedWorktreesRestoreInput,
+  type OrchestrationV2ThreadProjection,
   type ResidualWorktree,
   type ResidualWorktreesListResult,
   type ResidualWorktreesRemoveInput,
@@ -436,35 +438,87 @@ const make = Effect.gen(function* () {
       pendingBackgroundTaskThreadIds,
     };
   });
-  const assertIdle = Effect.fn("ManagedWorktrees.assertIdle")(function* (
+  const owedDelegatedTaskIds = (
+    projection: Pick<OrchestrationV2ThreadProjection, "runs" | "subagents">,
+  ): ReadonlySet<string> => {
+    const openDeliveryRunIds = new Set(
+      projection.runs
+        .filter(
+          (run) =>
+            run.status !== "rolled_back" &&
+            run.delegatedCompletion?.disposition === "open" &&
+            run.delegatedCompletion.delivery != null,
+        )
+        .map((run) => run.id),
+    );
+    if (openDeliveryRunIds.size === 0) return new Set();
+    const subagents = projection.subagents ?? [];
+    const activeChildThreadIds = new Set(
+      subagents
+        .filter(
+          (subagent) =>
+            subagent.childThreadId !== null && isOrchestrationV2WorkActive(subagent.status),
+        )
+        .map((subagent) => subagent.childThreadId),
+    );
+    return new Set(
+      subagents
+        .filter(
+          (task) =>
+            task.origin === "app_owned" &&
+            task.runId !== null &&
+            openDeliveryRunIds.has(task.runId) &&
+            (task.status === "completed" ||
+              task.status === "interrupted" ||
+              task.status === "failed" ||
+              task.status === "cancelled") &&
+            (task.completionDelivery?.state === "claimed" ||
+              task.completionDelivery?.state === "pending") &&
+            (task.childThreadId === null || !activeChildThreadIds.has(task.childThreadId)),
+        )
+        .map((task) => String(task.id)),
+    );
+  };
+  const idleBlockReason = Effect.fn("ManagedWorktrees.idleBlockReason", {
+    attributes: routineSpan,
+  })(function* (
     group: Group,
-    releaseIdleSessions = false,
+    options?: {
+      readonly releaseIdleSessions?: boolean | undefined;
+      readonly allowOwedDelegatedCompletion?: boolean | undefined;
+    },
   ) {
+    const releaseIdleSessions = options?.releaseIdleSessions === true;
+    const allowOwedDelegatedCompletion = options?.allowOwedDelegatedCompletion === true;
     const serverDirectory = yield* canonical(workingDirectory);
     if (group.paths.some((root) => contains(root, serverDirectory)))
-      return yield* new ManagedWorktreeError({
-        detail: "This worktree hosts the running T3 server.",
-      });
+      return "This worktree hosts the running T3 server.";
     for (const thread of group.threads) {
       if (thread.deletedAt !== null) continue;
-      const projection = yield* projections.getThreadRecords(thread.id, [
-        "runs",
-        "runtimeRequests",
-      ]);
+      const projection = yield* projections.getThreadRecords(
+        thread.id,
+        allowOwedDelegatedCompletion
+          ? ["runs", "runtimeRequests", "subagents"]
+          : ["runs", "runtimeRequests"],
+      );
       if (
         projection.runs.some((run) =>
           ["queued", "preparing", "starting", "running", "waiting"].includes(run.status),
         ) ||
         projection.runtimeRequests.some((request) => request.status === "pending")
       )
-        return yield* new ManagedWorktreeError({
-          detail: `${thread.title}: stop the task and cancel queued messages first.`,
-        });
+        return `${thread.title}: stop the task and cancel queued messages first.`;
       const shell = yield* projections.getThreadShell(thread.id);
-      if ((shell?.pendingBackgroundTasks?.length ?? 0) > 0)
-        return yield* new ManagedWorktreeError({
-          detail: `${thread.title}: background tasks are still running.`,
-        });
+      const pendingTasks = shell?.pendingBackgroundTasks ?? [];
+      // Restoring a cleaned worktree is required before an owed delegated completion can be dispatched.
+      const exemptTaskIds =
+        allowOwedDelegatedCompletion && pendingTasks.length > 0
+          ? owedDelegatedTaskIds(projection)
+          : undefined;
+      if (
+        pendingTasks.some((task) => !(task.kind === "subagent" && exemptTaskIds?.has(task.taskId)))
+      )
+        return `${thread.title}: background tasks are still running.`;
     }
     const state = yield* Ref.make<ReadonlyArray<TerminalSummary>>([]);
     const open = yield* Effect.acquireUseRelease(
@@ -483,9 +537,7 @@ const make = Effect.gen(function* () {
         ["starting", "running"].includes(terminal.status) &&
         group.paths.some((root) => cwds.some((cwd) => contains(root, cwd)))
       )
-        return yield* new ManagedWorktreeError({
-          detail: "Close this group's terminals before cleanup or recovery.",
-        });
+        return "Close this group's terminals before cleanup or recovery.";
     }
     const rows = yield* sql<{
       payload_json: string;
@@ -500,52 +552,45 @@ const make = Effect.gen(function* () {
           yield* sessions.releaseIfIdle(session.id);
           if (!(yield* sessions.isLive(session.id))) continue;
         }
-        return yield* new ManagedWorktreeError({
-          detail: "A provider session is still using this worktree.",
-        });
+        return "A provider session is still using this worktree.";
       }
     }
     for (const thread of group.threads) {
       const pending =
         yield* sql`SELECT 1 FROM workspace_restores WHERE thread_id = ${thread.id} AND stage != 'complete' LIMIT 1`;
-      if (pending.length > 0)
-        return yield* new ManagedWorktreeError({
-          detail: "Finish group recovery before cleaning these worktrees.",
-        });
+      if (pending.length > 0) return "Finish group recovery before cleaning these worktrees.";
     }
+    return null;
   });
-  // Read-only precheck for listing. Removal and recovery still call the live `assertIdle`.
-  const assertIdleFromSnapshot = Effect.fn("ManagedWorktrees.assertIdleFromSnapshot", {
-    attributes: routineSpan,
-  })(function* (group: Group, snapshot: IdleSnapshot) {
+  const assertIdle = Effect.fn("ManagedWorktrees.assertIdle")(function* (
+    group: Group,
+    options?: {
+      readonly releaseIdleSessions?: boolean | undefined;
+      readonly allowOwedDelegatedCompletion?: boolean | undefined;
+    },
+  ) {
+    const blocked = yield* idleBlockReason(group, options);
+    if (blocked !== null) return yield* new ManagedWorktreeError({ detail: blocked });
+  });
+  // Read-only precheck for listing; returning a reason avoids recording expected busy states as failed trace spans.
+  const idleBlockReasonFromSnapshot = (group: Group, snapshot: IdleSnapshot): string | null => {
     if (group.paths.some((root) => contains(root, snapshot.serverDirectory)))
-      return yield* new ManagedWorktreeError({
-        detail: "This worktree hosts the running T3 server.",
-      });
+      return "This worktree hosts the running T3 server.";
     for (const thread of group.threads) {
       if (thread.deletedAt !== null) continue;
       if (snapshot.busyThreadIds.has(thread.id))
-        return yield* new ManagedWorktreeError({
-          detail: `${thread.title}: stop the task and cancel queued messages first.`,
-        });
+        return `${thread.title}: stop the task and cancel queued messages first.`;
       if (snapshot.pendingBackgroundTaskThreadIds.has(thread.id))
-        return yield* new ManagedWorktreeError({
-          detail: `${thread.title}: background tasks are still running.`,
-        });
+        return `${thread.title}: background tasks are still running.`;
     }
     if (group.paths.some((root) => snapshot.activeTerminalCwds.some((cwd) => contains(root, cwd))))
-      return yield* new ManagedWorktreeError({
-        detail: "Close this group's terminals before cleanup or recovery.",
-      });
+      return "Close this group's terminals before cleanup or recovery.";
     if (group.paths.some((root) => snapshot.liveSessionCwds.some((cwd) => contains(root, cwd))))
-      return yield* new ManagedWorktreeError({
-        detail: "A provider session is still using this worktree.",
-      });
+      return "A provider session is still using this worktree.";
     if (group.threads.some((thread) => snapshot.pendingRestoreThreadIds.has(thread.id)))
-      return yield* new ManagedWorktreeError({
-        detail: "Finish group recovery before cleaning these worktrees.",
-      });
-  });
+      return "Finish group recovery before cleaning these worktrees.";
+    return null;
+  };
   const loadCommitRefs = Effect.fn("ManagedWorktrees.loadCommitRefs")(function* (
     commonDir: string,
   ) {
@@ -756,8 +801,11 @@ const make = Effect.gen(function* () {
       );
       if (!empty) return;
       // An open terminal or provider session can be using the now-empty container.
-      yield* assertIdle({ ...input.idleTarget, paths: [parent] }).pipe(
-        Effect.andThen(Effect.tryPromise({ try: () => NodeFSP.rmdir(parent), catch: failure })),
+      const blocked = yield* idleBlockReason({ ...input.idleTarget, paths: [parent] }).pipe(
+        Effect.orElseSucceed(() => "busy"),
+      );
+      if (blocked !== null) return;
+      yield* Effect.tryPromise({ try: () => NodeFSP.rmdir(parent), catch: failure }).pipe(
         Effect.ignore,
       );
     },
@@ -801,8 +849,8 @@ const make = Effect.gen(function* () {
     const identities: Array<typeof SavedResource.Type> = [];
     let inspectionFailed = false;
     let ordinaryDirectories = 0;
-    const idle = yield* assertIdleFromSnapshot(group, context.idleSnapshot).pipe(Effect.result);
-    if (idle._tag === "Failure") reason = failure(idle.failure).message;
+    const idleReason = idleBlockReasonFromSnapshot(group, context.idleSnapshot);
+    if (idleReason !== null) reason = idleReason;
     for (const scope of scopes) {
       if (group.threads.some((thread) => thread.id === scope.threadId)) continue;
       if (scope.paths.some((target) => group.paths.some((root) => contains(root, target))))
@@ -967,7 +1015,21 @@ const make = Effect.gen(function* () {
       }
     }
     const missing = resources.filter((resource) => !resource.present).length;
-    let restorable = saved !== undefined && idle._tag === "Success";
+    const restoreIdleReason =
+      saved !== undefined && idleReason !== null
+        ? yield* idleBlockReason(group, { allowOwedDelegatedCompletion: true }).pipe(
+            Effect.catch((cause) => Effect.succeed(failure(cause).message)),
+          )
+        : idleReason;
+    if (
+      idleReason !== null &&
+      restoreIdleReason === null &&
+      missing === resources.length &&
+      reason === idleReason
+    ) {
+      reason = null;
+    }
+    let restorable = saved !== undefined && restoreIdleReason === null;
     if (restorable && saved) {
       const recovery = yield* Effect.forEach(saved.resources, (resource) =>
         Effect.gen(function* () {
@@ -1127,7 +1189,7 @@ const make = Effect.gen(function* () {
         continue;
       }
       const result = yield* (options?.beforeRemove ?? Effect.void).pipe(
-        Effect.andThen(assertIdle(group, options?.releaseIdleSessions)),
+        Effect.andThen(assertIdle(group, { releaseIdleSessions: options?.releaseIdleSessions })),
         Effect.andThen(
           withWorkspaceLeases(
             group.threads.flatMap(
@@ -1200,7 +1262,7 @@ const make = Effect.gen(function* () {
                 for (const resource of snapshot.resources) {
                   if (!(yield* fs.exists(resource.identity.checkoutRoot))) continue;
                   yield* options?.beforeRemove ?? Effect.void;
-                  yield* assertIdle(current, options?.releaseIdleSessions);
+                  yield* assertIdle(current, { releaseIdleSessions: options?.releaseIdleSessions });
                   yield* resolver.verify(resource.identity);
                   const status = yield* git.execute({
                     operation: "ManagedWorktrees.recheck",
@@ -1321,7 +1383,7 @@ const make = Effect.gen(function* () {
       return yield* new ManagedWorktreeError({
         detail: "The saved worktree group no longer matches its threads.",
       });
-    yield* assertIdle(group);
+    yield* assertIdle(group, { allowOwedDelegatedCompletion: true });
     yield* withWorkspaceLeases(
       group.threads.flatMap(
         (thread) =>
@@ -1330,7 +1392,7 @@ const make = Effect.gen(function* () {
       withWorkspaceLeases(
         group.paths,
         Effect.gen(function* () {
-          yield* assertIdle(group);
+          yield* assertIdle(group, { allowOwedDelegatedCompletion: true });
           let snapshot = (yield* snapshots()).find((item) => item.id === saved.id);
           if (!snapshot) return;
           for (const resource of snapshot.resources) {
@@ -1651,12 +1713,13 @@ const make = Effect.gen(function* () {
       )
     )
       reason ??= "This worktree is locked.";
-    const idle = yield* assertIdle({
+    const idle = yield* idleBlockReason({
       id: target,
       paths: [target],
       threads: members.map(({ thread }) => thread),
     }).pipe(Effect.result);
     if (idle._tag === "Failure") reason ??= failure(idle.failure).message;
+    else if (idle.success !== null) reason ??= idle.success;
     for (const { thread } of members) {
       const pending =
         yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox WHERE thread_id = ${thread.id} AND status NOT IN ('succeeded', 'cancelled') LIMIT 1`;

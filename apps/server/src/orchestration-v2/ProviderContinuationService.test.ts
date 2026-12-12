@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  ManagedWorktreeError,
   MessageId,
   ProjectId,
   ProviderDriverKind,
@@ -514,5 +515,115 @@ describe("ProviderContinuationService", () => {
         );
       });
     },
+  );
+
+  it.effect(
+    "stops retrying delegated completions after bounded ManagedWorktreeError failures and clears the latch",
+    () =>
+      Effect.gen(function* () {
+        const attempts = yield* Ref.make(0);
+        const cleared = yield* Deferred.make<void>();
+        const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: () => Effect.succeed(delegatedProjection()),
+          dispatch: (command) =>
+            Ref.update(attempts, (count) => count + 1).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new Orchestrator.OrchestratorDispatchError({
+                    commandId: CommandId.make(String(command.commandId)),
+                    commandType: command.type,
+                    cause: new ManagedWorktreeError({
+                      detail: "background tasks are still running.",
+                    }),
+                  }),
+                ),
+              ),
+            ),
+        });
+        const layerWorker = ProviderContinuationService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(IdAllocator.layer, ProviderContinuationRequests.layer, layerThreads),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+          yield* requests.offer({
+            threadId,
+            providerThreadId,
+            driver,
+            detail: null,
+            delivery: "message_text",
+            clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+            delegatedCompletion: {
+              parentRunId,
+              generation: 1,
+              messageId: delegatedMessageId,
+            },
+          });
+          yield* TestClock.adjust("1 minute");
+          yield* Deferred.await(cleared);
+          assert.equal(yield* Ref.get(attempts), 4);
+          yield* TestClock.adjust("1 hour");
+          yield* Effect.yieldNow;
+          assert.equal(yield* Ref.get(attempts), 4);
+        }).pipe(
+          Effect.provide(Layer.merge(ProviderContinuationRequests.layer, layerWorker)),
+          Effect.scoped,
+        );
+      }),
+  );
+
+  it.effect("bounds retries for persistent generic delegated completion dispatch failures", () =>
+    Effect.gen(function* () {
+      const attempts = yield* Ref.make(0);
+      const cleared = yield* Deferred.make<void>();
+      const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadRecords: () => Effect.succeed(delegatedProjection()),
+        dispatch: (command) =>
+          Ref.update(attempts, (count) => count + 1).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new Orchestrator.OrchestratorDispatchError({
+                  commandId: CommandId.make(String(command.commandId)),
+                  commandType: command.type,
+                  cause: new Error("temporary failure"),
+                }),
+              ),
+            ),
+          ),
+      });
+      const layerWorker = ProviderContinuationService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(IdAllocator.layer, ProviderContinuationRequests.layer, layerThreads),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        yield* requests.offer({
+          threadId,
+          providerThreadId,
+          driver,
+          detail: null,
+          delivery: "message_text",
+          clearIfCurrent: () => Deferred.succeed(cleared, undefined),
+          delegatedCompletion: {
+            parentRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+          },
+        });
+        yield* TestClock.adjust("10 minutes");
+        yield* Deferred.await(cleared);
+        assert.equal(yield* Ref.get(attempts), 11);
+        yield* TestClock.adjust("1 hour");
+        yield* Effect.yieldNow;
+        assert.equal(yield* Ref.get(attempts), 11);
+      }).pipe(
+        Effect.provide(Layer.merge(ProviderContinuationRequests.layer, layerWorker)),
+        Effect.scoped,
+      );
+    }),
   );
 });

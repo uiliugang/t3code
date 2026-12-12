@@ -9175,6 +9175,209 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
+  it.effect(
+    "excludes subagents of settled, archived, or deleted parents from limit recovery even when armed earlier",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+        const afterReset = DateTime.add(now, { hours: 2 });
+        const parentId = ThreadId.make("thread:limit-parent-guard:parent");
+        const childId = ThreadId.make("thread:limit-parent-guard:child");
+        const runId = RunId.make("run:limit-parent-guard:child");
+        const rootNodeId = NodeId.make("node:limit-parent-guard:child");
+        const makeThread = (id: ThreadId, parentThreadId: ThreadId | null) => ({
+          createdBy: "user" as const,
+          creationSource: "web" as const,
+          id,
+          projectId: ProjectId.make("project:limit-parent-guard"),
+          title: id,
+          providerInstanceId,
+          modelSelection,
+          runtimeMode: "full-access" as const,
+          interactionMode: "default" as const,
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: null,
+          lineage: {
+            parentThreadId,
+            relationshipToParent: parentThreadId === null ? null : ("subagent" as const),
+            rootThreadId: parentThreadId ?? id,
+          },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        });
+        yield* store.apply({
+          id: EventId.make("event:limit-parent-guard:parent"),
+          type: "thread.created",
+          threadId: parentId,
+          occurredAt: now,
+          payload: makeThread(parentId, null),
+        });
+        yield* store.apply({
+          id: EventId.make("event:limit-parent-guard:child"),
+          type: "thread.created",
+          threadId: childId,
+          occurredAt: now,
+          payload: makeThread(childId, parentId),
+        });
+        yield* store.apply({
+          id: EventId.make("event:limit-parent-guard:run"),
+          type: "run.created",
+          threadId: childId,
+          runId,
+          nodeId: rootNodeId,
+          driver,
+          providerInstanceId,
+          occurredAt: now,
+          payload: {
+            id: runId,
+            threadId: childId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make("message:limit-parent-guard:child"),
+            rootNodeId,
+            activeAttemptId: null,
+            status: "failed",
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("event:limit-parent-guard:error"),
+          type: "turn-item.updated",
+          threadId: childId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("item:limit-parent-guard:error"),
+            threadId: childId,
+            runId,
+            nodeId: rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "failed",
+            title: "Usage limit reached",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "error",
+            failure: {
+              class: "usage_limit",
+              message: "Plan limit reached.",
+              resetAt,
+              code: "usageLimitExceeded",
+              retryable: null,
+            },
+          },
+        });
+        // Arm the child while its parent is still active.
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.limitRecovery', json(${encodeUnknownJsonString(
+            {
+              runId,
+              resetAt,
+              autoResume: true,
+            },
+          )}))
+          WHERE thread_id = ${childId}`;
+        assert.isDefined(
+          (yield* store.getLimitRecoveryCandidates({
+            now: afterReset,
+            autoResume: true,
+            snooze: false,
+          })).find((row) => row.id === childId),
+        );
+
+        const [originalParent] = yield* sql<{
+          payload_json: string;
+        }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${parentId}`;
+        const resetParent = sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = ${originalParent!.payload_json}, archived_at = NULL, deleted_at = NULL
+          WHERE thread_id = ${parentId}`.pipe(Effect.asVoid);
+
+        // Explicitly settled parent blocks resuming an already-armed subagent.
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.settledOverride', 'settled', '$.settledAt', ${DateTime.formatIso(now)})
+          WHERE thread_id = ${parentId}`;
+        assert.isUndefined(
+          (yield* store.getLimitRecoveryCandidates({
+            now: afterReset,
+            autoResume: true,
+            snooze: false,
+          })).find((row) => row.id === childId),
+        );
+
+        // Auto-settled parent (settledAt without settledOverride) also blocks resuming.
+        yield* resetParent;
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.settledAt', ${DateTime.formatIso(now)})
+          WHERE thread_id = ${parentId}`;
+        assert.isUndefined(
+          (yield* store.getLimitRecoveryCandidates({
+            now: afterReset,
+            autoResume: true,
+            snooze: false,
+          })).find((row) => row.id === childId),
+        );
+
+        // Archived parent blocks resuming.
+        yield* resetParent;
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET archived_at = ${DateTime.formatIso(now)},
+              payload_json = json_set(payload_json, '$.archivedAt', ${DateTime.formatIso(now)})
+          WHERE thread_id = ${parentId}`;
+        assert.isUndefined(
+          (yield* store.getLimitRecoveryCandidates({
+            now: afterReset,
+            autoResume: true,
+            snooze: false,
+          })).find((row) => row.id === childId),
+        );
+
+        // Deleted parent blocks resuming.
+        yield* resetParent;
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET deleted_at = ${DateTime.formatIso(now)}
+          WHERE thread_id = ${parentId}`;
+        assert.isUndefined(
+          (yield* store.getLimitRecoveryCandidates({
+            now: afterReset,
+            autoResume: true,
+            snooze: false,
+          })).find((row) => row.id === childId),
+        );
+
+        // Unsettling the parent allows the armed subagent to resume again.
+        yield* resetParent;
+        yield* sql`UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_set(payload_json, '$.settledOverride', 'active')
+          WHERE thread_id = ${parentId}`;
+        assert.isDefined(
+          (yield* store.getLimitRecoveryCandidates({
+            now: afterReset,
+            autoResume: true,
+            snooze: false,
+          })).find((row) => row.id === childId),
+        );
+      }),
+  );
+
   it.effect("projects one shared provider session into multiple thread bindings", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
