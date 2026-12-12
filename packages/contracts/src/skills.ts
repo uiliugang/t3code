@@ -28,13 +28,17 @@ export const SkillFailureReason = Schema.Literals([
   "select-skill",
 ]);
 export type SkillFailureReason = typeof SkillFailureReason.Type;
-export const SkillSource = Schema.Struct({
+export const SkillSourceInput = Schema.Struct({
   id: SkillKey,
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
   kind: Schema.Literals(["local", "skills", "mtskills"]),
   enabled: Schema.Boolean,
   executable: Schema.String,
   registry: Schema.String,
+});
+export type SkillSourceInput = typeof SkillSourceInput.Type;
+export const SkillSource = Schema.Struct({
+  ...SkillSourceInput.fields,
   health: Schema.optionalKey(
     Schema.Struct({
       checkedAt: Schema.String,
@@ -186,15 +190,71 @@ const SkillConfigure = Schema.Struct({
   ),
 });
 type SkillConfigure = typeof SkillConfigure.Type;
-export const SkillAction = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("copy"),
-    name: SkillKey,
-    directory: Schema.String,
-    digest: SkillKey,
-    workKey: SkillKey,
-    origin: Schema.optionalKey(SkillCopyOrigin),
-  }),
+export const SkillEditAction = Schema.Struct({
+  type: Schema.Literal("edit"),
+  id: SkillKey,
+  digest: SkillKey,
+  file: Schema.optionalKey(Schema.String),
+  content: Schema.optionalKey(Schema.String),
+  oldText: Schema.optionalKey(Schema.String),
+  newText: Schema.optionalKey(Schema.String),
+  replaceAll: Schema.optionalKey(Schema.Boolean),
+  delete: Schema.optionalKey(Schema.Boolean),
+});
+export type SkillEditAction = typeof SkillEditAction.Type;
+// Decode-time validation for agents. No `toJsonSchema`: the advertised shape stays flat and small.
+const SkillAgentEditAction = SkillEditAction.pipe(
+  Schema.refine(
+    (action): action is SkillEditAction => {
+      const isDelete = action.delete === true;
+      const hasContent = action.content !== undefined;
+      const hasReplace = action.oldText !== undefined || action.newText !== undefined;
+      if ([isDelete, hasContent, hasReplace].filter(Boolean).length !== 1) return false;
+      if (isDelete)
+        return (
+          action.file !== undefined && action.file !== "SKILL.md" && action.replaceAll === undefined
+        );
+      if (hasContent) return action.replaceAll === undefined;
+      return (
+        action.oldText !== undefined && action.oldText.length > 0 && action.newText !== undefined
+      );
+    },
+    {
+      message:
+        "Use exactly one edit mode: `delete` with an explicit non-SKILL.md `file`, `content`, or `oldText` with `newText`. Only replacement may set `replaceAll`.",
+    },
+  ),
+);
+const SkillConfigureAction = SkillConfigure.pipe(
+  Schema.refine(
+    (
+      action,
+    ): action is SkillConfigure &
+      (
+        | { readonly locationChange: NonNullable<SkillConfigure["locationChange"]> }
+        | { readonly bindingScope: SkillBindingScope }
+        | {
+            readonly locationChange?: never;
+            readonly policy: SkillUpdatePolicy;
+            readonly targetIds: ReadonlyArray<string>;
+          }
+      ) =>
+      action.locationChange !== undefined ||
+      action.bindingScope !== undefined ||
+      (action.policy !== undefined && action.targetIds !== undefined),
+    {
+      message: "Provide a location change, binding scope, or both policy and target IDs.",
+      toJsonSchema: () => ({
+        anyOf: [
+          { required: ["locationChange"] },
+          { required: ["bindingScope"] },
+          { required: ["policy", "targetIds"] },
+        ],
+      }),
+    },
+  ),
+);
+const SharedSkillActions = [
   Schema.Struct({ type: Schema.Literal("refresh") }),
   Schema.Struct({
     type: Schema.Literal("install"),
@@ -240,36 +300,7 @@ export const SkillAction = Schema.Union([
     skill: Schema.String,
   }),
   Schema.Struct({ type: Schema.Literal("policy"), id: SkillKey, policy: SkillUpdatePolicy }),
-  SkillConfigure.pipe(
-    Schema.refine(
-      (
-        action,
-      ): action is SkillConfigure &
-        (
-          | { readonly locationChange: NonNullable<SkillConfigure["locationChange"]> }
-          | { readonly bindingScope: SkillBindingScope }
-          | {
-              readonly locationChange?: never;
-              readonly policy: SkillUpdatePolicy;
-              readonly targetIds: ReadonlyArray<string>;
-            }
-        ) =>
-        action.locationChange !== undefined ||
-        action.bindingScope !== undefined ||
-        (action.policy !== undefined && action.targetIds !== undefined),
-      {
-        message: "Provide a location change, binding scope, or both policy and target IDs.",
-        toJsonSchema: () => ({
-          anyOf: [
-            { required: ["locationChange"] },
-            { required: ["bindingScope"] },
-            { required: ["policy", "targetIds"] },
-          ],
-        }),
-      },
-    ),
-  ),
-  Schema.Struct({ type: Schema.Literal("source.save"), source: SkillSource }),
+  SkillConfigureAction,
   Schema.Struct({ type: Schema.Literal("source.prepare"), sourceId: SkillKey }),
   Schema.Struct({ type: Schema.Literal("source.check"), sourceId: SkillKey }),
   Schema.Struct({ type: Schema.Literal("source.remove"), sourceId: SkillKey }),
@@ -280,6 +311,19 @@ export const SkillAction = Schema.Union([
     targetId: Schema.String,
     enabled: Schema.Boolean,
   }),
+] as const;
+export const SkillAction = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("copy"),
+    name: SkillKey,
+    directory: Schema.String,
+    digest: SkillKey,
+    workKey: SkillKey,
+    origin: Schema.optionalKey(SkillCopyOrigin),
+  }),
+  SkillEditAction,
+  Schema.Struct({ type: Schema.Literal("source.save"), source: SkillSource }),
+  ...SharedSkillActions,
 ]).annotate({ identifier: "SkillAction" });
 export type SkillAction = typeof SkillAction.Type;
 export const SkillMutation = Schema.Union([
@@ -290,6 +334,21 @@ export const SkillMutation = Schema.Union([
   }),
 ]);
 export type SkillMutation = typeof SkillMutation.Type;
+// What an agent may call: the internal `copy` job and read-only source health stay hidden.
+export const SkillAgentAction = Schema.Union([
+  SkillAgentEditAction,
+  Schema.Struct({ type: Schema.Literal("source.save"), source: SkillSourceInput }),
+  ...SharedSkillActions,
+]).annotate({ identifier: "SkillAction" });
+export type SkillAgentAction = typeof SkillAgentAction.Type;
+export const SkillAgentMutation = Schema.Union([
+  SkillAgentAction,
+  Schema.Struct({
+    type: Schema.Literal("batch"),
+    operations: Schema.Array(SkillAgentAction).check(Schema.isMaxLength(200)),
+  }),
+]);
+export type SkillAgentMutation = typeof SkillAgentMutation.Type;
 export const SkillJob = Schema.Struct({
   id: Schema.String,
   input: SkillAction,
@@ -337,7 +396,31 @@ export const SkillSnapshot = Schema.Struct({
 export type SkillSnapshot = typeof SkillSnapshot.Type;
 const SkillAdoptInspect = Schema.Struct({ type: Schema.Literal("adopt"), path: Schema.String });
 const SkillDiffInspect = Schema.Struct({ type: Schema.Literal("diff"), id: SkillKey });
-export const SkillAgentInspect = Schema.Union([SkillAdoptInspect, SkillDiffInspect]);
+const SkillRangeInspect = {
+  startLine: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  maxLines: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2000 }))),
+} as const;
+const SkillAgentViewInspectFields = Schema.Struct({
+  type: Schema.Literal("view"),
+  id: Schema.optionalKey(SkillKey),
+  path: Schema.optionalKey(Schema.String),
+  file: Schema.optionalKey(Schema.String),
+  ...SkillRangeInspect,
+});
+type SkillAgentViewInspectInput = typeof SkillAgentViewInspectFields.Type;
+const SkillAgentViewInspect = SkillAgentViewInspectFields.pipe(
+  Schema.refine(
+    (input): input is SkillAgentViewInspectInput =>
+      (input.id !== undefined) !== (input.path !== undefined),
+    { message: "Provide exactly one of `id` or `path` when viewing a skill." },
+  ),
+);
+export const SkillAgentInspect = Schema.Union([
+  SkillAdoptInspect,
+  SkillDiffInspect,
+  SkillAgentViewInspect,
+]);
+export type SkillAgentInspect = typeof SkillAgentInspect.Type;
 export const SkillInspect = Schema.Union([
   SkillAdoptInspect,
   SkillDiffInspect,
@@ -345,6 +428,7 @@ export const SkillInspect = Schema.Union([
     type: Schema.Literal("view"),
     source: SkillCopySource,
     file: Schema.optionalKey(Schema.String),
+    ...SkillRangeInspect,
   }),
 ]);
 export type SkillInspect = typeof SkillInspect.Type;

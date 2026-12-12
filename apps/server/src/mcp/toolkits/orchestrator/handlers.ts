@@ -1,4 +1,10 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  OrchestratorMcpFailure,
+  type SkillAgentInspect,
+  type SkillCopySource,
+  type SkillInspect,
+  type SkillManagerError,
+} from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -20,43 +26,49 @@ const groupsHidden = Effect.map(
   (scope) => scope.threadGroups !== true,
 );
 const withoutGroup = <T extends { readonly group?: unknown }>({ group: _, ...thread }: T) => thread;
+const mapSkillError = (error: SkillManagerError) =>
+  new OrchestratorMcpFailure({
+    code: "orchestration_error",
+    message: error.diagnostics ? `${error.message} ${error.diagnostics}` : error.message,
+  });
+const skillInspectSource = (inspection: Extract<SkillAgentInspect, { type: "view" }>) => {
+  if (inspection.id !== undefined) return { id: inspection.id } satisfies SkillCopySource;
+  return { path: inspection.path ?? "" } satisfies SkillCopySource;
+};
+const toSkillInspect = (inspection: SkillAgentInspect): SkillInspect => {
+  if (inspection.type !== "view") return inspection;
+  return {
+    type: "view",
+    source: skillInspectSource(inspection),
+    ...(inspection.file !== undefined ? { file: inspection.file } : {}),
+    ...(inspection.startLine !== undefined ? { startLine: inspection.startLine } : {}),
+    ...(inspection.maxLines !== undefined ? { maxLines: inspection.maxLines } : {}),
+  };
+};
 
 const handlers = {
   list_managed_skills: McpToolAccess.reads(() =>
     Effect.gen(function* () {
       const service = yield* SkillManager.SkillManager;
-      return yield* service.snapshot.pipe(
-        Effect.mapError(
-          (error) =>
-            new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-        ),
-      );
+      return yield* service.snapshot.pipe(Effect.mapError(mapSkillError));
     }),
   ),
   inspect_skill: McpToolAccess.writesEnvironment(({ inspection }) =>
     Effect.gen(function* () {
       const service = yield* SkillManager.SkillManager;
       return yield* service
-        .inspect(inspection)
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-          ),
-        );
+        .inspect(toSkillInspect(inspection))
+        .pipe(Effect.mapError(mapSkillError));
     }),
   ),
   manage_skills: McpToolAccess.writesEnvironment(({ operation }) =>
     Effect.gen(function* () {
       const service = yield* SkillManager.SkillManager;
-      yield* service
-        .mutate(operation)
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-          ),
-        );
+      if (operation.type === "edit") {
+        const result = yield* service.edit(operation).pipe(Effect.mapError(mapSkillError));
+        return { queued: false, digest: result.digest };
+      }
+      yield* service.mutate(operation).pipe(Effect.mapError(mapSkillError));
       return { queued: true };
     }),
   ),

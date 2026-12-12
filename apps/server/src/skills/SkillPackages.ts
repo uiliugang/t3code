@@ -45,6 +45,32 @@ interface PackageFile {
   readonly hash: string;
   readonly text: string;
 }
+export const MAX_SKILL_TEXT_FILE_BYTES = 256 * 1024;
+const RESERVED_SKILL_SEGMENTS = new Set([".git", "node_modules", ".cache"]);
+/** A portable, package-relative path, or English diagnostics the caller can surface. */
+export function validateRelativeSkillPath(
+  relativePath: string,
+  options?: { readonly forbidReserved?: boolean },
+): string | null {
+  if (relativePath.length === 0) return "A skill file path is required.";
+  if (/^[/\\]|[/\\]$/.test(relativePath))
+    return "Skill file paths must be relative and cannot start or end with a separator.";
+  if (/[\\:\0]/.test(relativePath))
+    return "Skill file paths cannot contain a backslash, `:` or NUL bytes.";
+  const segments = relativePath.split("/");
+  if (segments.some((segment) => segment === "" || segment === "." || segment === ".."))
+    return "Skill file paths cannot contain empty, `.` or `..` segments.";
+  if (options?.forbidReserved) {
+    const name = segments.at(-1) ?? "";
+    if (
+      segments.some((segment) => RESERVED_SKILL_SEGMENTS.has(segment)) ||
+      name === ".DS_Store" ||
+      (segments.at(-2) === "__pycache__" && name.endsWith(".pyc"))
+    )
+      return "This skill file path is reserved for skill tooling.";
+  }
+  return null;
+}
 interface PackageContents {
   readonly name: string;
   readonly description: string;
@@ -69,6 +95,7 @@ export class SkillPackages extends Context.Service<
     readonly readFileText: (
       directory: string,
       relativePath: string,
+      options?: { readonly startLine?: number; readonly maxLines?: number },
     ) => Effect.Effect<{ readonly text: string; readonly truncated: boolean }, SkillManagerError>;
     readonly matchesDigest: (
       pkg: PackageContents,
@@ -438,14 +465,16 @@ const make = Effect.gen(function* () {
   const readFileText = Effect.fn("SkillPackages.readFileText")(function* (
     directory: string,
     relativePath: string,
+    options?: { readonly startLine?: number; readonly maxLines?: number },
   ) {
+    const problem = validateRelativeSkillPath(relativePath);
+    if (problem)
+      return yield* new SkillManagerError({
+        operation: "inspect",
+        reason: "invalid-package",
+        diagnostics: problem,
+      });
     const segments = relativePath.split("/");
-    if (
-      segments.some(
-        (segment) => !segment || segment === "." || segment === ".." || /[\\:\0]/.test(segment),
-      )
-    )
-      return yield* new SkillManagerError({ operation: "inspect", reason: "invalid-package" });
     const sourceRoot = yield* fs.realPath(directory);
     const candidate = path.join(sourceRoot, ...segments);
     if (!(yield* fs.exists(candidate)))
@@ -456,11 +485,25 @@ const make = Effect.gen(function* () {
     const info = yield* fs.stat(real);
     if (info.type !== "File")
       return yield* new SkillManagerError({ operation: "inspect", reason: "invalid-package" });
-    const maxBytes = 256 * 1024;
-    if (Number(info.size) > maxBytes) return { text: "", truncated: true };
+    if (Number(info.size) > MAX_SKILL_TEXT_FILE_BYTES) return { text: "", truncated: true };
     const contents = yield* fs.readFile(real);
-    if (contents.length > maxBytes || contents.includes(0)) return { text: "", truncated: true };
-    return { text: new TextDecoder().decode(contents), truncated: false };
+    if (contents.length > MAX_SKILL_TEXT_FILE_BYTES || contents.includes(0))
+      return { text: "", truncated: true };
+    const fullText = new TextDecoder().decode(contents);
+    if (options?.startLine === undefined && options?.maxLines === undefined)
+      return { text: fullText, truncated: false };
+    const lines =
+      fullText === ""
+        ? []
+        : (fullText.match(/[^\r\n]*(?:\r?\n|$)/g) ?? []).filter(
+            (line, index, all) => !(index === all.length - 1 && line === ""),
+          );
+    const start = Math.max(0, (options.startLine ?? 1) - 1);
+    const end =
+      options.maxLines === undefined
+        ? lines.length
+        : Math.min(lines.length, start + options.maxLines);
+    return { text: lines.slice(start, end).join(""), truncated: end < lines.length };
   }, Effect.mapError(mapError));
   const matchesDigest = Effect.fn("SkillPackages.matchesDigest")(function* (
     pkg: PackageContents,

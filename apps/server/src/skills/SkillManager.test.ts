@@ -20,6 +20,7 @@ import {
   SkillJob,
   SkillSnapshot,
   type ServerSettings,
+  type SkillEditAction,
   type SkillTarget,
 } from "@t3tools/contracts";
 import { skillSelection } from "@t3tools/shared/skillsUi";
@@ -2588,5 +2589,442 @@ if (selected === "*" || !selected) {
           "Hello world",
         );
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("views managed files by line range without the original import locator", () =>
+    Effect.gen(function* () {
+      const { fs, source, manager, install } = yield* harness;
+      const body = Array.from({ length: 5 }, (_, index) => `line-${index + 1}\n`).join("");
+      yield* fs.writeFileString(
+        `${source}/SKILL.md`,
+        `---\nname: review\ndescription: Review a change\n---\n${body}`,
+      );
+      yield* fs.makeDirectory(`${source}/references`, { recursive: true });
+      yield* fs.writeFileString(`${source}/references/guide.md`, "alpha\nbeta\ngamma\n");
+      yield* install;
+      const id = (yield* manager.snapshot).skills[0]!.id;
+
+      const paged = yield* manager.inspect({
+        type: "view",
+        source: { id },
+        file: "SKILL.md",
+        startLine: 5,
+        maxLines: 2,
+      });
+      expect(paged.files.find((file) => file.path === "SKILL.md")?.after).toBe("line-1\nline-2\n");
+      expect(paged.truncated).toBe(true);
+      expect(
+        paged.files.filter((file) => file.path !== "SKILL.md").every((file) => file.after === ""),
+      ).toBe(true);
+
+      const reference = yield* manager.inspect({
+        type: "view",
+        source: { id },
+        file: "references/guide.md",
+        startLine: 2,
+      });
+      expect(reference.files.find((file) => file.path === "references/guide.md")?.after).toBe(
+        "beta\ngamma\n",
+      );
+      expect(reference.truncated).toBe(false);
+
+      for (const file of ["../escape.txt", "/etc/passwd", "references\\guide.md"]) {
+        const result = yield* manager
+          .inspect({ type: "view", source: { id }, file })
+          .pipe(Effect.result);
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") expect(result.failure.reason).toBe("invalid-package");
+      }
+
+      // A managed copy stays readable after its import locator disappears.
+      yield* fs.remove(source, { recursive: true });
+      const offline = yield* manager.inspect({ type: "view", source: { id } });
+      expect(offline.files.find((file) => file.path === "SKILL.md")?.after).toContain("line-5");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("edits managed text, pins the result, and keeps job history free of file bodies", () =>
+    Effect.gen(function* () {
+      const { fs, target, refreshed, manager, install, busy } = yield* harness;
+      yield* install;
+      const original = (yield* manager.snapshot).skills[0]!;
+      const digest = original.activeDigest!;
+      const next = "---\nname: review\ndescription: Updated review\n---\nBody v1\n";
+
+      const first = yield* manager.edit({ type: "edit", id: original.id, digest, content: next });
+      expect(first.digest).not.toBe(digest);
+      const edited = (yield* manager.snapshot).skills[0]!;
+      expect(edited).toMatchObject({
+        activeDigest: first.digest,
+        description: "Updated review",
+        policy: "pinned",
+        policyOrigin: "explicit",
+        status: "ready",
+      });
+      expect(edited.versions.map((version) => version.digest)).toEqual(
+        expect.arrayContaining([digest, first.digest]),
+      );
+      expect(yield* fs.readFileString(`${target}/review/SKILL.md`)).toBe(next);
+      expect((yield* Ref.get(refreshed)).map((target) => target.id)).toContain("fixture");
+      const job = (yield* manager.snapshot).jobs?.find((entry) => entry.input.type === "edit");
+      expect(job?.status).toBe("completed");
+      expect(job?.afterDigest).toBe(first.digest);
+      expect(job?.input).toEqual({ type: "edit", id: original.id, digest });
+      expect(JSON.stringify((yield* manager.snapshot).jobs)).not.toContain("Body v1");
+
+      // Edits apply immediately even while agents are busy; an edit is not a background update.
+      yield* Ref.set(busy, true);
+      const second = yield* manager.edit({
+        type: "edit",
+        id: original.id,
+        digest: first.digest,
+        oldText: "Body v1",
+        newText: "Body v2",
+      });
+      expect(second.digest).not.toBe(first.digest);
+      expect(yield* fs.readFileString(`${target}/review/SKILL.md`)).toContain("Body v2");
+      expect((yield* manager.snapshot).skills[0]?.activeDigest).toBe(second.digest);
+      yield* Ref.set(busy, false);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("replaces text literally, creates nested files, deletes them, and keeps modes", () =>
+    Effect.gen(function* () {
+      const { fs, source, target, manager, install } = yield* harness;
+      yield* fs.chmod(`${source}/script.sh`, 0o755);
+      yield* fs.writeFileString(`${source}/notes.txt`, "one two two\n");
+      yield* install;
+      const id = (yield* manager.snapshot).skills[0]!.id;
+      let digest = (yield* manager.snapshot).skills[0]!.activeDigest!;
+
+      const replaced = yield* manager.edit({
+        type: "edit",
+        id,
+        digest,
+        file: "notes.txt",
+        oldText: "one",
+        newText: "$& $1",
+      });
+      expect(yield* fs.readFileString(`${target}/review/notes.txt`)).toBe("$& $1 two two\n");
+
+      const ambiguous = yield* manager
+        .edit({
+          type: "edit",
+          id,
+          digest: replaced.digest,
+          file: "notes.txt",
+          oldText: "two",
+          newText: "x",
+        })
+        .pipe(Effect.result);
+      expect(ambiguous._tag).toBe("Failure");
+      if (ambiguous._tag === "Failure") expect(ambiguous.failure.reason).toBe("conflict");
+      expect(yield* fs.readFileString(`${target}/review/notes.txt`)).toBe("$& $1 two two\n");
+
+      const all = yield* manager.edit({
+        type: "edit",
+        id,
+        digest: replaced.digest,
+        file: "notes.txt",
+        oldText: "two",
+        newText: "z",
+        replaceAll: true,
+      });
+      expect(yield* fs.readFileString(`${target}/review/notes.txt`)).toBe("$& $1 z z\n");
+
+      const script = yield* manager.edit({
+        type: "edit",
+        id,
+        digest: all.digest,
+        file: "script.sh",
+        oldText: "first",
+        newText: "second",
+      });
+      expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("second");
+      expect(((yield* fs.stat(`${target}/review/script.sh`)).mode & 0o777).toString(8)).toBe("755");
+
+      const created = yield* manager.edit({
+        type: "edit",
+        id,
+        digest: script.digest,
+        file: "references/deep/guide.md",
+        content: "deep\n",
+      });
+      expect(yield* fs.readFileString(`${target}/review/references/deep/guide.md`)).toBe("deep\n");
+
+      const deleted = yield* manager.edit({
+        type: "edit",
+        id,
+        digest: created.digest,
+        file: "references/deep/guide.md",
+        delete: true,
+      });
+      expect(yield* fs.exists(`${target}/review/references`)).toBe(false);
+
+      const removedScript = yield* manager.edit({
+        type: "edit",
+        id,
+        digest: deleted.digest,
+        file: "script.sh",
+        delete: true,
+      });
+      expect(yield* fs.exists(`${target}/review/script.sh`)).toBe(false);
+      digest = removedScript.digest;
+      expect((yield* manager.snapshot).skills[0]?.activeDigest).toBe(digest);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("rejects unsafe, stale, or invalid edits without damaging the active skill", () =>
+    Effect.gen(function* () {
+      const { fs, directory, source, stateDir, target, manager, install } = yield* harness;
+      yield* fs.writeFileString(`${source}/blob.bin`, "a\u0000b");
+      yield* install;
+      const id = (yield* manager.snapshot).skills[0]!.id;
+      const originalDigest = (yield* manager.snapshot).skills[0]!.activeDigest!;
+      const originalText = yield* fs.readFileString(`${target}/review/SKILL.md`);
+      const advanced = yield* manager.edit({
+        type: "edit",
+        id,
+        digest: originalDigest,
+        oldText: "Review it.",
+        newText: "Review carefully.",
+      });
+      const kept = yield* fs.readFileString(`${target}/review/SKILL.md`);
+      const reject = (action: SkillEditAction, reason: string) =>
+        Effect.gen(function* () {
+          const result = yield* manager.edit(action).pipe(Effect.result);
+          expect(result._tag).toBe("Failure");
+          if (result._tag === "Failure") expect(result.failure.reason).toBe(reason);
+        });
+      const content = (overrides: Partial<SkillEditAction>): SkillEditAction => ({
+        type: "edit",
+        id,
+        digest: advanced.digest,
+        content: "x",
+        ...overrides,
+      });
+
+      yield* reject(
+        { type: "edit", id, digest: originalDigest, content: "stale\n" },
+        "candidate-changed",
+      );
+      for (const file of [
+        "../escape.txt",
+        "/absolute.txt",
+        "dir\\file.txt",
+        "nul\u0000name.txt",
+        ".git/config",
+        ".cache/artifact",
+        "node_modules/pkg/index.js",
+        ".DS_Store",
+        "__pycache__/module.pyc",
+      ])
+        yield* reject(content({ file }), "invalid-package");
+      yield* reject({ type: "edit", id, digest: advanced.digest, delete: true }, "invalid-package");
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, file: "SKILL.md", delete: true },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, content: "x", oldText: "y", newText: "z" },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, content: "x", replaceAll: true },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, oldText: "Review" },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, oldText: "", newText: "x" },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, content: "a\u0000b" },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, content: "x".repeat(300 * 1024) },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, oldText: "absent", newText: "x" },
+        "conflict",
+      );
+      yield* reject(
+        {
+          type: "edit",
+          id,
+          digest: advanced.digest,
+          content: "---\nname: renamed\ndescription: Renamed\n---\n",
+        },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, content: "# no frontmatter\n" },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id, digest: advanced.digest, file: "blob.bin", oldText: "a", newText: "c" },
+        "invalid-package",
+      );
+      yield* reject(
+        { type: "edit", id: "missing-skill", digest: advanced.digest, content: "x" },
+        "not-found",
+      );
+      expect(yield* fs.readFileString(`${target}/review/SKILL.md`)).toBe(kept);
+      expect((yield* manager.snapshot).skills[0]?.status).toBe("ready");
+
+      // A tampered active link never falls back to reading or writing storage.
+      const outside = `${directory}/outside-skill`;
+      yield* fs.makeDirectory(outside, { recursive: true });
+      yield* fs.writeFileString(
+        `${outside}/SKILL.md`,
+        "---\nname: review\ndescription: Outside\n---\n",
+      );
+      const activeLink = `${stateDir}/skills/active/${id}`;
+      yield* fs.remove(activeLink);
+      yield* fs.symlink(outside, activeLink);
+      const view = yield* manager.inspect({ type: "view", source: { id } }).pipe(Effect.result);
+      expect(view._tag).toBe("Failure");
+      if (view._tag === "Failure") expect(view.failure.reason).toBe("invalid-package");
+      const edit = yield* manager
+        .edit({ type: "edit", id, digest: advanced.digest, content: "x" })
+        .pipe(Effect.result);
+      expect(edit._tag).toBe("Failure");
+      if (edit._tag === "Failure") expect(edit.failure.reason).toBe("invalid-package");
+      expect(originalText).toContain("Review it.");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("edits snapshot-only skills and applies edits queued inside a batch", () =>
+    Effect.gen(function* () {
+      const { fs, directory, source, manager } = yield* harness;
+      const original = `${directory}/local-only`;
+      yield* fs.copy(source, original);
+      yield* fs.writeFileString(
+        `${original}/SKILL.md`,
+        "---\nname: local-only\ndescription: Local skill\n---\nsnapshot body\n",
+      );
+      const preview = yield* manager.inspect({ type: "adopt", path: `${original}/SKILL.md` });
+      yield* manager.mutate({
+        type: "adopt",
+        path: `${original}/SKILL.md`,
+        digest: preview.digest,
+        mode: "takeover",
+        targetIds: [],
+      });
+      yield* manager.drain;
+      const adopted = (yield* manager.snapshot).skills[0]!;
+      expect(adopted.snapshotOnly).toBe(true);
+      yield* manager.mutate({ type: "check", id: adopted.id });
+      yield* manager.drain;
+      const missingSource = (yield* manager.snapshot).skills[0]!;
+      expect(missingSource.failureReason).toBe("needs-source");
+
+      const edited = yield* manager.edit({
+        type: "edit",
+        id: adopted.id,
+        digest: missingSource.activeDigest!,
+        oldText: "snapshot body",
+        newText: "edited snapshot",
+      });
+      const view = yield* manager.inspect({ type: "view", source: { id: adopted.id } });
+      expect(view.files.find((file) => file.path === "SKILL.md")?.after).toContain(
+        "edited snapshot",
+      );
+
+      yield* manager.mutate({
+        type: "batch",
+        operations: [
+          {
+            type: "edit",
+            id: adopted.id,
+            digest: edited.digest,
+            file: "extra.md",
+            content: "batched\n",
+          },
+        ],
+      });
+      yield* manager.drain;
+      const batched = (yield* manager.snapshot).skills[0]!;
+      expect(batched.activeDigest).not.toBe(edited.digest);
+      const batchView = yield* manager.inspect({ type: "view", source: { id: adopted.id } });
+      expect(batchView.files.find((file) => file.path === "extra.md")?.after).toBe("batched\n");
+      const editJobs = (yield* manager.snapshot).jobs?.filter((job) => job.input.type === "edit");
+      expect(editJobs?.length).toBe(2);
+      expect(
+        editJobs?.every(
+          (job) =>
+            job.input.type === "edit" &&
+            job.input.content === undefined &&
+            job.input.oldText === undefined,
+        ),
+      ).toBe(true);
+      expect(editJobs?.every((job) => job.status === "completed")).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("keeps rollback, upstream checks, unmanage and remove coherent after edits", () =>
+    Effect.gen(function* () {
+      const { fs, source, target, manager, install } = yield* harness;
+      yield* install;
+      const id = (yield* manager.snapshot).skills[0]!.id;
+      const originalDigest = (yield* manager.snapshot).skills[0]!.activeDigest!;
+      const originalText = yield* fs.readFileString(`${target}/review/SKILL.md`);
+      const editedText = "---\nname: review\ndescription: Edited\n---\nLocal edit\n";
+      const edited = yield* manager.edit({
+        type: "edit",
+        id,
+        digest: originalDigest,
+        content: editedText,
+      });
+      expect((yield* manager.snapshot).skills[0]?.policy).toBe("pinned");
+
+      // A pinned local edit is not replaced by an upstream check.
+      yield* manager.mutate({ type: "check", id });
+      yield* manager.drain;
+      const checked = (yield* manager.snapshot).skills[0]!;
+      expect(checked.activeDigest).toBe(edited.digest);
+      expect(checked.availableDigest).toBe(originalDigest);
+      expect(checked.status).toBe("ready");
+      expect(yield* fs.readFileString(`${target}/review/SKILL.md`)).toBe(editedText);
+
+      yield* manager.mutate({ type: "rollback", id, digest: originalDigest });
+      yield* manager.drain;
+      expect((yield* manager.snapshot).skills[0]?.activeDigest).toBe(originalDigest);
+      expect(yield* fs.readFileString(`${target}/review/SKILL.md`)).toBe(originalText);
+
+      const again = yield* manager.edit({
+        type: "edit",
+        id,
+        digest: originalDigest,
+        content: editedText,
+      });
+      yield* manager.mutate({ type: "unmanage", id, restore: false });
+      yield* manager.drain;
+      expect((yield* manager.snapshot).skills).toEqual([]);
+      expect(yield* fs.readFileString(`${target}/review/SKILL.md`)).toBe(editedText);
+      expect(again.digest).toBeDefined();
+
+      yield* fs.remove(`${target}/review`, { recursive: true });
+      yield* install;
+      const reinstalled = (yield* manager.snapshot).skills[0]!;
+      yield* manager.edit({
+        type: "edit",
+        id: reinstalled.id,
+        digest: reinstalled.activeDigest!,
+        oldText: "Review it.",
+        newText: "Removable.",
+      });
+      yield* manager.mutate({ type: "remove", id: reinstalled.id });
+      yield* manager.drain;
+      expect((yield* manager.snapshot).skills).toEqual([]);
+      expect(yield* fs.exists(`${target}/review`)).toBe(false);
+      // The original source is untouched by managed edits.
+      expect(yield* fs.readFileString(`${source}/SKILL.md`)).toContain("Review it.");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });
