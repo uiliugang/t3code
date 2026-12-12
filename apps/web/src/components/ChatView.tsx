@@ -1,5 +1,6 @@
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
 import {
+  ArrowLeftIcon,
   Globe2,
   TerminalSquare,
   Files,
@@ -12,7 +13,7 @@ import {
 import { useUiTranslation } from "../hooks/useUiTranslation";
 import { m } from "../i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -105,7 +106,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
-  AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
@@ -296,21 +296,10 @@ import {
 } from "../hooks/useSettings";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
-import {
-  canAcceptBotSupervisionDrop as isBotSupervisionDropTargetEligible,
-  filterNonBotProjects,
-  isBotSupervisionEligible,
-  isThreadSupervisedByBot,
-} from "../lib/bot";
-import { updateBotSupervision } from "../lib/botSupervisionUpdates";
+import { filterNonBotProjects } from "../lib/bot";
 import { BotPetIcon } from "./bot/BotPetIcon";
-import { BotSupervisionDropOverlay } from "./bot/BotSupervisionDragGhost";
-import {
-  botSupervisionDropTargetProps,
-  useBotSupervisionDragGhost,
-  useBotSupervisionDrop,
-  type BotSupervisionDragPayload,
-} from "./bot/botSupervisionDrag";
+import { DraftBotSupervisionToggle } from "./bot/DraftBotSupervisionToggle";
+import { useNavigateToMainApp } from "./sidebar/mainAppLocation";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useWorktreeRepositoryChoices } from "../hooks/useWorktreeRepositoryChoices";
@@ -366,7 +355,6 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import {
-  readEnvironmentServerSettings,
   readProjects,
   readThreadShells,
   resolveThreadDetailRef,
@@ -467,6 +455,7 @@ import {
 } from "./chat/draftHeroTransition";
 import {
   buildLocalDraftThread,
+  deriveBotMentionReceiptMessageIds,
   deriveCommittedServerUserMessageIds,
   deriveTimelineWorking,
   dismissBranchMismatchForSession,
@@ -705,7 +694,7 @@ export default function ChatView(props: ChatViewProps) {
     reportFailure: false,
   });
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
-  const canWriteServerSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const navigateToMainApp = useNavigateToMainApp();
   const setThreadRuntimeMode = useOrchestrationCommand(threadEnvironment.setRuntimeMode, {
     reportFailure: false,
   });
@@ -840,6 +829,7 @@ export default function ChatView(props: ChatViewProps) {
         }),
     };
   })() as MessagesTimelineHistoryControls | undefined;
+  const botMentionReceiptMessageIds = deriveBotMentionReceiptMessageIds(serverVisibleTurnItems);
   const committedServerMessageIds = deriveCommittedServerUserMessageIds(serverVisibleTurnItems);
   // Queued messages have no turn item until starting, so cancellation must retire their optimistic rows
   // separately.
@@ -1546,119 +1536,6 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadShell?.archivedAt === null &&
     settings.botEnabled === true &&
     settings.botThreadId === activeThread?.id;
-  const botSupervisionDropRef = useRef<HTMLDivElement>(null);
-  const botSupervisionDragGhost = useBotSupervisionDragGhost();
-  const canAcceptBotSupervisionDrop = isBotSupervisionDropTargetEligible({
-    isServerThread,
-    embedded,
-    botPage,
-    isActiveBot,
-    thread: activeThread,
-  });
-  const isCurrentThreadSupervisedByBot =
-    isServerThread &&
-    activeThread !== undefined &&
-    isBotSupervisionEligible(activeThread, settings) &&
-    isThreadSupervisedByBot(activeThread.id, settings);
-  const isBotSupervisionDragOver =
-    canAcceptBotSupervisionDrop &&
-    botSupervisionDragGhost !== null &&
-    botSupervisionDragGhost.overTargetKey === routeThreadKey;
-  const handleBotSupervisionDrop = async (
-    payload: BotSupervisionDragPayload,
-    isActive: () => boolean,
-  ) => {
-    if (!canAcceptBotSupervisionDrop || activeThread === undefined) return;
-    const targetEnvironmentId = activeThread.environmentId;
-    const targetThreadId = activeThread.id;
-    if (payload.environmentId !== targetEnvironmentId) {
-      toastManager.add({
-        type: "warning",
-        title: m(msg`${{ name: payload.botName }} belongs to another environment`),
-        data: {
-          leadingIcon: <BotPetIcon icon={payload.botIcon} status="attention" />,
-        },
-      });
-      return;
-    }
-    const envSettings = readEnvironmentServerSettings(targetEnvironmentId);
-    if (envSettings === null || !isBotSupervisionEligible(activeThread, envSettings)) {
-      return;
-    }
-    const botName = effectiveBotName(envSettings.botName);
-    if (!readEnvironmentScope(targetEnvironmentId, AuthSettingsWriteScope)) {
-      toastManager.add({
-        type: "error",
-        title: m(msg`Failed to update ${{ name: botName }} supervision`),
-        description: m(msg("This connection cannot change server settings.")),
-      });
-      return;
-    }
-    if (isThreadSupervisedByBot(targetThreadId, envSettings)) {
-      toastManager.add({
-        type: "info",
-        title: m(msg`${{ name: botName }} is already supervising this thread`),
-        data: {
-          leadingIcon: <BotPetIcon icon={envSettings.botIcon} status="working" />,
-        },
-      });
-      return;
-    }
-    const result = await updateBotSupervision(targetEnvironmentId, targetThreadId, "resume");
-    if (!isActive()) return;
-    if (result === null) return;
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        toastManager.add({
-          type: "error",
-          title: m(msg`Failed to update ${{ name: botName }} supervision`),
-          description: thrownErrorMessage(squashAtomCommandFailure(result)),
-        });
-      }
-      return;
-    }
-    const toastId = toastManager.add({
-      type: "success",
-      title: m(msg`${{ name: botName }} is now supervising this thread`),
-      data: {
-        leadingIcon: <BotPetIcon icon={envSettings.botIcon} status="working" />,
-      },
-      actionProps: {
-        children: m(msg({ context: "verb, pause bot supervision" })`Pause`),
-        onClick: () => {
-          toastManager.close(toastId);
-          if (!readEnvironmentScope(targetEnvironmentId, AuthSettingsWriteScope)) {
-            toastManager.add({
-              type: "error",
-              title: m(msg`Failed to update ${{ name: botName }} supervision`),
-              description: m(msg("This connection cannot change server settings.")),
-            });
-            return;
-          }
-          void updateBotSupervision(targetEnvironmentId, targetThreadId, "pause").then(
-            (pauseResult) => {
-              if (pauseResult === null) return;
-              if (pauseResult._tag === "Failure" && !isAtomCommandInterrupted(pauseResult)) {
-                toastManager.add({
-                  type: "error",
-                  title: m(msg`Failed to update ${{ name: botName }} supervision`),
-                  description: thrownErrorMessage(squashAtomCommandFailure(pauseResult)),
-                });
-              }
-            },
-          );
-        },
-      },
-    });
-  };
-  useBotSupervisionDrop(
-    botSupervisionDropRef,
-    environmentId,
-    routeThreadKey,
-    (payload, isActive) => {
-      void handleBotSupervisionDrop(payload, isActive);
-    },
-  );
   const handleNewThreadInActiveProject = () => {
     if (isActiveBot) {
       const candidates = filterNonBotProjects(
@@ -1997,6 +1874,7 @@ export default function ChatView(props: ChatViewProps) {
     activeLatestRun,
     latestUserMessageId:
       serverProjection?.messages.findLast((message) => message.role === "user")?.id ?? null,
+    botMentionReceiptMessageIds,
     phase,
     activePendingApproval: activePendingApproval?.requestId ?? null,
     activePendingUserInput: activePendingUserInput?.requestId ?? null,
@@ -4401,6 +4279,22 @@ export default function ChatView(props: ChatViewProps) {
             {botPage ? (
               <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-2">
+                  <SharedTooltipTrigger
+                    render={<span className="flex shrink-0" />}
+                    label={gt`Return from ${{ name: botDisplayName }}`}
+                    side="bottom"
+                  >
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      className="shrink-0 [-webkit-app-region:no-drag]"
+                      aria-label={gt`Return from ${{ name: botDisplayName }}`}
+                      onClick={() => void navigateToMainApp()}
+                    >
+                      <ArrowLeftIcon className="size-4" aria-hidden strokeWidth={1.5} />
+                    </Button>
+                  </SharedTooltipTrigger>
                   <BotPetIcon
                     icon={settings.botIcon}
                     status={
@@ -4475,17 +4369,7 @@ export default function ChatView(props: ChatViewProps) {
         )}
         {botSubHeader === null || botSubHeader === undefined ? null : botSubHeader}
 
-        <div
-          ref={botSupervisionDropRef}
-          {...(canAcceptBotSupervisionDrop
-            ? botSupervisionDropTargetProps(routeThreadKey, {
-                environmentId,
-                alreadySupervised: isCurrentThreadSupervisedByBot,
-                canManage: canWriteServerSettings,
-              })
-            : {})}
-          className="relative flex min-h-0 min-w-0 flex-1"
-        >
+        <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
             findOptions={{
               skills: timelineSkills,
@@ -4509,13 +4393,6 @@ export default function ChatView(props: ChatViewProps) {
           >
             <ThreadFind onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
-            {isBotSupervisionDragOver && botSupervisionDragGhost !== null ? (
-              <BotSupervisionDropOverlay
-                botName={botSupervisionDragGhost.botName}
-                botIcon={botSupervisionDragGhost.botIcon}
-                targetStatus={botSupervisionDragGhost.targetStatus}
-              />
-            ) : null}
             <ChatBannerLane
               environmentId={activeThread.environmentId}
               providerStatus={visibleProviderStatus}
@@ -4748,9 +4625,6 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
-                    {botComposerAccessory === null || botComposerAccessory === undefined
-                      ? null
-                      : botComposerAccessory}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
@@ -4828,7 +4702,8 @@ export default function ChatView(props: ChatViewProps) {
                                 routeKind={routeKind}
                                 routeThreadRef={routeThreadRef}
                                 draftId={draftId}
-                                hideBotBadge={embedded}
+                                hideBotBadge={embedded || botPage}
+                                botComposerAccessory={botComposerAccessory}
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadShell={activeThreadShell}
@@ -5050,21 +4925,38 @@ export default function ChatView(props: ChatViewProps) {
                                     ? {}
                                     : {
                                         trailing: (
-                                          <ComposerContextPermissions
-                                            environmentId={environmentId}
-                                            runtimeMode={runtimeMode}
-                                            supportedRuntimeModes={draftSupportedRuntimeModes(
-                                              activeProviderStatus?.supportedRuntimeModes,
-                                              multipleModelSelections,
-                                              providerStatuses,
-                                            )}
-                                            instanceId={draftRuntimeModeLimitsInstance(
-                                              activeProviderStatus?.instanceId,
-                                              multipleModelSelections,
-                                            )}
-                                            cwd={gitCwd}
-                                            onRuntimeModeChange={handleRuntimeModeChangeStable}
-                                          />
+                                          <div className="ms-auto flex min-w-0 shrink-0 items-center gap-1">
+                                            {routeKind === "draft" &&
+                                            draftId !== null &&
+                                            !embedded ? (
+                                              <DraftBotSupervisionToggle
+                                                draftId={draftId}
+                                                environmentId={environmentId}
+                                                disabled={
+                                                  (isSendBusy && !sendQueuesBehindSetup) ||
+                                                  (setupQueueSendThreadKey !== null &&
+                                                    setupQueueSendThreadKey === activeThreadKey) ||
+                                                  queuedRunEdit.isSaving ||
+                                                  isResuming
+                                                }
+                                              />
+                                            ) : null}
+                                            <ComposerContextPermissions
+                                              environmentId={environmentId}
+                                              runtimeMode={runtimeMode}
+                                              supportedRuntimeModes={draftSupportedRuntimeModes(
+                                                activeProviderStatus?.supportedRuntimeModes,
+                                                multipleModelSelections,
+                                                providerStatuses,
+                                              )}
+                                              instanceId={draftRuntimeModeLimitsInstance(
+                                                activeProviderStatus?.instanceId,
+                                                multipleModelSelections,
+                                              )}
+                                              cwd={gitCwd}
+                                              onRuntimeModeChange={handleRuntimeModeChangeStable}
+                                            />
+                                          </div>
                                         ),
                                       })}
                                 />

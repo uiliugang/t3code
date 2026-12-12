@@ -6023,12 +6023,6 @@
   "3bc4c18cfbf746e1": "This provider does not support multi-repository workspaces.",
   "2913733011424704": [["reason"], " Start a new thread to use this model."],
   "34fd3a406e968395": ["Review: ", ["label"]],
-  "7d1ef62c8d52d056": [["name"], " belongs to another environment"],
-  "c20515b04d978265": ["Failed to update ", ["name"], " supervision"],
-  "2f4606fe15639698": "This connection cannot change server settings.",
-  "4bcaf90389dd60fd": [["name"], " is already supervising this thread"],
-  "64b7358530bc5d5d": [["name"], " is now supervising this thread"],
-  "a950a7d145f44d2a": "Pause",
   "837993cecee361ca": "Conversation",
   "8199deb7ae65312b": "Parent thread",
   "0e6e50ef4a7327bf": "Step of the workflow run",
@@ -6060,6 +6054,7 @@
   "40fbe6a49d8e0c2b": "Diff",
   "3b14d39c5094189f": "Linked items",
   "1764defd1d3b1deb": "Device",
+  "d03c8102e89d7683": ["Return from ", ["name"]],
   "23b9335e655cc1be": "Unarchive",
   "e45dcf348dd8213e": "This connection cannot change threads.",
   "4cf9f622f256004d": "Workspace folder missing",
@@ -7047,6 +7042,7 @@
   "d83ad0e030e11756": "Project created",
   "34a59f5a86403a52": "Could not turn thread into a project",
   "47ceb9578c6420dc": "Failed to update auto-settle",
+  "c20515b04d978265": ["Failed to update ", ["name"], " supervision"],
   "2713f967f437f01d": "Failed to delete thread",
   "67869bdb794465ef": "Thread search results",
   "234faf7d865dd9e7": "Couldn't search thread messages",
@@ -7989,6 +7985,7 @@
   "80d6f348b2263cd0": "Setting saved on some environments",
   "e75521c17d51ef09": ["Saved on ", ["environments"], "."],
   "5ddd22b70b76ed3e": "Open in side panel",
+  "2f4606fe15639698": "This connection cannot change server settings.",
   "d496164500ab1b6d": "Path unavailable",
   "aed3c03f29d8a756": "This thread does not have a workspace path to copy.",
   "0b4cbe90b5ec4cd8": "Thread archived, but navigation failed",
@@ -8383,7 +8380,6 @@
       }
     ]
   ],
-  "d03c8102e89d7683": ["Return from ", ["name"]],
   "08ef1a7f3bc1e938": "Show in Bot details",
   "1ae0f59f32d82ff4": "Reset to default",
   "db60450b1e45f4ff": "Choose what to show",
@@ -8477,6 +8473,8 @@
       }
     ]
   ],
+  "2105740b46cddc71": "Needs decision",
+  "94e28c48e3ca85f0": "Running tasks",
   "869e07928ed8d357": "View",
   "7bd2ac1b1d781b77": [
     [
@@ -8522,8 +8520,6 @@
   ],
   "c4624d68aa8e4a5d": "Paused",
   "f55eb2c852dc2e4a": "Paused threads",
-  "a3506954816558c9": "Supervise",
-  "f74f1436c295ddf0": ["Drop to let ", ["name"], " supervise this thread"],
   "7d4593286ecf3e9f": "Router",
   "dbbe6d96f1d589e7": "Supervision lane",
   "e42fd25c651cf773": "Disabled",
@@ -8575,6 +8571,8 @@
   "fbbf52234600b83a": "No supervised threads yet.",
   "0e7780c845ca2e11": "Recent watchdog actions",
   "c7aa6b713c58215c": [["name"], " supervision"],
+  "96196c3ed6a2d1ba": [["name"], " will supervise this thread"],
+  "bebf3ae780747bac": [["name"], " will not supervise this thread"],
   "bc3eb65b3b8e1dd9": "Lineage",
   "f85a87721d38e03d": "Supervised threads",
   "ae019410a77801db": "Agent tasks",
@@ -9464,6 +9462,8 @@
   "1879b8ed43369156": "Usage limit reached.",
   "f6d3932712b66fe8": [["label"], ", tool call failed"],
   "8fb2556815ae2a75": "Open subagent thread",
+  "e51b0cbeb3a47ad6": ["Sent to ", ["name"]],
+  "579588d6a5d4e933": "Supervision on · not added to this thread",
   "d75cf9ecf4f0be12": [
     {
       "t": "span",

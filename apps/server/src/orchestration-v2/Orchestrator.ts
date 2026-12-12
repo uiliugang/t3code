@@ -19715,7 +19715,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         );
     }),
-    getThreadRecords: Effect.fn("OrchestratorV2.getThreadRecords")(
+    getThreadRecords: Effect.fn("OrchestratorV2.getThreadRecords", { attributes: routineSpan })(
       function (threadId, fields, filter) {
         return projectionStore
           .getThreadRecords(threadId, fields, filter)

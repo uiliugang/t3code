@@ -25,6 +25,7 @@ import * as Deferred from "effect/Deferred";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -678,6 +679,13 @@ it.effect("a one-time task is removed once its turn completes", () =>
         ),
       ),
     );
+    const spanNames: Array<string> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        spanNames.push(options.name);
+        return new Tracer.NativeSpan(options);
+      },
+    });
     yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
       const { task } = yield* service.upsert({
@@ -710,7 +718,9 @@ it.effect("a one-time task is removed once its turn completes", () =>
       yield* Deferred.succeed(ended, undefined);
       yield* Fiber.join(gone);
       assert.lengthOf((yield* service.list()).tasks, 0);
-    }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(layer), Effect.withTracer(tracer));
+    assert.isTrue(spanNames.includes("ScheduledTaskService.runTask"));
+    assert.isFalse(spanNames.includes("ScheduledTaskService.recordRunOutcome"));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

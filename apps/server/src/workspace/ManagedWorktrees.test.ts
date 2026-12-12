@@ -6,8 +6,14 @@ import {
   DEFAULT_SERVER_SETTINGS,
   EventId,
   GitCommandError,
+  MessageId,
+  NodeId,
   OrchestrationV2AppThread,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
   ThreadId,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2ThreadShell,
   type ThreadWorkspaceRevision,
   type TerminalSummary,
@@ -144,6 +150,9 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
   const threadRecordReads = yield* Ref.make(0);
   const threadShellReads = yield* Ref.make(0);
   const backgroundShellThreads = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const backgroundShellTasks = yield* Ref.make<
+    ReadonlyMap<string, ReadonlyArray<OrchestrationV2PendingBackgroundTask>>
+  >(new Map());
   const layer = ManagedWorktrees.layer.pipe(
     Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
     Layer.provide(
@@ -180,15 +189,20 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
             ),
           getThreadShell: (id: ThreadId) =>
             Ref.updateAndGet(threadShellReads, (count) => count + 1).pipe(
-              Effect.andThen(Ref.get(backgroundShellThreads)),
-              Effect.map((pending) =>
-                pending.has(id)
+              Effect.andThen(
+                Effect.all([Ref.get(backgroundShellTasks), Ref.get(backgroundShellThreads)]),
+              ),
+              Effect.map(([tasksByThread, pending]) => {
+                const tasks =
+                  tasksByThread.get(id) ??
+                  (pending.has(id) ? [{ taskId: "task", kind: "command" as const }] : undefined);
+                return tasks
                   ? ({
                       id,
-                      pendingBackgroundTasks: [{ taskId: "task", kind: "command" }],
+                      pendingBackgroundTasks: tasks,
                     } as unknown as OrchestrationV2ThreadShell)
-                  : null,
-              ),
+                  : null;
+              }),
             ),
         }),
         Layer.mock(Orchestrator.OrchestratorV2)({
@@ -239,6 +253,7 @@ const fixture = Effect.fn("test.fixture")(function* (remounted = false, containe
     threadRecordReads,
     threadShellReads,
     backgroundShellThreads,
+    backgroundShellTasks,
     layer,
   };
 });
@@ -1563,6 +1578,110 @@ it.live(
         const service = yield* ManagedWorktrees.ManagedWorktrees;
         const listed = (yield* service.listResiduals).directories;
         assert.isUndefined(listed.find((row) => row.path === root));
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "restores a removed worktree when the only pending background work is an owed delegated completion",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { fs, resources, thread, projection, backgroundShellTasks } = context;
+      const runId = RunId.make("run:owed-restore");
+      const rootNodeId = NodeId.make("node:owed-restore:root");
+      const taskId = NodeId.make("node:delegated-task:owed-restore");
+      const childThreadId = ThreadId.make("thread:owed-restore:child");
+      const now = thread.createdAt;
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const [initial] = yield* service.list({});
+        const [removed] = yield* service.remove({
+          targets: [{ id: initial!.id, fingerprint: initial!.fingerprint }],
+          deleteIgnoredFiles: true,
+        });
+        assert.equal(removed?.outcome, "removed");
+        assert.isFalse(yield* fs.exists(resources[0]!.checkoutRoot));
+
+        yield* Ref.update(projection, (current) => ({
+          ...current,
+          runs: [
+            {
+              id: runId,
+              threadId: thread.id,
+              ordinal: 1,
+              providerInstanceId: thread.providerInstanceId,
+              modelSelection: thread.modelSelection,
+              providerThreadId: null,
+              userMessageId: MessageId.make("message:owed-restore:user"),
+              rootNodeId,
+              activeAttemptId: null,
+              status: "completed" as const,
+              requestedAt: now,
+              startedAt: now,
+              completedAt: now,
+              checkpointId: null,
+              contextHandoffId: null,
+              delegatedCompletion: {
+                disposition: "open" as const,
+                nextGeneration: 2,
+                delivery: {
+                  generation: 1,
+                  messageId: MessageId.make("message:owed-restore:delivery"),
+                  taskIds: [taskId],
+                },
+              },
+            },
+          ],
+          subagents: [
+            {
+              id: taskId,
+              threadId: thread.id,
+              runId,
+              parentNodeId: rootNodeId,
+              origin: "app_owned" as const,
+              createdBy: "agent" as const,
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerThreadId: null,
+              childThreadId,
+              nativeTaskRef: null,
+              prompt: "review",
+              title: "Review",
+              model: null,
+              completionDelivery: { state: "claimed" as const, observedByRunId: null },
+              status: "completed" as const,
+              result: "done",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            },
+          ],
+        }));
+
+        // A live background command still blocks restore.
+        yield* Ref.set(
+          backgroundShellTasks,
+          new Map([
+            [
+              thread.id,
+              [
+                { taskId, kind: "subagent", childThreadId },
+                { taskId: "cmd-1", kind: "command" },
+              ],
+            ],
+          ]),
+        );
+        const blocked = yield* service.restore({ threadId: thread.id }).pipe(Effect.flip);
+        assert.equal(blocked.message, `${thread.title}: background tasks are still running.`);
+
+        // Once only the owed delegated completion remains, restore succeeds.
+        yield* Ref.set(
+          backgroundShellTasks,
+          new Map([[thread.id, [{ taskId, kind: "subagent", childThreadId }]]]),
+        );
+        yield* service.restore({ threadId: thread.id });
+        assert.isTrue(yield* fs.exists(resources[0]!.checkoutRoot));
       }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );

@@ -53,6 +53,7 @@ vi.mock("react-native", () => ({
   ),
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  Keyboard: { dismiss: vi.fn() },
 }));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: () => true,
@@ -211,6 +212,16 @@ vi.mock("../../components/ui/AppBar", () => ({
     </div>
   ),
 }));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: ({ name }: { name: string }) => <span data-symbol={name} />,
+}));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({ title, children }: { title: string; children?: ReactNode }) => (
+    <div data-testid="bot-queue-sheet" data-title={title}>
+      {children}
+    </div>
+  ),
+}));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: ReactNode; onPress?: () => void }) => (
     <button onClick={onPress}>{label}</button>
@@ -224,6 +235,7 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 
+import { ComposerKeyboardVisibleContext } from "../threads/composerKeyboardContext";
 import { BotRouteScreen, BotTabThreadScreen } from "./BotTabScreen";
 
 const renderScreen = (environmentId?: string) =>
@@ -665,5 +677,55 @@ it("clarifies into the visible Bot thread without pushing a duplicate route", as
   expect(mocks.dispatch).not.toHaveBeenCalledWith({
     type: "PUSH",
     payload: expect.objectContaining({ name: "Thread" }),
+  });
+});
+
+it("yields the running-only queue dock while the keyboard is open, but keeps pending decisions visible", () => {
+  mocks.overview = overviewWith([], [laneFor(false)]);
+  renderThreadScreen();
+  const runningOnly = renderSlot(
+    <ComposerKeyboardVisibleContext value={true}>
+      {mocks.threadRoute?.botTab?.composerAccessory}
+    </ComposerKeyboardVisibleContext>,
+  );
+  expect(runningOnly.host.querySelector("button[aria-expanded]")).toBeNull();
+  runningOnly.dispose();
+
+  mocks.overview = overviewWith([approvalItem], [laneFor(false)]);
+  renderThreadScreen();
+  const withDecision = renderSlot(
+    <ComposerKeyboardVisibleContext value={true}>
+      {mocks.threadRoute?.botTab?.composerAccessory}
+    </ComposerKeyboardVisibleContext>,
+  );
+  expect(withDecision.host.querySelector("button[aria-expanded]")).not.toBeNull();
+  withDecision.dispose();
+});
+
+it("pins Open supervision inside the queue sheet and opens the supervision route", () => {
+  mocks.overview = overviewWith([approvalItem], [laneFor(true)]);
+  renderThreadScreen();
+  const slot = renderSlot(mocks.threadRoute?.botTab?.composerAccessory);
+
+  expect(buttonByLabelIn(slot.host, "Open supervision")).toBeUndefined();
+  act(() => {
+    const trigger = slot.host.querySelector("button[aria-expanded]");
+    expect(trigger).not.toBeNull();
+    trigger!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+
+  const sheet = slot.host.querySelector<HTMLElement>('[data-testid="bot-queue-sheet"]');
+  expect(sheet).not.toBeNull();
+  const openSupervision = buttonByLabelIn(sheet!, "Open supervision");
+  expect(openSupervision).not.toBeUndefined();
+  act(() => openSupervision!.click());
+  slot.dispose();
+
+  expect(mocks.dispatch).toHaveBeenCalledWith({
+    type: "PUSH",
+    payload: {
+      name: "BotSupervision",
+      params: { environmentId: THREAD_ENV, botName: "Bot" },
+    },
   });
 });

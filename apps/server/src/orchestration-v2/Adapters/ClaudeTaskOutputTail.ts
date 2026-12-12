@@ -34,7 +34,8 @@ export function claudeTaskOutputRoot(
   return path.resolve(cwd ?? ".", base, `claude-${uid}`);
 }
 
-const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
+// Untraced: 250ms file-discovery retry helper polled inside `tailClaudeTaskOutput`.
+const locate = Effect.fnUntraced(function* (input: {
   readonly root: string;
   readonly sessionId: string;
   readonly taskId: string;
@@ -57,8 +58,9 @@ const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {
   return Option.none<string>();
 });
 
+// Untraced: long-lived background tail loop spans the task lifetime; tracing would leave a parent span open across chunks.
 /** Complete stop on tool result or turn end, then await the effect; it performs a final read before returning. */
-export const tailClaudeTaskOutput = Effect.fn("ClaudeTaskOutputTail.tail")(function* (input: {
+export const tailClaudeTaskOutput = Effect.fnUntraced(function* (input: {
   readonly root: string;
   readonly sessionId: string;
   readonly taskId: string;

@@ -1,6 +1,13 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { effectiveBotName, isMeituanServiceEnabled, type EnvironmentId } from "@t3tools/contracts";
-import { DndContext, KeyboardSensor, closestCenter, useSensor, useSensors } from "@dnd-kit/core";
+import {
+  DndContext,
+  PointerSensor,
+  KeyboardSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
 import {
   arrayMove,
   SortableContext,
@@ -22,7 +29,7 @@ import {
 } from "lucide-react";
 import { useGT } from "gt-react";
 import type { ComponentProps, ReactNode } from "react";
-import { memo, useEffect, useLayoutEffect, useRef } from "react";
+import { memo, useRef } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
@@ -37,13 +44,6 @@ import {
 import { useServerConfigs, useVisibleThreadShells } from "../../state/entities";
 import { resolveBotIndicatorState, resolveBotTarget, summarizeBotStatus } from "../../lib/bot";
 import { BotPetIcon } from "../bot/BotPetIcon";
-import {
-  botSupervisionDragSourceProps,
-  dropBotSupervision,
-  endBotSupervisionDrag,
-  moveBotSupervisionDrag,
-} from "../bot/botSupervisionDrag";
-import { SidebarPointerSensor } from "../Sidebar.pointer";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -261,9 +261,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const privacyModeEnabled = usePrivacyModeEnabled();
   // The active privacy button disappears when the mode turns off; keep focus on the menu trigger.
   const shortcutsMenuButtonRef = useRef<HTMLButtonElement>(null);
-  const shortcutBarRef = useRef<HTMLDivElement>(null);
-  const activeShortcutIdRef = useRef<string | number | null>(null);
   const [preferences, setPreferences] = useSidebarPreferences();
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: ["Space"], end: ["Space"], cancel: ["Escape"] },
+    }),
+  );
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -278,72 +283,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
     serverConfigs,
     preferredEnvironmentId: preferences.environmentId ?? primaryEnvironmentId,
   });
-  const botTargetRef = useRef(botTarget);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the latest Bot target accessible to stable pointer-sensor drag callbacks
-  useLayoutEffect(() => {
-    botTargetRef.current = botTarget;
-  });
-  const pathnameRef = useRef(pathname);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stable drag callbacks must see the current route without being rebuilt
-  useLayoutEffect(() => {
-    pathnameRef.current = pathname;
-  });
-  const activeDragSensorRef = useRef<SidebarPointerSensor | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync, react/exhaustive-effect-dependencies -- a Bot drag sensor outlives its route; cancel it so its Ghost cannot target a page that is gone
-  useEffect(() => () => activeDragSensorRef.current?.cancel(), [pathname]);
-  const pointerOutsideShortcutBar = (point: { x: number; y: number }) => {
-    const rect = shortcutBarRef.current?.getBoundingClientRect();
-    if (!rect) return false;
-    return (
-      point.x < rect.left || point.x > rect.right || point.y < rect.top || point.y > rect.bottom
-    );
-  };
-  const activeBotDragPayload = () => {
-    const target = botTargetRef.current;
-    // The Bot page has no conversation drop target; dragging from its footer would only show a
-    // Ghost with nowhere to go.
-    if (pathnameRef.current === "/bot") return null;
-    if (activeShortcutIdRef.current !== "bot" || target === null) return null;
-    return {
-      environmentId: target.environmentId,
-      botName: effectiveBotName(target.settings.botName),
-      botIcon: target.settings.botIcon,
-    };
-  };
-  const pointerSensorOptions = {
-    distance: 6,
-    commitReleasePosition: true,
-    onAttach: (sensor: SidebarPointerSensor) => {
-      activeDragSensorRef.current = sensor;
-    },
-    onFinish: () => {
-      activeDragSensorRef.current = null;
-      endBotSupervisionDrag();
-      activeShortcutIdRef.current = null;
-    },
-    onMove: (point: { x: number; y: number }) => {
-      const payload = activeBotDragPayload();
-      if (payload === null || !pointerOutsideShortcutBar(point)) {
-        endBotSupervisionDrag();
-        return false;
-      }
-      moveBotSupervisionDrag(point, payload);
-      return true;
-    },
-    onDrop: (point: { x: number; y: number }) => {
-      const payload = activeBotDragPayload();
-      if (payload === null || !pointerOutsideShortcutBar(point)) return false;
-      dropBotSupervision(point, payload);
-      return true;
-    },
-  };
-  const sensors = useSensors(
-    useSensor(SidebarPointerSensor, pointerSensorOptions),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-      keyboardCodes: { start: ["Space"], end: ["Space"], cancel: ["Escape"] },
-    }),
-  );
   const botIndicator =
     botTarget !== null
       ? resolveBotIndicatorState(
@@ -474,21 +413,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const shortcutLabel = (id: string | number) =>
     shortcuts.find((item) => item.id === id)?.label ?? "";
   return (
-    <div
-      ref={shortcutBarRef}
-      {...botSupervisionDragSourceProps()}
-      className="flex min-w-0 items-center gap-1"
-    >
+    <div className="flex min-w-0 items-center gap-1">
       <DndContext
         sensors={sensors}
         collisionDetection={closestCenter}
-        onDragStart={({ active }) => {
-          activeShortcutIdRef.current = active.id;
-        }}
-        onDragCancel={() => {
-          activeShortcutIdRef.current = null;
-          endBotSupervisionDrag();
-        }}
         accessibility={{
           screenReaderInstructions: {
             draggable: t(

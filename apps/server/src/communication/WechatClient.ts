@@ -86,6 +86,9 @@ const make = Effect.gen(function* () {
     body: Record<string, unknown> | undefined,
     token?: string,
   ) {
+    if (path === "/getupdates") {
+      yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+    }
     const baseUrl = yield* Effect.try({
       try: () => wechatApiBase(base),
       catch: () => new WechatError({ reason: "protocol" }),

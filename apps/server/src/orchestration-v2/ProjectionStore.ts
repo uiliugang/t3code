@@ -6216,6 +6216,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             )
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+            AND NOT (
+              json_extract(t.payload_json, '$.settledAt') IS NOT NULL
+              AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'active'
+            )
             AND json_valid(item.payload_json)
             AND json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
             AND json_extract(item.payload_json, '$.failure.resetAt') IS NOT NULL
@@ -6240,18 +6244,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   ${booleanInt(options.autoResume)}
                   OR (${booleanInt(options.snooze)} AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
                 )
-                -- A subagent of a settled, archived or deleted parent is abandoned work.
-                AND NOT EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_threads parent
-                  WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                    AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
-                    AND (
-                      json_extract(parent.payload_json, '$.settledOverride') = 'settled'
-                      OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
-                      OR parent.deleted_at IS NOT NULL
-                    )
-                )
               )
+            )
+            -- A subagent of a settled, archived or deleted parent is abandoned work, even if armed earlier.
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads parent
+              WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+                AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+                AND (
+                  json_extract(parent.payload_json, '$.settledOverride') = 'settled'
+                  OR (
+                    json_extract(parent.payload_json, '$.settledAt') IS NOT NULL
+                    AND json_extract(parent.payload_json, '$.settledOverride') IS NOT 'active'
+                  )
+                  OR parent.archived_at IS NOT NULL
+                  OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
+                  OR parent.deleted_at IS NOT NULL
+                )
             )
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
@@ -7324,13 +7333,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
       );
 
-    const getThread: ProjectionStoreV2Shape["getThread"] = Effect.fn("ProjectionStore.getThread")(
-      function* (threadId) {
-        const thread = yield* selectThread(threadId);
-        if (thread === null) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
-        return thread;
-      },
-    );
+    const getThread: ProjectionStoreV2Shape["getThread"] = Effect.fn("ProjectionStore.getThread", {
+      attributes: routineSpan,
+    })(function* (threadId) {
+      const thread = yield* selectThread(threadId);
+      if (thread === null) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+      return thread;
+    });
 
     const findThread: ProjectionStoreV2Shape["findThread"] = Effect.fn(
       "ProjectionStore.findThread",
@@ -7348,14 +7357,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       ),
     );
 
-    const requireThread = Effect.fn("ProjectionStore.requireThread")(function* (
-      threadId: ThreadId,
-    ) {
-      const rows = yield* sql<{ readonly thread_id: string }>`
+    const requireThread = Effect.fn("ProjectionStore.requireThread", { attributes: routineSpan })(
+      function* (threadId: ThreadId) {
+        const rows = yield* sql<{ readonly thread_id: string }>`
         SELECT thread_id FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId} LIMIT 1
       `;
-      if (rows.length === 0) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
-    });
+        if (rows.length === 0) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+      },
+    );
     const controlReadError = (threadId: ThreadId) => (cause: unknown) =>
       isProjectionStoreThreadNotFoundError(cause)
         ? cause

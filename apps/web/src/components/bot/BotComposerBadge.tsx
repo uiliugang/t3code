@@ -1,19 +1,14 @@
 import { effectiveBotName, type EnvironmentId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { part, plural, useGT } from "gt-react";
-import { memo, useEffect, useRef } from "react";
+import { memo } from "react";
 
 import { resolveBotIndicatorState, resolveBotTarget, summarizeBotStatus } from "../../lib/bot";
 import { useServerConfigs, useVisibleThreadShells } from "../../state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../../state/environments";
-import { useNavigateToMainApp } from "../sidebar/mainAppLocation";
 import { cn } from "../../lib/utils";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { BotPetIcon } from "./BotPetIcon";
-import {
-  botSupervisionDragSourceProps,
-  startBotSupervisionPointerDrag,
-} from "./botSupervisionDrag";
 
 export const BotComposerBadge = memo(function BotComposerBadge(props: {
   /** Whether the stash badge already claims the left side of the shoulder row. */
@@ -23,21 +18,13 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const navigateToMainApp = useNavigateToMainApp();
   const pathname = useLocation({ select: (location) => location.pathname });
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const serverConfigs = useServerConfigs();
   const visibleThreads = useVisibleThreadShells();
-  const dragSensorRef = useRef<ReturnType<typeof startBotSupervisionPointerDrag> | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a Bot drag sensor survives a route change; cancel it so its Ghost cannot target the page that is gone
-  useEffect(
-    () => () => {
-      dragSensorRef.current?.cancel();
-      dragSensorRef.current = null;
-    },
-    [pathname],
-  );
+
+  if (pathname === "/bot") return null;
 
   const target = resolveBotTarget({
     connectedEnvironmentIds,
@@ -54,7 +41,6 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
   });
   const indicator = resolveBotIndicatorState(status);
   const name = effectiveBotName(target.settings.botName);
-  const isOnBotPage = pathname === "/bot";
 
   let statusText: string | null = null;
   if (status.botNeedsInput) {
@@ -69,55 +55,31 @@ export const BotComposerBadge = memo(function BotComposerBadge(props: {
     statusText = gt`${plural({ count }, { one: part`${{ count }} active`, other: part`${{ count }} active` })}`;
   }
 
-  const tooltipLabel = isOnBotPage
-    ? gt`Return from ${{ name }}`
-    : statusText !== null
-      ? `${name} · ${statusText}`
-      : name;
+  const tooltipLabel = statusText !== null ? `${name} · ${statusText}` : name;
 
   return (
     <ComposerBanner.Root
       density="comfortable"
       width="content"
       data-composer-shoulder-tab
-      {...botSupervisionDragSourceProps()}
       className={cn(!props.hasLeadingShoulder && "ml-auto")}
     >
       <ComposerBanner.Row
         render={<button type="button" />}
         data-testid="bot-composer-badge"
         aria-label={tooltipLabel}
-        aria-pressed={isOnBotPage}
-        className={cn(
-          "transition-colors duration-200",
-          isOnBotPage ? "text-foreground" : "text-muted-foreground hover:text-foreground",
-        )}
-        onPointerDown={(event) => {
-          event.preventDefault();
-          if (isOnBotPage) return;
-          dragSensorRef.current =
-            startBotSupervisionPointerDrag(event.nativeEvent, {
-              environmentId: target.environmentId,
-              botName: name,
-              botIcon: target.settings.botIcon,
-            }) ?? null;
-        }}
+        className="text-muted-foreground transition-colors duration-200 hover:text-foreground"
+        onPointerDown={(event) => event.preventDefault()}
         onClick={() => {
-          if (isOnBotPage) {
-            void navigateToMainApp();
-          } else {
-            void navigate({ to: "/bot", search: { env: target.environmentId } });
-          }
+          void navigate({ to: "/bot", search: { env: target.environmentId } });
         }}
       >
         <ComposerBanner.Icon>
           <BotPetIcon icon={target.settings.botIcon} status={indicator} />
         </ComposerBanner.Icon>
-        <ComposerBanner.Content>
-          {isOnBotPage ? gt`Return from ${{ name }}` : name}
-        </ComposerBanner.Content>
-        {!isOnBotPage && statusText !== null ? (
-          <ComposerBanner.Actions>
+        <ComposerBanner.Content>{name}</ComposerBanner.Content>
+        {statusText !== null ? (
+          <ComposerBanner.Actions className="max-sm:hidden">
             <span className="ps-1 pe-2 text-2xs text-muted-foreground">{statusText}</span>
           </ComposerBanner.Actions>
         ) : null}

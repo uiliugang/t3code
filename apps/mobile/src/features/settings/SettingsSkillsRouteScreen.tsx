@@ -2176,11 +2176,13 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
                       }}
                     />
                   )}
-                  <ControlPill
-                    label={t("Retry this operation")}
-                    disabled={disabled}
-                    onPress={() => void mutate(job.input)}
-                  />
+                  {job.input.type !== "edit" && (
+                    <ControlPill
+                      label={t("Retry this operation")}
+                      disabled={disabled}
+                      onPress={() => void mutate(job.input)}
+                    />
+                  )}
                 </View>
               )}
               {job.input.type === "adopt" &&

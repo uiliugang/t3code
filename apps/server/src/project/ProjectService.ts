@@ -21,6 +21,7 @@ import {
   type WorkspaceRootId,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { routineSpan } from "@t3tools/shared/observability";
 import * as Clock from "effect/Clock";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
@@ -337,46 +338,54 @@ export const make = Effect.gen(function* () {
   // with the disk when a project is read, at most this often. Server work reads the disk itself.
   const folderSyncDue = new Map<ProjectId, number>();
   const scanningRoots = new Set<string>();
+  const isFolderSyncDue = (row: ProjectStore.ProjectRow, now: number) =>
+    (folderSyncDue.get(row.projectId) ?? 0) <= now && !scanningRoots.has(row.workspaceRoot);
   // Listing forks one sync per project: unbounded, a large catalog starves every other request.
   const folderScans = yield* Semaphore.make(1);
-  const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
+  const syncFolders = Effect.fn("ProjectService.syncFolders", { attributes: routineSpan })(
+    function* (row: ProjectStore.ProjectRow) {
+      const now = yield* Clock.currentTimeMillis;
+      // A pending filesystem read can outlive the refresh interval and still hold a libuv worker.
+      if (!isFolderSyncDue(row, now)) return;
+      scanningRoots.add(row.workspaceRoot);
+      folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
+      const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        folderScans.withPermits(1),
+        Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
+      );
+      if (
+        sameProjectFolders(mergeProjectFolders(discovered, row.trackedFolders), row.trackedFolders)
+      )
+        return;
+      const command = {
+        type: "project.meta.update",
+        commandId: CommandId.make(`project-folders:${row.projectId}:${now}`),
+        projectId: row.projectId,
+      } as const;
+      // `row` was read before the scan: an update since then may have added or removed a folder.
+      yield* commit(command, (current) => {
+        if (current?.deletedAt !== null || current.workspaceRoot !== row.workspaceRoot)
+          return Effect.succeed(null);
+        const trackedFolders = mergeProjectFolders(discovered, current.trackedFolders);
+        return Effect.succeed(
+          sameProjectFolders(trackedFolders, current.trackedFolders)
+            ? null
+            : { ...command, trackedFolders },
+        );
+      });
+    },
+  );
+
+  const hydrate = Effect.fn("ProjectService.hydrate", { attributes: routineSpan })(function* (
     row: ProjectStore.ProjectRow,
   ) {
-    const now = yield* Clock.currentTimeMillis;
-    // A pending filesystem read can outlive the refresh interval and still hold a libuv worker.
-    if ((folderSyncDue.get(row.projectId) ?? 0) > now || scanningRoots.has(row.workspaceRoot))
-      return;
-    scanningRoots.add(row.workspaceRoot);
-    folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
-    const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-      folderScans.withPermits(1),
-      Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
-    );
-    if (sameProjectFolders(mergeProjectFolders(discovered, row.trackedFolders), row.trackedFolders))
-      return;
-    const command = {
-      type: "project.meta.update",
-      commandId: CommandId.make(`project-folders:${row.projectId}:${now}`),
-      projectId: row.projectId,
-    } as const;
-    // `row` was read before the scan: an update since then may have added or removed a folder.
-    yield* commit(command, (current) => {
-      if (current?.deletedAt !== null || current.workspaceRoot !== row.workspaceRoot)
-        return Effect.succeed(null);
-      const trackedFolders = mergeProjectFolders(discovered, current.trackedFolders);
-      return Effect.succeed(
-        sameProjectFolders(trackedFolders, current.trackedFolders)
-          ? null
-          : { ...command, trackedFolders },
-      );
-    });
-  });
-
-  const hydrate = Effect.fn("ProjectService.hydrate")(function* (row: ProjectStore.ProjectRow) {
     if (row.deletedAt === null) {
-      yield* syncFolders(row).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+      const now = yield* Clock.currentTimeMillis;
+      if (isFolderSyncDue(row, now)) {
+        yield* syncFolders(row).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+      }
     }
     const enrichment =
       row.deletedAt === null
@@ -658,12 +667,12 @@ export const make = Effect.gen(function* () {
     return yield* hydrate(row.value);
   });
 
-  const getById: ProjectService["Service"]["getById"] = Effect.fn("ProjectService.getById")(
-    function* (projectId, options) {
-      const row = yield* readRow(projectId, options);
-      return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
-    },
-  );
+  const getById: ProjectService["Service"]["getById"] = Effect.fn("ProjectService.getById", {
+    attributes: routineSpan,
+  })(function* (projectId, options) {
+    const row = yield* readRow(projectId, options);
+    return Option.isNone(row) ? Option.none() : Option.some(yield* hydrate(row.value));
+  });
 
   const workspaceScanDirectory = Effect.fn("ProjectService.workspaceScanDirectory")(
     function* (cwd: string) {
@@ -1143,35 +1152,35 @@ export const make = Effect.gen(function* () {
       })),
     );
 
-  const getShell: ProjectService["Service"]["getShell"] = Effect.fn("ProjectService.getShell")(
-    function* (projectId, workspaceRoot, repositoryLookup) {
-      const shell = yield* projects
-        .getShell(projectId)
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
-          ),
-        );
-      if (Option.isNone(shell)) return shell;
-      const root = workspaceRoot ?? shell.value.workspaceRoot;
-      if (!repositoryLookup && root === shell.value.workspaceRoot) {
-        return Option.some(yield* enrichShell(shell.value));
-      }
-      const readIdentity = projectEnrichment.readRepositoryIdentity(root);
-      const repositoryIdentity = yield* (
-        repositoryLookup === "refresh"
-          ? projectEnrichment.refreshRepositoryIdentity(root).pipe(Effect.andThen(readIdentity))
-          : repositoryLookup === "resolve"
-            ? readIdentity
-            : readIdentity.pipe(Effect.catch((error) => Effect.succeed(error.remote)))
-      ).pipe(
+  const getShell: ProjectService["Service"]["getShell"] = Effect.fn("ProjectService.getShell", {
+    attributes: routineSpan,
+  })(function* (projectId, workspaceRoot, repositoryLookup) {
+    const shell = yield* projects
+      .getShell(projectId)
+      .pipe(
         Effect.mapError(
           (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
         ),
       );
-      return Option.some({ ...shell.value, workspaceRoot: root, repositoryIdentity });
-    },
-  );
+    if (Option.isNone(shell)) return shell;
+    const root = workspaceRoot ?? shell.value.workspaceRoot;
+    if (!repositoryLookup && root === shell.value.workspaceRoot) {
+      return Option.some(yield* enrichShell(shell.value));
+    }
+    const readIdentity = projectEnrichment.readRepositoryIdentity(root);
+    const repositoryIdentity = yield* (
+      repositoryLookup === "refresh"
+        ? projectEnrichment.refreshRepositoryIdentity(root).pipe(Effect.andThen(readIdentity))
+        : repositoryLookup === "resolve"
+          ? readIdentity
+          : readIdentity.pipe(Effect.catch((error) => Effect.succeed(error.remote)))
+    ).pipe(
+      Effect.mapError(
+        (cause) => new ProjectOperationError({ operation: "read-project", projectId, cause }),
+      ),
+    );
+    return Option.some({ ...shell.value, workspaceRoot: root, repositoryIdentity });
+  });
 
   const listShells: ProjectService["Service"]["listShells"] = Effect.fn(
     "ProjectService.listShells",

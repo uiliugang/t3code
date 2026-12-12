@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/observability";
 import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
 import { parseDiffFilePaths } from "@t3tools/source-control-core/server/diffFileRevisions";
 import * as Cache from "effect/Cache";
@@ -992,7 +993,9 @@ export const make = Effect.gen(function* () {
    * its web server says which one does. One project per base URL and transport answers for all
    * of them.
    */
-  const resolveRemoteHosts = Effect.fn("PullRequestService.resolveRemoteHosts")(function* (
+  const resolveRemoteHosts = Effect.fn("PullRequestService.resolveRemoteHosts", {
+    attributes: routineSpan,
+  })(function* (
     projects: ReadonlyArray<OrchestrationProjectShell>,
     filter: Pick<PullRequestListInput, "projectId" | "host">,
   ) {
@@ -1094,9 +1097,9 @@ export const make = Effect.gen(function* () {
 
     // An SSH remote whose web host one checkout could not name may be named by the next; a
     // kind found without a host still stands if none can.
-    const resolveKey = Effect.fn("PullRequestService.resolveRemoteHost")(function* (
-      candidates: ReadonlyArray<Candidate>,
-    ) {
+    const resolveKey = Effect.fn("PullRequestService.resolveRemoteHost", {
+      attributes: routineSpan,
+    })(function* (candidates: ReadonlyArray<Candidate>) {
       let fallback: RemoteHost | null = null;
       for (const candidate of candidates) {
         const resolved = yield* resolveCandidate(candidate);
@@ -1127,8 +1130,12 @@ export const make = Effect.gen(function* () {
       const existing = shared.reads.get(key);
       if (existing !== undefined) return existing;
       return Effect.cached(readWorkspaceProjects(filter, workspaceRoot)).pipe(
-        Effect.tap((read) => Effect.sync(() => shared.reads.set(key, read))),
-        Effect.flatten,
+        Effect.flatMap((read) => {
+          const cached = shared.reads.get(key);
+          if (cached !== undefined) return cached;
+          shared.reads.set(key, read);
+          return read;
+        }),
       );
     });
 
@@ -1212,7 +1219,9 @@ export const make = Effect.gen(function* () {
     return true;
   });
 
-  const readWorkspaceProjects = Effect.fn("PullRequestService.readWorkspaceProjects")(function* (
+  const readWorkspaceProjects = Effect.fn("PullRequestService.readWorkspaceProjects", {
+    attributes: routineSpan,
+  })(function* (
     filter: Pick<PullRequestListInput, "projectId" | "projectIds" | "host">,
     workspaceRoot?: string,
   ): Effect.fn.Return<WorkspaceProjects, PullRequestError> {
@@ -1620,9 +1629,9 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const resolveCanonicalRef = Effect.fn("PullRequestService.canonicalRef")(function* <
-    I extends CheckoutRef,
-  >(input: I) {
+  const resolveCanonicalRef = Effect.fn("PullRequestService.canonicalRef", {
+    attributes: routineSpan,
+  })(function* <I extends CheckoutRef>(input: I) {
     const project = yield* requireProject(input);
     const ref = {
       ...input,
@@ -4065,6 +4074,7 @@ export const make = Effect.gen(function* () {
 
   const batchesReads: PullRequestService["Service"]["batchesReads"] = Effect.fn(
     "PullRequestService.batchesReads",
+    { attributes: routineSpan },
   )(
     function* (input) {
       const project = yield* requireProject(input);

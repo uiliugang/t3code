@@ -22,10 +22,6 @@ export function DraftThreadHeader(props: {
   readonly thread: EnvironmentThreadShell;
   readonly project: EnvironmentProject;
   readonly cwd: string | null;
-  readonly draftBotSupervision?: {
-    readonly supervised: boolean;
-    readonly onChange: (value: boolean) => void;
-  };
 }) {
   const t = useUiTranslation();
 
@@ -57,7 +53,6 @@ export function DraftThreadHeader(props: {
   return (
     <ThreadHeader
       draft
-      draftBotSupervision={props.draftBotSupervision}
       title={t("New thread")}
       subtitle=""
       hasThreadCwd={props.cwd !== null}

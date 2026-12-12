@@ -2197,13 +2197,13 @@ const make = Effect.gen(function* () {
         Effect.map((item) => ({ item: item === null ? null : projectTurnItemForDetail(item) })),
       );
     }),
-    getThreadRecords: Effect.fn("ThreadManagementService.getThreadRecords")(
-      function (threadId, fields, filter) {
-        return ensureProjectionTranscript(threadId).pipe(
-          Effect.andThen(orchestrator.getThreadRecords(threadId, fields, filter)),
-        );
-      },
-    ),
+    getThreadRecords: Effect.fn("ThreadManagementService.getThreadRecords", {
+      attributes: routineSpan,
+    })(function (threadId, fields, filter) {
+      return ensureProjectionTranscript(threadId).pipe(
+        Effect.andThen(orchestrator.getThreadRecords(threadId, fields, filter)),
+      );
+    }),
     getWorkspaceMoveBlocker: orchestrator.getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
     awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,

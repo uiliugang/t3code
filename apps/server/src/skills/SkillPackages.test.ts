@@ -327,3 +327,122 @@ process.exit(1);
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect("validates relative skill paths and pages text files by line", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-path-" });
+    const skill = `${directory}/skill`;
+    yield* fs.makeDirectory(`${skill}/references`, { recursive: true });
+    yield* fs.writeFileString(
+      `${skill}/SKILL.md`,
+      "---\nname: paged\ndescription: Paged skill\n---\n",
+    );
+    yield* fs.writeFileString(`${skill}/references/lines.txt`, "a\nb\nc\nd\n");
+    yield* fs.writeFileString(`${directory}/outside.txt`, "outside");
+    yield* fs.symlink(`${directory}/outside.txt`, `${skill}/references/escape.txt`);
+
+    for (const path of [
+      "",
+      "/absolute.txt",
+      "trailing/",
+      "dir\\file.txt",
+      "colon:name.txt",
+      "nul\u0000name.txt",
+      ".",
+      "..",
+      "./relative.txt",
+      "empty//segment.txt",
+    ])
+      expect(SkillPackages.validateRelativeSkillPath(path), path).not.toBeNull();
+    expect(SkillPackages.validateRelativeSkillPath("references/lines.txt")).toBeNull();
+    expect(SkillPackages.validateRelativeSkillPath(".gitignore")).toBeNull();
+    for (const path of [
+      ".git/config",
+      "node_modules/pkg/index.js",
+      ".cache/artifact",
+      ".DS_Store",
+      "references/__pycache__/module.pyc",
+    ])
+      expect(
+        SkillPackages.validateRelativeSkillPath(path, { forbidReserved: true }),
+        path,
+      ).not.toBeNull();
+
+    yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      expect(yield* packages.readFileText(skill, "references/lines.txt")).toEqual({
+        text: "a\nb\nc\nd\n",
+        truncated: false,
+      });
+      expect(
+        yield* packages.readFileText(skill, "references/lines.txt", {
+          startLine: 2,
+          maxLines: 2,
+        }),
+      ).toEqual({ text: "b\nc\n", truncated: true });
+      expect(yield* packages.readFileText(skill, "references/lines.txt", { startLine: 4 })).toEqual(
+        { text: "d\n", truncated: false },
+      );
+
+      const missing = yield* packages
+        .readFileText(skill, "references/missing.txt")
+        .pipe(Effect.result);
+      expect(missing._tag).toBe("Failure");
+      if (missing._tag === "Failure") expect(missing.failure.reason).toBe("not-found");
+      const escaped = yield* packages
+        .readFileText(skill, "references/escape.txt")
+        .pipe(Effect.result);
+      expect(escaped._tag).toBe("Failure");
+      if (escaped._tag === "Failure") expect(escaped.failure.reason).toBe("invalid-package");
+    }).pipe(
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("pages text files larger than the one-shot limit by line", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-paged-" });
+    const skill = `${directory}/skill`;
+    yield* fs.makeDirectory(`${skill}/references`, { recursive: true });
+    yield* fs.writeFileString(
+      `${skill}/SKILL.md`,
+      "---\nname: paged\ndescription: Paged skill\n---\n",
+    );
+    // 9000 lines of 32 bytes: over the one-shot limit but well under the paging ceiling.
+    const line = (index: number) => `${String(index).padStart(4, "0")}${"z".repeat(27)}\n`;
+    const content = Array.from({ length: 9000 }, (_, index) => line(index)).join("");
+    expect(new TextEncoder().encode(content).length).toBeGreaterThan(
+      SkillPackages.MAX_SKILL_TEXT_FILE_BYTES,
+    );
+    yield* fs.writeFileString(`${skill}/references/long.txt`, content);
+
+    yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      const read = (options?: { readonly startLine?: number; readonly maxLines?: number }) =>
+        packages.readFileText(skill, "references/long.txt", options);
+      expect(yield* read()).toEqual({ text: "", truncated: true });
+      expect(yield* read({ startLine: 1, maxLines: 5 })).toEqual({
+        text: Array.from({ length: 5 }, (_, index) => line(index)).join(""),
+        truncated: true,
+      });
+      expect(yield* read({ startLine: 8999, maxLines: 2 })).toEqual({
+        text: line(8998) + line(8999),
+        truncated: false,
+      });
+      // The byte cap truncates on a line boundary instead of cutting a line in half.
+      const capped = yield* read({ startLine: 1, maxLines: 9000 });
+      expect(new TextEncoder().encode(capped.text).length).toBe(256 * 1024);
+      expect(capped.text.endsWith("\n")).toBe(true);
+      expect(capped.truncated).toBe(true);
+    }).pipe(
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

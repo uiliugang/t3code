@@ -324,8 +324,8 @@ export const make = Effect.gen(function* () {
   const limits = yield* SourceControlRateLimit.SourceControlRateLimit;
   const slots = yield* Semaphore.make(CONCURRENCY);
 
-  const personalCredential = (host: string) =>
-    credentials.get(host).pipe(
+  const personalCredential = (host: string, options?: { readonly skipSaved?: boolean }) =>
+    (options === undefined ? credentials.get(host) : credentials.get(host, options)).pipe(
       Effect.map((held): ChosenCredential => ({
         token: held.token,
         fingerprint: held.fingerprint,
@@ -369,13 +369,15 @@ export const make = Effect.gen(function* () {
         fromApp: false,
       };
     }
-    if (personal) return yield* personalCredential(host);
+    if (personal) return yield* personalCredential(host, { skipSaved: true });
     const app = yield* Effect.result(appCredential(host));
     // An app session that cannot refresh right now steps aside for the user's own credential.
     if (Result.isFailure(app)) {
-      return yield* personalCredential(host).pipe(Effect.mapError(() => app.failure));
+      return yield* personalCredential(host, { skipSaved: true }).pipe(
+        Effect.mapError(() => app.failure),
+      );
     }
-    if (Option.isNone(app.success)) return yield* personalCredential(host);
+    if (Option.isNone(app.success)) return yield* personalCredential(host, { skipSaved: true });
     return { ...app.success.value, fromApp: true } satisfies ChosenCredential;
   });
 

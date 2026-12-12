@@ -44,6 +44,7 @@ import { workGroupImageGallery } from "./markdownImageGallery";
 import { McpSignInAction } from "./McpSignInAction";
 import { useMcpServerIcon } from "./McpServerIconsContext";
 import { McpSignInCard } from "./McpSignInCard";
+import { BotPetIcon } from "../bot/BotPetIcon";
 import * as DateTime from "effect/DateTime";
 import {
   ChevronRightIcon,
@@ -57,7 +58,7 @@ import { Button, InlineButton } from "../ui/button";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { observeResize } from "../../lib/observeResize";
-import { useThreadShell } from "../../state/entities";
+import { useServerConfigs, useThreadShell } from "../../state/entities";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { environmentPresentations } from "../../state/presentation";
@@ -481,6 +482,16 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         providerThreadId={notice.providerThreadId}
         server={notice.mcpSignIn.server}
         noticeAt={DateTime.toEpochMillis(notice.updatedAt)}
+      />
+    );
+  }
+  if (notice?.type === "system_notice" && notice.botMentionReceipt !== undefined) {
+    return (
+      <BotMentionReceiptRow
+        environmentId={ctx.activeThreadEnvironmentId}
+        botName={notice.botMentionReceipt.botName}
+        excerpt={notice.botMentionReceipt.excerpt}
+        visibility={workEntry.projectedItem?.visibility}
       />
     );
   }
@@ -1022,5 +1033,45 @@ function NotifiedSubagentOpenButton(props: {
     >
       <T>Open subagent</T>
     </InlineButton>
+  );
+}
+
+function BotMentionReceiptRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly botName: string;
+  readonly excerpt: string;
+  readonly visibility: string | undefined;
+}) {
+  const gt = useGT();
+  const botIcon = useServerConfigs().get(props.environmentId)?.settings.botIcon;
+  const excerpt = props.excerpt.trim();
+  return (
+    <WorkLogRow
+      data-v2-item-type="system_notice"
+      data-v2-item-visibility={props.visibility}
+      wrapLabel
+      icon={<BotPetIcon icon={botIcon} iconClassName="size-3.5 text-muted-foreground" />}
+      label={
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">
+            {gt`Sent to ${{ name: props.botName }}`}
+          </span>
+          <span>{gt`Supervision on · not added to this thread`}</span>
+          {excerpt.length > 0 ? (
+            <span data-privacy="message" className="min-w-0 truncate text-foreground/80">
+              “{excerpt}”
+            </span>
+          ) : null}
+        </span>
+      }
+      trailing={
+        <InlineButton
+          render={<Link to="/bot" search={{ env: props.environmentId }} />}
+          aria-label={gt`Open ${{ name: props.botName }}`}
+        >
+          {gt`Open ${{ name: props.botName }}`}
+        </InlineButton>
+      }
+    />
   );
 }
