@@ -3,6 +3,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as Tracer from "effect/Tracer";
 import * as WechatClient from "./WechatClient.ts";
 
 describe("WechatClient", () => {
@@ -53,6 +54,18 @@ describe("WechatClient", () => {
             return HttpClientResponse.fromWeb(request, Response.json(payload));
           }),
         );
+        const ended: Array<Tracer.NativeSpan> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            const end = span.end.bind(span);
+            span.end = (endTime, exit) => {
+              end(endTime, exit);
+              ended.push(span);
+            };
+            return span;
+          },
+        });
         yield* Effect.gen(function* () {
           const client = yield* WechatClient.WechatClient;
           assert.equal((yield* client.begin).qrcode, "qr");
@@ -84,9 +97,14 @@ describe("WechatClient", () => {
           assert.include(String(requests[3]?.body), "a\\r\\nb");
           assert.equal(requests.length, 4);
         }).pipe(
+          Effect.withTracer(tracer),
           Effect.provide(WechatClient.layer.pipe(Layer.provide(NodeCrypto.layer))),
           Effect.provideService(HttpClient.HttpClient, http),
         );
+        const requestLongPolls = ended
+          .filter((span) => span.name === "WechatClient.request")
+          .map((span) => span.attributes.get("t3.trace.long_poll"));
+        assert.deepStrictEqual(requestLongPolls, [undefined, undefined, true, undefined]);
       }),
   );
   it.effect.each([
