@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
@@ -113,10 +114,16 @@ it("closes a nested tooltip when exiting both nested and enclosing triggers dire
   await expect.element(page.getByText("Settle thread")).not.toBeInTheDocument();
 });
 
-it("keeps a held side popup in place when its trigger moves as the pointer enters the popup", async () => {
-  await using screen = await render(
+function HeldSideTooltipRow() {
+  const [rowHovered, setRowHovered] = useState(false);
+  return (
     <SharedTooltipProvider>
-      <div className="group flex w-80 justify-end p-2">
+      <div
+        data-testid="row"
+        className="flex w-52 justify-end p-2"
+        onPointerEnter={() => setRowHovered(true)}
+        onPointerLeave={() => setRowHovered(false)}
+      >
         {/* Like a sidebar row whose hover actions push its badge aside, then hide when the row loses hover. */}
         <SharedTooltipTrigger
           label="Linked pull request"
@@ -124,15 +131,27 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
           align="start"
           sideOffset={0}
           holdPositionOnExit
-          render={<button type="button" className="group-hover:mr-24" />}
+          render={<button type="button" className={rowHovered ? "mr-24" : undefined} />}
         >
           Badge
         </SharedTooltipTrigger>
       </div>
-    </SharedTooltipProvider>,
+    </SharedTooltipProvider>
+  );
+}
+
+it("keeps a held side popup in place when its trigger moves as the pointer enters the popup", async () => {
+  await using screen = await render(<HeldSideTooltipRow />);
+
+  const row = screen.getByTestId("row");
+  const trigger = screen.getByRole("button", { name: "Badge" });
+  const initialTriggerLeft = trigger.element().getBoundingClientRect().left;
+  // Enter the row first so the badge settles into its hovered position before hovering it.
+  await userEvent.hover(row, { position: { x: 16, y: 16 } });
+  await vi.waitFor(() =>
+    expect(trigger.element().getBoundingClientRect().left).toBeLessThan(initialTriggerLeft),
   );
 
-  const trigger = screen.getByRole("button", { name: "Badge" });
   await userEvent.hover(trigger);
   const label = page.getByText("Linked pull request");
   await expect.element(label).toBeVisible();
@@ -151,6 +170,8 @@ it("keeps a held side popup in place when its trigger moves as the pointer enter
     expect(trigger.element().getBoundingClientRect().left).toBeGreaterThan(triggerLeft),
   );
   await expect.element(label).toBeVisible();
+  // Trigger a Floating UI reposition pass so an unfrozen anchor would chase the moved badge.
+  window.dispatchEvent(new Event("resize"));
   await vi.waitFor(() => expect(document.getAnimations()).toEqual([]));
   expect(popup.getBoundingClientRect().left).toBeCloseTo(popupLeft, 0);
 });
