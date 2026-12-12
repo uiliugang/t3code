@@ -514,7 +514,6 @@ const make = Effect.gen(function* () {
     for (let index = start; index < end; index++) {
       const line = lines[index]!;
       const lineBytes = encoder.encode(line).length;
-      if (lineBytes > MAX_SKILL_TEXT_FILE_BYTES) return { text: "", truncated: true };
       if (bytes + lineBytes > MAX_SKILL_TEXT_FILE_BYTES) {
         truncated = true;
         break;

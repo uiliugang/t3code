@@ -170,7 +170,7 @@ const threadCaller = (threadId: ThreadId): McpInvocationContext.McpInvocationSco
   issuedAt: 0,
 });
 const clientCaller = (
-  access: "read-only" | "approval-required" | "full-access",
+  access: "read-only" | "approval-required" | "auto" | "full-access",
   linked?: boolean,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment"),
@@ -358,7 +358,7 @@ it.effect("denies skill tools to callers without full access", () =>
       threadCaller(supervisedThreadId),
       clientCaller("read-only"),
       clientCaller("approval-required", true),
-      clientCaller("full-access", true),
+      clientCaller("auto", true),
     ];
     for (const scope of cases) {
       const inspected = yield* call(layer, "inspect_skill", scope, {
