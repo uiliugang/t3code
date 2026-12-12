@@ -258,6 +258,51 @@ describe("TraceDiagnostics", () => {
           durationMs: 1_200_000,
           attributes: { "http.response.status_code": 101 },
         },
+        {
+          name: "ThreadManagementService.waitForThread",
+          traceId: "trace-wait-thread",
+          spanId: "span-wait-thread",
+          startMs: 8_100,
+          durationMs: 480_000,
+        },
+        {
+          name: "OrchestratorMcpService.waitForThread",
+          traceId: "trace-mcp-wait",
+          spanId: "span-mcp-wait",
+          startMs: 8_200,
+          durationMs: 470_000,
+        },
+        {
+          name: "WechatBridge.receive",
+          traceId: "trace-wechat-receive",
+          spanId: "span-wechat-receive",
+          startMs: 8_300,
+          durationMs: 20_000,
+        },
+        {
+          name: "WechatClient.updates",
+          traceId: "trace-wechat-updates",
+          spanId: "span-wechat-updates",
+          startMs: 8_400,
+          durationMs: 19_000,
+        },
+        {
+          name: "WechatClient.request",
+          traceId: "trace-wechat-poll",
+          spanId: "span-wechat-poll",
+          startMs: 8_500,
+          durationMs: 18_500,
+          attributes: { "t3.trace.long_poll": true },
+          exit: { _tag: "Failure", cause: "Poll failed" },
+        },
+        {
+          name: "POST",
+          traceId: "trace-wechat-http",
+          spanId: "span-wechat-http",
+          startMs: 8_600,
+          durationMs: 18_000,
+          attributes: { "url.path": "/ilink/bot/getupdates" },
+        },
       ];
       const diagnostics = aggregateLines([
         ...longLived.map(record),
@@ -268,13 +313,28 @@ describe("TraceDiagnostics", () => {
           startMs: 9_000,
           durationMs: 1_500,
         }),
+        record({
+          name: "WechatClient.request",
+          traceId: "trace-wechat-send",
+          spanId: "span-wechat-send",
+          startMs: 9_100,
+          durationMs: 1_400,
+        }),
       ]);
 
-      assert.equal(diagnostics.slowSpanCount, 1);
+      assert.equal(diagnostics.slowSpanCount, 2);
       assert.deepEqual(
-        diagnostics.slowestSpans.map((span) => span.name),
-        ["tool.exec"],
+        diagnostics.slowestSpans.map((span) => ({ name: span.name, traceId: span.traceId })),
+        [
+          { name: "tool.exec", traceId: "trace-request" },
+          { name: "WechatClient.request", traceId: "trace-wechat-send" },
+        ],
       );
+      assert.equal(diagnostics.failureCount, 1);
+      assert.equal(diagnostics.commonFailures.length, 1);
+      assert.equal(diagnostics.commonFailures[0]?.name, "WechatClient.request");
+      assert.equal(diagnostics.commonFailures[0]?.cause, "Poll failed");
+      assert.equal(diagnostics.commonFailures[0]?.count, 1);
     }),
   );
 
