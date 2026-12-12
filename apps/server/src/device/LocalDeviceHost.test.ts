@@ -1,8 +1,10 @@
+import { DeviceOperationError } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -12,6 +14,7 @@ import * as Ref from "effect/Ref";
 import * as FileSystem from "effect/FileSystem";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 
 import * as LocalDeviceHost from "./LocalDeviceHost.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -185,6 +188,87 @@ describe("AgentDevice startup", () => {
       expect(f.requests).toEqual(["http://127.0.0.1:12345/rpc"]);
       expect(f.runs).toEqual([]);
       expect(yield* f.host.current).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "releases without failure spans when daemon.json is missing and fails when corrupted",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const f = yield* agentFixture(
+          () => Effect.die("must not start tools"),
+          processOutput(0),
+          undefined,
+          false,
+        );
+        const spans: Array<Tracer.NativeSpan> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        yield* (
+          f.host.releaseAgentSession?.("missing-session", "emulator-5554") ??
+          Effect.die("Local host needs offline release")
+        ).pipe(Effect.withTracer(tracer));
+        expect(f.requests).toEqual([]);
+        expect(f.runs).toEqual([]);
+        expect(spans.some((span) => span.name === "LocalDeviceHost.readDaemonFile")).toBe(true);
+        expect(
+          spans.filter((span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit)),
+        ).toEqual([]);
+
+        yield* fs.makeDirectory(f.stateDir, { recursive: true });
+        yield* fs.writeFileString(`${f.stateDir}/daemon.json`, "{corrupt");
+        const error = yield* (
+          f.host.releaseAgentSession?.("corrupt-session", "emulator-5554") ??
+          Effect.die("Local host needs offline release")
+        ).pipe(Effect.flip);
+        expect(error).toBeInstanceOf(DeviceOperationError);
+        expect(error).toMatchObject({
+          _tag: "DeviceOperationError",
+          operation: "close",
+          reason: "request_failed",
+        });
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("starts cleanly without readDaemonFile failure spans on cold start", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { host } = yield* agentFixture((stateDir) =>
+        fs
+          .writeFileString(
+            `${stateDir}/daemon.json`,
+            JSON.stringify({ httpPort: 12345, token: "cold-token" }),
+          )
+          .pipe(Effect.orDie, Effect.as(processOutput(0))),
+      );
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const ready = yield* host.ensureAgentReady(() => Effect.void).pipe(Effect.withTracer(tracer));
+      expect(ready.agentDevice).toMatchObject({
+        baseUrl: "http://127.0.0.1:12345",
+        token: "cold-token",
+      });
+      expect(spans.some((span) => span.name === "LocalDeviceHost.readDaemonFile")).toBe(true);
+      expect(
+        spans.filter(
+          (span) =>
+            span.name === "LocalDeviceHost.readDaemonFile" &&
+            span.status._tag === "Ended" &&
+            Exit.isFailure(span.status.exit),
+        ),
+      ).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
