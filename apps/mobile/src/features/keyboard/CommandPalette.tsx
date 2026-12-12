@@ -359,6 +359,20 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsThreadRows"),
       },
       {
+        key: "threadMenu",
+        kind: "action",
+        title: gt`Thread menu`,
+        searchTerms: [
+          "context menu",
+          "long press",
+          "pinned icons",
+          "quick actions",
+          "customize",
+          "reorder",
+        ],
+        run: () => openSettings(navigation, "SettingsThreadMenu"),
+      },
+      {
         key: "environments",
         kind: "action",
         title: t("Manage environments"),

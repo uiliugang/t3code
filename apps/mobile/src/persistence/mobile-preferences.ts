@@ -193,6 +193,8 @@ export interface Preferences {
   readonly toolCallVisibility?: ToolCallVisibility;
   /** Thread list card layout, stored like the web client's `sidebarRowLayout`. */
   readonly threadRowLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
+  /** Thread row context menu layout (quick icons, primary, secondary, hidden). */
+  readonly threadContextMenuLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
   readonly workingShelfEnabled?: boolean;
   readonly boringSidebarEnabled?: boolean;
   readonly boringSidebarMultilineRows?: boolean;
@@ -310,6 +312,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     projectGroupingMode?: SidebarProjectGroupingMode;
     toolCallVisibility?: ToolCallVisibility;
     threadRowLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
+    threadContextMenuLayout?: Readonly<Record<string, ReadonlyArray<string>>>;
     workingShelfEnabled?: boolean;
     boringSidebarEnabled?: boolean;
     boringSidebarMultilineRows?: boolean;
@@ -509,6 +512,16 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.threadRowLayout = Object.fromEntries(
       Object.entries(parsed.threadRowLayout).flatMap(([line, ids]) =>
         Array.isArray(ids) ? [[line, ids.filter((id) => typeof id === "string")]] : [],
+      ),
+    );
+  }
+  if (
+    typeof parsed.threadContextMenuLayout === "object" &&
+    parsed.threadContextMenuLayout !== null
+  ) {
+    preferences.threadContextMenuLayout = Object.fromEntries(
+      Object.entries(parsed.threadContextMenuLayout).flatMap(([zone, ids]) =>
+        Array.isArray(ids) ? [[zone, ids.filter((id) => typeof id === "string")]] : [],
       ),
     );
   }

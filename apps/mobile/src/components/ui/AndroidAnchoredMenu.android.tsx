@@ -23,8 +23,28 @@ import { MenuPopup } from "./MenuPopup";
 
 const SCREEN_MARGIN = 12;
 const ANCHOR_GAP = 6;
-// Material 3 extra-small shape for popup menus.
-const MENU_CORNER_RADIUS = 4;
+// Material 3 expressive corner radius for popup menus.
+const MENU_CORNER_RADIUS = 12;
+
+function findMenuActionInLevel(
+  level: readonly MenuAction[],
+  step: Pick<MenuAction, "id" | "title">,
+): MenuAction | undefined {
+  for (const item of level) {
+    if (item.attributes?.hidden) continue;
+    if (item.displayInline && (item.subactions?.length ?? 0) > 0) {
+      const nested = findMenuActionInLevel(item.subactions!, step);
+      if (nested) return nested;
+      continue;
+    }
+    const matches =
+      step.id === undefined
+        ? item.id === undefined && item.title === step.title
+        : item.id === step.id;
+    if (matches) return item;
+  }
+  return undefined;
+}
 
 // Freeze both snapshots at opening so keyboard and screen reflows cannot flip menu direction.
 type AnchorSnapshot = {
@@ -183,11 +203,7 @@ export function AndroidAnchoredMenu(props: AndroidAnchoredMenuProps) {
   let depth = 0;
   for (const step of path) {
     const level: readonly MenuAction[] = parent?.subactions ?? props.actions;
-    const current = level.find((item) =>
-      step.id === undefined
-        ? item.id === undefined && item.title === step.title
-        : item.id === step.id,
-    );
+    const current = findMenuActionInLevel(level, step);
     if (
       !current?.subactions?.length ||
       current.attributes?.disabled ||

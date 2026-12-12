@@ -44,6 +44,7 @@ import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListV2Items,
   buildThreadListV2ListItems,
+  filterThreadListV2RowMenuActions,
   getThreadListV2OrderedSection,
   layoutThreadListV2RowMenuActions,
   resolveThreadListV2RowStatus,
@@ -71,46 +72,136 @@ describe("layoutThreadListV2RowMenuActions", () => {
   const actions = (...ids: string[]): MenuAction[] => ids.map((id) => ({ id, title: id }));
   const leafIds = (items: readonly MenuAction[]): string[] =>
     items.flatMap((item) => (item.subactions ? leafIds(item.subactions) : [item.id!]));
-
-  it("keeps every action once while nesting iOS secondary actions under More", () => {
-    const full = {
-      direct: actions("new-thread-on-branch", "copy-thread", "copy-thread-id", "settle", "snooze"),
-      reorder: actions("arrange", "move-up", "move-down"),
-      pin: actions("unpin"),
-      secondary: actions("rename", "regenerate-title", "turn-into-project", "archive", "delete"),
-    };
-    const flat = layoutThreadListV2RowMenuActions({ ...full, nested: false });
-    const nested = layoutThreadListV2RowMenuActions({ ...full, nested: true });
-
-    expect(flat.map((action) => action.id)).toEqual(
-      [...full.direct, ...full.reorder, ...full.pin, ...full.secondary].map((action) => action.id),
+  const maxDepth = (items: readonly MenuAction[], depth = 1): number =>
+    items.reduce(
+      (max, item) =>
+        Math.max(max, item.subactions?.length ? maxDepth(item.subactions, depth + 1) : depth),
+      depth,
     );
-    expect(nested.map((action) => action.id)).toEqual([
-      "new-thread-on-branch",
-      "copy-thread",
-      "copy-thread-id",
-      "settle",
-      "snooze",
+
+  it("groups default quick icons, primary rows, and More within iOS Fabric's 3-level limit", () => {
+    const snooze: MenuAction = {
+      id: "snooze",
+      title: "Snooze",
+      subactions: actions("snooze:1h", "snooze:custom"),
+    };
+    const arrange: MenuAction = {
+      id: "arrange-menu",
+      title: "Arrange",
+      subactions: actions("arrange", "move-up", "move-down"),
+    };
+    const autoSettle: MenuAction = {
+      id: "auto-settle",
+      title: "Auto-settle behavior",
+      subactions: actions("auto-settle:enabled", "auto-settle:disabled"),
+    };
+    const actionsBySlot = {
+      pin: { id: "unpin", title: "Unpin" },
+      rename: { id: "rename", title: "Rename" },
+      "copy-thread": { id: "copy-thread", title: "Copy thread" },
+      archive: { id: "archive", title: "Archive" },
+      delete: { id: "delete", title: "Delete" },
+      snooze,
+      "new-thread-on-branch": { id: "new-thread-on-branch", title: "New thread on branch" },
+      "continue-elsewhere": { id: "continue-elsewhere", title: "Continue on another machine" },
+      select: { id: "select", title: "Select" },
+      "mark-unread": { id: "mark-unread", title: "Mark unread" },
+      settle: { id: "settle", title: "Settle" },
+      "share-guest": { id: "share-guest", title: "Share with guest" },
+      "move-workspace": { id: "move-workspace", title: "Move to project…" },
+      "regenerate-title": { id: "regenerate-title", title: "Regenerate title" },
+      "copy-thread-id": { id: "copy-thread-id", title: "Copy thread ID" },
+      arrange,
+      "auto-settle": autoSettle,
+      bot: { id: "bot:pause", title: "Pause bot supervision" },
+    };
+    const menu = layoutThreadListV2RowMenuActions({ actionsBySlot });
+
+    expect(menu.map((action) => action.id)).toEqual(["quick-actions", "primary-actions", "more"]);
+    expect(menu[0]).toMatchObject({ displayInline: true, preferredElementSize: "small" });
+    expect(menu[0]?.subactions?.map((action) => action.id)).toEqual([
       "unpin",
-      "more",
-    ]);
-    expect(nested.at(-1)?.subactions?.map((action) => action.id)).toEqual([
-      "arrange-menu",
       "rename",
-      "regenerate-title",
-      "turn-into-project",
+      "copy-thread",
       "archive",
       "delete",
     ]);
-    expect(leafIds(nested).toSorted()).toEqual(leafIds(flat).toSorted());
+    expect(menu[1]).toMatchObject({ displayInline: true });
+    expect(menu[1]?.subactions?.map((action) => action.id)).toEqual([
+      "snooze",
+      "new-thread-on-branch",
+      "continue-elsewhere",
+      "select",
+      "mark-unread",
+    ]);
+    expect(menu[2]?.subactions?.map((action) => action.id)).toEqual([
+      "settle",
+      "share-guest",
+      "move-workspace",
+      "regenerate-title",
+      "copy-thread-id",
+      "arrange-menu",
+      "auto-settle",
+      "bot:pause",
+    ]);
+    expect(maxDepth(menu)).toBeLessThanOrEqual(3);
+    expect(leafIds(menu).toSorted()).toEqual(
+      [
+        "archive",
+        "arrange",
+        "auto-settle:disabled",
+        "auto-settle:enabled",
+        "bot:pause",
+        "continue-elsewhere",
+        "copy-thread",
+        "copy-thread-id",
+        "delete",
+        "mark-unread",
+        "move-down",
+        "move-up",
+        "move-workspace",
+        "new-thread-on-branch",
+        "regenerate-title",
+        "rename",
+        "select",
+        "settle",
+        "share-guest",
+        "snooze:1h",
+        "snooze:custom",
+        "unpin",
+      ].toSorted(),
+    );
 
-    // Slim rows only offer "Arrange threads…", which needs no submenu of its own.
-    const slim = layoutThreadListV2RowMenuActions({
-      ...full,
-      reorder: actions("arrange"),
-      nested: true,
+    // Custom layouts reorder items across tiers and omit hidden items.
+    const customized = layoutThreadListV2RowMenuActions({
+      actionsBySlot,
+      layout: {
+        quick: ["delete", "pin"],
+        primary: ["settle", "continue-elsewhere"],
+        secondary: ["snooze"],
+        hidden: ["rename", "copy-thread", "archive"],
+      },
     });
-    expect(slim.at(-1)?.subactions?.[0]?.id).toBe("arrange");
+    expect(customized[0]?.subactions?.map((action) => action.id)).toEqual(["delete", "unpin"]);
+    expect(customized[1]?.subactions?.map((action) => action.id)).toEqual([
+      "settle",
+      "continue-elsewhere",
+    ]);
+    expect(customized[2]?.subactions?.map((action) => action.id)).toEqual(["snooze"]);
+    expect(maxDepth(customized)).toBeLessThanOrEqual(3);
+
+    // Empty optional groups omit themselves instead of adding empty sections or an empty More row.
+    const minimal = layoutThreadListV2RowMenuActions({
+      actionsBySlot: { rename: actionsBySlot.rename, delete: actionsBySlot.delete },
+    });
+    expect(minimal.map((action) => action.id)).toEqual(["quick-actions"]);
+
+    // Triage-only rows unwrap inline sections and More, keeping settle even when it lives in More.
+    expect(
+      filterThreadListV2RowMenuActions(menu, new Set(["settle", "snooze", "select"])).map(
+        (action) => action.id,
+      ),
+    ).toEqual(["snooze", "select", "settle"]);
   });
 });
 

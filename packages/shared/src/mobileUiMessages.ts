@@ -619,7 +619,7 @@ export const mobileUiMessages: Readonly<Record<string, string>> = {
   "Copy thread": "复制会话",
   "Copy thread ID": "复制会话 ID",
   "New thread on {branch}": "在 {branch} 上新建会话",
-  "New thread on branch": "在此分支上新建会话",
+  "New thread on branch": "在该分支新建会话",
   "Regenerate title": "重新生成标题",
   "Regenerating…": "正在重新生成…",
   "Date and time": "日期和时间",

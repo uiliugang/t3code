@@ -85,25 +85,35 @@ vi.mock("./useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ scale: 1, menuWidth: 200, menuItemHeight: 48 }),
 }));
 vi.mock("./MenuPopup", () => ({
-  MenuPopup: (props: MenuPopupProps) => (
-    <>
-      {props.parent ? (
-        <button type="button" onClick={props.onBack}>
-          {props.parent.title}
-        </button>
-      ) : null}
-      {props.actions.map((action) => (
-        <button
-          type="button"
-          key={action.id}
-          disabled={action.attributes?.disabled}
-          onClick={() => props.onPress(action)}
-        >
-          {action.title}
-        </button>
-      ))}
-    </>
-  ),
+  MenuPopup: (props: MenuPopupProps) => {
+    const renderActions = (items: MenuPopupProps["actions"]): ReactNode =>
+      items.map((action) =>
+        action.displayInline && action.subactions?.length ? (
+          <div key={action.id ?? action.title} data-inline={action.preferredElementSize ?? "true"}>
+            {renderActions(action.subactions)}
+          </div>
+        ) : (
+          <button
+            type="button"
+            key={action.id}
+            disabled={action.attributes?.disabled}
+            onClick={() => props.onPress(action)}
+          >
+            {action.title}
+          </button>
+        ),
+      );
+    return (
+      <>
+        {props.parent ? (
+          <button type="button" onClick={props.onBack}>
+            {props.parent.title}
+          </button>
+        ) : null}
+        {renderActions(props.actions)}
+      </>
+    );
+  },
 }));
 
 import { Pressable, View } from "react-native";
@@ -382,4 +392,68 @@ it("reports expanded state and keeps multi-select actions open", () => {
 
   act(() => button("Done").click());
   expect(container.textContent).not.toContain("Done");
+});
+
+it("navigates into a submenu nested inside a displayInline section and returns to root", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  roots.push(root);
+  const onPressAction = vi.fn();
+
+  act(() =>
+    root.render(
+      <>
+        <AndroidAnchoredMenu
+          actions={[
+            {
+              id: "quick",
+              title: "",
+              displayInline: true,
+              preferredElementSize: "small",
+              subactions: [{ id: "rename", title: "Rename" }],
+            },
+            {
+              id: "primary",
+              title: "",
+              displayInline: true,
+              subactions: [
+                {
+                  id: "snooze",
+                  title: "Snooze",
+                  subactions: [{ id: "snooze:1h", title: "In 1 hour" }],
+                },
+              ],
+            },
+          ]}
+          onPressAction={onPressAction}
+        >
+          {(open) => <Pressable onPress={open}>Thread</Pressable>}
+        </AndroidAnchoredMenu>
+        <OverlayPortalHost />
+      </>,
+    ),
+  );
+
+  const click = (title: string) => {
+    const match = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent === title,
+    );
+    expect(match).toBeDefined();
+    act(() => match!.click());
+  };
+
+  click("Thread");
+  expect(container.textContent).toContain("Rename");
+  click("Snooze");
+  expect(container.textContent).toContain("In 1 hour");
+  expect(container.textContent).not.toContain("Rename");
+
+  click("Snooze");
+  expect(container.textContent).toContain("Rename");
+
+  click("Snooze");
+  click("In 1 hour");
+  expect(onPressAction).toHaveBeenCalledWith({ nativeEvent: { event: "snooze:1h" } });
 });

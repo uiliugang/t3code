@@ -1,6 +1,11 @@
 import { translateUi, type UiTranslator } from "@t3tools/shared/uiLocale";
 import type { MenuAction } from "@react-native-menu/menu";
 import {
+  DEFAULT_THREAD_CONTEXT_MENU_LAYOUT,
+  type ThreadContextMenuItemId,
+  type ThreadContextMenuLayout,
+} from "./threadContextMenuLayout";
+import {
   adjacentGroupMembers,
   threadGroupRows,
   groupRowsEqual,
@@ -186,43 +191,66 @@ export function resolveThreadListV2SwipeActions(input: {
   };
 }
 
-// Nested keeps iOS menus short: UIKit scrolls a taller menu, and that scroll
-// cancels press-drag-release selection.
+// Keep root menus short and customizable on both platforms: a quick-action icon
+// strip up top, primary rows in the middle, and secondary actions under More
+// (staying within iOS Fabric's 3-level MenuAction nesting limit).
 export function layoutThreadListV2RowMenuActions(
   input: {
-    readonly nested: boolean;
-    readonly direct: readonly MenuAction[];
-    readonly reorder: readonly MenuAction[];
-    readonly pin: readonly MenuAction[];
-    readonly secondary: readonly MenuAction[];
+    readonly actionsBySlot: Partial<Record<ThreadContextMenuItemId, MenuAction>>;
+    readonly layout?: ThreadContextMenuLayout;
   },
   resolve: MessageResolver = m,
 ): MenuAction[] {
-  if (!input.nested) {
-    return [...input.direct, ...input.reorder, ...input.pin, ...input.secondary];
+  const layout = input.layout ?? DEFAULT_THREAD_CONTEXT_MENU_LAYOUT;
+  const pick = (ids: ReadonlyArray<ThreadContextMenuItemId>): MenuAction[] =>
+    ids.flatMap((id) => {
+      const action = input.actionsBySlot[id];
+      return action ? [action] : [];
+    });
+
+  const quick = pick(layout.quick);
+  const primary = pick(layout.primary);
+  const secondary = pick(layout.secondary);
+  const root: MenuAction[] = [];
+
+  if (quick.length > 0) {
+    root.push({
+      id: "quick-actions",
+      title: "",
+      displayInline: true,
+      preferredElementSize: "small",
+      subactions: quick,
+    });
   }
-  return [
-    ...input.direct,
-    ...input.pin,
-    {
+  if (primary.length > 0) {
+    root.push({
+      id: "primary-actions",
+      title: "",
+      displayInline: true,
+      subactions: primary,
+    });
+  }
+  if (secondary.length > 0) {
+    root.push({
       id: "more",
       title: resolve(msg({ context: "menu that holds more thread actions" })`More`),
       image: "ellipsis.circle",
-      subactions: [
-        ...(input.reorder.length > 1
-          ? [
-              {
-                id: "arrange-menu",
-                title: resolve(msg({ context: "submenu for reordering threads" })`Arrange`),
-                image: "arrow.up.arrow.down",
-                subactions: [...input.reorder],
-              },
-            ]
-          : input.reorder),
-        ...input.secondary,
-      ],
-    },
-  ];
+      subactions: secondary,
+    });
+  }
+  return root;
+}
+
+export function filterThreadListV2RowMenuActions(
+  actions: readonly MenuAction[],
+  allowedIds: ReadonlySet<string>,
+): MenuAction[] {
+  return actions.flatMap((action): MenuAction[] => {
+    if ((action.displayInline || action.id === "more") && action.subactions) {
+      return filterThreadListV2RowMenuActions(action.subactions, allowedIds);
+    }
+    return allowedIds.has(action.id ?? "") ? [action] : [];
+  });
 }
 
 export function resolveThreadListV2SnoozeGateExpiryMs(

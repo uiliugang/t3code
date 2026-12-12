@@ -423,7 +423,7 @@ function ThreadListSelectionBar(props: {
   const snoozeEnabled = !busy && plan.snooze.length > 0;
   const secondaryLabel = secondaryIsWake ? wakeLabel : snoozeLabel;
 
-  const moreMenuActions: MenuAction[] = [
+  const triageMoreActions: MenuAction[] = [
     ...(plan.primaryAction !== "unsettle" && plan.unsettle.length > 0
       ? [{ id: "unsettle", title: unsettleLabel, image: "arrow.uturn.backward" }]
       : []),
@@ -440,6 +440,8 @@ function ThreadListSelectionBar(props: {
           },
         ]
       : []),
+  ];
+  const organizeMoreActions: MenuAction[] = [
     ...(plan.pin.length > 0 ? [{ id: "pin", title: pinLabel, image: "pin" }] : []),
     ...(plan.unpin.length > 0 ? [{ id: "unpin", title: unpinLabel, image: "pin.slash" }] : []),
     ...(plan.regenerateTitle.length > 0
@@ -448,6 +450,8 @@ function ThreadListSelectionBar(props: {
     ...(plan.markUnread.length > 0
       ? [{ id: "mark-unread", title: markUnreadLabel, image: "envelope.badge" }]
       : []),
+  ];
+  const destructiveMoreActions: MenuAction[] = [
     ...(plan.primaryAction !== "archive" && plan.archive.length > 0
       ? [{ id: "archive", title: archiveLabel, image: "archivebox" }]
       : []),
@@ -461,6 +465,22 @@ function ThreadListSelectionBar(props: {
           },
         ]
       : []),
+  ];
+  const moreMenuActions: MenuAction[] = [
+    ...(triageMoreActions.length > 0
+      ? [{ id: "selection-triage", title: "", displayInline: true, subactions: triageMoreActions }]
+      : []),
+    ...(organizeMoreActions.length > 0
+      ? [
+          {
+            id: "selection-organize",
+            title: "",
+            displayInline: true,
+            subactions: organizeMoreActions,
+          },
+        ]
+      : []),
+    ...destructiveMoreActions,
   ];
 
   const handleMoreAction = ({
