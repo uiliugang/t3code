@@ -375,7 +375,8 @@ export const makeAcpPatchedProtocol = Effect.fn("makeAcpPatchedProtocol")(functi
     );
   };
 
-  const offerOutgoing = Effect.fn("offerOutgoing")(function* (
+  // Every protocol write reaches this helper; request spans cover the operation.
+  const offerOutgoing = Effect.fnUntraced(function* (
     message: RpcMessage.FromClientEncoded | RpcMessage.FromServerEncoded,
   ) {
     // RpcClient emits `@effect/rpc/Interrupt` when a pending request's fiber is interrupted.

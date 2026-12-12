@@ -396,7 +396,8 @@ const make = Effect.gen(function* () {
     root = yield* fs.realPath(root);
     const candidates: Array<{ name: string; description: string; directory: string }> = [];
     const visited = new Set<string>();
-    const discover = Effect.fn("SkillPackages.discover")(function* (
+    // The outer scan holds the SkillPackages.discover span so recursion avoids per-directory spans.
+    const walk = Effect.fnUntraced(function* (
       directory: string,
       depth: number,
     ): Effect.fn.Return<
@@ -430,10 +431,10 @@ const make = Effect.gen(function* () {
       for (const entry of (yield* fs.readDirectory(directory)).toSorted()) {
         if (entry === ".git" || entry === "node_modules") continue;
         const child = path.join(directory, entry);
-        if ((yield* fs.stat(child)).type === "Directory") yield* discover(child, depth + 1);
+        if ((yield* fs.stat(child)).type === "Directory") yield* walk(child, depth + 1);
       }
     });
-    yield* discover(root, 0);
+    yield* walk(root, 0).pipe(Effect.withSpan("SkillPackages.discover"));
     return { root, candidates };
   });
   const fetch = Effect.fn("SkillPackages.fetch")(

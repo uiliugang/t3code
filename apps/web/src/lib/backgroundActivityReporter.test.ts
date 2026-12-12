@@ -363,6 +363,64 @@ describe("layer", () => {
       }),
   );
 
+  it.effect("skips reporting while disconnected and reports immediately once connected", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("environment-disconnected-web");
+      const entries = yield* SubscriptionRef.make(new Map([[environmentId, { enabled: true }]]));
+      const connectionState = yield* SubscriptionRef.make<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        phase: "backoff",
+        generation: 1,
+      });
+      let runCalls = 0;
+      let delayDisconnectedLookup = false;
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        state: () =>
+          Effect.gen(function* () {
+            const current = yield* SubscriptionRef.get(connectionState);
+            if (delayDisconnectedLookup && current.phase !== "connected") {
+              yield* Effect.sleep("500 millis");
+            }
+            return current;
+          }),
+        stateChanges: () => SubscriptionRef.changes(connectionState),
+        run: () => {
+          runCalls += 1;
+          return Effect.void;
+        },
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+      yield* Layer.build(
+        layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
+      );
+      yield* TestClock.adjust("1 second");
+      expect(runCalls).toBe(0);
+      expect(reports).toHaveLength(0);
+
+      yield* TestClock.adjust("80 seconds");
+      expect(runCalls).toBe(0);
+      expect(reports).toHaveLength(0);
+
+      // Reconnecting while an older disconnected state lookup is still in flight must cancel it
+      // so the stale disconnected result cannot swallow the reconnect report.
+      delayDisconnectedLookup = true;
+      windowTarget.dispatchEvent(new Event("focus"));
+      yield* TestClock.adjust("300 millis");
+      const reconnectedState: SupervisorConnectionState = {
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        phase: "connected",
+        generation: 2,
+      };
+      yield* SubscriptionRef.set(connectionState, reconnectedState);
+      yield* TestClock.adjust("1 second");
+      expect(runCalls).toBe(1);
+      expect(reports).toHaveLength(1);
+    }),
+  );
+
   it.effect(
     "re-reports foreground immediately after a hidden report times out and re-asserts if a slow hidden report settles late",
     () =>

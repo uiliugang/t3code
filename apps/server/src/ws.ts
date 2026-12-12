@@ -5004,7 +5004,8 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
-    const serve = Effect.fn("ws.serveRpc")(function* (
+    // Connection residency spans hours; auth, session lifecycle, and per-RPC handlers own their spans.
+    const serve = Effect.fnUntraced(function* (
       request: HttpServerRequest.HttpServerRequest,
       session: EnvironmentAuth.AuthenticatedSession,
       transport: { url: URL } | { socket: Socket.Socket },

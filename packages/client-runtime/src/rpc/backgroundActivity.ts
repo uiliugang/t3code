@@ -285,14 +285,25 @@ export function makeBackgroundActivity<R>(options: {
         }
       };
 
-      const readGeneration = (environmentId: EnvironmentId): Effect.Effect<number | undefined> =>
+      type ConnectionStateLookup =
+        | { readonly _tag: "connected"; readonly generation: number }
+        | { readonly _tag: "disconnected" }
+        | { readonly _tag: "unknown" };
+
+      const readConnectionState = (
+        environmentId: EnvironmentId,
+      ): Effect.Effect<ConnectionStateLookup> =>
         typeof registry.state === "function"
           ? registry.state(environmentId).pipe(
-              Effect.map((state) => (state.phase === "connected" ? state.generation : undefined)),
+              Effect.map((state): ConnectionStateLookup =>
+                state.phase === "connected"
+                  ? { _tag: "connected", generation: state.generation }
+                  : { _tag: "disconnected" },
+              ),
               Effect.timeout(`${GENERATION_LOOKUP_TIMEOUT_MS} millis`),
-              Effect.orElseSucceed(() => undefined),
+              Effect.orElseSucceed((): ConnectionStateLookup => ({ _tag: "unknown" })),
             )
-          : Effect.undefined;
+          : Effect.succeed<ConnectionStateLookup>({ _tag: "unknown" });
 
       const syncStateWatchers = Effect.fn("BackgroundActivity.syncStateWatchers")(function* (
         entries: ReadonlyMap<EnvironmentId, { readonly enabled: boolean }>,
@@ -322,7 +333,7 @@ export function makeBackgroundActivity<R>(options: {
                     lastSentByEnvironment.get(environmentId)?.generation ??
                     latestAttemptByEnvironment.get(environmentId)?.generation;
                   lastObservedGenerationByEnvironment.set(environmentId, state.generation);
-                  if (previousGeneration !== undefined && previousGeneration !== state.generation) {
+                  if (previousGeneration !== state.generation) {
                     cancelPendingLookup(environmentId);
                   }
                   if (lastSentByEnvironment.get(environmentId)?.generation !== state.generation) {
@@ -420,7 +431,7 @@ export function makeBackgroundActivity<R>(options: {
           };
           lookupInFlightByEnvironment.set(environmentId, lookupRecord);
           const fiber = yield* Effect.gen(function* () {
-            const generation = yield* readGeneration(environmentId).pipe(
+            const connection = yield* readConnectionState(environmentId).pipe(
               Effect.onInterrupt(() =>
                 Effect.sync(() => {
                   if (lookupInFlightByEnvironment.get(environmentId) === lookupRecord) {
@@ -437,8 +448,13 @@ export function makeBackgroundActivity<R>(options: {
               return;
             }
             lookupInFlightByEnvironment.delete(environmentId);
+            if (connection._tag === "disconnected") {
+              cancelPendingRetry(environmentId);
+              return;
+            }
+            const generation = connection._tag === "connected" ? connection.generation : undefined;
 
-            // Re-read current state after `readGeneration` so a slow lookup never sends stale data.
+            // Re-read current state after `readConnectionState` so a slow lookup never sends stale data.
             const currentEntries = yield* SubscriptionRef.get(registry.entries);
             const currentEntry = currentEntries.get(environmentId);
             if (currentEntry !== entry || !currentEntry?.enabled) {

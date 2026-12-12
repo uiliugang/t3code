@@ -33,6 +33,7 @@ const METADATA_CACHE_LIMIT = 1024;
 interface CachedMetadata {
   value: FilesystemEntryMetadata | null;
   expires: number;
+  refreshTick?: object;
 }
 
 type RetainedMetadata = Map<string, CachedMetadata>;
@@ -77,15 +78,30 @@ export function createFileMetadataAtoms<R, E>(
       });
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`file-metadata-thread:${key}`)),
   );
+  const pathKey = (environmentId: EnvironmentId, path: string) =>
+    JSON.stringify([environmentId, normalizeFileMetadataPath(path)]);
+  const periodicRefreshTicks = new Map<string, { tick: object | undefined; watchers: number }>();
+  const queryPathKeys = new WeakMap<object, string>();
   const revisions = Atom.family((key: string) =>
     Atom.make(0).pipe(Atom.withLabel(`file-metadata-revision:${key}`)),
   );
   const revision = (environmentId: EnvironmentId, path: string) =>
-    revisions(JSON.stringify([environmentId, normalizeFileMetadataPath(path)]));
-  const knownEntry = (session: RpcSession, path: string, now: number) => {
+    revisions(pathKey(environmentId, path));
+  const isEntryFresh = (entry: CachedMetadata, now: number, triggerTick?: object) => {
+    if (
+      entry.value === null &&
+      triggerTick !== undefined &&
+      entry.refreshTick !== undefined &&
+      entry.refreshTick !== triggerTick
+    ) {
+      return false;
+    }
+    return entry.expires > now;
+  };
+  const knownEntry = (session: RpcSession, path: string, now: number, triggerTick?: object) => {
     const key = normalizeFileMetadataPath(path);
     const cached = cache.get(session)?.get(key);
-    return cached && cached.expires > now ? cached : undefined;
+    return cached && isEntryFresh(cached, now, triggerTick) ? cached : undefined;
   };
   const remember = (
     session: RpcSession,
@@ -93,6 +109,7 @@ export function createFileMetadataAtoms<R, E>(
     value: FilesystemEntryMetadata | null,
     now: number,
     partial = false,
+    refreshTick?: object,
   ) => {
     let entries = cache.get(session);
     if (!entries) {
@@ -101,7 +118,11 @@ export function createFileMetadataAtoms<R, E>(
     }
     const key = normalizeFileMetadataPath(path);
     entries.delete(key);
-    const entry = { value, expires: now + METADATA_STALE_TIME_MS };
+    const entry: CachedMetadata = {
+      value,
+      expires: now + METADATA_STALE_TIME_MS,
+      ...(value === null && refreshTick !== undefined ? { refreshTick } : {}),
+    };
     entries.set(key, entry);
     for (const thread of retainedThreads.values()) {
       const retained = thread.sessions.get(session);
@@ -142,13 +163,13 @@ export function createFileMetadataAtoms<R, E>(
         }
         const activeRequests = requests;
         pending = yield* Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
           const result = yield* request(WS_METHODS.filesystemGetMetadata, { paths }).pipe(
             Effect.provideService(
               EnvironmentSupervisor.EnvironmentSupervisor,
               entries[0].request.supervisor,
             ),
           );
-          const now = yield* Clock.currentTimeMillis;
           const byPath = new Map(paths.map((path, index) => [path, result.entries[index] ?? null]));
           const retry: typeof pending = [];
           for (const entry of pending) {
@@ -159,10 +180,17 @@ export function createFileMetadataAtoms<R, E>(
               continue;
             }
             const value = byPath.get(entry.request.path) ?? null;
-            remember(session, entry.request.path, value, now);
+            const refreshTick =
+              value === null
+                ? periodicRefreshTicks.get(
+                    pathKey(entry.request.supervisor.target.environmentId, entry.request.path),
+                  )?.tick
+                : undefined;
+            remember(session, entry.request.path, value, now, false, refreshTick);
             entry.request.retained?.set(entry.request.path, {
               value,
               expires: now + METADATA_STALE_TIME_MS,
+              ...(refreshTick !== undefined ? { refreshTick } : {}),
             });
             entry.completeUnsafe(Exit.succeed(value));
           }
@@ -200,12 +228,18 @@ export function createFileMetadataAtoms<R, E>(
         retained = new Map();
         thread.sessions.set(session.value, retained);
       }
+      const triggerTick = periodicRefreshTicks.get(
+        pathKey(supervisor.target.environmentId, input.path),
+      )?.tick;
       const retainedEntry = retained?.get(input.path);
       const now = yield* Clock.currentTimeMillis;
       // Agents mention paths before creating them, so misses must still expire within a thread.
-      if (retainedEntry && (retainedEntry.value !== null || retainedEntry.expires > now))
+      if (
+        retainedEntry &&
+        (retainedEntry.value !== null || isEntryFresh(retainedEntry, now, triggerTick))
+      )
         return retainedEntry.value;
-      const cached = knownEntry(session.value, input.path, now);
+      const cached = knownEntry(session.value, input.path, now, triggerTick);
       if (cached) {
         retained?.set(input.path, cached);
         return cached.value;
@@ -228,15 +262,57 @@ export function createFileMetadataAtoms<R, E>(
       input: FileMetadataInput;
     }) => revision(environmentId, input.path),
   });
+  const missingRefreshTick = Atom.make((get) => {
+    let disposed = false;
+    let handle: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (disposed) return;
+      // @effect-diagnostics-next-line globalTimers:off - Mirrors `Atom.withRefresh`, outside an Effect runtime.
+      handle = setTimeout(() => {
+        get.setSelf({});
+        schedule();
+      }, METADATA_STALE_TIME_MS);
+    };
+    schedule();
+    get.addFinalizer(() => {
+      disposed = true;
+      if (handle !== undefined) clearTimeout(handle);
+    });
+    return {};
+  }).pipe(Atom.setIdleTTL(0), Atom.withLabel("file-metadata-missing-refresh"));
+  const refreshSubscription = Atom.family((query: ReturnType<typeof metadataFamily>) =>
+    Atom.make((get) => {
+      const key = queryPathKeys.get(query);
+      if (key !== undefined) {
+        let state = periodicRefreshTicks.get(key);
+        if (!state) {
+          state = { tick: undefined, watchers: 0 };
+          periodicRefreshTicks.set(key, state);
+        }
+        state.watchers += 1;
+        get.addFinalizer(() => {
+          if (--state.watchers === 0) periodicRefreshTicks.delete(key);
+        });
+      }
+      get.subscribe(missingRefreshTick, (tick) => {
+        if (key !== undefined) {
+          const state = periodicRefreshTicks.get(key);
+          if (state) state.tick = tick;
+        }
+        get.refresh(query);
+      });
+    }).pipe(Atom.setIdleTTL(0)),
+  );
   const refreshMissing = Atom.family((query: ReturnType<typeof metadataFamily>) => {
-    const retry = query.pipe(Atom.withRefresh(METADATA_STALE_TIME_MS), Atom.setIdleTTL(0));
+    const watcher = refreshSubscription(query);
     return Atom.transform(
       query,
       (get) => {
         const result = get(query);
-        return Option.exists(AsyncResult.value(result), (value) => value === null)
-          ? get(retry)
-          : result;
+        if (Option.exists(AsyncResult.value(result), (value) => value === null)) {
+          get(watcher);
+        }
+        return result;
       },
       { initialValueTarget: query },
     ).pipe(Atom.setIdleTTL(0));
@@ -244,13 +320,15 @@ export function createFileMetadataAtoms<R, E>(
   const metadata = (target: {
     environmentId: EnvironmentId;
     input: { path: string; threadId?: ThreadId };
-  }) =>
-    refreshMissing(
-      metadataFamily({
-        ...target,
-        input: { ...target.input, path: normalizeFileMetadataPath(target.input.path) },
-      }),
-    );
+  }) => {
+    const path = normalizeFileMetadataPath(target.input.path);
+    const query = metadataFamily({
+      ...target,
+      input: { ...target.input, path },
+    });
+    queryPathKeys.set(query, pathKey(target.environmentId, path));
+    return refreshMissing(query);
+  };
 
   const rememberEntries = Effect.fnUntraced(function* (
     cwd: string,

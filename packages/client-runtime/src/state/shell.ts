@@ -308,9 +308,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     // Rows still waiting for their deferred pull request links, which must not be saved:
     // the cache would keep them without links until the next server refresh.
     let pendingLinkRows: ReadonlySet<OrchestrationV2ThreadShell> = new Set();
-    const persistLatest = Effect.fn("EnvironmentShellState.persistLatest")(function* (
-      flush: boolean,
-    ) {
+    const persistLatest = Effect.fn("EnvironmentShellState.persistLatest", {
+      attributes: routineSpan,
+    })(function* (flush: boolean) {
       while (true) {
         const latest = yield* Ref.get(latestLive);
         if (Option.isNone(latest) || latest.value === lastPersisted) return;
