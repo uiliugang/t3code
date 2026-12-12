@@ -13,9 +13,9 @@ import { serverEnvironment } from "../state/server";
 import { readEnvironmentScope } from "../state/session";
 import { buildBotSupervisionPatch, isThreadSupervisedByBot } from "./bot";
 
-export type BotSupervisionUpdateResult = AtomCommandResult<ServerSettings, unknown>;
+type BotSupervisionUpdateResult = AtomCommandResult<ServerSettings, unknown>;
 
-export interface BotSupervisionUpdateDeps {
+interface BotSupervisionUpdateDeps {
   /** The current server settings for the environment, used when no authoritative reply is cached. */
   readonly readSettings: (environmentId: EnvironmentId) => ServerSettings | null;
   readonly update: (
@@ -26,7 +26,7 @@ export interface BotSupervisionUpdateDeps {
 
 /** Serializes supervision updates per environment from the newest authoritative settings, so
  * quick writes cannot drop each other's change; a duplicate request for one thread is ignored. */
-export function createBotSupervisionUpdates(deps: BotSupervisionUpdateDeps) {
+function createBotSupervisionUpdates(deps: BotSupervisionUpdateDeps) {
   const latestSettings = new Map<EnvironmentId, ServerSettings>();
   const queues = new Map<EnvironmentId, Promise<unknown>>();
   const inFlightThreadKeys = new Set<string>();
@@ -86,9 +86,9 @@ const defaultUpdates = createBotSupervisionUpdates({
     ),
 });
 
-export const updateBotSupervision = defaultUpdates.update;
+const updateBotSupervision = defaultUpdates.update;
 
-export interface AppliedDraftBotSupervision {
+interface AppliedDraftBotSupervision {
   readonly result: BotSupervisionUpdateResult;
   readonly botName: string;
 }

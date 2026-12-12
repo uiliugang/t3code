@@ -404,11 +404,7 @@ it("defaults the draft supervision switch to the environment and stores an overr
   reset();
   const { environmentId, draftId } = setupDraft(true, true);
   await using _screen = await render(
-    <DraftBotSupervisionToggle
-      draftId={draftId}
-      environmentId={environmentId}
-      hasLeadingShoulder={false}
-    />,
+    <DraftBotSupervisionToggle draftId={draftId} environmentId={environmentId} />,
     { router: false },
   );
 
@@ -428,11 +424,7 @@ it("defaults the draft supervision switch off when the environment default is of
   reset();
   const { environmentId, draftId } = setupDraft(true, false);
   await using _screen = await render(
-    <DraftBotSupervisionToggle
-      draftId={draftId}
-      environmentId={environmentId}
-      hasLeadingShoulder={false}
-    />,
+    <DraftBotSupervisionToggle draftId={draftId} environmentId={environmentId} />,
     { router: false },
   );
   await expect.element(page.getByRole("switch")).toHaveAttribute("aria-checked", "false");
@@ -442,11 +434,7 @@ it("hides the draft supervision switch when Bot is disabled", async () => {
   reset();
   const { environmentId, draftId } = setupDraft(false, true);
   await using _screen = await render(
-    <DraftBotSupervisionToggle
-      draftId={draftId}
-      environmentId={environmentId}
-      hasLeadingShoulder={false}
-    />,
+    <DraftBotSupervisionToggle draftId={draftId} environmentId={environmentId} />,
     { router: false },
   );
   expect(page.getByRole("switch").query()).toBeNull();
@@ -457,11 +445,7 @@ it("disables the draft supervision switch without settings permission", async ()
   state.canUpdateBotSettings = false;
   const { environmentId, draftId } = setupDraft(true, true);
   await using _screen = await render(
-    <DraftBotSupervisionToggle
-      draftId={draftId}
-      environmentId={environmentId}
-      hasLeadingShoulder={false}
-    />,
+    <DraftBotSupervisionToggle draftId={draftId} environmentId={environmentId} />,
     { router: false },
   );
   const toggle = page.getByRole("switch");

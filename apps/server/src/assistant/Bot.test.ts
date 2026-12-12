@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
@@ -28,6 +29,7 @@ import {
   botLaneThreadIdFor,
   isBotLaneThreadId,
   type BotRouterInboxItem,
+  type ChatAttachment,
   type MilestoneEvent,
   type OrchestrationProjectShell,
   type OrchestrationV2AppThread,
@@ -81,7 +83,9 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -1356,6 +1360,529 @@ describe("BotWatchReactor", () => {
           assert.include(afterSecond.botWatchedThreadIds, contextThreadId);
         }).pipe(Effect.provide(layer));
       }),
+  );
+
+  it.effect(
+    "routes leading @bot mentions directly to Bot with a non-context system_notice receipt and leaves mid-message mentions untouched",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:coord-direct");
+        const codingThreadId = ThreadId.make("thread:coding-direct");
+        const projectId = ProjectId.make("project:app");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "七喜" })],
+          [
+            codingThreadId,
+            makeThreadShell({
+              id: codingThreadId,
+              projectId,
+              title: "Fix auth bug",
+              latestRunId: RunId.make("run-1"),
+            }),
+          ],
+        ]);
+
+        const settingsRef = yield* Ref.make<ServerSettingsType>({
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botName: "七喜",
+          botGlobalSupervision: false,
+          botWatchedThreadIds: [],
+          botExcludedThreadIds: [codingThreadId],
+        });
+
+        const wakes: Array<Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>> =
+          [];
+        const committedReceipts = new Map<
+          CommandId,
+          {
+            readonly sequence: number;
+            readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+          }
+        >();
+        let nextSequence = 10;
+
+        const layer = BotWatchReactor.layer.pipe(
+          Layer.provideMerge(MilestoneHub.layer),
+          Layer.provide(
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.empty,
+              dispatch: (command) => {
+                if (command.type === "message.dispatch") wakes.push(command);
+                return Effect.succeed({ sequence: 1, storedEvents: [] } as never);
+              },
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+              getThreadRecords: () =>
+                Effect.succeed({ runs: [{ id: RunId.make("run-1") }] } as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerSettings.ServerSettingsService)({
+              getSettings: Ref.get(settingsRef),
+              updateSettings: (patch) =>
+                Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            }),
+          ),
+          Layer.provide(Layer.mock(BotService.BotService)({})),
+          Layer.provide(
+            Layer.mock(EventSink.EventSinkV2)({
+              commitCommand: (input) => {
+                const existing = committedReceipts.get(input.commandId);
+                if (existing !== undefined) {
+                  return Effect.succeed({
+                    committed: false,
+                    cancelledEffectCount: 0,
+                    receipt: {
+                      commandId: input.commandId,
+                      threadId: input.threadId,
+                      commandType: input.commandType,
+                      status: "accepted",
+                      resultSequence: existing.sequence,
+                      acceptedAt: input.acceptedAt,
+                      error: null,
+                    },
+                    storedEvents: existing.events.map((event) => ({
+                      sequence: existing.sequence,
+                      event,
+                    })),
+                  } as never);
+                }
+                const sequence = nextSequence++;
+                committedReceipts.set(input.commandId, { sequence, events: input.events });
+                return Effect.succeed({
+                  committed: true,
+                  cancelledEffectCount: 0,
+                  receipt: {
+                    commandId: input.commandId,
+                    threadId: input.threadId,
+                    commandType: input.commandType,
+                    status: "accepted",
+                    resultSequence: sequence,
+                    acceptedAt: input.acceptedAt,
+                    error: null,
+                  },
+                  storedEvents: input.events.map((event) => ({ sequence, event })),
+                } as never);
+              },
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(IdAllocator.IdAllocatorV2)({
+              allocate: {
+                event: ({ commandId }: { readonly commandId?: CommandId }) =>
+                  Effect.succeed(EventId.make(`event:${String(commandId ?? "none")}`)),
+              } as never,
+              derive: {} as never,
+            }),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+
+          // Mid-message @mention returns null so the message still enters the coding thread.
+          const mid = yield* reactor.routeLeadingMention({
+            commandId: CommandId.make("cmd:mid"),
+            messageId: MessageId.make("msg:mid"),
+            threadId: codingThreadId,
+            text: "修复登录校验，@七喜 盯着 CI",
+          });
+          assert.isNull(mid);
+          assert.equal(wakes.length, 0);
+
+          // Leading @mention routes directly to Bot, enables supervision, and writes a receipt.
+          const direct = yield* reactor.routeLeadingMention({
+            commandId: CommandId.make("cmd:direct"),
+            messageId: MessageId.make("msg:direct"),
+            threadId: codingThreadId,
+            text: "@七喜 帮我盯着这个 PR",
+          });
+          assert.isNotNull(direct);
+          assert.equal(direct!.sequence, 10);
+          assert.equal(wakes.length, 1);
+          assert.equal(wakes[0]!.threadId, botThreadId);
+          assert.include(wakes[0]!.text, "帮我盯着这个 PR");
+          assert.include(wakes[0]!.text, "not added to that thread's context");
+
+          const noticeEvent = direct!.storedEvents[0]?.event;
+          assert.equal(noticeEvent?.type, "turn-item.updated");
+          if (noticeEvent?.type === "turn-item.updated") {
+            // Anchored to the latest run so the receipt sorts after Turn 1 instead of above it.
+            assert.equal(noticeEvent.payload.runId, RunId.make("run-1"));
+            assert.equal(noticeEvent.payload.type, "system_notice");
+            if (noticeEvent.payload.type === "system_notice") {
+              assert.deepEqual(noticeEvent.payload.botMentionReceipt, {
+                botName: "七喜",
+                botThreadId,
+                excerpt: "帮我盯着这个 PR",
+              });
+            }
+          }
+
+          const updated = yield* Ref.get(settingsRef);
+          assert.include(updated.botWatchedThreadIds, codingThreadId);
+          assert.notInclude(updated.botExcludedThreadIds, codingThreadId);
+
+          // Replaying the same commandId returns the cached receipt without double-waking Bot.
+          const replay = yield* reactor.routeLeadingMention({
+            commandId: CommandId.make("cmd:direct"),
+            messageId: MessageId.make("msg:direct"),
+            threadId: codingThreadId,
+            text: "@七喜 帮我盯着这个 PR",
+          });
+          assert.equal(replay?.sequence, 10);
+          assert.equal(wakes.length, 1);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect("retries the Bot wake after an already committed leading @bot mention receipt", () =>
+    Effect.gen(function* () {
+      const botThreadId = ThreadId.make("bot:coord-retry");
+      const codingThreadId = ThreadId.make("thread:coding-retry");
+      const projectId = ProjectId.make("project:app");
+
+      const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+        [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "七喜" })],
+        [codingThreadId, makeThreadShell({ id: codingThreadId, projectId, title: "Fix auth bug" })],
+      ]);
+
+      const settingsRef = yield* Ref.make<ServerSettingsType>({
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botName: "七喜",
+        botGlobalSupervision: false,
+        botWatchedThreadIds: [],
+        botExcludedThreadIds: [codingThreadId],
+      });
+
+      const wakes: Array<Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>> =
+        [];
+      const committedReceipts = new Map<
+        CommandId,
+        {
+          readonly sequence: number;
+          readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+        }
+      >();
+      let nextSequence = 20;
+      let dispatchAttempts = 0;
+      let failNextDispatch = true;
+
+      const layer = BotWatchReactor.layer.pipe(
+        Layer.provideMerge(MilestoneHub.layer),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.empty,
+            dispatch: (command) => {
+              if (command.type === "message.dispatch") {
+                dispatchAttempts += 1;
+                if (failNextDispatch) {
+                  failNextDispatch = false;
+                  return Effect.fail("bot wake failed" as never);
+                }
+                wakes.push(command);
+              }
+              return Effect.succeed({ sequence: 1, storedEvents: [] } as never);
+            },
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+            getThreadRecords: () => Effect.succeed({ runs: [] }) as never,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Ref.get(settingsRef),
+            updateSettings: (patch) =>
+              Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(ENV_ID),
+          }),
+        ),
+        Layer.provide(Layer.mock(BotService.BotService)({})),
+        Layer.provide(
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              const existing = committedReceipts.get(input.commandId);
+              if (existing !== undefined) {
+                return Effect.succeed({
+                  committed: false,
+                  cancelledEffectCount: 0,
+                  receipt: {
+                    commandId: input.commandId,
+                    threadId: input.threadId,
+                    commandType: input.commandType,
+                    status: "accepted",
+                    resultSequence: existing.sequence,
+                    acceptedAt: input.acceptedAt,
+                    error: null,
+                  },
+                  storedEvents: existing.events.map((event) => ({
+                    sequence: existing.sequence,
+                    event,
+                  })),
+                } as never);
+              }
+              const sequence = nextSequence++;
+              committedReceipts.set(input.commandId, { sequence, events: input.events });
+              return Effect.succeed({
+                committed: true,
+                cancelledEffectCount: 0,
+                receipt: {
+                  commandId: input.commandId,
+                  threadId: input.threadId,
+                  commandType: input.commandType,
+                  status: "accepted",
+                  resultSequence: sequence,
+                  acceptedAt: input.acceptedAt,
+                  error: null,
+                },
+                storedEvents: input.events.map((event) => ({ sequence, event })),
+              } as never);
+            },
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(IdAllocator.IdAllocatorV2)({
+            allocate: {
+              event: ({ commandId }: { readonly commandId?: CommandId }) =>
+                Effect.succeed(EventId.make(`event:${String(commandId ?? "none")}`)),
+            } as never,
+            derive: {} as never,
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* BotWatchReactor.BotWatchReactor;
+        const mentionInput = {
+          commandId: CommandId.make("cmd:retry"),
+          messageId: MessageId.make("msg:retry"),
+          threadId: codingThreadId,
+          text: "@七喜 帮我盯着这个 PR",
+        } as const;
+
+        // The receipt commits, but the first Bot wake dispatch fails after the commit.
+        const first = yield* reactor.routeLeadingMention(mentionInput);
+        assert.isNotNull(first);
+        assert.equal(first!.sequence, 20);
+        const receipt = first!.storedEvents[0]?.event;
+        assert.equal(receipt?.type, "turn-item.updated");
+        if (receipt?.type === "turn-item.updated") {
+          // A thread with no runs keeps the receipt run-less.
+          assert.isNull(receipt.payload.runId);
+        }
+        assert.equal(dispatchAttempts, 1);
+        assert.equal(wakes.length, 0);
+
+        // Retrying the same commandId sees `committed: false` but must still deliver the wake.
+        const retried = yield* reactor.routeLeadingMention(mentionInput);
+        assert.isNotNull(retried);
+        assert.equal(retried!.sequence, 20);
+        assert.equal(dispatchAttempts, 2);
+        assert.equal(wakes.length, 1);
+        assert.equal(wakes[0]!.threadId, botThreadId);
+
+        // Once the follow-up completed, replaying the same commandId must not wake Bot again.
+        const replayed = yield* reactor.routeLeadingMention(mentionInput);
+        assert.isNotNull(replayed);
+        assert.equal(replayed!.sequence, 20);
+        assert.equal(dispatchAttempts, 2);
+        assert.equal(wakes.length, 1);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("keeps a failed leading @bot attachment claim retryable on the same commandId", () =>
+    Effect.gen(function* () {
+      const botThreadId = ThreadId.make("bot:coord-attachment");
+      const codingThreadId = ThreadId.make("thread:coding-attachment");
+      const projectId = ProjectId.make("project:app");
+
+      const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+        [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "七喜" })],
+        [codingThreadId, makeThreadShell({ id: codingThreadId, projectId, title: "Fix auth bug" })],
+      ]);
+
+      const settingsRef = yield* Ref.make<ServerSettingsType>({
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botName: "七喜",
+        botGlobalSupervision: false,
+        botWatchedThreadIds: [],
+        botExcludedThreadIds: [codingThreadId],
+      });
+
+      const wakes: Array<Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>> =
+        [];
+      const committedReceipts = new Map<
+        CommandId,
+        {
+          readonly sequence: number;
+          readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+        }
+      >();
+      let nextSequence = 30;
+      let dispatchAttempts = 0;
+      let claimAttempts = 0;
+      const claimedAttachment: ChatAttachment = {
+        type: "file",
+        id: "att-report",
+        name: "report.png",
+        mimeType: "image/png",
+        sizeBytes: 128,
+      } as ChatAttachment;
+
+      const layer = BotWatchReactor.layer.pipe(
+        Layer.provideMerge(MilestoneHub.layer),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.empty,
+            dispatch: (command) => {
+              if (command.type === "message.dispatch") {
+                dispatchAttempts += 1;
+                wakes.push(command);
+              }
+              return Effect.succeed({ sequence: 1, storedEvents: [] } as never);
+            },
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadShell: (threadId) => Effect.succeed(shells.get(threadId) ?? null),
+            getThreadRecords: () => Effect.succeed({ runs: [] }) as never,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Ref.get(settingsRef),
+            updateSettings: (patch) =>
+              Ref.updateAndGet(settingsRef, (current) => applyBotSettingsPatch(current, patch)),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(ENV_ID),
+          }),
+        ),
+        Layer.provide(Layer.mock(BotService.BotService)({})),
+        Layer.provide(
+          Layer.mock(EventSink.EventSinkV2)({
+            commitCommand: (input) => {
+              const existing = committedReceipts.get(input.commandId);
+              if (existing !== undefined) {
+                return Effect.succeed({
+                  committed: false,
+                  cancelledEffectCount: 0,
+                  receipt: {
+                    commandId: input.commandId,
+                    threadId: input.threadId,
+                    commandType: input.commandType,
+                    status: "accepted",
+                    resultSequence: existing.sequence,
+                    acceptedAt: input.acceptedAt,
+                    error: null,
+                  },
+                  storedEvents: existing.events.map((event) => ({
+                    sequence: existing.sequence,
+                    event,
+                  })),
+                } as never);
+              }
+              const sequence = nextSequence++;
+              committedReceipts.set(input.commandId, { sequence, events: input.events });
+              return Effect.succeed({
+                committed: true,
+                cancelledEffectCount: 0,
+                receipt: {
+                  commandId: input.commandId,
+                  threadId: input.threadId,
+                  commandType: input.commandType,
+                  status: "accepted",
+                  resultSequence: sequence,
+                  acceptedAt: input.acceptedAt,
+                  error: null,
+                },
+                storedEvents: input.events.map((event) => ({ sequence, event })),
+              } as never);
+            },
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(IdAllocator.IdAllocatorV2)({
+            allocate: {
+              event: ({ commandId }: { readonly commandId?: CommandId }) =>
+                Effect.succeed(EventId.make(`event:${String(commandId ?? "none")}`)),
+            } as never,
+            derive: {} as never,
+          }),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* BotWatchReactor.BotWatchReactor;
+        const mentionInput = {
+          commandId: CommandId.make("cmd:attachment"),
+          messageId: MessageId.make("msg:attachment"),
+          threadId: codingThreadId,
+          text: "@七喜 帮我盯着这个 PR",
+          prepareAttachments: () => {
+            claimAttempts += 1;
+            return claimAttempts === 1
+              ? Effect.succeed(null)
+              : Effect.succeed({ attachments: [claimedAttachment] });
+          },
+        } as const;
+
+        // The receipt commits, but the claim fails: the wake must not fire and the command must
+        // stay retryable instead of being marked complete without its attachments.
+        const first = yield* reactor.routeLeadingMention(mentionInput);
+        assert.isNotNull(first);
+        assert.equal(first!.sequence, 30);
+        assert.equal(claimAttempts, 1);
+        assert.equal(dispatchAttempts, 0);
+        assert.equal(wakes.length, 0);
+
+        // Retrying the same commandId re-attempts the claim and delivers the attachment.
+        const retried = yield* reactor.routeLeadingMention(mentionInput);
+        assert.isNotNull(retried);
+        assert.equal(retried!.sequence, 30);
+        assert.equal(claimAttempts, 2);
+        assert.equal(dispatchAttempts, 1);
+        assert.equal(wakes.length, 1);
+        assert.deepEqual(wakes[0]!.attachments, [claimedAttachment]);
+
+        // Once the wake landed, replaying the same commandId must not dispatch again.
+        const replayed = yield* reactor.routeLeadingMention(mentionInput);
+        assert.isNotNull(replayed);
+        assert.equal(replayed!.sequence, 30);
+        assert.equal(claimAttempts, 2);
+        assert.equal(dispatchAttempts, 1);
+        assert.equal(wakes.length, 1);
+      }).pipe(Effect.provide(layer));
+    }),
   );
 });
 

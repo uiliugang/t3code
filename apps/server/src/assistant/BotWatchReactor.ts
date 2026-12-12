@@ -1,28 +1,32 @@
 import {
+  type ChatAttachment,
   CommandId,
-  type EnvironmentId,
   MessageId,
   type MilestoneEvent,
   type OrchestrationMessageContext,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Notification,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
   type ServerSettings as ServerSettingsType,
   type ThreadId,
   TrimmedNonEmptyString,
+  TurnItemId,
   botLaneTargetThreadId,
   effectiveBotName,
   isBotLaneThreadId,
 } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
-  collectComposerContextReferences,
-  isInsideMarkdownCode,
-  toKindScopedComposerContextId,
-} from "@t3tools/shared/composerContextReferences";
-import { formatThreadLink, hasThreadLinks, threadLinkRefs } from "@t3tools/shared/threadLinks";
+  botMentionReceiptTurnItemId,
+  messageMentionsBot,
+  parseLeadingBotMention,
+} from "@t3tools/shared/botMention";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -31,6 +35,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -57,79 +62,37 @@ interface PendingLaneItem {
   readonly thread: OrchestrationV2ThreadShell;
 }
 
+export interface RouteLeadingBotMentionInput {
+  readonly commandId: CommandId;
+  readonly messageId: MessageId;
+  readonly threadId: ThreadId;
+  readonly text: string;
+  readonly context?: OrchestrationMessageContext | undefined;
+  readonly prepareAttachments?: (botThreadId: ThreadId) => Effect.Effect<{
+    readonly attachments: ReadonlyArray<ChatAttachment>;
+    readonly context?: OrchestrationMessageContext | undefined;
+  } | null>;
+}
+
+export interface RouteLeadingBotMentionResult {
+  readonly sequence: number;
+  readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+}
+
 export class BotWatchReactor extends Context.Service<
   BotWatchReactor,
   {
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    /**
+     * Routes a user message that begins with `@<bot>` directly to Bot, enabling supervision and
+     * persisting a non-context `system_notice` receipt on the source thread. Returns `null` when
+     * the message should continue through normal thread dispatch.
+     */
+    readonly routeLeadingMention: (
+      input: RouteLeadingBotMentionInput,
+    ) => Effect.Effect<RouteLeadingBotMentionResult | null>;
   }
 >()("t3/assistant/BotWatchReactor") {}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function hasTextAtMention(text: string, candidate: string): boolean {
-  const trimmed = candidate.trim();
-  if (trimmed.length === 0) return false;
-  const trailingBoundary = /[A-Za-z0-9_]$/.test(trimmed) ? "(?![A-Za-z0-9_])" : "";
-  const pattern = new RegExp(`(?<![A-Za-z0-9_])@${escapeRegex(trimmed)}${trailingBoundary}`, "giu");
-  for (const match of text.matchAll(pattern)) {
-    if (!isInsideMarkdownCode(text, match.index)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function messageMentionsBot(input: {
-  readonly text: string;
-  readonly context?: OrchestrationMessageContext | undefined;
-  readonly botName: string;
-  readonly botThreadId: ThreadId | null;
-  readonly environmentId: EnvironmentId;
-}): boolean {
-  const { text, context, botName, botThreadId, environmentId } = input;
-  if (botThreadId !== null) {
-    if (
-      context?.records.some(
-        (record) =>
-          record.kind === "thread" &&
-          "threadId" in record &&
-          record.threadId === botThreadId &&
-          (!("environmentId" in record) || record.environmentId === environmentId),
-      )
-    ) {
-      return true;
-    }
-
-    const expectedContextId = toKindScopedComposerContextId("thread", botThreadId);
-    const references = collectComposerContextReferences(text);
-    if (
-      references.some(
-        (ref) =>
-          ref.kind === "thread" &&
-          (ref.contextId === expectedContextId || ref.contextId.includes(botThreadId)),
-      )
-    ) {
-      return true;
-    }
-
-    if (
-      hasThreadLinks(text) &&
-      threadLinkRefs(text, environmentId).some(
-        (ref) => ref.environmentId === environmentId && ref.threadId === botThreadId,
-      )
-    ) {
-      return true;
-    }
-  }
-
-  if (!text.includes("@")) return false;
-  const displayName = effectiveBotName(botName);
-  if (hasTextAtMention(text, displayName)) return true;
-  if (displayName.toLowerCase() !== "bot" && hasTextAtMention(text, "bot")) return true;
-  return false;
-}
 
 function formatMentionExcerpt(text: string): string {
   const normalized = text.trim().replace(/\r\n/g, "\n");
@@ -288,10 +251,15 @@ const make = Effect.gen(function* () {
   const laneService = yield* Effect.serviceOption(
     BotSupervisionLaneService.BotSupervisionLaneService,
   );
+  const eventSink = yield* Effect.serviceOption(EventSink.EventSinkV2);
+  const ids = yield* Effect.serviceOption(IdAllocator.IdAllocatorV2);
   const random = yield* SecureRandom.SecureRandom;
 
   const failureWakeCounts = new Map<ThreadId, number>();
   const notifiedMentionMessageIds = new Set<MessageId>();
+  // Tracks leading mentions whose post-commit follow-up (attachment claiming and Bot wake) has
+  // fully completed, so a retry after a committed receipt can still deliver a wake that failed.
+  const completedLeadingMentionCommandIds = new Set<CommandId>();
   let pendingWakes: Array<PendingWakeItem> = [];
   let flushScheduled = false;
   // Lane dispatches coalesce per supervised thread, so two threads never share a message.
@@ -303,6 +271,14 @@ const make = Effect.gen(function* () {
     if (notifiedMentionMessageIds.size > MAX_TRACKED_MENTION_IDS) {
       const oldest = notifiedMentionMessageIds.values().next().value;
       if (oldest !== undefined) notifiedMentionMessageIds.delete(oldest);
+    }
+  };
+
+  const rememberCompletedLeadingMentionCommandId = (id: CommandId) => {
+    completedLeadingMentionCommandIds.add(id);
+    if (completedLeadingMentionCommandIds.size > MAX_TRACKED_MENTION_IDS) {
+      const oldest = completedLeadingMentionCommandIds.values().next().value;
+      if (oldest !== undefined) completedLeadingMentionCommandIds.delete(oldest);
     }
   };
 
@@ -685,6 +661,65 @@ const make = Effect.gen(function* () {
     yield* queueRouterWake({ event, thread, escalation }, scope);
   });
 
+  const ensureBotThreadId = Effect.fnUntraced(function* (settings: ServerSettingsType) {
+    let botThreadId = settings.botThreadId;
+    if (botThreadId !== null) {
+      const botShell = yield* projections
+        .getThreadShell(botThreadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) {
+        const ensured = yield* botService.ensure({}).pipe(Effect.orElseSucceed(() => null));
+        botThreadId = ensured?.threadId ?? null;
+      }
+    } else {
+      const ensured = yield* botService.ensure({}).pipe(Effect.orElseSucceed(() => null));
+      botThreadId = ensured?.threadId ?? null;
+    }
+    return botThreadId;
+  });
+
+  const autoWatchThread = Effect.fnUntraced(function* (
+    sourceThreadId: ThreadId,
+    fallbackSettings: ServerSettingsType,
+  ) {
+    const latestSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => fallbackSettings),
+    );
+    const alreadyWatched = latestSettings.botWatchedThreadIds.includes(sourceThreadId);
+    const wasExcluded = latestSettings.botExcludedThreadIds.includes(sourceThreadId);
+    if (!alreadyWatched || wasExcluded) {
+      yield* serverSettings
+        .updateSettings({
+          botWatchedThreadIds: alreadyWatched
+            ? latestSettings.botWatchedThreadIds
+            : [...latestSettings.botWatchedThreadIds, sourceThreadId],
+          botExcludedThreadIds: latestSettings.botExcludedThreadIds.filter(
+            (id) => id !== sourceThreadId,
+          ),
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Bot mention auto-watch update failed", {
+                  sourceThreadId,
+                  cause,
+                }),
+          ),
+        );
+    }
+    return latestSettings;
+  });
+
+  const isMentionSourceEligible = (
+    thread: OrchestrationV2ThreadShell | null,
+  ): thread is OrchestrationV2ThreadShell =>
+    thread !== null &&
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    thread.lineage.relationshipToParent !== "subagent" &&
+    thread.lineage.sideChat !== true;
+
   // Untraced: runs for every domain event; returns immediately for non-user messages.
   const handleDomainEvent = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
     if (
@@ -727,61 +762,18 @@ const make = Effect.gen(function* () {
     const sourceThread = yield* projections
       .getThreadShell(event.threadId)
       .pipe(Effect.orElseSucceed(() => null));
-    if (
-      sourceThread === null ||
-      sourceThread.archivedAt !== null ||
-      sourceThread.deletedAt !== null ||
-      sourceThread.lineage.relationshipToParent === "subagent" ||
-      sourceThread.lineage.sideChat === true
-    ) {
+    if (!isMentionSourceEligible(sourceThread)) {
       return;
     }
 
-    let botThreadId = settings.botThreadId;
-    if (botThreadId !== null) {
-      const botShell = yield* projections
-        .getThreadShell(botThreadId)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) {
-        const ensured = yield* botService.ensure({}).pipe(Effect.orElseSucceed(() => null));
-        botThreadId = ensured?.threadId ?? null;
-      }
-    } else {
-      const ensured = yield* botService.ensure({}).pipe(Effect.orElseSucceed(() => null));
-      botThreadId = ensured?.threadId ?? null;
-    }
+    const botThreadId = yield* ensureBotThreadId(settings);
     if (botThreadId === null || botThreadId === sourceThread.id) {
       return;
     }
 
     rememberMentionMessageId(event.payload.id);
 
-    const latestSettings = yield* serverSettings.getSettings.pipe(
-      Effect.orElseSucceed(() => settings),
-    );
-    const alreadyWatched = latestSettings.botWatchedThreadIds.includes(sourceThread.id);
-    const wasExcluded = latestSettings.botExcludedThreadIds.includes(sourceThread.id);
-    if (!alreadyWatched || wasExcluded) {
-      yield* serverSettings
-        .updateSettings({
-          botWatchedThreadIds: alreadyWatched
-            ? latestSettings.botWatchedThreadIds
-            : [...latestSettings.botWatchedThreadIds, sourceThread.id],
-          botExcludedThreadIds: latestSettings.botExcludedThreadIds.filter(
-            (id) => id !== sourceThread.id,
-          ),
-        })
-        .pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Bot mention auto-watch update failed", {
-                  sourceThreadId: sourceThread.id,
-                  cause,
-                }),
-          ),
-        );
-    }
+    const latestSettings = yield* autoWatchThread(sourceThread.id, settings);
 
     const botDisplayName = effectiveBotName(latestSettings.botName);
     const threadLink = formatThreadLink(
@@ -845,6 +837,217 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const routeLeadingMention: BotWatchReactor["Service"]["routeLeadingMention"] = Effect.fn(
+    "BotWatchReactor.routeLeadingMention",
+  )(function* (input) {
+    if (Option.isNone(eventSink) || Option.isNone(ids)) {
+      yield* Effect.logWarning(
+        "BotWatchReactor.routeLeadingMention skipped: EventSinkV2 or IdAllocatorV2 missing",
+      );
+      return null;
+    }
+    if (isBotLaneThreadId(input.threadId)) return null;
+
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (!settings?.botEnabled) return null;
+    if (settings.botThreadId !== null && input.threadId === settings.botThreadId) return null;
+
+    const environmentId = yield* environment.getEnvironmentId;
+    const leading = parseLeadingBotMention({
+      text: input.text,
+      context: input.context,
+      botName: settings.botName,
+      botThreadId: settings.botThreadId,
+      environmentId,
+    });
+    if (leading === null) return null;
+
+    const sourceThread = yield* projections
+      .getThreadShell(input.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!isMentionSourceEligible(sourceThread)) return null;
+
+    const botThreadId = yield* ensureBotThreadId(settings);
+    if (botThreadId === null || botThreadId === sourceThread.id) return null;
+
+    // Anchor the receipt to the thread's latest run so it renders after that turn. Run-less
+    // items sort into the reserved range before Turn 1 and would otherwise lead the timeline.
+    const latestRunId = yield* projections
+      .getThreadRecords(sourceThread.id, ["runs"], { latestRunLimit: 1 })
+      .pipe(
+        Effect.map((records) => records.runs.at(-1)?.id ?? sourceThread.latestRunId ?? null),
+        Effect.orElseSucceed(() => sourceThread.latestRunId ?? null),
+      );
+
+    const latestSettings = yield* serverSettings.getSettings.pipe(
+      Effect.orElseSucceed(() => settings),
+    );
+    const botDisplayName = effectiveBotName(latestSettings.botName);
+    const excerpt = formatMentionExcerpt(leading.remainder);
+    const now = yield* DateTime.now;
+    const eventId = yield* ids.value.allocate
+      .event({
+        threadId: sourceThread.id,
+        commandId: input.commandId,
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Bot leading mention event id allocation failed", {
+                sourceThreadId: sourceThread.id,
+                cause,
+              }).pipe(Effect.as(null)),
+        ),
+      );
+    if (eventId === null) return null;
+    const noticeMessage =
+      excerpt.length > 0
+        ? `${botDisplayName} is now supervising this thread. Sent to ${botDisplayName} without adding to this thread's context: "${excerpt}"`
+        : `${botDisplayName} is now supervising this thread and has been notified without adding to this thread's context.`;
+
+    const commit = yield* eventSink.value
+      .commitCommand({
+        commandId: input.commandId,
+        threadId: sourceThread.id,
+        commandType: "message.dispatch",
+        acceptedAt: now,
+        events: [
+          {
+            id: eventId,
+            type: "turn-item.updated",
+            threadId: sourceThread.id,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(botMentionReceiptTurnItemId(input.messageId)),
+              threadId: sourceThread.id,
+              runId: latestRunId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              // EventSink allocates the real position after the latest run's items.
+              ordinal: 0,
+              status: "completed",
+              title: `Sent to ${botDisplayName}`,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "system_notice",
+              level: "info",
+              message: noticeMessage,
+              botMentionReceipt: {
+                botName: TrimmedNonEmptyString.make(botDisplayName),
+                botThreadId,
+                excerpt,
+              },
+            },
+          },
+        ],
+        effects: [],
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Bot leading mention receipt commit failed", {
+                sourceThreadId: sourceThread.id,
+                cause,
+              }).pipe(Effect.as(null)),
+        ),
+      );
+
+    if (commit === null) return null;
+
+    if (commit.committed || !completedLeadingMentionCommandIds.has(input.commandId)) {
+      yield* autoWatchThread(sourceThread.id, latestSettings);
+      const threadLink = formatThreadLink(
+        { environmentId, threadId: sourceThread.id },
+        sourceThread.title,
+      );
+      const prepared: {
+        readonly attachments: ReadonlyArray<ChatAttachment>;
+        readonly context?: OrchestrationMessageContext | undefined;
+      } | null =
+        input.prepareAttachments !== undefined
+          ? yield* input.prepareAttachments(botThreadId)
+          : { attachments: [], context: input.context };
+
+      // A failed attachment claim must stay retryable: leave the command uncompleted and skip
+      // the wake so a retry with the same commandId can still deliver the attachments.
+      if (prepared === null) {
+        return {
+          sequence: commit.receipt.resultSequence,
+          storedEvents: commit.storedEvents,
+        };
+      }
+
+      if (Option.isSome(laneService)) {
+        yield* laneService.value
+          .recordEscalation({
+            kind: "mention",
+            targetThreadId: sourceThread.id,
+            targetTitle: sourceThread.title,
+            summary: `[${botDisplayName} Mentioned] in "${sourceThread.title}"`,
+            detail: (excerpt || input.text).slice(0, 600),
+            requestId: null,
+            dedupeKey: `${String(sourceThread.id)}\0mention\0${String(input.messageId)}`,
+          })
+          .pipe(Effect.ignore);
+      }
+
+      const wakeLines = [
+        `[${botDisplayName} Mentioned]`,
+        "",
+        `The user addressed you directly from ${threadLink} (${sourceThread.id}). This message was not added to that thread's context, and that thread is now watched.`,
+        ...(excerpt.length > 0
+          ? ["", "User message:", ...excerpt.split("\n").map((line) => `> ${line}`)]
+          : []),
+        "",
+        "Inspect the thread with `t3_thread_read` and respond or take action as requested.",
+      ];
+      const wakeDispatched = yield* engine
+        .dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`server:bot-mention:${botThreadId}:${input.commandId}`),
+          threadId: botThreadId,
+          messageId: MessageId.make(`message:bot-mention:${botThreadId}:${input.commandId}`),
+          text: wakeLines.join("\n"),
+          ...(prepared.context !== undefined ? { context: prepared.context } : {}),
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "updated",
+            summary: TrimmedNonEmptyString.make(
+              `[${botDisplayName} Mentioned] in "${sourceThread.title}"`,
+            ),
+          },
+          attachments: [...prepared.attachments],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("dispatching direct Bot mention wake failed", {
+                  botThreadId,
+                  sourceThreadId: sourceThread.id,
+                  cause,
+                }).pipe(Effect.as(false)),
+          ),
+        );
+      if (wakeDispatched) rememberCompletedLeadingMentionCommandId(input.commandId);
+    }
+
+    return {
+      sequence: commit.receipt.resultSequence,
+      storedEvents: commit.storedEvents,
+    };
+  });
+
   const start: BotWatchReactor["Service"]["start"] = Effect.fn("BotWatchReactor.start")(
     function* () {
       const scope = yield* Effect.scope;
@@ -878,7 +1081,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return BotWatchReactor.of({ start });
+  return BotWatchReactor.of({ start, routeLeadingMention });
 });
 
 export const layer = Layer.effect(BotWatchReactor, make);

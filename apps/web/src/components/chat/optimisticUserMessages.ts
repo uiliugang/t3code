@@ -1,4 +1,4 @@
-import type { MessageId, ThreadId } from "@t3tools/contracts";
+import { MessageId, type ThreadId } from "@t3tools/contracts";
 import { parseUrl } from "@t3tools/shared/url";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -73,6 +73,23 @@ export function dropOptimisticHandoff(
   if (state.threadId !== threadId || !(messageId in state.handoff)) return state;
   const { [messageId]: _released, ...handoff } = state.handoff;
   return { ...state, handoff };
+}
+
+/**
+ * Handoffs whose optimistic message a Bot mention receipt replaced. The receipt commits without a
+ * server user_message, so these previews have no server copy to hand off to.
+ */
+export function findReceiptReplacedHandoffs(
+  handoff: OptimisticUserMessages["handoff"],
+  receiptMessageIds: ReadonlySet<MessageId>,
+): ReadonlyArray<readonly [MessageId, ReadonlyArray<string>]> {
+  return Object.entries(handoff).flatMap(([messageId, previewUrls]) => {
+    const id = MessageId.make(messageId);
+    if (!receiptMessageIds.has(id)) return [];
+    return [
+      [id, previewUrls.filter((previewUrl): previewUrl is string => previewUrl !== null)] as const,
+    ];
+  });
 }
 
 /**

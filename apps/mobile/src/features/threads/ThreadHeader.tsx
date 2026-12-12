@@ -69,11 +69,6 @@ export function ThreadHeader(props: {
   readonly gitControls: ThreadGitControlsProps;
   readonly onReturnToThread?: () => void;
   readonly draft?: boolean;
-  /** New-thread draft: explicit Bot supervision with its effective value for this draft. */
-  readonly draftBotSupervision?: {
-    readonly supervised: boolean;
-    readonly onChange: (value: boolean) => void;
-  };
   readonly hasThreadCwd: boolean;
   readonly cwd: string | null;
   readonly inspectorMode: ThreadInspectorMode | null;
@@ -208,62 +203,6 @@ export function ThreadHeader(props: {
               disabled: !canUpdateBotSettings || isUpdatingBotSupervision,
               onPress: () => {
                 void toggleBotSupervision("resume");
-              },
-            },
-        {
-          id: "bot:open",
-          title: gt`Open ${{ name: botName }}`,
-          icon: botMenuItemIcon,
-          onPress: openBotChat,
-        },
-      ],
-    };
-  }
-  if (
-    botMenu === null &&
-    props.draft === true &&
-    props.draftBotSupervision !== undefined &&
-    serverSettings?.botEnabled === true
-  ) {
-    const supervised = props.draftBotSupervision.supervised;
-    const botName = effectiveBotName(serverSettings.botName);
-    const botIcon = serverSettings.botIcon;
-    const botMenuItemIcon =
-      Platform.OS === "ios" ? botNativeIosSfSymbol(botIcon) : botSymbolName(botIcon);
-    botMenu = {
-      title: botName,
-      icon: botSymbolName(botIcon),
-      customIcon: BOT_MENU_ICON_RENDERERS[botIcon],
-      statusDot: supervised ? "active" : "inactive",
-      status: supervised
-        ? gt`${{ name: botName }} is supervising`
-        : gt`${{ name: botName }} supervision paused`,
-      onLongPress: () => {
-        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        openBotChat();
-      },
-      primaryInCompactAndroid: true,
-      separateBackground: false,
-      items: [
-        supervised
-          ? {
-              id: "bot:pause",
-              title: gt`Pause ${{ name: botName }} supervision`,
-              icon: "eye.slash",
-              disabled: !canUpdateBotSettings,
-              onPress: () => {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                props.draftBotSupervision?.onChange(false);
-              },
-            }
-          : {
-              id: "bot:resume",
-              title: gt`Resume ${{ name: botName }} supervision`,
-              icon: botMenuItemIcon,
-              disabled: !canUpdateBotSettings,
-              onPress: () => {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                props.draftBotSupervision?.onChange(true);
               },
             },
         {

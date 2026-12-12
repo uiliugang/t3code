@@ -2025,6 +2025,13 @@ const OrchestrationV2McpSignIn = Schema.Struct({
   requested: Schema.optionalKey(Schema.Literal(true)),
 });
 
+/** Receipt for a leading `@bot` message routed directly to Bot without entering thread context. */
+const OrchestrationV2BotMentionReceipt = Schema.Struct({
+  botName: TrimmedNonEmptyString,
+  botThreadId: ThreadId,
+  excerpt: Schema.String,
+});
+
 /** A same-harness model or effort change that took effect with this message. */
 export const OrchestrationV2ModelSwitch = Schema.Struct({
   from: ModelSelection,
@@ -2330,6 +2337,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    botMentionReceipt: Schema.optional(OrchestrationV2BotMentionReceipt),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -3390,6 +3398,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
+    botMentionReceipt: Schema.optional(OrchestrationV2BotMentionReceipt),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,

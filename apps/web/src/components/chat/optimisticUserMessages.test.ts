@@ -1,11 +1,13 @@
 import { MessageId, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ChatMessage } from "../../types";
 import {
   applyOptimisticUserMessagesAction,
+  createOptimisticBlobPreviews,
   dropOptimisticHandoff,
   emptyOptimisticUserMessages,
+  findReceiptReplacedHandoffs,
   reconcileOptimisticUserMessages,
 } from "./optimisticUserMessages";
 
@@ -77,5 +79,36 @@ describe("optimistic user messages", () => {
       ids(),
     );
     expect(applyOptimisticUserMessagesAction(state, threadA, [message("a2")])).toBe(state);
+  });
+
+  it("revokes and drops blob previews of a message a Bot mention receipt replaced", () => {
+    const revokeObjectUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    try {
+      const blobPreviews = createOptimisticBlobPreviews();
+      let state = applyOptimisticUserMessagesAction(emptyOptimisticUserMessages(threadA), threadA, [
+        message("mention-1", "blob:mention"),
+        message("regular-1", "blob:regular"),
+      ]);
+      // The receipt acknowledges the mention instead of a user_message, so no server copy exists.
+      state = reconcileOptimisticUserMessages(state, threadA, ids("mention-1"));
+      expect(state.handoff).toEqual({ "mention-1": ["blob:mention"] });
+
+      const replaced = findReceiptReplacedHandoffs(state.handoff, ids("mention-1"));
+      expect(replaced).toEqual([[MessageId.make("mention-1"), ["blob:mention"]]]);
+      blobPreviews.revoke(
+        threadA,
+        replaced.flatMap(([, previewUrls]) => previewUrls),
+      );
+      expect(revokeObjectUrl).toHaveBeenCalledWith("blob:mention");
+      expect(revokeObjectUrl).not.toHaveBeenCalledWith("blob:regular");
+
+      state = replaced.reduce(
+        (next, [messageId]) => dropOptimisticHandoff(next, threadA, messageId),
+        state,
+      );
+      expect(state.handoff).toEqual({});
+    } finally {
+      revokeObjectUrl.mockRestore();
+    }
   });
 });
