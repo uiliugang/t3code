@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Secrets from "../auth/ServerSecretStore.ts";
@@ -138,8 +139,13 @@ const setup = Effect.fn("WechatBridgeTest.setup")(function* (options?: {
   const requests = yield* Ref.make<OrchestrationV2ThreadProjection["runtimeRequests"]>([]);
   const received = yield* Queue.unbounded<number>();
   const bytes = new Map<string, Uint8Array>();
+  let secretReads = 0;
   const secretLayer = Layer.mock(Secrets.ServerSecretStore)({
-    get: (key) => Effect.succeed(Option.fromUndefinedOr(bytes.get(key))),
+    get: (key) =>
+      Effect.sync(() => {
+        secretReads += 1;
+        return Option.fromUndefinedOr(bytes.get(key));
+      }),
     set: (key, value) =>
       Effect.sync(() => {
         bytes.set(key, value);
@@ -276,6 +282,7 @@ const setup = Effect.fn("WechatBridgeTest.setup")(function* (options?: {
     eventQueue,
     requests,
     store,
+    secretReads: () => secretReads,
     layer: Bridge.layer.pipe(Layer.provide(deps)),
   };
 });
@@ -951,5 +958,58 @@ it.effect(
         assert.include(pushed, "任务完成");
         assert.include(pushed, "Bot reply");
       }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect(
+  "backs off idle cycles without double-reading secrets, wakes immediately on enqueue, and renews lease at 30s",
+  () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup();
+      const sql = yield* SqlClient.SqlClient;
+      const leaseExpiresAt = () =>
+        sql<{ expires_at: number }>`SELECT expires_at FROM wechat_lease WHERE id = 1`.pipe(
+          Effect.map((rows) => rows[0]?.expires_at ?? null),
+        );
+      yield* Effect.gen(function* () {
+        const bridge = yield* Bridge.WechatBridge;
+        yield* bridge.start;
+        yield* Queue.take(fixture.received);
+        yield* TestClock.adjust("10 seconds");
+        // Initial receive (1) + initial cycle (1): no second read in sendPending and no 2s idle spins.
+        assert.equal(fixture.secretReads(), 2);
+        assert.equal(yield* leaseExpiresAt(), 120_000);
+
+        yield* bridge.send("Immediate wake");
+        assert.equal(yield* Queue.take(fixture.sent), "Immediate wake");
+        yield* bridge.subscribe.pipe(
+          Stream.filter((state) =>
+            state.deliveries.some(
+              (row) => row.preview.includes("Immediate wake") && row.status === "sent",
+            ),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        assert.equal(fixture.secretReads(), 3);
+        assert.equal(yield* leaseExpiresAt(), 130_000);
+
+        yield* TestClock.adjust("30 seconds");
+        assert.equal(fixture.secretReads(), 4);
+        assert.equal(yield* leaseExpiresAt(), 160_000);
+
+        yield* Queue.offer(fixture.eventQueue, completedEvent(yield* DateTime.now));
+        assert.include(yield* Queue.take(fixture.sent), "任务完成");
+        yield* bridge.subscribe.pipe(
+          Stream.filter((state) =>
+            state.deliveries.some(
+              (row) => row.preview.includes("任务完成") && row.status === "sent",
+            ),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        assert.equal(fixture.secretReads(), 5);
+      }).pipe(Effect.provide(fixture.layer));
     }).pipe(Effect.provide(layerTest), Effect.scoped),
 );

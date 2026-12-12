@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { routineSpan } from "@t3tools/shared/observability";
 
 const Connection = Schema.Struct({
   activationMessageId: Schema.optional(Schema.String),
@@ -47,8 +48,12 @@ const DeliveryRow = Schema.Struct({
 });
 type DeliveryRow = typeof DeliveryRow.Type;
 type DeliveryRequest = typeof DeliveryRequest.Type;
+const NextPendingAt = Schema.Struct({
+  next_at: Schema.NullOr(Schema.Number),
+});
 const encodeDeliveryRequest = Schema.encodeEffect(Schema.fromJsonString(DeliveryRequest));
 const decodeDeliveries = Schema.decodeUnknownEffect(Schema.Array(DeliveryRow));
+const decodeNextPendingAt = Schema.decodeUnknownEffect(Schema.Array(NextPendingAt));
 const decodeConnection = Schema.decodeEffect(Schema.fromJsonString(Connection));
 const encodeConnection = Schema.encodeEffect(Schema.fromJsonString(Connection));
 const encodeIncoming = Schema.encodeEffect(Schema.fromJsonString(Incoming));
@@ -79,6 +84,7 @@ export class WechatStore extends Context.Service<
       generation: string,
       now: number,
     ) => Effect.Effect<ReadonlyArray<DeliveryRow>, WechatError>;
+    readonly nextPendingAt: (generation: string) => Effect.Effect<number | null, WechatError>;
     readonly deliveries: (
       generation: string,
     ) => Effect.Effect<ReadonlyArray<DeliveryRow>, WechatError>;
@@ -135,7 +141,7 @@ const make = Effect.gen(function* () {
         }),
       );
     }, Effect.mapError(storageError)),
-    inbox: Effect.fn("WechatStore.inbox")((generation: string) =>
+    inbox: Effect.fn("WechatStore.inbox", { attributes: routineSpan })((generation: string) =>
       sql<typeof Pending.Type>`
       SELECT id, generation, payload FROM wechat_inbox WHERE generation = ${generation} AND done = 0 ORDER BY rowid LIMIT 50
     `.pipe(Effect.mapError(storageError)),
@@ -166,13 +172,25 @@ const make = Effect.gen(function* () {
         }),
       );
     }, Effect.mapError(storageError)),
-    pending: Effect.fn("WechatStore.pending")((generation: string, now: number) =>
-      sql`
+    pending: Effect.fn("WechatStore.pending", { attributes: routineSpan })(
+      (generation: string, now: number) =>
+        sql`
       SELECT *, request_json AS request FROM wechat_deliveries WHERE generation = ${generation} AND status = 'pending' AND next_at <= ${now} ORDER BY rowid LIMIT 1
     `.pipe(Effect.flatMap(decodeDeliveries), Effect.mapError(storageError)),
     ),
-    deliveries: Effect.fn("WechatStore.deliveries")((generation: string) =>
-      sql`
+    nextPendingAt: Effect.fn("WechatStore.nextPendingAt", { attributes: routineSpan })(
+      (generation: string) =>
+        sql`
+        SELECT MIN(next_at) AS next_at FROM wechat_deliveries WHERE generation = ${generation} AND status = 'pending'
+      `.pipe(
+          Effect.flatMap(decodeNextPendingAt),
+          Effect.map((rows) => rows[0]?.next_at ?? null),
+          Effect.mapError(storageError),
+        ),
+    ),
+    deliveries: Effect.fn("WechatStore.deliveries", { attributes: routineSpan })(
+      (generation: string) =>
+        sql`
       SELECT *, request_json AS request FROM wechat_deliveries WHERE generation = ${generation} ORDER BY rowid DESC LIMIT 50
     `.pipe(Effect.flatMap(decodeDeliveries), Effect.mapError(storageError)),
     ),
@@ -203,7 +221,7 @@ const make = Effect.gen(function* () {
       Effect.asVoid,
       Effect.mapError(storageError),
     ),
-    lease: Effect.fn("WechatStore.lease")(function* (owner, now) {
+    lease: Effect.fn("WechatStore.lease", { attributes: routineSpan })(function* (owner, now) {
       yield* sql`INSERT OR IGNORE INTO wechat_lease (id, owner, expires_at) VALUES (1, '', 0)`;
       const rows = yield* sql`UPDATE wechat_lease SET owner = ${owner}, expires_at = ${now + 120000}
         WHERE id = 1 AND (owner = ${owner} OR expires_at <= ${now}) RETURNING id`;
