@@ -4,6 +4,7 @@ import {
   SkillCatalog,
   skillFailureMessage,
   SkillAction,
+  type SkillEditAction,
   SkillJob,
   type SkillInspect,
   type SkillInspection,
@@ -24,6 +25,7 @@ import {
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -45,6 +47,17 @@ import { makeSkillCopy } from "./SkillCopy.ts";
 
 const actionKey = Schema.encodeSync(Schema.fromJsonString(SkillAction));
 const isSkillManagerError = Schema.is(SkillManagerError);
+// Edited file text can be large; job history and snapshots keep only what identifies the edit.
+const compactJobInput = (input: SkillAction): SkillAction => {
+  if (input.type !== "edit") return input;
+  return {
+    type: "edit",
+    id: input.id,
+    digest: input.digest,
+    ...(input.file !== undefined ? { file: input.file } : {}),
+    ...(input.delete === true ? { delete: true } : {}),
+  };
+};
 const initial: SkillCatalog = {
   lastFailure: null,
   skills: [],
@@ -81,6 +94,9 @@ export class SkillManager extends Context.Service<
   SkillManager,
   {
     readonly mutate: (input: SkillMutation) => Effect.Effect<void, SkillManagerError>;
+    readonly edit: (
+      input: SkillEditAction,
+    ) => Effect.Effect<{ readonly digest: string }, SkillManagerError>;
     readonly inspect: (input: SkillInspect) => Effect.Effect<SkillInspection, SkillManagerError>;
     readonly exportSkill: (
       input: SkillCopySource,
@@ -110,6 +126,8 @@ const make = Effect.gen(function* () {
   const storageGc = yield* makeSkillStorageGc;
   const random = yield* SecureRandom.SecureRandom;
   const root = path.join(config.stateDir, "skills");
+  const inside = (parent: string, child: string) =>
+    child === parent || child.startsWith(parent + path.sep);
   const catalog = yield* store.load(initial);
   const state = yield* Ref.make<SkillCatalog>(catalog);
   const revision = yield* SubscriptionRef.make(0);
@@ -117,6 +135,25 @@ const make = Effect.gen(function* () {
   const jobLock = yield* Semaphore.make(1);
   const copyLock = yield* Semaphore.make(1);
   const runningJob = yield* Ref.make<string | null>(null);
+  const editWaiters = yield* Ref.make<
+    Map<string, Deferred.Deferred<{ readonly digest: string }, SkillManagerError>>
+  >(new Map());
+  yield* Effect.addFinalizer(() =>
+    Ref.get(editWaiters).pipe(
+      Effect.flatMap((waiters) =>
+        Effect.gen(function* () {
+          if (waiters.size === 0) return;
+          yield* Ref.set(editWaiters, new Map());
+          for (const waiter of waiters.values())
+            yield* Deferred.fail(
+              waiter,
+              new SkillManagerError({ operation: "edit", reason: "interrupted" }),
+            ).pipe(Effect.ignore);
+        }),
+      ),
+      Effect.ignore,
+    ),
+  );
   const batchFetchCache = yield* Ref.make<
     Map<
       string,
@@ -295,6 +332,58 @@ const make = Effect.gen(function* () {
   const filePresent = Effect.fn("SkillManager.filePresent")(function* (file: string) {
     return (yield* readLink(file)) !== null || (yield* fs.exists(file));
   });
+  const externalPluginDirectory = /(?:^|[/\\])(?:plugins|\.system|\.plugin-cache)(?:[/\\]|$)/;
+  // Read and edit through managed storage only: the original import locator may be gone and is
+  // not authoritative for a T3-managed copy.
+  const resolveManagedActiveDirectory = Effect.fn("SkillManager.resolveManagedActiveDirectory")(
+    function* (skill: ManagedSkill, operation: string) {
+      const realRoot = yield* fs.realPath(root).pipe(Effect.orElseSucceed(() => root));
+      const managedRelative = (candidate: string) => {
+        if (inside(realRoot, candidate)) return path.relative(realRoot, candidate);
+        if (inside(root, candidate)) return path.relative(root, candidate);
+        return undefined;
+      };
+      // Strictly inside managed storage: the root itself is not a skill directory.
+      const isManaged = (candidate: string) => {
+        const relative = managedRelative(candidate);
+        return (
+          relative !== undefined && relative.length > 0 && !externalPluginDirectory.test(relative)
+        );
+      };
+      const outside = (candidate: string) =>
+        new SkillManagerError({
+          operation,
+          reason: "invalid-package",
+          diagnostics: `The active skill location resolves outside managed storage: ${candidate}`,
+        });
+      const link = activePath(skill.id);
+      const info = yield* fs.lstat(link).pipe(Effect.option);
+      if (info._tag === "Some" && info.value.type === "SymbolicLink") {
+        const target = yield* readLink(link);
+        if (target === null || !isManaged(target)) return yield* outside(target ?? link);
+        const real = yield* fs.realPath(link).pipe(Effect.option);
+        if (real._tag === "Some") {
+          if (!isManaged(real.value)) return yield* outside(real.value);
+          return real.value;
+        }
+        // A broken link that still points inside managed storage falls back to the stored copy.
+      } else if (info._tag === "Some") {
+        const real = yield* fs.realPath(link).pipe(Effect.option);
+        if (real._tag === "Some") {
+          if (!isManaged(real.value)) return yield* outside(real.value);
+          return real.value;
+        }
+      }
+      const fallbacks: Array<string> = [];
+      if (skill.workKey) fallbacks.push(path.join(root, "working", skill.id, skill.workKey));
+      if (skill.activeDigest) fallbacks.push(yield* packagePath(skill.id, skill.activeDigest));
+      for (const fallback of fallbacks) {
+        const real = yield* fs.realPath(fallback).pipe(Effect.option);
+        if (real._tag === "Some" && isManaged(real.value)) return real.value;
+      }
+      return yield* new SkillManagerError({ operation, reason: "not-found" });
+    },
+  );
   const detach = Effect.fn("SkillManager.detach")(function* (
     skill: ManagedSkill,
     target: SkillTarget,
@@ -385,6 +474,254 @@ const make = Effect.gen(function* () {
     }
     return yield* syncBindings(skill);
   });
+  const validateEditInput = Effect.fn("SkillManager.validateEditInput")(function* (
+    input: SkillEditAction,
+  ) {
+    const targetFile = input.file ?? "SKILL.md";
+    const problem = SkillPackages.validateRelativeSkillPath(targetFile, { forbidReserved: true });
+    if (problem)
+      return yield* new SkillManagerError({
+        operation: "edit",
+        reason: "invalid-package",
+        diagnostics: problem,
+      });
+    const invalid = (diagnostics: string) =>
+      new SkillManagerError({ operation: "edit", reason: "invalid-package", diagnostics });
+    const isDelete = input.delete === true;
+    const hasContent = input.content !== undefined;
+    const hasReplace = input.oldText !== undefined || input.newText !== undefined;
+    if ([isDelete, hasContent, hasReplace].filter(Boolean).length !== 1)
+      return yield* invalid("Use exactly one of `delete`, `content`, or `oldText` with `newText`.");
+    if (isDelete) {
+      if (input.file === undefined)
+        return yield* invalid("Deleting a file requires an explicit `file` path.");
+      if (targetFile === "SKILL.md") return yield* invalid("SKILL.md cannot be deleted.");
+      if (input.replaceAll !== undefined)
+        return yield* invalid("`replaceAll` only applies to text replacement.");
+    }
+    if (hasContent && input.replaceAll !== undefined)
+      return yield* invalid("`replaceAll` only applies to text replacement.");
+    if (
+      hasReplace &&
+      (input.oldText === undefined || input.oldText.length === 0 || input.newText === undefined)
+    )
+      return yield* invalid("Provide both a non-empty `oldText` and a `newText`.");
+    for (const text of [input.content, input.oldText, input.newText])
+      if (text?.includes("\0")) return yield* invalid("Skill text files cannot contain NUL bytes.");
+    for (const text of [input.content, input.oldText, input.newText])
+      if (
+        text !== undefined &&
+        new TextEncoder().encode(text).length > SkillPackages.MAX_SKILL_TEXT_FILE_BYTES
+      )
+        return yield* invalid(
+          `Skill text files are limited to ${SkillPackages.MAX_SKILL_TEXT_FILE_BYTES} bytes.`,
+        );
+  });
+  const applyEdit = Effect.fn("SkillManager.applyEdit")(
+    function* (input: SkillEditAction) {
+      yield* validateEditInput(input);
+      const targetFile = input.file ?? "SKILL.md";
+      const skill = yield* get(input.id);
+      if (!skill.activeDigest)
+        return yield* new SkillManagerError({ operation: "edit", reason: "not-found" });
+      if (skill.status === "removing" || skill.status === "fetching")
+        return yield* new SkillManagerError({
+          operation: "edit",
+          reason: "conflict",
+          diagnostics: "The skill is being removed or fetched. Try again when it is ready.",
+        });
+      const activeReal = yield* resolveManagedActiveDirectory(skill, "edit");
+      const currentPkg = yield* packages.inspect(activeReal);
+      if (currentPkg.digest !== input.digest)
+        return yield* new SkillManagerError({
+          operation: "edit",
+          reason: "candidate-changed",
+          diagnostics: `Expected digest ${input.digest}, but current active digest is ${currentPkg.digest}.`,
+        });
+      const staging = path.join(root, "staging", yield* random.uuidV4().pipe(Effect.orDie));
+      const stagedDir = path.join(staging, "package");
+      return yield* Effect.gen(function* () {
+        const nextPkg = yield* Effect.gen(function* () {
+          // Copy first so symlinks and runtime caches never leak into the edited package.
+          yield* packages.inspect(activeReal, stagedDir);
+          const stagedRoot = yield* fs.realPath(stagedDir);
+          const targetPath = path.join(stagedRoot, ...targetFile.split("/"));
+          const invalid = (diagnostics: string) =>
+            new SkillManagerError({ operation: "edit", reason: "invalid-package", diagnostics });
+          if (input.delete === true) {
+            const info = yield* fs.lstat(targetPath).pipe(Effect.option);
+            if (info._tag === "None")
+              return yield* new SkillManagerError({ operation: "edit", reason: "not-found" });
+            if (info.value.type !== "File")
+              return yield* invalid(`${targetFile} is not a regular file.`);
+            const real = yield* fs.realPath(targetPath);
+            if (!inside(stagedRoot, real))
+              return yield* invalid(`${targetFile} escapes the package.`);
+            yield* fs.remove(targetPath);
+            let parent = path.dirname(targetPath);
+            while (parent !== stagedRoot && inside(stagedRoot, parent)) {
+              if ((yield* fs.readDirectory(parent)).length > 0) break;
+              yield* fs.remove(parent, { recursive: true, force: true });
+              parent = path.dirname(parent);
+            }
+          } else if (input.content !== undefined) {
+            const segments = targetFile.split("/");
+            let ancestor = stagedRoot;
+            for (const segment of segments.slice(0, -1)) {
+              ancestor = path.join(ancestor, segment);
+              const info = yield* fs.lstat(ancestor).pipe(Effect.option);
+              if (info._tag === "Some" && info.value.type !== "Directory")
+                return yield* invalid(
+                  `Cannot create ${targetFile} because ${path.relative(stagedRoot, ancestor)} is not a directory.`,
+                );
+            }
+            const existing = yield* fs.lstat(targetPath).pipe(Effect.option);
+            if (existing._tag === "Some" && existing.value.type !== "File")
+              return yield* invalid(`${targetFile} is not a regular file.`);
+            const parent = path.dirname(targetPath);
+            yield* fs.makeDirectory(parent, { recursive: true });
+            const realParent = yield* fs.realPath(parent);
+            if (!inside(stagedRoot, realParent))
+              return yield* invalid(`${targetFile} escapes the package.`);
+            yield* fs.writeFileString(targetPath, input.content);
+            if (existing._tag === "Some") yield* fs.chmod(targetPath, existing.value.mode & 0o777);
+          } else {
+            const info = yield* fs.lstat(targetPath).pipe(Effect.option);
+            if (info._tag === "None")
+              return yield* new SkillManagerError({ operation: "edit", reason: "not-found" });
+            if (info.value.type !== "File")
+              return yield* invalid(`${targetFile} is not a regular file.`);
+            const real = yield* fs.realPath(targetPath);
+            if (!inside(stagedRoot, real))
+              return yield* invalid(`${targetFile} escapes the package.`);
+            const contents = yield* fs.readFile(targetPath);
+            if (contents.includes(0) || contents.length > SkillPackages.MAX_SKILL_TEXT_FILE_BYTES)
+              return yield* invalid(
+                `Skill text files are limited to ${SkillPackages.MAX_SKILL_TEXT_FILE_BYTES} bytes and cannot contain NUL bytes.`,
+              );
+            // `String.replace` would expand `$&`/`$1` in the replacement; split/join is literal.
+            const parts = new TextDecoder().decode(contents).split(input.oldText!);
+            const matches = parts.length - 1;
+            if (matches === 0)
+              return yield* new SkillManagerError({
+                operation: "edit",
+                reason: "conflict",
+                diagnostics: `\`oldText\` was not found in ${targetFile}.`,
+              });
+            if (matches > 1 && input.replaceAll !== true)
+              return yield* new SkillManagerError({
+                operation: "edit",
+                reason: "conflict",
+                diagnostics: `\`oldText\` occurs ${matches} times in ${targetFile}; pass \`replaceAll: true\` to replace every occurrence.`,
+              });
+            const nextText = parts.join(input.newText!);
+            if (new TextEncoder().encode(nextText).length > SkillPackages.MAX_SKILL_TEXT_FILE_BYTES)
+              return yield* invalid(
+                `Skill text files are limited to ${SkillPackages.MAX_SKILL_TEXT_FILE_BYTES} bytes.`,
+              );
+            yield* fs.writeFileString(targetPath, nextText);
+            yield* fs.chmod(targetPath, info.value.mode & 0o777);
+          }
+          const result = yield* packages.inspect(stagedDir);
+          if (result.name !== skill.name)
+            return yield* invalid(
+              `Editing ${targetFile} changed the skill name from ${skill.name} to ${result.name}; keep the SKILL.md name unchanged.`,
+            );
+          return result;
+        });
+        const stagedRoot = yield* fs.realPath(stagedDir);
+        let updatedSkill = skill;
+        if (currentPkg.digest !== skill.activeDigest) {
+          const preservedBaseline = baselinePath(skill.id, currentPkg.digest);
+          if (!(yield* fs.exists(preservedBaseline)))
+            yield* packages.inspect(currentPkg.directory, preservedBaseline);
+          const preservedVersion = versionPath(skill.id, currentPkg.digest);
+          if (!(yield* fs.exists(preservedVersion)))
+            yield* packages.inspect(currentPkg.directory, preservedVersion);
+          updatedSkill = {
+            ...skill,
+            versions: skill.versions.some((version) => version.digest === currentPkg.digest)
+              ? skill.versions
+              : [...skill.versions, { digest: currentPkg.digest, createdAt: yield* now }],
+          };
+        }
+        const nextWorkKey = yield* random.uuidV4().pipe(Effect.orDie);
+        const nextBaseline = baselinePath(skill.id, nextPkg.digest);
+        if (!(yield* fs.exists(nextBaseline))) yield* packages.inspect(stagedRoot, nextBaseline);
+        const nextVersion = versionPath(skill.id, nextPkg.digest);
+        if (!(yield* fs.exists(nextVersion))) yield* packages.inspect(stagedRoot, nextVersion);
+        yield* packages.inspect(stagedRoot, path.join(root, "working", skill.id, nextWorkKey));
+        const versions = updatedSkill.versions.some((version) => version.digest === nextPkg.digest)
+          ? updatedSkill.versions
+          : [
+              ...updatedSkill.versions,
+              {
+                digest: nextPkg.digest,
+                createdAt: yield* now,
+                ...(nextPkg.version ? { label: nextPkg.version } : {}),
+              },
+            ];
+        const availableDigest =
+          updatedSkill.availableDigest === nextPkg.digest ? null : updatedSkill.availableDigest;
+        const linked = yield* jobLock.withPermits(1)(
+          Effect.gen(function* () {
+            // Keep the healthy baseline until the switch succeeds so a failed edit rolls back
+            // cleanly instead of leaving the skill stuck in pending/applying.
+            const desired: ManagedSkill = {
+              ...updatedSkill,
+              pendingActivation: { digest: nextPkg.digest, workKey: nextWorkKey },
+              status: "pending",
+              phase: "applying",
+            };
+            yield* replace(desired);
+            const linked = yield* switchActive({
+              ...updatedSkill,
+              activeDigest: nextPkg.digest,
+              workKey: nextWorkKey,
+            }).pipe(Effect.tapError(() => replace(skill)));
+            const failed = linked.bindings.some((binding) => binding.status !== "linked");
+            yield* replace({
+              ...linked,
+              description: nextPkg.description,
+              activeDigest: nextPkg.digest,
+              workKey: nextWorkKey,
+              availableDigest,
+              policy: "pinned",
+              policyOrigin: "explicit",
+              cancelledDigest: null,
+              versions,
+              status: failed ? "failed" : "ready",
+              phase: "prepared",
+              failure: failed
+                ? "Some targets could not be linked. Resolve conflicts and retry the bindings."
+                : null,
+              failureReason: failed ? "conflict" : null,
+              failureDiagnostics: null,
+            });
+            const finishedAt = yield* now;
+            yield* saveJobs((jobs) =>
+              jobs.map((job) =>
+                job.skillId === skill.id && job.status === "waiting"
+                  ? { ...job, status: "cancelled", finishedAt }
+                  : job,
+              ),
+            );
+            return linked;
+          }),
+        );
+        yield* host.refresh(linked.bindings);
+        return { digest: nextPkg.digest };
+      }).pipe(
+        Effect.ensuring(fs.remove(staging, { recursive: true, force: true }).pipe(Effect.ignore)),
+      );
+    },
+    copyLock.withPermits(1),
+    Effect.mapError((cause) =>
+      isSkillManagerError(cause)
+        ? cause
+        : new SkillManagerError({ operation: "edit", reason: "io", cause }),
+    ),
+  );
   const refreshDiscovery = Effect.gen(function* () {
     const current = yield* Ref.get(state);
     const managed = new Set(
@@ -596,6 +933,15 @@ const make = Effect.gen(function* () {
         };
       }
       if (input.type === "view") {
+        if (input.file !== undefined) {
+          const problem = SkillPackages.validateRelativeSkillPath(input.file);
+          if (problem)
+            return yield* new SkillManagerError({
+              operation: "inspect",
+              reason: "invalid-package",
+              diagnostics: problem,
+            });
+        }
         let directory: string;
         let external = false;
         let origin: SkillOrigin | undefined;
@@ -603,7 +949,7 @@ const make = Effect.gen(function* () {
           const skill = yield* get(input.source.id);
           if (!skill.activeDigest)
             return yield* new SkillManagerError({ operation: "inspect", reason: "not-found" });
-          directory = yield* fs.realPath(activePath(skill.id));
+          directory = yield* resolveManagedActiveDirectory(skill, "inspect");
         } else {
           const description = withCopiedOrigin(
             yield* discovery.describe(input.source.path),
@@ -622,8 +968,13 @@ const make = Effect.gen(function* () {
             ? "SKILL.md"
             : data.files[0]?.path);
         const selected = requestedFile
-          ? yield* packages.readFileText(directory, requestedFile)
+          ? yield* packages.readFileText(directory, requestedFile, {
+              ...(input.startLine !== undefined ? { startLine: input.startLine } : {}),
+              ...(input.maxLines !== undefined ? { maxLines: input.maxLines } : {}),
+            })
           : undefined;
+        const ranged =
+          input.file !== undefined || input.startLine !== undefined || input.maxLines !== undefined;
         return {
           name: data.name,
           description: data.description,
@@ -636,8 +987,7 @@ const make = Effect.gen(function* () {
             path: file.path,
             status: "unchanged" as const,
             before: "",
-            after:
-              file.path === requestedFile ? (selected?.text ?? "") : input.file ? "" : file.text,
+            after: file.path === requestedFile ? (selected?.text ?? "") : ranged ? "" : file.text,
           })),
           truncated: selected ? selected.truncated : data.truncated,
         };
@@ -1297,6 +1647,9 @@ const make = Effect.gen(function* () {
       case "copy":
         yield* applyCopy(input);
         return;
+      case "edit":
+        yield* applyEdit(input);
+        return;
       case "refresh":
         yield* reconcileAllSkills();
         yield* refreshDiscovery;
@@ -1908,6 +2261,34 @@ const make = Effect.gen(function* () {
           const error = isSkillManagerError(cause)
             ? cause
             : new SkillManagerError({ operation: input.type, reason: "io", cause });
+          // A rejected edit leaves the healthy skill intact; only the job and its caller fail.
+          if (input.type === "edit") {
+            const current = yield* Ref.get(state);
+            yield* save({
+              ...current,
+              lastFailure: error.message,
+              lastFailureReason: error.reason,
+              lastFailureDiagnostics: error.diagnostics ?? null,
+            });
+            const finishedAt = yield* now;
+            yield* saveJobs((jobs) =>
+              jobs.map((entry) =>
+                entry.id === id
+                  ? {
+                      ...entry,
+                      input: compactJobInput(input),
+                      status: "failed",
+                      reason: error.reason,
+                      ...(error.diagnostics ? { diagnostics: error.diagnostics } : {}),
+                      finishedAt,
+                    }
+                  : entry,
+              ),
+            );
+            const waiter = (yield* Ref.get(editWaiters)).get(id);
+            if (waiter) yield* Deferred.fail(waiter, error);
+            return;
+          }
           if (
             (input.type === "copy" ||
               input.type === "resolve" ||
@@ -1995,7 +2376,7 @@ const make = Effect.gen(function* () {
               : resultingSkill?.status === "failed";
           const waiting = input.type !== "configure" && resultingSkill?.status === "pending";
           const after =
-            input.type === "configure"
+            input.type === "configure" || input.type === "edit"
               ? resultingSkill?.activeDigest
               : (resultingSkill?.availableDigest ?? resultingSkill?.activeDigest);
           const finishedAt = yield* now;
@@ -2004,6 +2385,7 @@ const make = Effect.gen(function* () {
               entry.id === id
                 ? {
                     ...entry,
+                    input: compactJobInput(input),
                     status:
                       entry.status === "cancelled"
                         ? "cancelled"
@@ -2023,6 +2405,27 @@ const make = Effect.gen(function* () {
                 : entry,
             ),
           );
+          if (input.type === "edit") {
+            const waiter = (yield* Ref.get(editWaiters)).get(id);
+            if (waiter) {
+              if (failed)
+                yield* Deferred.fail(
+                  waiter,
+                  new SkillManagerError({
+                    operation: "edit",
+                    reason: resultingSkill?.failureReason ?? "conflict",
+                    diagnostics: `Edited files were saved as ${resultingSkill?.activeDigest ?? "a new version"}, but not all target links could be updated. Resolve the conflicts and retry.`,
+                  }),
+                );
+              else if (resultingSkill?.activeDigest)
+                yield* Deferred.succeed(waiter, { digest: resultingSkill.activeDigest });
+              else
+                yield* Deferred.fail(
+                  waiter,
+                  new SkillManagerError({ operation: "edit", reason: "not-found" }),
+                );
+            }
+          }
         }),
       }),
       Effect.ensuring(
@@ -2060,6 +2463,22 @@ const make = Effect.gen(function* () {
           ),
           Effect.andThen(SubscriptionRef.update(revision, (n) => n + 1)),
         ),
+      ),
+      // Never leave an edit caller waiting if the job exits without recording a terminal state.
+      Effect.ensuring(
+        Effect.gen(function* () {
+          const waiter = (yield* Ref.get(editWaiters)).get(id);
+          if (!waiter) return;
+          yield* Ref.update(editWaiters, (waiters) => {
+            const next = new Map(waiters);
+            next.delete(id);
+            return next;
+          });
+          yield* Deferred.fail(
+            waiter,
+            new SkillManagerError({ operation: "edit", reason: "interrupted" }),
+          ).pipe(Effect.ignore);
+        }).pipe(Effect.ignore),
       ),
     );
     if (
@@ -2260,7 +2679,13 @@ const make = Effect.gen(function* () {
   yield* saveJobs((jobs) =>
     jobs.map((job) =>
       job.status === "running"
-        ? { ...job, status: "failed", reason: "interrupted", finishedAt: recoveredAt }
+        ? {
+            ...job,
+            input: compactJobInput(job.input),
+            status: "failed",
+            reason: "interrupted",
+            finishedAt: recoveredAt,
+          }
         : job,
     ),
   );
@@ -2454,8 +2879,11 @@ const make = Effect.gen(function* () {
       incrementalLocationChanges: true,
       ...(current.jobs && {
         jobs: current.jobs.map((job) => {
-          const input = job.input;
-          if (input.type !== "configure") return job;
+          // Edit jobs carry whole file bodies until they finish; never echo those on the wire.
+          const compacted = compactJobInput(job.input);
+          if (compacted.type !== "configure")
+            return compacted === job.input ? job : { ...job, input: compacted };
+          const input = compacted;
           if (!input.locationChange && input.policy !== undefined && input.targetIds !== undefined)
             return job;
           const directories = input.locationChange?.directories;
@@ -2602,6 +3030,48 @@ const make = Effect.gen(function* () {
       ),
     ),
     mutate: enqueue,
+    edit: Effect.fn("SkillManager.edit")(
+      function* (input: SkillEditAction) {
+        // Reject statically invalid edits before they reach job history.
+        yield* validateEditInput(input);
+        const deferred = yield* Deferred.make<{ readonly digest: string }, SkillManagerError>();
+        const jobId = yield* random.uuidV4().pipe(Effect.orDie);
+        yield* jobLock.withPermits(1)(
+          Effect.gen(function* () {
+            const job: SkillJob = {
+              id: jobId,
+              input,
+              origin: "user",
+              status: "queued",
+              createdAt: yield* now,
+              finishedAt: null,
+              reason: null,
+            };
+            yield* Ref.update(editWaiters, (waiters) => {
+              const next = new Map(waiters);
+              next.set(jobId, deferred);
+              return next;
+            });
+            yield* saveJobs((jobs) => [...jobs, job]);
+            yield* worker.enqueue(jobId);
+          }),
+        );
+        return yield* Deferred.await(deferred).pipe(
+          Effect.ensuring(
+            Ref.update(editWaiters, (waiters) => {
+              const next = new Map(waiters);
+              next.delete(jobId);
+              return next;
+            }),
+          ),
+        );
+      },
+      Effect.mapError((cause) =>
+        isSkillManagerError(cause)
+          ? cause
+          : new SkillManagerError({ operation: "edit", reason: "io", cause }),
+      ),
+    ),
     inspect,
     tick,
     snapshot,

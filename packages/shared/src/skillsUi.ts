@@ -621,6 +621,7 @@ export function parseSkillInstallInput(
 
 export const skillJobNames: Record<SkillAction["type"], string> = {
   copy: "Copy skill",
+  edit: "Edit skill files",
   install: "Install",
   adopt: "Adopt",
   check: "Check updates",

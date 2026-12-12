@@ -2448,14 +2448,16 @@ function OperationHistory({
                         {gt`Edit & retry`}
                       </Button>
                     )}
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={!canManage}
-                      onClick={() => void mutate(job.input)}
-                    >
-                      {t("Retry this operation")}
-                    </Button>
+                    {job.input.type !== "edit" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!canManage}
+                        onClick={() => void mutate(job.input)}
+                      >
+                        {t("Retry this operation")}
+                      </Button>
+                    )}
                   </div>
                 )}
                 {job.input.type === "adopt" &&
