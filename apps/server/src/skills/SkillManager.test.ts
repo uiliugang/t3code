@@ -272,9 +272,18 @@ describe("SkillManager", () => {
         yield* install;
         const skill = (yield* manager.snapshot).skills[0]!;
         const pkg = yield* manager.exportSkill({ id: skill.id });
-        expect(pkg).toMatchObject({
-          origin: { source: { id: "local", kind: "local" }, locator: source, skill: "" },
-        });
+        expect(pkg.origin).toBeUndefined();
+        const portableOrigin = {
+          source: {
+            id: "community",
+            label: "Git / HTTP",
+            kind: "skills" as const,
+            enabled: true,
+            registry: "https://registry.npmjs.org",
+          },
+          locator: "https://github.com/example/review",
+          skill: "review",
+        };
         expect(pkg.files.find((file) => file.path === "script.sh")?.mode).toBe(0o744);
         expect(
           (yield* manager.previewCopy({ directory: destination, names: [pkg.name] })).entries[0]
@@ -347,7 +356,7 @@ describe("SkillManager", () => {
         const beforeFailure = yield* failing.snapshot;
         yield* failing.copy({
           directory: destination,
-          package: { ...pkg, origin: { ...pkg.origin!, locator: "failed-copy-source" } },
+          package: { ...pkg, origin: { ...portableOrigin, locator: "failed-copy-source" } },
         });
         yield* failing.drain;
         expect((yield* failing.snapshot).jobs?.at(-1)?.status).toBe("failed");
@@ -363,7 +372,18 @@ describe("SkillManager", () => {
       const destination = yield* fs.makeTempDirectoryScoped({ prefix: "t3-copy-managed-" });
       yield* install;
       const skill = (yield* manager.snapshot).skills[0]!;
-      const pkg = yield* manager.exportSkill({ id: skill.id });
+      const portableOrigin = {
+        source: {
+          id: "community",
+          label: "Git / HTTP",
+          kind: "skills" as const,
+          enabled: true,
+          registry: "https://registry.npmjs.org",
+        },
+        locator: "https://github.com/example/review",
+        skill: "review",
+      };
+      const pkg = { ...(yield* manager.exportSkill({ id: skill.id })), origin: portableOrigin };
       yield* manager.mutate({
         type: "target.save",
         target: { id: "copy-target", label: "Copy target", directory: destination },
@@ -472,12 +492,17 @@ describe("SkillManager", () => {
           policy: "notify",
         });
         yield* recovered.drain;
-        expect((yield* recovered.snapshot).skills[0]).toMatchObject({
+        const adoptedManaged = (yield* recovered.snapshot).skills[0]!;
+        expect(adoptedManaged).toMatchObject({
           sourceId: imported.id,
           locator: origin.locator,
           requestedSkill: "review",
           snapshotOnly: false,
           status: "ready",
+        });
+        expect((yield* recovered.exportSkill({ id: adoptedManaged.id })).origin).toEqual({
+          ...origin,
+          source: { ...origin.source, id: imported.id },
         });
         const { origin: _origin, ...legacy } = pkg;
         yield* recovered.copy({ directory: destination.target, package: legacy });
@@ -485,9 +510,118 @@ describe("SkillManager", () => {
         expect((yield* recovered.snapshot).copiedOrigins).toEqual([]);
         expect((yield* recovered.exportSkill({ path: copied.path })).origin).toBeUndefined();
         expect((yield* manager.exportSkill({ path: source })).origin).toBeUndefined();
-        expect((yield* (yield* restart).exportSkill({ id: installed.id })).origin).toEqual(
-          pkg.origin,
+        expect((yield* (yield* restart).exportSkill({ id: installed.id })).origin).toBeUndefined();
+        const staleLocalOrigin = {
+          source: {
+            id: "local",
+            kind: "local" as const,
+            label: "Local import",
+            enabled: true,
+            registry: "",
+          },
+          locator: "/other-machine/skill-sources/review",
+          skill: "review",
+        };
+        const freshDest = yield* harness;
+        yield* freshDest.manager.copy({
+          directory: freshDest.target,
+          package: { ...pkg, origin: staleLocalOrigin },
+        });
+        yield* freshDest.manager.drain;
+        expect((yield* freshDest.manager.snapshot).copiedOrigins).toEqual([]);
+        const freshCopied = (yield* freshDest.manager.snapshot).discovered.find(
+          (entry) => entry.name === pkg.name,
+        )!;
+        expect(
+          (yield* freshDest.manager.exportSkill({ path: freshCopied.path })).origin,
+        ).toBeUndefined();
+        const freshPreview = yield* freshDest.manager.inspect({
+          type: "adopt",
+          path: freshCopied.path,
+        });
+        expect(freshPreview.origin).toBeUndefined();
+        yield* freshDest.manager.mutate({
+          type: "adopt",
+          mode: "takeover",
+          path: freshCopied.path,
+          digest: freshPreview.digest,
+          targetIds: ["fixture"],
+        });
+        yield* freshDest.manager.drain;
+        const freshAdopted = (yield* freshDest.manager.snapshot).skills[0]!;
+        expect(freshAdopted).toMatchObject({
+          sourceId: "local",
+          snapshotOnly: true,
+          failureReason: "needs-source",
+        });
+        expect(freshAdopted.locator).not.toBe(staleLocalOrigin.locator);
+        yield* freshDest.manager.mutate({ type: "check", id: freshAdopted.id });
+        yield* freshDest.manager.drain;
+        expect((yield* freshDest.manager.snapshot).skills[0]).toMatchObject({
+          failureReason: "needs-source",
+        });
+        const adoptedId = adoptedManaged.id;
+        const missingDir = `${destination.directory}/missing-origin`;
+        yield* destination.fs.makeDirectory(missingDir, { recursive: true });
+        yield* recovered.mutate({
+          type: "origin",
+          id: adoptedId,
+          sourceId: "local",
+          locator: missingDir,
+          skill: "",
+        });
+        yield* recovered.drain;
+        yield* destination.fs.remove(missingDir, { recursive: true });
+        yield* recovered.mutate({ type: "check", id: adoptedId });
+        yield* recovered.drain;
+        expect((yield* recovered.snapshot).skills[0]).toMatchObject({
+          status: "failed",
+          failureReason: "io",
+        });
+        yield* recovered.mutate({
+          type: "origin",
+          id: adoptedId,
+          sourceId: "local",
+          locator: source,
+          skill: "",
+        });
+        yield* recovered.drain;
+        expect((yield* recovered.snapshot).skills[0]).toMatchObject({
+          status: "ready",
+          phase: "prepared",
+          failure: null,
+          failureReason: null,
+          locator: source,
+        });
+        // Non-origin failures (e.g. local-changes) must remain visible after rebinding origin.
+        yield* recovered.mutate({
+          type: "configure",
+          id: adoptedId,
+          policy: "automatic",
+          targetIds: ["fixture"],
+        });
+        yield* recovered.drain;
+        yield* destination.fs.writeFileString(
+          `${destination.target}/review/script.sh`,
+          "local edit",
         );
+        yield* destination.fs.writeFileString(`${source}/script.sh`, "upstream edit");
+        yield* recovered.mutate({ type: "update", id: adoptedId });
+        yield* recovered.drain;
+        expect((yield* recovered.snapshot).skills[0]).toMatchObject({
+          failureReason: "local-changes",
+        });
+        yield* recovered.mutate({
+          type: "origin",
+          id: adoptedId,
+          sourceId: "local",
+          locator: source,
+          skill: "",
+        });
+        yield* recovered.drain;
+        expect((yield* recovered.snapshot).skills[0]).toMatchObject({
+          failureReason: "local-changes",
+        });
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
   it.effect("recovers copied origins after interruption without rewriting files while busy", () =>
@@ -496,14 +630,14 @@ describe("SkillManager", () => {
       const pkg = yield* manager.exportSkill({ path: source });
       const origin = {
         source: {
-          id: "local",
-          kind: "local" as const,
-          label: "Local import",
+          id: "community",
+          kind: "skills" as const,
+          label: "Git / HTTP",
           enabled: true,
-          registry: "",
+          registry: "https://registry.npmjs.org",
         },
-        locator: source,
-        skill: "",
+        locator: "https://github.com/example/review",
+        skill: "review",
       };
       yield* Ref.set(busy, true);
       yield* manager.copy({ directory: target, package: { ...pkg, origin } });
@@ -557,14 +691,14 @@ describe("SkillManager", () => {
       });
       const origin = {
         source: {
-          id: "local",
-          kind: "local" as const,
-          label: "Local import",
+          id: "community",
+          kind: "skills" as const,
+          label: "Git / HTTP",
           enabled: true,
-          registry: "",
+          registry: "https://registry.npmjs.org",
         },
-        locator: source,
-        skill: "",
+        locator: "https://github.com/example/review",
+        skill: "review",
       };
       yield* concurrent.copy({ directory: target, package: { ...pkg, origin } });
       yield* Deferred.await(replacing);
@@ -583,7 +717,7 @@ describe("SkillManager", () => {
       expect((yield* Fiber.join(exported)).origin).toEqual(origin);
       expect(yield* Fiber.join(inspected)).toMatchObject({
         digest: pkg.digest,
-        origin: { sourceId: "local", locator: source },
+        origin: { sourceId: "community", locator: origin.locator },
       });
       yield* concurrent.drain;
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
