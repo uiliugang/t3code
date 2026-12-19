@@ -1,11 +1,14 @@
 import {
+  inheritedModelRole,
   migrateVirtualModels,
   resolveVirtualModel,
   resolveVirtualModelTarget,
+  type VirtualModelRole,
 } from "@t3tools/shared/virtualModels";
 import {
   createDefaultProviderDelegationProfile,
   DEFAULT_SERVER_SETTINGS,
+  ENVIRONMENT_NAME_MAX_LENGTH,
   type McpServerName,
   type McpServerProjectOverride,
   ModelSelection,
@@ -332,6 +335,251 @@ export interface SettingsClient {
   readonly promptSuggestionSettings?: boolean;
 }
 
+const FORK_ONLY_PROJECT_OVERRIDE_KEYS = [
+  "newWorktreesMainBranchOnly",
+  "childWorktreesMainBranchOnly",
+  "remoteBranchDisplayDays",
+  "hideMergedRemoteBranches",
+  "autoDeleteMergedBranches",
+  "worktreeSharedDependencies",
+] as const;
+
+const NULLABLE_VIRTUAL_MODEL_ROLES = [
+  "defaultModelSelection",
+  "fallbackModelSelection",
+  "sourceControlWriterModelSelection",
+  "reviewGuideModelSelection",
+  "speechPostProcessingModelSelection",
+] as const;
+
+function toPhysicalModelSelection(selection: SettingsModelSelection): ModelSelection | null {
+  if (selection.virtualModelId !== undefined) return null;
+  return {
+    instanceId: selection.instanceId,
+    model: selection.model,
+    ...(selection.options !== undefined ? { options: selection.options } : {}),
+  };
+}
+
+function projectLegacyNullableModelSelection(
+  settings: ServerSettings,
+  selection: SettingsModelSelection | null,
+  role?: VirtualModelRole,
+): ModelSelection | null {
+  if (selection === null) return null;
+  if (selection.virtualModelId === undefined) return toPhysicalModelSelection(selection);
+  if (role !== undefined && selection.virtualModelId === role) {
+    const inherited = inheritedModelRole(role);
+    if (inherited !== null && settings.virtualModels?.[role]?.binding === inherited) {
+      return null;
+    }
+  }
+  return toPhysicalModelSelection(resolveVirtualModel(settings, selection));
+}
+
+function projectLegacyRequiredModelSelection(
+  settings: ServerSettings,
+  selection: SettingsModelSelection,
+): ModelSelection {
+  return (
+    toPhysicalModelSelection(resolveVirtualModel(settings, selection)) ??
+    toPhysicalModelSelection(DEFAULT_SERVER_SETTINGS.textGenerationModelSelection)!
+  );
+}
+
+function projectLegacyProjectOverrideEntry(
+  settings: ServerSettings,
+  override: ProjectSettingsOverrides,
+): ProjectSettingsOverrides {
+  let clone: Record<string, unknown> | undefined;
+  for (const key of [
+    "defaultModelSelection",
+    "sourceControlWriterModelSelection",
+    "reviewGuideModelSelection",
+  ] as const) {
+    const current = override[key];
+    if (current !== undefined && current?.virtualModelId !== undefined) {
+      clone ??= { ...override };
+      clone[key] = projectLegacyNullableModelSelection(settings, current, key);
+    }
+  }
+  if (override.textGenerationModelSelection?.virtualModelId !== undefined) {
+    clone ??= { ...override };
+    const resolved = toPhysicalModelSelection(
+      resolveVirtualModel(settings, override.textGenerationModelSelection),
+    );
+    if (resolved !== null) {
+      clone.textGenerationModelSelection = resolved;
+    } else {
+      delete clone.textGenerationModelSelection;
+    }
+  }
+  return clone === undefined ? override : (clone as ProjectSettingsOverrides);
+}
+
+function projectLegacyClientSettings(
+  settings: ServerSettings,
+  managedPolicy?: ManagedPolicySummary,
+): Partial<ServerSettings> {
+  const clampedName =
+    settings.environmentName !== null &&
+    settings.environmentName.length > ENVIRONMENT_NAME_MAX_LENGTH
+      ? settings.environmentName.slice(0, ENVIRONMENT_NAME_MAX_LENGTH).trim() || null
+      : settings.environmentName;
+  let overridesChanged = false;
+  const projectSettingsOverrides = Object.fromEntries(
+    Object.entries(settings.projectSettingsOverrides).map(([projectId, override]) => {
+      const projected = projectLegacyProjectOverrideEntry(settings, override);
+      if (projected !== override) overridesChanged = true;
+      return [projectId, projected];
+    }),
+  );
+  return {
+    promptSuggestionsEnabled: nativePromptSuggestionsEnabled(settings, {
+      policy: managedPolicy,
+    }),
+    environmentName: clampedName,
+    defaultModelSelection: projectLegacyNullableModelSelection(
+      settings,
+      settings.defaultModelSelection,
+      "defaultModelSelection",
+    ),
+    fallbackModelSelection: projectLegacyNullableModelSelection(
+      settings,
+      settings.fallbackModelSelection,
+      "fallbackModelSelection",
+    ),
+    textGenerationModelSelection: projectLegacyRequiredModelSelection(
+      settings,
+      settings.textGenerationModelSelection,
+    ),
+    sourceControlWriterModelSelection: projectLegacyNullableModelSelection(
+      settings,
+      settings.sourceControlWriterModelSelection,
+      "sourceControlWriterModelSelection",
+    ),
+    reviewGuideModelSelection: projectLegacyNullableModelSelection(
+      settings,
+      settings.reviewGuideModelSelection,
+      "reviewGuideModelSelection",
+    ),
+    speechPostProcessingModelSelection: projectLegacyNullableModelSelection(
+      settings,
+      settings.speechPostProcessingModelSelection,
+      "speechPostProcessingModelSelection",
+    ),
+    ...(overridesChanged ? { projectSettingsOverrides } : {}),
+  };
+}
+
+/** Keeps virtual model slots and fork-only project overrides intact when an upstream client saves physical selections. */
+export function translateLegacyClientSettingsPatch(
+  current: ServerSettings,
+  patch: ServerSettingsPatch,
+  client: SettingsClient,
+): ServerSettingsPatch {
+  if (client.promptSuggestionSettings) return patch;
+  let nextPatch: ServerSettingsPatch = patch;
+  if (patch.virtualModels === undefined && current.virtualModels !== null) {
+    const virtualModelUpdates: Record<
+      string,
+      NonNullable<ServerSettingsPatch["virtualModels"]>[string]
+    > = {};
+    let hasVirtualUpdates = false;
+    const strippedPatch: Record<string, unknown> = { ...nextPatch };
+    for (const role of NULLABLE_VIRTUAL_MODEL_ROLES) {
+      const incoming = patch[role];
+      if (incoming === undefined || incoming?.virtualModelId !== undefined) continue;
+      if (current[role]?.virtualModelId !== role || !Object.hasOwn(current.virtualModels, role)) {
+        continue;
+      }
+      const savedSlot = current.virtualModels[role]!;
+      virtualModelUpdates[role] = {
+        ...savedSlot,
+        binding: incoming === null ? inheritedModelRole(role) : toPhysicalModelSelection(incoming),
+      };
+      delete strippedPatch[role];
+      hasVirtualUpdates = true;
+    }
+    const textGenPatch = patch.textGenerationModelSelection;
+    if (
+      textGenPatch !== undefined &&
+      textGenPatch.virtualModelId === undefined &&
+      current.textGenerationModelSelection.virtualModelId === "textGenerationModelSelection" &&
+      Object.hasOwn(current.virtualModels, "textGenerationModelSelection")
+    ) {
+      const base = projectLegacyRequiredModelSelection(
+        current,
+        current.textGenerationModelSelection,
+      );
+      const replaceSelection =
+        textGenPatch.instanceId !== undefined || textGenPatch.model !== undefined;
+      let options: ModelSelection["options"];
+      if (replaceSelection) {
+        options = textGenPatch.options;
+      } else if (textGenPatch.options === undefined) {
+        options = base.options;
+      } else if (textGenPatch.options.length === 0) {
+        options = undefined;
+      } else {
+        const merged = new Map((base.options ?? []).map((entry) => [entry.id, entry.value]));
+        for (const entry of textGenPatch.options) merged.set(entry.id, entry.value);
+        options = [...merged.entries()].map(([id, value]) => ({ id, value }));
+      }
+      virtualModelUpdates.textGenerationModelSelection = {
+        ...current.virtualModels.textGenerationModelSelection!,
+        binding: {
+          instanceId: textGenPatch.instanceId ?? base.instanceId,
+          model: textGenPatch.model ?? base.model,
+          ...(options !== undefined && options.length > 0 ? { options } : {}),
+        },
+      };
+      delete strippedPatch.textGenerationModelSelection;
+      hasVirtualUpdates = true;
+    }
+    if (hasVirtualUpdates) {
+      nextPatch = {
+        ...(strippedPatch as ServerSettingsPatch),
+        virtualModels: virtualModelUpdates,
+      };
+    }
+  }
+  if (nextPatch.projectSettingsOverrides !== undefined) {
+    const mergedOverrides: Record<string, ProjectSettingsOverrides | null> = {};
+    for (const [projectId, incoming] of Object.entries(nextPatch.projectSettingsOverrides)) {
+      const saved = current.projectSettingsOverrides[ProjectId.make(projectId)];
+      if (incoming === null || saved === undefined) {
+        mergedOverrides[projectId] = incoming;
+        continue;
+      }
+      const projectedSaved = projectLegacyProjectOverrideEntry(current, saved);
+      const preserved: Record<string, unknown> = { ...incoming };
+      for (const key of FORK_ONLY_PROJECT_OVERRIDE_KEYS) {
+        if (!Object.hasOwn(incoming, key) && saved[key] !== undefined) {
+          preserved[key] = saved[key];
+        }
+      }
+      for (const key of [
+        "defaultModelSelection",
+        "textGenerationModelSelection",
+        "sourceControlWriterModelSelection",
+        "reviewGuideModelSelection",
+      ] as const) {
+        if (
+          saved[key]?.virtualModelId !== undefined &&
+          Object.hasOwn(incoming, key) &&
+          Equal.equals(incoming[key], projectedSaved[key])
+        ) {
+          preserved[key] = saved[key];
+        }
+      }
+      mergedOverrides[projectId] = preserved as ProjectSettingsOverrides;
+    }
+    nextPatch = { ...nextPatch, projectSettingsOverrides: mergedOverrides };
+  }
+  return nextPatch;
+}
+
 export function redactServerSettingsForClient(
   settings: ServerSettings,
   client: SettingsClient,
@@ -350,13 +598,7 @@ export function redactServerSettingsForClient(
       );
   return redactMcpServerSecrets({
     ...shaped,
-    ...(!client.promptSuggestionSettings
-      ? {
-          promptSuggestionsEnabled: nativePromptSuggestionsEnabled(shaped, {
-            policy: managedPolicy,
-          }),
-        }
-      : {}),
+    ...(!client.promptSuggestionSettings ? projectLegacyClientSettings(shaped, managedPolicy) : {}),
     observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.

@@ -184,8 +184,15 @@ function compactSettledSubagentBodies<T extends CompactableSubagent>(value: T): 
   };
 }
 
+// Historical completionWake="never" is server-only; older clients reject values outside "always" | "settled_only".
+function projectSubagentRecordForWire(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
+  if (subagent.completionWake !== "never") return subagent;
+  const { completionWake: _completionWake, ...rest } = subagent;
+  return rest;
+}
+
 function compactSubagentRecordForWire(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
-  return compactSettledSubagentBodies(subagent);
+  return compactSettledSubagentBodies(projectSubagentRecordForWire(subagent));
 }
 
 function omitCheckpointRecordFiles(
@@ -307,6 +314,20 @@ export function compactProjectionItemBodiesForWire(
     ...(subagentsChanged ? { subagents } : {}),
     ...(itemsChanged ? { turnItems, visibleTurnItems } : {}),
   };
+}
+
+export function projectHistoryPageForWire<
+  T extends {
+    readonly subagents?: ReadonlyArray<OrchestrationV2Subagent>;
+  },
+>(page: T): T {
+  let subagentsChanged = false;
+  const subagents = page.subagents?.map((subagent) => {
+    const next = projectSubagentRecordForWire(subagent);
+    if (next !== subagent) subagentsChanged = true;
+    return next;
+  });
+  return subagentsChanged && subagents !== undefined ? { ...page, subagents } : page;
 }
 
 export function compactHistoryPageForWire<
@@ -869,13 +890,21 @@ export function projectThreadProjectionForWire(
     projectedById.set(key, projected);
     return projected;
   };
+  let subagentsChanged = false;
+  const subagentMapper =
+    options?.compactItemBodies === true
+      ? compactSubagentRecordForWire
+      : projectSubagentRecordForWire;
+  const subagents = projection.subagents.map((subagent) => {
+    const next = subagentMapper(subagent);
+    if (next !== subagent) subagentsChanged = true;
+    return next;
+  });
   return {
     ...projection,
     checkpoints: projection.checkpoints.map(projectRewindCheckpoint),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
-    ...(options?.compactItemBodies === true
-      ? { subagents: projection.subagents.map(compactSubagentRecordForWire) }
-      : {}),
+    ...(subagentsChanged ? { subagents } : {}),
     turnItems: projection.turnItems.map(project),
     visibleTurnItems: projection.visibleTurnItems.map((row) => ({
       ...row,
@@ -887,6 +916,10 @@ export function projectThreadProjectionForWire(
 export function projectDomainEventForWire(
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2DomainEvent {
+  if (event.type === "subagent.updated") {
+    const payload = projectSubagentRecordForWire(event.payload);
+    return payload === event.payload ? event : { ...event, payload };
+  }
   return event.type === "turn-item.updated"
     ? { ...event, payload: projectTurnItemForWire(event.payload) }
     : event.type === "context-handoff.updated"

@@ -36,6 +36,7 @@ import {
   projectTurnItemForWire,
   projectTurnItemForDetail,
   projectDomainEventForWire,
+  projectHistoryPageForWire,
   projectThreadProjectionForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
@@ -1170,5 +1171,44 @@ describe("compactItemBodies wire projection", () => {
     const clientItem = restoreSubagentBodies(third.event.payload, clientSettled);
     expect(clientItem.result).toBe(clientSettled.result);
     expect(clientItem.resultOmitted).toBe(true);
+
+    const historicalNever: OrchestrationV2Subagent = {
+      ...settledRecord,
+      completionWake: "never",
+    };
+    const projectedNever = projectThreadProjectionForWire({
+      thread: { id: base.threadId },
+      runs: [],
+      attempts: [],
+      nodes: [],
+      subagents: [historicalNever],
+      providerSessions: [],
+      providerThreads: [],
+      providerTurns: [],
+      runtimeRequests: [],
+      messages: [],
+      plans: [],
+      turnItems: [],
+      checkpointScopes: [],
+      checkpoints: [],
+      contextHandoffs: [],
+      contextTransfers: [],
+      visibleTurnItems: [],
+      updatedAt: at,
+    } as unknown as OrchestrationV2ThreadProjection);
+    expect(projectedNever.subagents[0]?.completionWake).toBeUndefined();
+    expect(
+      projectHistoryPageForWire({ subagents: [historicalNever] }).subagents?.[0]?.completionWake,
+    ).toBeUndefined();
+    const neverEvent = projectDomainEventForWire({
+      id: EventId.make("subagent-never"),
+      threadId: base.threadId,
+      occurredAt: at,
+      type: "subagent.updated",
+      payload: historicalNever,
+    } as OrchestrationV2DomainEvent);
+    expect(
+      neverEvent.type === "subagent.updated" ? neverEvent.payload.completionWake : "present",
+    ).toBeUndefined();
   });
 });

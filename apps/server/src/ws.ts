@@ -134,6 +134,7 @@ import {
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   type ServerSettings as ContractServerSettings,
+  type StorageCleanupReport,
   compactProviderModelCapabilities,
   diffServerSettingsWire,
   encodeSparseServerSettings,
@@ -237,6 +238,7 @@ import {
   makeLiveBodyDeduper,
   omitProjectionCheckpointFilesForWire,
   projectDomainEventForWire,
+  projectHistoryPageForWire,
   projectThreadProjectionForWire,
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
@@ -1449,6 +1451,52 @@ function readSettingsClient(url: URL) {
   };
 }
 
+const UPSTREAM_ISSUE_TRACKER_METHOD_ALIASES: Readonly<Record<string, string>> = {
+  "issues.list": WS_METHODS.issuesList,
+  "issues.create": WS_METHODS.issuesCreate,
+  "issues.setState": WS_METHODS.issuesSetState,
+};
+
+// Upstream clients call issues.list/create/setState for issue trackers rather than the fork's requirements board.
+export function withUpstreamRpcCompatibility(
+  protocol: RpcServer.Protocol["Service"],
+  settingsClient: ServerSettings.SettingsClient,
+): RpcServer.Protocol["Service"] {
+  if (settingsClient.promptSuggestionSettings) return protocol;
+  return {
+    ...protocol,
+    run: (write) =>
+      protocol.run((clientId, message) => {
+        if (message._tag === "Request") {
+          const alias = UPSTREAM_ISSUE_TRACKER_METHOD_ALIASES[message.tag];
+          if (
+            alias !== undefined &&
+            typeof message.payload === "object" &&
+            message.payload !== null &&
+            !("provider" in message.payload)
+          ) {
+            return write(clientId, { ...message, tag: alias });
+          }
+        }
+        return write(clientId, message);
+      }),
+  };
+}
+
+export function redactStorageCleanupReportForClient(
+  report: StorageCleanupReport,
+  settingsClient: ServerSettings.SettingsClient,
+): StorageCleanupReport {
+  if (settingsClient.promptSuggestionSettings) return report;
+  const entries = report.entries.filter((entry) => entry.kind !== "branch");
+  if (entries.length === report.entries.length) return report;
+  return {
+    ...report,
+    entries,
+    omittedCount: report.omittedCount + (report.entries.length - entries.length),
+  };
+}
+
 function shouldUseBoundedThreadSnapshot(input: {
   readonly acceptBoundedSnapshot?: boolean;
   readonly acceptDeferredWork?: boolean;
@@ -1515,7 +1563,7 @@ export const getOrchestrationV2ThreadHistoryPage = Effect.fn(
           }),
       ),
     );
-  return { ...page, idTable: true as const };
+  return { ...projectHistoryPageForWire(page), idTable: true as const };
 });
 
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
@@ -2499,10 +2547,18 @@ export const layerServerConfigWsRpc = (options: {
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
+            const effectivePatch =
+              providerInstanceMutation === undefined && !settingsClient.promptSuggestionSettings
+                ? ServerSettings.translateLegacyClientSettingsPatch(
+                    yield* serverSettings.getSettings,
+                    nextPatch,
+                    settingsClient,
+                  )
+                : nextPatch;
             const settings = yield* (
               providerInstanceMutation === undefined
                 ? serverSettings.updateSettings(
-                    nextPatch,
+                    effectivePatch,
                     issueSourceProvider,
                     expectedIssueProjectSources,
                   )
@@ -4349,8 +4405,14 @@ const layerWsRpc = (
             ServerSelfUpdate.updateProgressStream(serverSelfUpdate, input),
           [WS_METHODS.serverCommitDesktopUpdate]: (input) =>
             serverSelfUpdate.commitDesktopUpdate(input.requestId),
-          [WS_METHODS.serverRunStorageCleanup]: () => storageCleanup.runNow,
-          [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
+          [WS_METHODS.serverRunStorageCleanup]: () =>
+            Effect.map(storageCleanup.runNow, (report) =>
+              redactStorageCleanupReportForClient(report, settingsClient),
+            ),
+          [WS_METHODS.serverGetStorageCleanupReport]: () =>
+            Stream.map(storageCleanup.reports, (report) =>
+              report === null ? null : redactStorageCleanupReportForClient(report, settingsClient),
+            ),
           [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
           [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
           [WS_METHODS.peerLinksList]: (_input) =>
@@ -5376,7 +5438,13 @@ export const makeWsRoute = <E, R>(
       const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
         const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
         yield* startRpcServer(connection).pipe(
-          Effect.provideService(RpcServer.Protocol, withOutputWindow(protocol, { ackWindow })),
+          Effect.provideService(
+            RpcServer.Protocol,
+            withUpstreamRpcCompatibility(
+              withOutputWindow(protocol, { ackWindow }),
+              connection.settingsClient,
+            ),
+          ),
           Effect.forkScoped,
         );
         return httpEffect;
@@ -5507,7 +5575,11 @@ export const layer = Layer.unwrap(
       const connectionScope = yield* Effect.scope;
       const connection: WsConnectionContext = {
         session,
-        settingsClient: { secretReferences: true },
+        settingsClient: {
+          secretReferences: true,
+          httpUsageLimitSources: true,
+          promptSuggestionSettings: true,
+        },
         directFileAttachments: undefined,
         middleware: Layer.merge(
           RpcAuthorization.layer(session.scopes, { noiseSession: true }),

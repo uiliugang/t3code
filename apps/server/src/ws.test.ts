@@ -139,11 +139,132 @@ import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import { makeMcpTestBaseLayer } from "../testkit/McpToolkitSupport.ts";
 import {
   projectMutationFailureMessage,
+  redactStorageCleanupReportForClient,
   sameProvidersIgnoringCheckedAt,
   subscribeOrchestrationV2Shell,
   subscribeOrchestrationV2Thread,
+  withUpstreamRpcCompatibility,
   WS_RPC_SERVER_OPTIONS,
 } from "./ws.ts";
+
+it.effect(
+  "routes upstream issue tracker RPC tags and omits branch cleanup entries for legacy clients",
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Queue.unbounded<{
+        readonly tag: string;
+        readonly payload: unknown;
+      }>();
+      const receive = yield* Deferred.make<Parameters<RpcServer.Protocol["Service"]["run"]>[0]>();
+      const baseProtocol = yield* RpcServer.Protocol.make((write) =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(receive, write);
+          const serialization = yield* RpcSerialization.RpcSerialization;
+          return {
+            disconnects: yield* Queue.unbounded<number>(),
+            send: () => Effect.void,
+            end: () => Effect.void,
+            clientIds: Effect.succeed(new Set([0])),
+            initialMessage: Effect.succeedNone,
+            supportsAck: true,
+            supportsTransferables: false,
+            supportsSpanPropagation: false,
+            supportsNotifications: true,
+            codecFor: serialization.codecFor,
+          };
+        }),
+      ).pipe(Effect.provide(RpcSerialization.layerJson));
+
+      const legacyProtocol = withUpstreamRpcCompatibility(baseProtocol, {
+        secretReferences: true,
+        httpUsageLimitSources: true,
+      });
+      yield* Effect.forkScoped(
+        legacyProtocol.run((_clientId, message) =>
+          message._tag === "Request"
+            ? Effect.asVoid(Queue.offer(received, { tag: message.tag, payload: message.payload }))
+            : Effect.void,
+        ),
+      );
+      const write = yield* Deferred.await(receive);
+      yield* write(0, {
+        _tag: "Request",
+        id: "tracker-list",
+        tag: "issues.list",
+        payload: { state: "open" },
+        headers: [],
+      });
+      yield* write(0, {
+        _tag: "Request",
+        id: "req-list",
+        tag: "issues.list",
+        payload: {
+          provider: "github",
+          projectId: "proj-1",
+          assignee: "me",
+          query: "",
+          page: 1,
+        },
+        headers: [],
+      });
+      const first = yield* Queue.take(received);
+      const second = yield* Queue.take(received);
+      assert.deepEqual(
+        [first.tag, second.tag],
+        [WS_METHODS.issuesList, WS_METHODS.requirementIssuesList],
+      );
+
+      const report = {
+        trigger: "manual" as const,
+        startedAt: "2026-12-18T00:00:00.000Z",
+        finishedAt: "2026-12-18T00:00:01.000Z",
+        entries: [
+          {
+            kind: "worktree" as const,
+            outcome: "removed" as const,
+            reason: "merged",
+            path: "/tmp/wt",
+            projectPath: null,
+            threadId: null,
+            threadTitle: null,
+            bytes: null,
+            files: null,
+          },
+          {
+            kind: "branch" as const,
+            outcome: "removed" as const,
+            reason: "merged",
+            path: null,
+            projectPath: null,
+            threadId: null,
+            threadTitle: null,
+            bytes: null,
+            files: null,
+          },
+        ],
+        counts: { removed: 2, kept: 0, failed: 0 },
+        omittedCount: 0,
+        bytesFreed: 1024,
+      };
+      const legacyReport = redactStorageCleanupReportForClient(report, {
+        secretReferences: true,
+        httpUsageLimitSources: true,
+      });
+      assert.deepEqual(
+        legacyReport.entries.map((entry) => entry.kind),
+        ["worktree"],
+      );
+      assert.equal(legacyReport.omittedCount, 1);
+      assert.strictEqual(
+        redactStorageCleanupReportForClient(report, {
+          secretReferences: true,
+          httpUsageLimitSources: true,
+          promptSuggestionSettings: true,
+        }),
+        report,
+      );
+    }),
+);
 
 it("sameProvidersIgnoringCheckedAt ignores volatile check stamps but catches real and legacy snapshot changes", () => {
   const base: ServerProvider = {

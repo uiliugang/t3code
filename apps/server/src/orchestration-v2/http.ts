@@ -44,7 +44,11 @@ import {
 } from "./ShellStream.ts";
 import { encodeThreadSnapshotBody } from "./threadSnapshotBody.ts";
 import { boundedSnapshotResponseFields } from "./ThreadStream.ts";
-import { compactHistoryPageForWire, projectThreadProjectionForWire } from "./WireProjection.ts";
+import {
+  compactHistoryPageForWire,
+  projectHistoryPageForWire,
+  projectThreadProjectionForWire,
+} from "./WireProjection.ts";
 
 const isInvalidThreadHistoryCursorError = Schema.is(InvalidThreadHistoryCursorError);
 
@@ -366,7 +370,9 @@ export const layer = HttpApiBuilder.group(
             .pipe(
               Effect.map((page) => {
                 const compacted =
-                  args.query.compactItemBodies === "1" ? compactHistoryPageForWire(page) : page;
+                  args.query.compactItemBodies === "1"
+                    ? compactHistoryPageForWire(page)
+                    : projectHistoryPageForWire(page);
                 const deduped =
                   args.query.dedupeBodies === "1" ? dedupeHistoryPageBodies(compacted) : compacted;
                 return args.query.compactIds === "1"

@@ -2,7 +2,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   BrowserProfileId,
+  ClientServerSettingsPatch,
   DEFAULT_SERVER_SETTINGS,
+  ENVIRONMENT_NAME_MAX_LENGTH,
   type ManagedPolicyDocument,
   ModelSelection,
   ProjectId,
@@ -449,22 +451,140 @@ function strictSecretReferencePaths(
   return [];
 }
 
-it("projects the effective native suggestion flag to clients without the setting", () => {
-  const settings = {
+it("projects physical model selections, clamps environmentName, and translates upstream client patches", () => {
+  const projectId = ProjectId.make("project-ios");
+  const primary = createModelSelection(ProviderInstanceId.make("antigravity"), "gemini-4-neon", [
+    { id: "reasoningEffort", value: "high" },
+  ]);
+  const fallback = createModelSelection(ProviderInstanceId.make("codex"), "gpt-6.1-sol");
+  const textGen = createModelSelection(ProviderInstanceId.make("antigravity"), "gemini-4-hydrogen");
+  const settings: ServerSettings = {
     ...DEFAULT_SERVER_SETTINGS,
+    environmentName: "x".repeat(80),
     promptSuggestionsEnabled: true,
-    promptSuggestionPreference: { enabled: true, source: "text-generation" as const },
+    promptSuggestionPreference: { enabled: true, source: "text-generation" },
+    defaultModelSelection: virtualModelReference("defaultModelSelection"),
+    fallbackModelSelection: virtualModelReference("unboundSlot"),
+    textGenerationModelSelection: virtualModelReference("textGenerationModelSelection"),
+    sourceControlWriterModelSelection: virtualModelReference("sourceControlWriterModelSelection"),
+    reviewGuideModelSelection: virtualModelReference("reviewGuideModelSelection"),
+    speechPostProcessingModelSelection: virtualModelReference("speechPostProcessingModelSelection"),
+    virtualModels: {
+      defaultModelSelection: {
+        binding: primary,
+        fallbackBinding: fallback,
+        errorCooldownSeconds: 45,
+      },
+      unboundSlot: { binding: null },
+      textGenerationModelSelection: { binding: textGen },
+      sourceControlWriterModelSelection: { binding: "textGenerationModelSelection" },
+      reviewGuideModelSelection: { binding: fallback },
+      speechPostProcessingModelSelection: { binding: "textGenerationModelSelection" },
+    },
+    projectSettingsOverrides: {
+      [projectId]: {
+        defaultModelSelection: virtualModelReference("defaultModelSelection"),
+        textGenerationModelSelection: virtualModelReference("unboundSlot"),
+        sourceControlWriterModelSelection: virtualModelReference("unboundSlot"),
+        reviewGuideModelSelection: virtualModelReference("reviewGuideModelSelection"),
+        newWorktreesMainBranchOnly: true,
+        worktreeSharedDependencies: true,
+      },
+    },
   };
-  const legacy = ServerSettingsModule.redactServerSettingsForClient(settings, {
-    secretReferences: true,
-  });
+  const legacyClient = { secretReferences: true, httpUsageLimitSources: true };
+  const legacy = ServerSettingsModule.redactServerSettingsForClient(settings, legacyClient);
   const modern = ServerSettingsModule.redactServerSettingsForClient(settings, {
-    secretReferences: true,
+    ...legacyClient,
     promptSuggestionSettings: true,
   });
   assert.isFalse(legacy.promptSuggestionsEnabled);
   assert.isTrue(modern.promptSuggestionsEnabled);
   assert.deepEqual(modern.promptSuggestionPreference, settings.promptSuggestionPreference);
+  assert.equal(legacy.environmentName, "x".repeat(ENVIRONMENT_NAME_MAX_LENGTH));
+  assert.equal(modern.environmentName, settings.environmentName);
+
+  const decodeLegacySettingsWire = Schema.decodeUnknownSync(
+    Schema.toCodecJson(
+      Schema.Struct({
+        environmentName: Schema.String.check(Schema.isMaxLength(ENVIRONMENT_NAME_MAX_LENGTH)),
+        defaultModelSelection: Schema.NullOr(ModelSelection),
+        fallbackModelSelection: Schema.NullOr(ModelSelection),
+        textGenerationModelSelection: ModelSelection,
+        sourceControlWriterModelSelection: Schema.NullOr(ModelSelection),
+        reviewGuideModelSelection: Schema.NullOr(ModelSelection),
+        speechPostProcessingModelSelection: Schema.NullOr(ModelSelection),
+        projectSettingsOverrides: Schema.Record(
+          ProjectId,
+          Schema.Struct({
+            defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+            textGenerationModelSelection: Schema.optionalKey(ModelSelection),
+            sourceControlWriterModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+            reviewGuideModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+          }),
+        ),
+      }),
+    ),
+  );
+  const decodedWire = decodeLegacySettingsWire(encodeServerSettingsCodecJson(legacy));
+  assert.deepEqual(decodedWire.defaultModelSelection, primary);
+  assert.isNull(decodedWire.fallbackModelSelection);
+  assert.deepEqual(decodedWire.textGenerationModelSelection, textGen);
+  assert.isNull(decodedWire.sourceControlWriterModelSelection);
+  assert.deepEqual(decodedWire.reviewGuideModelSelection, fallback);
+  assert.isNull(decodedWire.speechPostProcessingModelSelection);
+  assert.deepEqual(decodedWire.projectSettingsOverrides[projectId], {
+    defaultModelSelection: primary,
+    sourceControlWriterModelSelection: null,
+    reviewGuideModelSelection: fallback,
+  });
+  assert.deepEqual(modern.defaultModelSelection, virtualModelReference("defaultModelSelection"));
+
+  const decodeClientPatch = Schema.decodeUnknownSync(Schema.toCodecJson(ClientServerSettingsPatch));
+  const rawUpstreamPatch = decodeClientPatch({
+    environmentName: "",
+    defaultModelSelection: fallback,
+    sourceControlWriterModelSelection: null,
+    textGenerationModelSelection: { options: [{ id: "reasoningEffort", value: "low" }] },
+    projectSettingsOverrides: {
+      [projectId]: {
+        defaultAutoPull: false,
+        defaultModelSelection: primary,
+        reviewGuideModelSelection: fallback,
+      },
+    },
+  });
+  assert.isNull(rawUpstreamPatch.environmentName);
+  const translated = ServerSettingsModule.translateLegacyClientSettingsPatch(
+    settings,
+    rawUpstreamPatch,
+    legacyClient,
+  );
+  assert.isUndefined(translated.defaultModelSelection);
+  assert.isUndefined(translated.textGenerationModelSelection);
+  assert.deepEqual(translated.virtualModels, {
+    defaultModelSelection: {
+      binding: fallback,
+      fallbackBinding: fallback,
+      errorCooldownSeconds: 45,
+    },
+    sourceControlWriterModelSelection: {
+      binding: "textGenerationModelSelection",
+    },
+    textGenerationModelSelection: {
+      binding: {
+        ...textGen,
+        options: [{ id: "reasoningEffort", value: "low" }],
+      },
+    },
+  });
+  assert.deepEqual(translated.projectSettingsOverrides?.[projectId], {
+    defaultAutoPull: false,
+    defaultModelSelection: virtualModelReference("defaultModelSelection"),
+    reviewGuideModelSelection: virtualModelReference("reviewGuideModelSelection"),
+    newWorktreesMainBranchOnly: true,
+    worktreeSharedDependencies: true,
+  });
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {

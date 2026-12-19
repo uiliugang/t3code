@@ -2652,6 +2652,18 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   ...DEFAULT_CLIENT_SETTINGS,
 };
 
+const EnvironmentNameValue = TrimmedString.check(Schema.isMinLength(1), Schema.isMaxLength(100));
+// Older clients clear the custom environment name with an empty string instead of null.
+const EnvironmentNamePatch = Schema.NullOr(TrimmedString.check(Schema.isMaxLength(100))).pipe(
+  Schema.decodeTo(
+    Schema.NullOr(EnvironmentNameValue),
+    SchemaTransformation.transform({
+      decode: (value) => (value === null || value.length === 0 ? null : value),
+      encode: (value) => value,
+    }),
+  ),
+);
+
 const ModelSelectionPatch = Schema.Struct({
   virtualModelId: Schema.optionalKey(TrimmedNonEmptyString),
   instanceId: Schema.optionalKey(ProviderInstanceId),
@@ -2847,9 +2859,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   defaultSidebarRowLayoutSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   environmentIcon: Schema.optionalKey(Schema.NullOr(EnvironmentMachineKind)),
-  environmentName: Schema.optionalKey(
-    Schema.NullOr(TrimmedString.check(Schema.isMinLength(1), Schema.isMaxLength(100))),
-  ),
+  environmentName: Schema.optionalKey(EnvironmentNamePatch),
   defaultThreadEnvMode: Schema.optionalKey(Schema.NullOr(ThreadEnvMode)),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
   newWorktreesMainBranchOnly: Schema.optionalKey(Schema.Boolean),

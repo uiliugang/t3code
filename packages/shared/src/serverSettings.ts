@@ -2,6 +2,7 @@ import type { ModelPreferences } from "@t3tools/contracts/settings";
 import {
   codexMcpToolApprovalKey,
   DEFAULT_MODEL_BY_PROVIDER,
+  DEFAULT_SERVER_SETTINGS,
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
@@ -1029,12 +1030,16 @@ export function applyServerSettingsPatch(
     };
   }
 
-  const instanceId = selectionPatch.instanceId ?? current.textGenerationModelSelection.instanceId;
-  const model = selectionPatch.model ?? current.textGenerationModelSelection.model;
+  const resolvedCurrentTextGen = resolveVirtualModel(current, current.textGenerationModelSelection);
+  const baseTextGen = resolvedCurrentTextGen.virtualModelId
+    ? DEFAULT_SERVER_SETTINGS.textGenerationModelSelection
+    : resolvedCurrentTextGen;
+  const instanceId = selectionPatch.instanceId ?? baseTextGen.instanceId;
+  const model = selectionPatch.model ?? baseTextGen.model;
   const options = shouldReplaceTextGenerationModelSelection(selectionPatch)
     ? selectionPatch.options
     : mergeModelSelectionOptionsById({
-        current: current.textGenerationModelSelection.options,
+        current: baseTextGen.options,
         patch: selectionPatch.options,
       });
 
