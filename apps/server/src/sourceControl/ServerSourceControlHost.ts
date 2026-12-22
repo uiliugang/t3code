@@ -3,7 +3,11 @@ import { routineSpan } from "@t3tools/shared/observability";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { makeResolveMCodeCommand, mcodeCommandNeedsMoa } from "./MCodeRuntime.ts";
+import {
+  isMCodeAuthLoginArgs,
+  makeResolveMCodeCommand,
+  mcodeCommandNeedsMoa,
+} from "./MCodeRuntime.ts";
 import {
   VcsProcessSpawnError,
   VcsUnsupportedOperationError,
@@ -19,6 +23,9 @@ import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 import { resolveSourceControlHostSecrets } from "./sourceControlHostSecrets.ts";
+
+const MCODE_AUTH_FAILURE_STDERR =
+  /all tokens are invalid or expired|token.*(?:invalid|expired)|not authenticated|no token|auth login|\b(?:HTTP|status)\s+401\b/iu;
 
 export const layer = Layer.effect(
   SourceControlHost.SourceControlHost,
@@ -76,51 +83,69 @@ export const layer = Layer.effect(
                 kind: VcsDriverKind.make("git"),
                 detail: "Meituan integration is disabled on this environment.",
               });
-          }
-          if (input.command === "code-cli") {
-            const settings = yield* serverSettings.getSettings.pipe(
-              Effect.mapError(
-                (cause) =>
-                  new VcsProcessSpawnError({
-                    operation: input.operation,
-                    command: input.command,
-                    cwd: input.cwd,
-                    cause,
+            if (input.command === "code-cli") {
+              const fields = settings.sourceControlHosts.meituan;
+              const clientId =
+                typeof fields?.moaClientId === "string" ? fields.moaClientId.trim() : "";
+              const useMoa = Boolean(clientId) && mcodeCommandNeedsMoa(input);
+              const value = fields?.moaClientSecret;
+              const clientSecret =
+                useMoa && (typeof value === "string" || isSecretReference(value))
+                  ? yield* requireSettingsSecret(secrets, value).pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new VcsProcessSpawnError({
+                            operation: input.operation,
+                            command: input.command,
+                            cwd: input.cwd,
+                            cause,
+                          }),
+                      ),
+                    )
+                  : "";
+              input = {
+                ...input,
+                env: {
+                  ...input.env,
+                  MCODE_SKIP_MOA: useMoa ? undefined : "1",
+                  ...(useMoa
+                    ? {
+                        AGENT_SSO_CLIENT_ID: clientId,
+                        AGENT_SSO_CLIENT_SECRET: clientSecret,
+                      }
+                    : {}),
+                },
+              };
+              if (
+                useMoa &&
+                input.env?.MCODE_FORCE_MOA !== "1" &&
+                !isMCodeAuthLoginArgs(input.args)
+              ) {
+                const runMCode = (commandInput: SourceControlHost.SourceControlProcessInput) =>
+                  resolveMCodeCommand(commandInput).pipe(Effect.flatMap(process.run));
+                const forceMoaInput = {
+                  ...input,
+                  env: { ...input.env, MCODE_FORCE_MOA: "1" },
+                };
+                return yield* runMCode(input).pipe(
+                  Effect.catchTags({
+                    VcsProcessExitError: (error) =>
+                      error.failureKind === "authentication"
+                        ? runMCode(forceMoaInput)
+                        : Effect.fail(error),
                   }),
-              ),
-            );
-            const fields = settings.sourceControlHosts.meituan;
-            const clientId =
-              typeof fields?.moaClientId === "string" ? fields.moaClientId.trim() : "";
-            const useMoa = Boolean(clientId) && mcodeCommandNeedsMoa(input);
-            const value = fields?.moaClientSecret;
-            const clientSecret =
-              useMoa && (typeof value === "string" || isSecretReference(value))
-                ? yield* requireSettingsSecret(secrets, value).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new VcsProcessSpawnError({
-                          operation: input.operation,
-                          command: input.command,
-                          cwd: input.cwd,
-                          cause,
-                        }),
-                    ),
-                  )
-                : "";
-            input = {
-              ...input,
-              env: {
-                ...input.env,
-                MCODE_SKIP_MOA: useMoa ? undefined : "1",
-                ...(useMoa
-                  ? {
-                      AGENT_SSO_CLIENT_ID: clientId,
-                      AGENT_SSO_CLIENT_SECRET: clientSecret,
-                    }
-                  : {}),
-              },
-            };
+                  Effect.filterOrElse(
+                    (output) =>
+                      !(
+                        input.allowNonZeroExit &&
+                        output.exitCode !== 0 &&
+                        MCODE_AUTH_FAILURE_STDERR.test(output.stderr)
+                      ),
+                    () => runMCode(forceMoaInput),
+                  ),
+                );
+              }
+            }
           }
           return yield* resolveMCodeCommand(input).pipe(Effect.flatMap(process.run));
         }),

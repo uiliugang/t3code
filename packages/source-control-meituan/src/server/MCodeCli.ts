@@ -299,6 +299,7 @@ const make = Effect.gen(function* () {
         env: { MCODE_HOST: "http://git.sankuai.com" },
         maxOutputBytes: outputLimit(input),
         classifyFailure: (stderr) => {
+          signInIssue = undefined;
           if (/all tokens are invalid or expired/iu.test(stderr)) {
             signInIssue = "unverified";
           } else if (
