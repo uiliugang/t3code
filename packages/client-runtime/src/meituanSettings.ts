@@ -1,11 +1,46 @@
 import type {
+  EnvironmentId,
   ExecutionEnvironmentCapabilities,
   MaintainableTool,
   MeituanTool,
 } from "@t3tools/contracts";
 import type { UiTranslator } from "@t3tools/shared/uiLocale";
 
+import type { EnvironmentConnectionPhase } from "./connection/presentation.ts";
+
 export type MeituanSettingsSection = "code" | "issues" | "daxiang" | "skills";
+
+export function hasMeituanIntegrationForScope(
+  environments: readonly {
+    readonly environmentId: EnvironmentId;
+    readonly connection: { readonly phase: EnvironmentConnectionPhase };
+    readonly serverConfig: {
+      readonly settings: { readonly meituanIntegrationEnabled: boolean };
+    } | null;
+  }[],
+  selectedEnvironmentIds?: Iterable<EnvironmentId> | null,
+  pendingTargets?: readonly {
+    readonly environmentId: EnvironmentId;
+    readonly settings: { readonly meituanIntegrationEnabled: boolean };
+  }[],
+): boolean {
+  const selected = selectedEnvironmentIds == null ? null : new Set(selectedEnvironmentIds);
+  return environments.some((environment) => {
+    if (environment.connection.phase !== "connected" || environment.serverConfig === null) {
+      return false;
+    }
+    if (selected !== null && !selected.has(environment.environmentId)) {
+      return false;
+    }
+    const pending = pendingTargets?.find(
+      (target) => target.environmentId === environment.environmentId,
+    );
+    return (
+      (pending?.settings.meituanIntegrationEnabled ??
+        environment.serverConfig.settings.meituanIntegrationEnabled) === true
+    );
+  });
+}
 
 export function toolSubscriptionsFor(
   capabilities: ExecutionEnvironmentCapabilities,

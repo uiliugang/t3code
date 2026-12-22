@@ -135,8 +135,13 @@ export function SettingsScopeProvider({
   children: ReactNode;
 }) {
   const [hasSelectedAllEnvironments, setHasSelectedAllEnvironments] = useState(false);
-  const defaultEnvironment = !hasSelectedAllEnvironments && !search.project && !search.checkout;
-  const resolved = useResolvedSettingsScope(search, singleEnvironment || defaultEnvironment);
+  const effectiveSearch = deviceOnly ? (search.machine ? { machine: search.machine } : {}) : search;
+  const defaultEnvironment =
+    !hasSelectedAllEnvironments && !effectiveSearch.project && !effectiveSearch.checkout;
+  const resolved = useResolvedSettingsScope(
+    effectiveSearch,
+    singleEnvironment || defaultEnvironment,
+  );
   const [projectTypeFilter, setProjectTypeFilter] = useState<ProjectTypeFilter>("all");
   const value = {
     ...resolved,

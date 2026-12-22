@@ -79,6 +79,8 @@ export const SINGLE_ENVIRONMENT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/secrets",
   "/settings/skills",
   "/settings/meituan",
+  "/settings/connections",
+  "/settings/access",
 ]);
 export const ALL_CHECKOUTS_VALUE = "all";
 
