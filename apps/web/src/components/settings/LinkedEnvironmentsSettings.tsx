@@ -551,7 +551,10 @@ export function LinkEnvironmentDialog({
         };
       }
       if (!isAtomCommandInterrupted(minted)) {
-        failureToast(gt`Could not link the environment`, String(squashAtomCommandFailure(minted)));
+        failureToast(
+          gt`Could not link the environment`,
+          linkRequestFailureMessage(squashAtomCommandFailure(minted), m),
+        );
       }
       return null;
     }

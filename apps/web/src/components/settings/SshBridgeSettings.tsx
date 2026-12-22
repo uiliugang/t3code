@@ -1,4 +1,5 @@
 import { connectionRoutes, sshTargetKey } from "@t3tools/client-runtime/connection";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -13,7 +14,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { KeyRoundIcon, PlusIcon, RefreshCwIcon, ServerIcon, Trash2Icon } from "lucide-react";
-import { T, Var, part, plural, useGT } from "gt-react";
+import { T, Var, msg, part, plural, useGT, useMessages, type M } from "gt-react";
 import { useId, useState } from "react";
 
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -59,6 +60,10 @@ function formatSshTarget(target: DesktopSshEnvironmentTarget): string {
   return `${userPrefix}${target.hostname}${portSuffix}`;
 }
 
+function formatSshCommandError(error: unknown, m: M): string {
+  return errorDisplayMessage(error, m) ?? m(msg("An error occurred."));
+}
+
 function AddSshHostDialog({
   environmentId,
   environmentLabel,
@@ -71,6 +76,7 @@ function AddSshHostDialog({
   readonly onOpenChange: (open: boolean) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const aliasId = useId();
   const hostnameId = useId();
   const usernameId = useId();
@@ -123,7 +129,7 @@ function AddSshHostDialog({
       toastManager.add({
         type: "error",
         title: gt`Could not scan SSH config`,
-        description: String(squashAtomCommandFailure(result)),
+        description: formatSshCommandError(squashAtomCommandFailure(result), m),
       });
     }
   };
@@ -178,7 +184,7 @@ function AddSshHostDialog({
       toastManager.add({
         type: "error",
         title: gt`Could not add SSH host`,
-        description: String(squashAtomCommandFailure(result)),
+        description: formatSshCommandError(squashAtomCommandFailure(result), m),
       });
     }
   };
@@ -373,6 +379,7 @@ export function SshHostedEnvironmentsSection({
   readonly environmentLabel: string | null;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const canWrite = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const { environments: allEnvironments } = useEnvironments();
   const [addOpen, setAddOpen] = useState(false);
@@ -432,7 +439,7 @@ export function SshHostedEnvironmentsSection({
       if (result._tag === "Success") {
         imported += 1;
       } else if (!isAtomCommandInterrupted(result) && firstError === null) {
-        firstError = String(squashAtomCommandFailure(result));
+        firstError = formatSshCommandError(squashAtomCommandFailure(result), m);
       }
     }
     setImportingDesktop(false);
@@ -474,7 +481,7 @@ export function SshHostedEnvironmentsSection({
       toastManager.add({
         type: "error",
         title: gt`Could not update SSH sharing`,
-        description: String(squashAtomCommandFailure(result)),
+        description: formatSshCommandError(squashAtomCommandFailure(result), m),
       });
     }
   };
@@ -493,7 +500,7 @@ export function SshHostedEnvironmentsSection({
           item.status === "connected"
             ? gt`Could not disconnect ${{ label: item.label }}`
             : gt`Could not connect ${{ label: item.label }}`,
-        description: String(squashAtomCommandFailure(result)),
+        description: formatSshCommandError(squashAtomCommandFailure(result), m),
       });
     }
   };
@@ -510,7 +517,7 @@ export function SshHostedEnvironmentsSection({
       toastManager.add({
         type: "error",
         title: gt`Could not remove SSH host`,
-        description: String(squashAtomCommandFailure(result)),
+        description: formatSshCommandError(squashAtomCommandFailure(result), m),
       });
     }
   };
@@ -653,6 +660,7 @@ function SharedSshHostDiscoveryGroup({
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const canMint = useEnvironmentScope(host.environmentId, AuthAccessWriteScope);
   const query = useEnvironmentQuery(
     sshEnvironments.listShared({ environmentId: host.environmentId, input: {} }),
@@ -704,7 +712,7 @@ function SharedSshHostDiscoveryGroup({
       toastManager.add({
         type: "error",
         title: gt`Could not connect to ${{ label: item.label }}`,
-        description: String(squashAtomCommandFailure(result)),
+        description: formatSshCommandError(squashAtomCommandFailure(result), m),
       });
     }
   };
@@ -872,6 +880,7 @@ export function BridgePeerTokensSection({
   readonly environmentId: EnvironmentId;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const canWrite = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const query = useEnvironmentQuery(
     canWrite ? sshEnvironments.bridgePeerTokens({ environmentId, input: {} }) : null,
@@ -902,7 +911,7 @@ export function BridgePeerTokensSection({
       toastManager.add({
         type: "error",
         title: gt`Could not revoke bridge token`,
-        description: String(squashAtomCommandFailure(result)),
+        description: formatSshCommandError(squashAtomCommandFailure(result), m),
       });
     }
   };

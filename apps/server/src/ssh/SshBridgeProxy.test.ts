@@ -66,7 +66,15 @@ const startMockRemoteServer = Effect.acquireRelease(
     const requests: Array<UpstreamRequestLog> = [];
     const pairingCalls: Array<Record<string, unknown>> = [];
     let hostTokenVersion = 1;
-    let rejectFirstHostToken: false | "auth" | "scope" = false;
+    let serverVersion = "0.1.14";
+    let rejectUnknownScopeWith400 = false;
+    let rejectFirstHostToken:
+      | false
+      | "auth"
+      | "scope"
+      | "bad_request_empty"
+      | "bad_request_invalid_scope"
+      | "bad_request_other" = false;
 
     const server = NodeHttp.createServer((req, res) => {
       const chunks: Array<Buffer> = [];
@@ -82,7 +90,7 @@ const startMockRemoteServer = Effect.acquireRelease(
               environmentId: REMOTE_ENV_ID,
               label: "Isolated Host B",
               platform: { os: "linux", arch: "x64", machine: "server" },
-              serverVersion: "0.1.14",
+              serverVersion,
               capabilities: {
                 repositoryIdentity: true,
                 peerLinks: true,
@@ -134,7 +142,48 @@ const startMockRemoteServer = Effect.acquireRelease(
             );
             return;
           }
+          if (rejectFirstHostToken === "bad_request_empty") {
+            rejectFirstHostToken = false;
+            res.writeHead(400);
+            res.end();
+            return;
+          }
+          if (rejectFirstHostToken === "bad_request_invalid_scope") {
+            rejectFirstHostToken = false;
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                _tag: "EnvironmentRequestInvalidError",
+                code: "invalid_request",
+                reason: "invalid_scope",
+                traceId: "trace-invalid-scope-1",
+              }),
+            );
+            return;
+          }
+          if (rejectFirstHostToken === "bad_request_other") {
+            rejectFirstHostToken = false;
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                _tag: "EnvironmentRequestInvalidError",
+                code: "invalid_request",
+                reason: "session_key_required",
+                traceId: "trace-other-400",
+              }),
+            );
+            return;
+          }
           const payload = JSON.parse(rawBody) as Record<string, unknown>;
+          if (
+            rejectUnknownScopeWith400 &&
+            Array.isArray(payload.scopes) &&
+            payload.scopes.includes(AuthBrowserBridgeConnectScope)
+          ) {
+            res.writeHead(400);
+            res.end();
+            return;
+          }
           pairingCalls.push(payload);
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
@@ -237,7 +286,21 @@ const startMockRemoteServer = Effect.acquireRelease(
       requests,
       pairingCalls,
       wsConnections,
-      setRejectFirstHostToken: (value: false | "auth" | "scope") => {
+      setServerVersion: (value: string) => {
+        serverVersion = value;
+      },
+      setRejectUnknownScopeWith400: (value: boolean) => {
+        rejectUnknownScopeWith400 = value;
+      },
+      setRejectFirstHostToken: (
+        value:
+          | false
+          | "auth"
+          | "scope"
+          | "bad_request_empty"
+          | "bad_request_invalid_scope"
+          | "bad_request_other",
+      ) => {
         rejectFirstHostToken = value;
       },
       close: () =>
@@ -552,6 +615,100 @@ it.live(
             AuthOrchestrationReadScope,
             AuthOrchestrationOperateScope,
           ]);
+
+          // Older Host B rejecting unknown scope literals at HttpApi schema decode (empty 400)
+          // or with EnvironmentRequestInvalidError(invalid_scope) re-bootstraps, caches granted
+          // scopes for the host version, and narrows subsequent pairings without extra SSH runs.
+          mockRemote.setServerVersion("0.1.15");
+          mockRemote.setRejectUnknownScopeWith400(true);
+          const tokenCallsBeforeEmpty400 = mockRemote.requests.filter(
+            (req) => req.url === "/oauth/token",
+          ).length;
+          const narrowedAfterEmpty400 = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.strictEqual(narrowedAfterEmpty400.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+          ]);
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeEmpty400 + 1,
+          );
+
+          // Second pairing to the same older Host B reuses cached host scopes with zero new /oauth/token calls.
+          const secondNarrowed = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Tablet D",
+          });
+          assert.strictEqual(secondNarrowed.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+          ]);
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeEmpty400 + 1,
+          );
+          mockRemote.setRejectUnknownScopeWith400(false);
+
+          // Version bump invalidates cached host scopes so JSON 400 invalid_scope also triggers re-bootstrap.
+          mockRemote.setServerVersion("0.1.16");
+          mockRemote.setRejectFirstHostToken("bad_request_invalid_scope");
+          const narrowedAfterInvalidScope = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.strictEqual(narrowedAfterInvalidScope.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+          ]);
+
+          // Non-scope 400 rejections and 400 on peer-link pairings fail without redundant re-bootstrap.
+          mockRemote.setServerVersion("0.1.17");
+          const tokenCallsBeforeOther400 = mockRemote.requests.filter(
+            (req) => req.url === "/oauth/token",
+          ).length;
+          mockRemote.setRejectFirstHostToken("bad_request_other");
+          const other400Exit = yield* manager
+            .mintBridgeClientPairing({
+              bridgeId: added.id,
+              callerScopes: [AuthOrchestrationReadScope],
+              clientLabel: "Phone C",
+            })
+            .pipe(Effect.exit);
+          assert.strictEqual(Exit.isFailure(other400Exit), true);
+          mockRemote.setRejectFirstHostToken("bad_request_empty");
+          const peer400Exit = yield* manager
+            .mintBridgePeerPairing({
+              bridgeId: added.id,
+              access: "auto",
+              includeBridgeToken: false,
+            })
+            .pipe(Effect.exit);
+          assert.strictEqual(Exit.isFailure(peer400Exit), true);
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeOther400,
+          );
 
           const peerMcpRes = yield* send(`${buildSshBridgePathPrefix(added.id)}/mcp`, {
             method: "POST",
