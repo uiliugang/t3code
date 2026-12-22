@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { hasMeituanIntegrationForScope } from "@t3tools/client-runtime/meituanSettings";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
@@ -11,6 +12,7 @@ import { usePeerLinkHosts } from "~/state/peerLinks";
 import { hasMcpFailuresAtom } from "~/state/presentation";
 import { useEnvironmentScope } from "~/state/session";
 import { isProviderSettingsEnvironmentAvailable } from "./ProviderSettingsPanel.logic";
+import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import {
   filterAvailableSettingsSearchItems,
   getThreadAutoSettlementSearchAvailability,
@@ -42,11 +44,14 @@ export function useHasBotEnvironment() {
   return environments.some((environment) => environment.serverConfig?.settings.botEnabled === true);
 }
 
-/** Any environment whose server enables Meituan integration; gates the Meituan tab and search items. */
+/** Connected environment in the active settings scope enables Meituan integration; gates the Meituan tab and search items. */
 export function useHasMeituanIntegrationEnvironment() {
   const { environments } = useEnvironments();
-  return environments.some(
-    (environment) => environment.serverConfig?.settings.meituanIntegrationEnabled === true,
+  const settingsScope = useOptionalSettingsScope();
+  return hasMeituanIntegrationForScope(
+    environments,
+    settingsScope?.scope.environmentIds,
+    settingsScope?.targets,
   );
 }
 

@@ -1,4 +1,5 @@
 import { DEFAULT_BOT_ICON, effectiveBotName } from "@t3tools/contracts";
+import { hasMeituanIntegrationForScope } from "@t3tools/client-runtime/meituanSettings";
 import type { SettingsPageTarget } from "./components/settings-page-targets";
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
 import {
@@ -188,10 +189,8 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   const query = useWorkspaceTabsSelector((state) => state.tabs.settings.query) ?? "";
   const overflowRows = useOverflowRows();
   const indexSections = useSettingsIndexSections();
-  const { availableTargets } = useSettingsEnvironmentFilter();
-  const hasMeituanIntegration = availableTargets.some(
-    (target) => target.serverConfig.settings.meituanIntegrationEnabled === true,
-  );
+  const { selectedTargets } = useSettingsEnvironmentFilter();
+  const hasMeituanIntegration = hasMeituanIntegrationForScope(selectedTargets);
   const sections = filterSettingsSections(
     [
       { rows: overflowRows },
