@@ -537,6 +537,8 @@ describe("panel shortcuts floating dock and header controls", () => {
         else document.documentElement.setAttribute("data-chat-width", previousChatWidth);
       },
     };
+    document.documentElement.removeAttribute("data-chat-width");
+    const container = chatColumnContainer("1200px", "28rem");
     const shortcuts = defaultShortcuts();
     await using screen = await render(
       <div data-chat-canvas className="relative flex h-full w-full flex-col">
@@ -548,7 +550,7 @@ describe("panel shortcuts floating dock and header controls", () => {
         </div>
         <PanelShortcutsFloatingDock shortcuts={shortcuts} />
       </div>,
-      { container: chatColumnContainer("1200px", "28rem") },
+      { container },
     );
 
     const timelineLane = screen.getByTestId("timeline-lane").element();
@@ -564,7 +566,14 @@ describe("panel shortcuts floating dock and header controls", () => {
       1,
     );
 
+    // Mid-width desktop canvases nudge the timeline just enough to keep the dock clear.
+    container.style.width = "860px";
+    expect(
+      dock.getBoundingClientRect().left - timelineLane.getBoundingClientRect().right,
+    ).toBeGreaterThanOrEqual(12);
+
     // Full width still reserves dock clearance on the timeline's right edge.
+    container.style.width = "1200px";
     document.documentElement.setAttribute("data-chat-width", "full");
     expect(
       dock.getBoundingClientRect().left - timelineLane.getBoundingClientRect().right,

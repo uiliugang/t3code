@@ -382,7 +382,6 @@ function reserveWaitingCardLane(
   const lane = waitingCardLane(measurements);
   const { chat, htmlPreview } = lane.layout;
   const spanThreshold = padding * 2 + maxChatWidth;
-  const laneClearanceInset = `2 * ${lane.liveLaneReserve} + ${spanThreshold}px - 100%`;
   return {
     layout: {
       ...layout,
@@ -400,6 +399,6 @@ function reserveWaitingCardLane(
     // resolveChatCanvasLayout's end inset beside the stand-in, for the live width: the chat
     // centers within the space left of the stand-in, stops at its clearance when narrowed, and
     // keeps its left edge within maxChatLeft.
-    chatLaneInsetEnd: `max(0px, min(100% - ${spanThreshold}px, max(${lane.liveCardReserve}, ${laneClearanceInset})), min(${lane.liveLaneReserve}, ${laneClearanceInset}), 100% - ${lane.maxChatLeft * 2 + maxChatWidth}px)`,
+    chatLaneInsetEnd: `max(0px, min(100% - ${spanThreshold}px, ${lane.liveCardReserve}), min(${lane.liveLaneReserve}, 2 * ${lane.liveLaneReserve} + ${spanThreshold}px - 100%), 100% - ${lane.maxChatLeft * 2 + maxChatWidth}px)`,
   };
 }
