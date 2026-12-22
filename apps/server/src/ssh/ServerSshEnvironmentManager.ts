@@ -343,6 +343,14 @@ const make = Effect.gen(function* () {
 
   const serviceScope = yield* Effect.scope;
   const activeTunnels = new Map<string, ActiveTunnelState>();
+  const hostSessionScopes = new Map<
+    string,
+    {
+      readonly token: string;
+      readonly serverVersion: string;
+      readonly scopes: ReadonlySet<string>;
+    }
+  >();
   const inFlightWakeups = new Map<
     string,
     {
@@ -604,11 +612,12 @@ const make = Effect.gen(function* () {
         },
   ) {
     const selfDescriptor = yield* environment.getDescriptor;
-    const { bootstrap, environmentId, label } = yield* ensureLock.withLock(
+    const { bootstrap, descriptor, environmentId, label } = yield* ensureLock.withLock(
       row.id,
       ensureTunnelLocked(row),
     );
     let currentHttpBaseUrl = bootstrap.httpBaseUrl;
+    let currentServerVersion = descriptor.serverVersion;
 
     const bootstrapHostSession = Effect.fn("ServerSshEnvironmentManager.bootstrapHostSession")(
       function* () {
@@ -617,6 +626,7 @@ const make = Effect.gen(function* () {
           ensureTunnelLocked(row, { issuePairingToken: true }),
         );
         currentHttpBaseUrl = refreshed.bootstrap.httpBaseUrl;
+        currentServerVersion = refreshed.descriptor.serverVersion;
         const pairingToken = refreshed.bootstrap.pairingToken;
         if (!pairingToken) {
           return yield* new SshEnvironmentError({
@@ -655,9 +665,15 @@ const make = Effect.gen(function* () {
             UPDATE ssh_environments SET host_session_secret_name = ${secretName} WHERE id = ${row.id}
           `.pipe(Effect.catch(failStorage));
         }
+        const scopes = new Set(exchanged.scope.split(/\s+/u).filter(Boolean));
+        hostSessionScopes.set(row.id, {
+          token: exchanged.access_token,
+          serverVersion: currentServerVersion,
+          scopes,
+        });
         return {
           token: exchanged.access_token,
-          scopes: new Set(exchanged.scope.split(/\s+/u).filter(Boolean)),
+          scopes,
         };
       },
     );
@@ -666,9 +682,18 @@ const make = Effect.gen(function* () {
       row.host_session_secret_name === null
         ? Option.none()
         : yield* readSecretString(row.host_session_secret_name);
+    const cachedScopes = hostSessionScopes.get(row.id);
     const initialSession =
       Option.isSome(existingToken) && existingToken.value.length > 0
-        ? { token: existingToken.value, scopes: null as ReadonlySet<string> | null }
+        ? {
+            token: existingToken.value,
+            scopes:
+              cachedScopes !== undefined &&
+              cachedScopes.token === existingToken.value &&
+              cachedScopes.serverVersion === currentServerVersion
+                ? cachedScopes.scopes
+                : null,
+          }
         : yield* bootstrapHostSession();
 
     // Shared helper inside `callRemotePairingEndpoint`; its span already covers both attempts.
@@ -717,8 +742,9 @@ const make = Effect.gen(function* () {
       Effect.catch((firstError) =>
         Effect.gen(function* () {
           if (isSshEnvironmentError(firstError)) return yield* firstError;
-          // If B revoked, expired, or lacks newly added scopes on A's cached host session,
-          // re-bootstrap once over SSH.
+          // If B revoked, expired, lacks newly added scopes on A's cached host session,
+          // or is an older server rejecting unknown client scopes with 400 before we know
+          // B's granted scope set, re-bootstrap once over SSH and narrow scopes.
           const isAuthRejection =
             (firstError !== null &&
               typeof firstError === "object" &&
@@ -728,7 +754,20 @@ const make = Effect.gen(function* () {
             (HttpClientError.isHttpClientError(firstError) &&
               firstError.reason._tag === "StatusCodeError" &&
               firstError.reason.response.status === 401);
-          if (!isAuthRejection) {
+          const isUnknownScopeRejection =
+            !("purpose" in payload) &&
+            initialSession.scopes === null &&
+            ((firstError !== null &&
+              typeof firstError === "object" &&
+              "_tag" in firstError &&
+              firstError._tag === "EnvironmentRequestInvalidError" &&
+              "reason" in firstError &&
+              (firstError.reason === "invalid_scope" ||
+                firstError.reason === "scope_not_granted")) ||
+              (HttpClientError.isHttpClientError(firstError) &&
+                firstError.reason._tag === "StatusCodeError" &&
+                firstError.reason.response.status === 400));
+          if (!isAuthRejection && !isUnknownScopeRejection) {
             return yield* new SshEnvironmentError({
               reason: "pairing_failed",
               message: "Remote SSH server refused to issue a pairing credential.",
@@ -927,6 +966,7 @@ const make = Effect.gen(function* () {
         yield* sql`DELETE FROM ssh_environments WHERE id = ${id}`.pipe(Effect.catch(failStorage));
         yield* PubSub.publish(invalidationPubSub, { type: "bridge_disabled", bridgeId: id });
         activeTunnels.delete(id);
+        hostSessionScopes.delete(id);
         yield* tunnelManager
           .disconnectEnvironment(rowTarget(row))
           .pipe(Effect.provide(sshRuntimeContext), Effect.ignore);
