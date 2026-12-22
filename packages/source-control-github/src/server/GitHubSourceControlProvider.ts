@@ -514,7 +514,16 @@ const decodeCreatedPullRequest = Schema.decodeUnknownOption(
       number: PositiveInt,
       html_url: TrimmedNonEmptyString,
       title: TrimmedNonEmptyString,
-      base: Schema.Struct({ ref: GitRefName }),
+      base: Schema.Struct({
+        ref: GitRefName,
+        repo: Schema.optional(
+          Schema.NullOr(
+            Schema.Struct({
+              default_branch: Schema.optional(Schema.NullOr(GitRefName)),
+            }),
+          ),
+        ),
+      }),
       head: Schema.Struct({ ref: GitRefName }),
     }),
   ),
@@ -1417,6 +1426,9 @@ export const make = Effect.gen(function* () {
             url: created.html_url,
             baseRefName: created.base.ref,
             headRefName: created.head.ref,
+            ...(typeof created.base.repo?.default_branch === "string"
+              ? { baseDefaultBranch: created.base.repo.default_branch }
+              : {}),
           }),
         });
       },

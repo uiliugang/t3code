@@ -316,7 +316,10 @@ export class SourceControlProvider extends Context.Service<
       /** Asked only of a provider with `privateChangeRequestRemote`, which holds the head. */
       readonly private?: boolean;
     }) => Effect.Effect<
-      Pick<ChangeRequest, "number" | "title" | "url" | "baseRefName" | "headRefName"> | void,
+      | (Pick<ChangeRequest, "number" | "title" | "url" | "baseRefName" | "headRefName"> & {
+          readonly baseDefaultBranch?: string;
+        })
+      | void,
       SourceControlProviderError
     >;
     readonly getRepositoryCloneUrls: (input: {

@@ -1452,16 +1452,29 @@ const make = Effect.gen(function* () {
         const target = yield* resolveTarget({ url: created.url }, project);
         yield* linkToThread(thread, target);
         // Best effort: the PR is open either way, and a plain chain still merges layer by layer.
+        const createdForStack =
+          created.status === "created" && created.baseDefaultBranch !== undefined
+            ? {
+                headRefName: created.headBranch,
+                baseRefName: created.baseBranch,
+                baseDefaultBranch: created.baseDefaultBranch,
+              }
+            : undefined;
         const stacked =
-          input.stack === false
+          input.stack === false ||
+          (createdForStack !== undefined &&
+            createdForStack.baseRefName === createdForStack.baseDefaultBranch)
             ? null
             : yield* pullRequests
-                .linkStack({
-                  projectId: project.id,
-                  host: target.host,
-                  repository: target.repository,
-                  number: target.number,
-                })
+                .linkStack(
+                  {
+                    projectId: project.id,
+                    host: target.host,
+                    repository: target.repository,
+                    number: target.number,
+                  },
+                  createdForStack === undefined ? undefined : { created: createdForStack },
+                )
                 .pipe(Effect.result);
         const stack = stacked !== null && Result.isSuccess(stacked) ? stacked.success : null;
         const notes = [

@@ -709,6 +709,11 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly host: string;
       readonly number: number;
+      readonly created?: {
+        readonly headRefName: string;
+        readonly baseRefName: string;
+        readonly baseDefaultBranch: string;
+      };
     }) => Effect.Effect<GitHubPullRequestStack | null, GitHubPullRequestApiError>;
 
     readonly getPullRequestConversation: (

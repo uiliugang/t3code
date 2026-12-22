@@ -267,6 +267,13 @@ export class PullRequestService extends Context.Service<
      */
     readonly linkStack: (
       input: PullRequestRef,
+      options?: {
+        readonly created?: {
+          readonly headRefName: string;
+          readonly baseRefName: string;
+          readonly baseDefaultBranch: string;
+        };
+      },
     ) => Effect.Effect<PullRequestStack | null, PullRequestError>;
     readonly subscribeMerges: Effect.Effect<
       Stream.Stream<PullRequestMergeEvent>,
@@ -3117,7 +3124,7 @@ const make = Effect.gen(function* () {
 
   const linkStack: PullRequestService["Service"]["linkStack"] = Effect.fn(
     "PullRequestService.linkStack",
-  )(function* (input) {
+  )(function* (input, options) {
     const { project, ref } = yield* resolveCanonicalRef(input);
     const link = project.api.linkChangeRequestStack;
     // Hosts without a link step stack a PR on another's head branch themselves.
@@ -3127,6 +3134,7 @@ const make = Effect.gen(function* () {
       repository: project.repository,
       host: project.host,
       number: ref.number,
+      ...(options?.created === undefined ? {} : { created: options.created }),
     }).pipe(Effect.mapError(toPullRequestError("linkStack")), Effect.map(toStack));
     // Every layer's cached stack read is now stale, not just this one's.
     for (const layer of stack?.layers ?? [])

@@ -542,7 +542,15 @@ export interface PullRequestProviderApi {
    * Null when nothing sits below it to stack on, or the host has no native stacks.
    */
   readonly linkChangeRequestStack?: (
-    input: ProviderRepositoryRef & { readonly number: number },
+    input: ProviderRepositoryRef & {
+      readonly number: number;
+      /** Metadata returned when the caller just created this change request. */
+      readonly created?: {
+        readonly headRefName: string;
+        readonly baseRefName: string;
+        readonly baseDefaultBranch: string;
+      };
+    },
   ) => Effect.Effect<ProviderChangeRequestStack | null, PullRequestProviderError>;
 
   /** Conversation readers only use remarks and threads. Hosts may omit timeline metadata. */

@@ -58,6 +58,12 @@ export const linkGitHubPullRequestStack = Effect.fn("linkGitHubPullRequestStack"
     readonly repository: string;
     readonly host: string;
     readonly number: number;
+    /** Metadata returned when the caller just created this PR; avoids redundant REST lookups. */
+    readonly created?: {
+      readonly headRefName: string;
+      readonly baseRefName: string;
+      readonly baseDefaultBranch: string;
+    };
   }) {
     const api = yield* GitHubRest.GitHubRest;
     const [owner] = input.repository.split("/");
@@ -85,13 +91,26 @@ export const linkGitHubPullRequestStack = Effect.fn("linkGitHubPullRequestStack"
     });
 
     return yield* Effect.gen(function* () {
-      const own = yield* stackOf(input.number);
-      if (own !== null) return own;
-      let current = yield* rest(`${endpoint}/pulls/${input.number}`).pipe(
-        Effect.flatMap((response) =>
-          decodePullRequest(response.body).pipe(Effect.mapError(invalid)),
-        ),
-      );
+      let current: typeof PullRequestRef.Type;
+      if (input.created !== undefined) {
+        if (input.created.baseRefName === input.created.baseDefaultBranch) return null;
+        current = {
+          number: input.number,
+          head: { ref: input.created.headRefName },
+          base: {
+            ref: input.created.baseRefName,
+            repo: { default_branch: input.created.baseDefaultBranch },
+          },
+        };
+      } else {
+        const own = yield* stackOf(input.number);
+        if (own !== null) return own;
+        current = yield* rest(`${endpoint}/pulls/${input.number}`).pipe(
+          Effect.flatMap((response) =>
+            decodePullRequest(response.body).pipe(Effect.mapError(invalid)),
+          ),
+        );
+      }
       // Top first; reversed into the host's bottom-to-top order when sent.
       const above = [input.number];
       while (current.base.ref !== current.base.repo.default_branch) {

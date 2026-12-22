@@ -221,6 +221,8 @@ export interface GitCreatePullRequestResult {
   readonly number?: number;
   readonly baseBranch: string;
   readonly headBranch: string;
+  /** Default branch reported by the forge when creating the pull request, when available. */
+  readonly baseDefaultBranch?: string;
   readonly title: string;
   /** False when labels were asked for and could not be added; the pull request is open anyway. */
   readonly labelsAdded?: boolean;
@@ -4488,6 +4490,9 @@ export const make = Effect.gen(function* () {
       number: created.number,
       baseBranch: created.baseRefName,
       headBranch: created.headRefName,
+      ...(createdDirectly?.baseDefaultBranch !== undefined
+        ? { baseDefaultBranch: createdDirectly.baseDefaultBranch }
+        : {}),
       title: created.title,
     };
   });
@@ -4737,6 +4742,9 @@ export const make = Effect.gen(function* () {
         ...(created ? { url: created.url, number: created.number } : {}),
         baseBranch: created?.baseRefName ?? baseBranch,
         headBranch: created?.headRefName ?? branch,
+        ...(createdDirectly?.baseDefaultBranch !== undefined
+          ? { baseDefaultBranch: createdDirectly.baseDefaultBranch }
+          : {}),
         title: created?.title ?? input.title,
       },
     };
