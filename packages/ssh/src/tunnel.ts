@@ -2290,6 +2290,7 @@ const waitForHttpReady = (input: {
   readonly timeoutMs?: number;
   readonly intervalMs?: number;
   readonly probeTimeoutMs?: number;
+  readonly maxAttempts?: number;
   readonly path?: string;
 }): Effect.Effect<void, SshReadinessError, HttpClient.HttpClient> =>
   waitForHttpReadyShared({
@@ -2297,6 +2298,7 @@ const waitForHttpReady = (input: {
     ...(input.path === undefined ? {} : { path: input.path }),
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
     ...(input.intervalMs === undefined ? {} : { intervalMs: input.intervalMs }),
+    ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
     probeTimeoutMs: input.probeTimeoutMs ?? SSH_TUNNEL_READY_PROBE_TIMEOUT_MS,
     makeError: ({ requestUrl, probeTimeoutMs, cause }) => {
       if (typeof cause === "object" && cause !== null && "kind" in cause) {
@@ -3139,6 +3141,9 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
             waitForHttpReady({
               baseUrl: entry.httpBaseUrl,
               timeoutMs: SSH_TUNNEL_READY_PROBE_TIMEOUT_MS,
+              // A dead forward closes immediately (ECONNRESET); cap retries so stale tunnels
+              // rebuild in ~100ms while still tolerating a single stale keep-alive socket.
+              maxAttempts: 2,
             }).pipe(
               Effect.provideService(
                 HttpClient.HttpClient,
