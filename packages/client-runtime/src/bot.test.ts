@@ -620,6 +620,14 @@ describe("bot status summary", () => {
         threads: [workingShell("thread:work")],
         connected: false,
       }),
+    ).toEqual({ tone: "offline", pendingCount: 0 });
+
+    expect(
+      resolveBotEnvironmentSwitcherStatus({
+        environmentId: ENV,
+        settings: envSettings,
+        threads: [],
+      }),
     ).toEqual({ tone: "idle", pendingCount: 0 });
 
     expect(

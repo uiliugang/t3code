@@ -65,7 +65,7 @@ export interface AppBarPillMenu {
   readonly title: string;
   readonly label: string;
   readonly accessibilityLabel: string;
-  readonly dotTone: "idle" | "working" | "attention" | "danger";
+  readonly dotTone: "idle" | "working" | "attention" | "danger" | "offline";
   readonly badgeCount?: number;
   readonly badgeDanger?: boolean;
   readonly items: ReadonlyArray<AppBarMenuItem>;
