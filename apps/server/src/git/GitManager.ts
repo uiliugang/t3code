@@ -2199,10 +2199,11 @@ export const make = Effect.gen(function* () {
       isActivePrLookupGitReads(shared, cwd) ? effect : withRecentLocalStatusGitReads(effect, cwd),
     );
   // Closed PR results can settle threads or remove worktrees; confirm fresh git state before
-  // persisting, and before acting when a caller skipped confirmation (`confirmTerminal: false`).
-  // Cleanup holds a permit for the whole lookup. Background sweeps take one per local
-  // read or unbatched request so a GitHub batch can collect more than four heads.
+  // persisting or acting after `confirmTerminal: false`. Cleanup holds a permit for the whole
+  // lookup; background sweeps separate local git reads from unbatched forge requests so slow CLI
+  // calls cannot starve git reads or keep batched GitHub GraphQL lookups from reaching the batch.
   const branchPrLookups = yield* Semaphore.make(4);
+  const backgroundPrLookupGitReads = yield* Semaphore.make(4);
   const withCleanupPermit = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
     Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
       background ? lookup : branchPrLookups.withPermit(lookup),
@@ -2210,6 +2211,10 @@ export const make = Effect.gen(function* () {
   const withBackgroundPermit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
       background ? branchPrLookups.withPermit(read) : read,
+    );
+  const withBackgroundGitReadPermit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
+      background ? backgroundPrLookupGitReads.withPermit(read) : read,
     );
   const prLookupGitStateByKey = new Map<string, RememberedPrLookupValue>();
   const inFlightPrLookupGitStateByKey = new Map<
@@ -2267,8 +2272,8 @@ export const make = Effect.gen(function* () {
       }
       if (!fresh) {
         const background = yield* GitVcsDriver.BackgroundGitWork;
-        // Partition flights by permit lane so withCleanupPermit holders never await a background
-        // fiber blocked on branchPrLookups.
+        // Partition flights by permit lane so foreground lookups never await a background fiber
+        // throttled on backgroundPrLookupGitReads.
         const flightKey = `${entryKey}\u0000${epoch}\u0000${background ? "1" : "0"}`;
         const outcome = yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
@@ -2282,7 +2287,7 @@ export const make = Effect.gen(function* () {
             const flight = Deferred.makeUnsafe<Option.Option<RememberedPrLookupValue>>();
             inFlightPrLookupGitStateByKey.set(flightKey, flight);
             let completedEntry: Option.Option<RememberedPrLookupValue> = Option.none();
-            const entry = yield* restore(withBackgroundPermit(read)).pipe(
+            const entry = yield* restore(withBackgroundGitReadPermit(read)).pipe(
               Effect.map((loaded): RememberedPrLookupValue => ({ readAtMs: now, value: loaded })),
               Effect.tap((loaded) =>
                 Effect.sync(() => {
@@ -2316,7 +2321,7 @@ export const make = Effect.gen(function* () {
         }
         continue;
       }
-      const value = yield* withBackgroundPermit(read);
+      const value = yield* withBackgroundGitReadPermit(read);
       const loaded: RememberedPrLookupValue = { readAtMs: now, value };
       storeRememberedPrLookupGitState(entryKey, cwd, epoch, loaded.readAtMs, loaded.value);
       return loaded;
