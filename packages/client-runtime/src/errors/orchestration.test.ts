@@ -1,8 +1,15 @@
-import { CommandId, OrchestrationV2ThreadLaunchError, ProjectId } from "@t3tools/contracts";
+import {
+  CommandId,
+  OrchestrationV2ThreadLaunchError,
+  ProjectId,
+  RequirementIssueError,
+} from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import type { M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import { wasLaunchThreadIdTaken } from "./orchestration.ts";
+import { errorDisplayMessage } from "./translatable.ts";
 
 const launchError = (fields: { readonly threadIdTaken?: true } = {}) =>
   new OrchestrationV2ThreadLaunchError({
@@ -21,5 +28,34 @@ describe("wasLaunchThreadIdTaken", () => {
     expect(wasLaunchThreadIdTaken(decode(launchError({ threadIdTaken: true })))).toBe(true);
     expect(wasLaunchThreadIdTaken(decode(launchError()))).toBe(false);
     expect(wasLaunchThreadIdTaken(new Error("Failed to launch thread"))).toBe(false);
+  });
+});
+
+describe("errorDisplayMessage", () => {
+  it("resolves localized messages for RequirementIssueError across wire round trips", () => {
+    const codec = Schema.toCodecJson(RequirementIssueError);
+    const decode = (error: RequirementIssueError) =>
+      Schema.decodeSync(codec)(Schema.encodeSync(codec)(error));
+    const seen: string[] = [];
+    const resolve = ((entry: unknown) => {
+      const text = String(entry);
+      seen.push(text);
+      return `zh:${text}`;
+    }) as M;
+
+    const unavailable = decode(
+      new RequirementIssueError({ operation: "metadata", reason: "unavailable" }),
+    );
+    const discovery = decode(
+      new RequirementIssueError({ operation: "discovery", reason: "unavailable" }),
+    );
+
+    expect(errorDisplayMessage(unavailable, resolve)).toBe(
+      "zh:Could not access issues on this environment. Check the connection or try again.",
+    );
+    expect(errorDisplayMessage(discovery, resolve)).toBe(
+      "zh:Could not discover issue sources for this repository. Check its issue associations or configure a source in Requirements settings.",
+    );
+    expect(seen).toHaveLength(2);
   });
 });

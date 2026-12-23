@@ -465,6 +465,129 @@ describe("MEP issue board", () => {
       }),
   );
   it.effect(
+    "retries transient metadata probe failures once and stops immediately on permanent failures with redacted cause",
+    () =>
+      Effect.gen(function* () {
+        let subtypeAttempts = 0;
+        let requiredAttempts = 0;
+        let subtypePermanentAttempts = 0;
+        let requiredPermanentAttempts = 0;
+        const board = yield* Board.make.pipe(
+          Effect.provide(
+            TestHost.layer({
+              process: {
+                run: (input) => {
+                  if (input.args[0] === "container-fields") {
+                    return Effect.succeed(
+                      TestHost.processOutput(
+                        JSON.stringify({
+                          fields: [
+                            {
+                              id: 1,
+                              name: "优先级",
+                              variable: "priority",
+                              type: "component_priority",
+                              required: true,
+                              multiple: false,
+                              canEdit: true,
+                              scopes: ["REQUIREMENT", "DEFECT"],
+                              possibleValues: [{ value: 2, displayValue: "中" }],
+                            },
+                          ],
+                        }),
+                      ),
+                    );
+                  }
+                  const type = input.args[input.args.indexOf("--type") + 1];
+                  const subtypeIdx = input.args.indexOf("--subtype");
+                  const subtypeArg = subtypeIdx >= 0 ? input.args[subtypeIdx + 1] : undefined;
+                  if (type === "DEVTASK") {
+                    subtypePermanentAttempts++;
+                    return Effect.succeed({
+                      ...TestHost.processOutput(""),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "[越权防护] 无权访问 access_token=secret-sub\n",
+                    });
+                  }
+                  if (!subtypeArg) {
+                    subtypeAttempts++;
+                    if (subtypeAttempts === 1) {
+                      return Effect.succeed({
+                        ...TestHost.processOutput(""),
+                        exitCode: ChildProcessSpawner.ExitCode(1),
+                        stderr: "网络请求失败，请检查网络连接\n",
+                      });
+                    }
+                    return Effect.succeed(
+                      TestHost.processOutput(
+                        "📂 请选择子类型：\n\n   1. 技术需求\n   2. 受限需求\n\n请输入编号或值: \n",
+                      ),
+                    );
+                  }
+                  if (subtypeArg === "受限需求") {
+                    requiredPermanentAttempts++;
+                    return Effect.succeed({
+                      ...TestHost.processOutput(""),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "[越权防护] 无权访问 cookie=secret-req\n",
+                    });
+                  }
+                  requiredAttempts++;
+                  if (requiredAttempts === 1) {
+                    return Effect.succeed({
+                      ...TestHost.processOutput(""),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "ETIMEDOUT\n",
+                    });
+                  }
+                  return Effect.succeed({
+                    ...TestHost.processOutput(
+                      "  子类型: 技术需求 (ID: 266386)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
+                    ),
+                    exitCode: ChildProcessSpawner.ExitCode(1),
+                    stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                  });
+                },
+              },
+            }),
+          ),
+        );
+        const base = {
+          cwd: "/repo",
+          source,
+          projectId: ProjectId.make("p"),
+          provider: "meituan" as const,
+        };
+
+        const recovered = yield* board.metadata({
+          ...base,
+          type: "REQUIREMENT",
+          subtype: "技术需求",
+        });
+        expect(recovered.fields.map((field) => field.variable)).toEqual(["priority"]);
+        expect(subtypeAttempts).toBe(2);
+        expect(requiredAttempts).toBe(2);
+
+        const permanentSubtype = yield* board
+          .metadata({ ...base, type: "DEVTASK", subtype: "" })
+          .pipe(Effect.flip);
+        expect(permanentSubtype.reason).toBe("unavailable");
+        expect(subtypePermanentAttempts).toBe(1);
+        expect(permanentSubtype.cause).toBeInstanceOf(Error);
+        expect((permanentSubtype.cause as Error).message).toContain("ones2 exited with code 1");
+        expect((permanentSubtype.cause as Error).message).not.toContain("secret-sub");
+
+        const permanentRequired = yield* board
+          .metadata({ ...base, type: "REQUIREMENT", subtype: "受限需求" })
+          .pipe(Effect.flip);
+        expect(permanentRequired.reason).toBe("unavailable");
+        expect(requiredPermanentAttempts).toBe(1);
+        expect(permanentRequired.cause).toBeInstanceOf(Error);
+        expect((permanentRequired.cause as Error).message).toContain("ones2 exited with code 1");
+        expect((permanentRequired.cause as Error).message).not.toContain("secret-req");
+      }),
+  );
+  it.effect(
     "queries team members without an implicit current-user filter and keeps unknown states",
     () =>
       Effect.gen(function* () {
