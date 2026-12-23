@@ -273,6 +273,27 @@ const startMockRemoteServer = Effect.acquireRelease(
     const wsConnections: Array<{ readonly url: string }> = [];
     server.on("upgrade", (req, socket, head) => {
       wsConnections.push({ url: req.url ?? "/" });
+      if (req.url?.startsWith("/api/preview/tunnel") && req.url.includes("port=55726")) {
+        const body = "Nothing accepted a connection on loopback port 55726.";
+        socket.end(
+          [
+            "HTTP/1.1 404 Not Found",
+            "Content-Type: text/plain; charset=utf-8",
+            "X-T3-Tunnel-Port-Refused: 1",
+            "Set-Cookie: b_ws_cookie=should_not_leak",
+            "Access-Control-Allow-Origin: https://evil.invalid",
+            `Content-Length: ${Buffer.byteLength(body)}`,
+            "Connection: close",
+            "",
+            body,
+          ].join("\r\n"),
+        );
+        return;
+      }
+      if (req.url?.startsWith("/api/preview/tunnel") && req.url.includes("port=55727")) {
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.on("message", (data) => {
           ws.send(`echo:${String(data)}`);
@@ -960,6 +981,96 @@ it.live(
           yield* Deferred.await(voiceOpened);
           assert.strictEqual(mockRemote.wsConnections.at(-1)?.url, "/ws/voice?wsTicket=voice-b");
           voiceWs.close();
+
+          // Verify upstream HTTP rejection during WebSocket upgrade (e.g. /api/preview/tunnel
+          // returning 404 + x-t3-tunnel-port-refused) forwards status/headers/body, strips
+          // unsafe headers, and keeps the healthy SSH tunnel cached without invalidating it.
+          const ensureCallsBeforeWsReject = ensureCalls.length;
+          const rejectedResponse = yield* Effect.promise(
+            () =>
+              new Promise<{
+                readonly statusCode: number | undefined;
+                readonly headers: Readonly<
+                  Record<string, string | ReadonlyArray<string> | undefined>
+                >;
+                readonly body: string;
+              }>((resolve, reject) => {
+                const probeWs = new NodeWS.WebSocket(
+                  `ws://127.0.0.1:${address.port}${buildSshBridgePathPrefix(added.id)}/api/preview/tunnel?wsTicket=b-ticket&port=55726&${SSH_BRIDGE_TICKET_QUERY_PARAM}=${encodeURIComponent(voiceTickets.apiTicket)}`,
+                );
+                probeWs.on("unexpected-response", (_req, res) => {
+                  const chunks: Array<Buffer> = [];
+                  res.on("data", (chunk: Buffer) => chunks.push(chunk));
+                  res.once("end", () => {
+                    probeWs.terminate();
+                    resolve({
+                      statusCode: res.statusCode,
+                      headers: res.headers,
+                      body: Buffer.concat(chunks).toString("utf8"),
+                    });
+                  });
+                });
+                probeWs.on("open", () => {
+                  probeWs.terminate();
+                  reject(new Error("Expected HTTP 404 rejection instead of WebSocket upgrade"));
+                });
+                probeWs.on("error", reject);
+              }),
+          );
+          assert.strictEqual(rejectedResponse.statusCode, 404);
+          assert.strictEqual(rejectedResponse.headers["x-t3-tunnel-port-refused"], "1");
+          assert.strictEqual(rejectedResponse.headers["set-cookie"], undefined);
+          assert.strictEqual(rejectedResponse.headers["access-control-allow-origin"], undefined);
+          assert.strictEqual(
+            rejectedResponse.body,
+            "Nothing accepted a connection on loopback port 55726.",
+          );
+          const afterWsRejectRes = yield* send(
+            `${buildSshBridgePathPrefix(added.id)}/api/auth/session`,
+            {
+              headers: { [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${voiceTickets.apiTicket}` },
+            },
+          );
+          assert.strictEqual(afterWsRejectRes.status, 200);
+          assert.strictEqual(ensureCalls.length, ensureCallsBeforeWsReject);
+
+          // True upstream transport drop (no HTTP response) still returns 502 and invalidates the tunnel.
+          const transportDropRes = yield* Effect.promise(
+            () =>
+              new Promise<{ readonly statusCode: number | undefined; readonly body: string }>(
+                (resolve, reject) => {
+                  const probeWs = new NodeWS.WebSocket(
+                    `ws://127.0.0.1:${address.port}${buildSshBridgePathPrefix(added.id)}/api/preview/tunnel?wsTicket=b-ticket&port=55727&${SSH_BRIDGE_TICKET_QUERY_PARAM}=${encodeURIComponent(voiceTickets.apiTicket)}`,
+                  );
+                  probeWs.on("unexpected-response", (_req, res) => {
+                    const chunks: Array<Buffer> = [];
+                    res.on("data", (chunk: Buffer) => chunks.push(chunk));
+                    res.once("end", () => {
+                      probeWs.terminate();
+                      resolve({
+                        statusCode: res.statusCode,
+                        body: Buffer.concat(chunks).toString("utf8"),
+                      });
+                    });
+                  });
+                  probeWs.on("open", () => {
+                    probeWs.terminate();
+                    reject(new Error("Expected HTTP 502 on upstream transport drop"));
+                  });
+                  probeWs.on("error", reject);
+                },
+              ),
+          );
+          assert.strictEqual(transportDropRes.statusCode, 502);
+          assert.include(transportDropRes.body, "ssh_bridge_upstream_unavailable");
+          const afterTransportDropRes = yield* send(
+            `${buildSshBridgePathPrefix(added.id)}/api/auth/session`,
+            {
+              headers: { [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${voiceTickets.apiTicket}` },
+            },
+          );
+          assert.strictEqual(afterTransportDropRes.status, 200);
+          assert.strictEqual(ensureCalls.length, ensureCallsBeforeWsReject + 1);
 
           assert.strictEqual(Option.isSome(yield* manager.get(added.id)), true);
         }).pipe(Effect.provide(layer));
