@@ -8060,3 +8060,131 @@ it.effect(
       assert.strictEqual(requestedPayloads.length, 1);
     }),
 );
+
+it.effect(
+  "coalesces concurrent per-project getViewer probes on the same host and falls back to untried roots on failure",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      const firstStarted = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const viewerCalls: string[] = [];
+
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "service-a",
+            workspaceRoot: "/repo-a",
+            repository: "team/service-a",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+          project({
+            id: "p2",
+            title: "service-b",
+            workspaceRoot: "/repo-b",
+            repository: "team/service-b",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: ({ cwd }) =>
+              Effect.gen(function* () {
+                viewerCalls.push(cwd);
+                if (viewerCalls.length === 1) {
+                  yield* Deferred.succeed(firstStarted, undefined);
+                  yield* Deferred.await(releaseFirst);
+                }
+                return "octocat";
+              }),
+            listChangeRequests: () =>
+              Effect.succeed({ items: [], truncated: false, continues: false }),
+          }),
+        ],
+      });
+
+      const first = yield* service
+        .list({ state: "merged", projectId: "p1" as ProjectId })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(firstStarted);
+      const second = yield* service
+        .list({ state: "merged", projectId: "p2" as ProjectId })
+        .pipe(Effect.forkChild);
+      yield* Deferred.succeed(releaseFirst, undefined);
+
+      const [firstResult, secondResult] = yield* Effect.all([
+        Fiber.join(first),
+        Fiber.join(second),
+      ]);
+      assert.strictEqual(firstResult.viewers["git.sankuai.com"], "octocat");
+      assert.strictEqual(secondResult.viewers["git.sankuai.com"], "octocat");
+      assert.strictEqual(viewerCalls.length, 1);
+
+      // If the coalesced root fails without an account-wide sign-in error,
+      // another concurrent project falls back to its own checkout root and succeeds.
+      viewerCalls.length = 0;
+      const fallbackStarted = yield* Deferred.make<void>();
+      const releaseFallback = yield* Deferred.make<void>();
+      const fallbackService = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "service-a",
+            workspaceRoot: "/repo-a",
+            repository: "team/service-a",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+          project({
+            id: "p2",
+            title: "service-b",
+            workspaceRoot: "/repo-b",
+            repository: "team/service-b",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: ({ cwd }) =>
+              Effect.gen(function* () {
+                viewerCalls.push(cwd);
+                if (cwd === "/repo-a") {
+                  yield* Deferred.succeed(fallbackStarted, undefined);
+                  yield* Deferred.await(releaseFallback);
+                  return yield* new PullRequestProviderError({
+                    provider: kind,
+                    operation: "getViewer",
+                    reason: "failed",
+                    detail: "Directory unreadable.",
+                  });
+                }
+                return "octocat";
+              }),
+            listChangeRequests: () =>
+              Effect.succeed({ items: [], truncated: false, continues: false }),
+          }),
+        ],
+      });
+
+      const failedFirst = yield* fallbackService
+        .list({ state: "merged", projectId: "p1" as ProjectId })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(fallbackStarted);
+      const recoveredSecond = yield* fallbackService
+        .list({ state: "merged", projectId: "p2" as ProjectId })
+        .pipe(Effect.forkChild);
+      yield* Deferred.succeed(releaseFallback, undefined);
+
+      const [firstFailure, secondRecovered] = yield* Effect.all([
+        Fiber.join(failedFirst),
+        Fiber.join(recoveredSecond),
+      ]);
+      assert.strictEqual(firstFailure._tag, "PullRequestOperationError");
+      assert.strictEqual(secondRecovered.viewers["git.sankuai.com"], "octocat");
+      assert.deepStrictEqual(viewerCalls, ["/repo-a", "/repo-b"]);
+    }),
+);
