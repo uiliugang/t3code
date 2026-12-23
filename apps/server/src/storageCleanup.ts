@@ -210,6 +210,7 @@ const MAX_REMOTE_MAIN_HEADS_CACHE_ENTRIES = 256;
 const MAX_AUTOMATIC_BRANCH_PR_LOOKUPS_PER_REPOSITORY = 32;
 const MAX_REMOTE_DEFAULT_BRANCH_CACHE_ENTRIES = 256;
 const MERGED_BRANCH_PROJECT_CONCURRENCY = 4;
+const MERGED_BRANCH_PR_LOOKUP_CONCURRENCY = 8;
 const WORKTREE_INTEGRATION_PREWARM_CONCURRENCY = 8;
 const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} days`);
 // Give settle scripts time to open terminals that protect the worktree.
@@ -4758,6 +4759,100 @@ const make = Effect.gen(function* () {
           for (const base of bases) {
             yield* inspectMergedIntoBase(base);
           }
+          const fallbackMergedByBranch = new Map<
+            string,
+            Exit.Exit<"merged" | "unmerged" | "failed", GitCommandError>
+          >();
+          const checkFallbackMerged = Effect.fnUntraced(function* (
+            branch: (typeof candidates)[number],
+          ) {
+            const cached = fallbackMergedByBranch.get(branch.name);
+            if (cached !== undefined) return yield* cached;
+            const exit = yield* Effect.exit(
+              Effect.gen(function* () {
+                for (const base of fallbackBases) {
+                  const ancestor = yield* git.execute({
+                    operation: "StorageCleanup.mergedBranch",
+                    cwd,
+                    args: ["merge-base", "--is-ancestor", branch.sha, base],
+                    allowNonZeroExit: true,
+                  });
+                  if (ancestor.exitCode === 0) return "merged" as const;
+                  if (ancestor.exitCode !== 1) return "failed" as const;
+                }
+                return "unmerged" as const;
+              }),
+            );
+            fallbackMergedByBranch.set(branch.name, exit);
+            return yield* exit;
+          });
+          const shouldQueryBranchPr = (branch: (typeof candidates)[number]) => {
+            const branchKey = `${common}\0${branch.name}\0${branch.sha}`;
+            const seenInMergedPrList = mergedPrBranches?.has(branch.name) === true;
+            const absentFromTruncatedMergedList =
+              mergedPrBranches !== null && mergedPrListTruncated && !seenInMergedPrList;
+            let queryBranch = true;
+            if (mergedPrBranches !== null && !seenInMergedPrList && !mergedPrListTruncated) {
+              queryBranch = false;
+            } else if (trigger !== "manual") {
+              const cached = unmergedBranchPrCache.get(branchKey);
+              if (
+                cached !== undefined &&
+                cached.checkedAt <= now &&
+                now < cached.expiresAt &&
+                (!seenInMergedPrList || cached.seenInMergedPrList)
+              ) {
+                queryBranch = false;
+              }
+            }
+            return { branchKey, seenInMergedPrList, absentFromTruncatedMergedList, queryBranch };
+          };
+          const prefetchedBranchPrs = new Map<
+            string,
+            Exit.Exit<
+              GitManager.GitBranchPullRequest | null,
+              Effect.Error<ReturnType<typeof gitManager.branchPullRequest>>
+            >
+          >();
+          if (remote !== null) {
+            const branchesToPrefetch: string[] = [];
+            for (const branch of candidates) {
+              if (yield* isProjectRootCandidate(branch)) continue;
+              if (mergedShasByBranch.get(branch.name)?.has(branch.sha) === true) continue;
+              const fallbackResult = yield* Effect.exit(checkFallbackMerged(branch));
+              if (Exit.isFailure(fallbackResult) || fallbackResult.value !== "unmerged") continue;
+              yield* loadMergedPrBranches();
+              if (!shouldQueryBranchPr(branch).queryBranch) continue;
+              if (trigger !== "manual") {
+                const sharedKey = `${pathKey(cwd)}\0${branch.name}`;
+                if (sweepPullRequests.get(sharedKey) != null) continue;
+                if (branchesToPrefetch.length >= MAX_AUTOMATIC_BRANCH_PR_LOOKUPS_PER_REPOSITORY)
+                  break;
+              }
+              branchesToPrefetch.push(branch.name);
+            }
+            // Prefetch per-branch PR lookups concurrently so GitHub head-PR queries share
+            // one GraphQL batch window instead of sleeping 500ms serially per branch.
+            if (branchesToPrefetch.length >= 2) {
+              yield* Effect.forEach(
+                branchesToPrefetch,
+                (branchName) =>
+                  Effect.exit(
+                    gitManager.branchPullRequest(
+                      { cwd, branch: branchName },
+                      trigger === "manual" ? { freshGitState: true } : { confirmTerminal: false },
+                    ),
+                  ).pipe(
+                    Effect.tap((exit) =>
+                      Effect.sync(() => {
+                        prefetchedBranchPrs.set(branchName, exit);
+                      }),
+                    ),
+                  ),
+                { concurrency: MERGED_BRANCH_PR_LOOKUP_CONCURRENCY, discard: true },
+              );
+            }
+          }
           let changed = false;
           for (const branch of candidates) {
             const entry: StorageCleanupReportEntry = {
@@ -4771,19 +4866,9 @@ const make = Effect.gen(function* () {
               if (yield* isProjectRootCandidate(branch)) return keep("contains a project checkout");
               let merged = mergedShasByBranch.get(branch.name)?.has(branch.sha) === true;
               if (!merged) {
-                for (const base of fallbackBases) {
-                  const ancestor = yield* git.execute({
-                    operation: "StorageCleanup.mergedBranch",
-                    cwd,
-                    args: ["merge-base", "--is-ancestor", branch.sha, base],
-                    allowNonZeroExit: true,
-                  });
-                  if (ancestor.exitCode === 0) {
-                    merged = true;
-                    break;
-                  }
-                  if (ancestor.exitCode !== 1) return keep("merge inspection failed");
-                }
+                const fallbackStatus = yield* checkFallbackMerged(branch);
+                if (fallbackStatus === "merged") merged = true;
+                else if (fallbackStatus === "failed") return keep("merge inspection failed");
               }
               if (!merged && remote !== null) {
                 // A repo without remotes has no pull requests; skip the lookup entirely.
@@ -4793,31 +4878,22 @@ const make = Effect.gen(function* () {
                   pr.headRef === branch.name &&
                   pr.headSha === branch.sha;
                 yield* loadMergedPrBranches();
-                const branchKey = `${common}\0${branch.name}\0${branch.sha}`;
-                const seenInMergedPrList = mergedPrBranches?.has(branch.name) === true;
-                const absentFromTruncatedMergedList =
-                  mergedPrBranches !== null && mergedPrListTruncated && !seenInMergedPrList;
-                let queryBranch = true;
-                if (mergedPrBranches !== null && !seenInMergedPrList && !mergedPrListTruncated) {
-                  queryBranch = false;
-                } else if (trigger !== "manual") {
-                  const cached = unmergedBranchPrCache.get(branchKey);
-                  if (
-                    cached !== undefined &&
-                    cached.checkedAt <= now &&
-                    now < cached.expiresAt &&
-                    (!seenInMergedPrList || cached.seenInMergedPrList)
-                  ) {
-                    queryBranch = false;
-                  }
-                }
+                const {
+                  branchKey,
+                  seenInMergedPrList,
+                  absentFromTruncatedMergedList,
+                  queryBranch,
+                } = shouldQueryBranchPr(branch);
                 if (queryBranch) {
+                  const prefetched = prefetchedBranchPrs.get(branch.name);
                   if (trigger === "manual") {
                     merged = mergedMatches(
-                      yield* gitManager.branchPullRequest(
-                        { cwd, branch: branch.name },
-                        { freshGitState: true },
-                      ),
+                      prefetched !== undefined
+                        ? yield* prefetched
+                        : yield* gitManager.branchPullRequest(
+                            { cwd, branch: branch.name },
+                            { freshGitState: true },
+                          ),
                     );
                   } else {
                     const sharedKey = `${pathKey(cwd)}\0${branch.name}`;
@@ -4836,10 +4912,13 @@ const make = Effect.gen(function* () {
                       }
                       automaticBranchPrLookups++;
                       prLookups++;
-                      pr = yield* gitManager.branchPullRequest(
-                        { cwd, branch: branch.name },
-                        { confirmTerminal: false },
-                      );
+                      pr =
+                        prefetched !== undefined
+                          ? yield* prefetched
+                          : yield* gitManager.branchPullRequest(
+                              { cwd, branch: branch.name },
+                              { confirmTerminal: false },
+                            );
                       // Worktree cleanup reuses this map without confirming the terminal state,
                       // so only an unmerged answer is safe to share.
                       if (pr !== null && pr.state !== "merged")

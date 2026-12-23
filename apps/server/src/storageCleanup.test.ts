@@ -10876,6 +10876,47 @@ it.effect(
     ),
 );
 
+it.effect(
+  "prefetches merged-branch PR lookups concurrently within a repository so batch resolvers coalesce",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(disabledCleanup);
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const { repo, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+
+        for (const branch of ["branch-a", "branch-b"] as const) {
+          yield* command(repo, ["checkout", "-b", branch, "main"]);
+          yield* fs.writeFileString(`${repo}/${branch}.txt`, `${branch}\n`);
+          yield* command(repo, ["add", `${branch}.txt`]);
+          yield* command(repo, ["commit", "-m", branch]);
+        }
+        yield* command(repo, ["checkout", "main"]);
+        yield* command(repo, ["worktree", "remove", "--force", fixture.worktree]);
+        yield* command(repo, ["branch", "-D", "feature"]);
+
+        const started = yield* Queue.unbounded<string>();
+        const release = yield* Deferred.make<void>();
+        fixture.setOnBranchPullRequest((branch) =>
+          Queue.offer(started, branch).pipe(Effect.andThen(Deferred.await(release))),
+        );
+
+        const sweep = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        const firstStarted = yield* Queue.take(started);
+        const secondStarted = yield* Queue.take(started);
+        expect(new Set([firstStarted, secondStarted])).toEqual(new Set(["branch-a", "branch-b"]));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(sweep);
+        expect(fixture.branchPullRequestCalls()).toHaveLength(2);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
 it.effect("reads the thread snapshot once per sweep across branch and worktree cleanup", () =>
   runCleanupTest(
     Effect.gen(function* () {
