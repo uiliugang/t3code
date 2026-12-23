@@ -32,6 +32,8 @@ const state = vi.hoisted(() => ({
         }>;
       }
     | undefined,
+  metadataError: null as string | null,
+  uiLanguage: "en" as "en" | "zh-CN",
   meituanMis: "",
 }));
 const environmentId = EnvironmentId.make("environment");
@@ -53,13 +55,16 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
 vi.mock(import("../../hooks/useUiTranslation"), async () => {
   const { translateUi } = await import("@t3tools/shared/uiLocale");
   return {
-    useUiLanguage: () => "en",
-    useUiTranslation: () => translateUi.bind(null, "en"),
+    useUiLanguage: () => state.uiLanguage,
+    useUiTranslation: () => translateUi.bind(null, state.uiLanguage),
   };
 });
 vi.mock(import("../../state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: ((data: unknown) => ({ data })) as never,
+  useEnvironmentQuery: ((query: unknown) =>
+    query && typeof query === "object" && "__metadataError" in query
+      ? { data: undefined, error: (query as { __metadataError: string }).__metadataError }
+      : { data: query }) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
@@ -86,6 +91,7 @@ vi.mock(import("../../state/sourceControl"), async (original) => {
       issueSources: (() => [{ projectId, sources: state.sources }]) as never,
       issueMetadata: ((input: unknown) => {
         state.metadata(input);
+        if (state.metadataError) return { __metadataError: state.metadataError };
         return state.metadataResult ?? null;
       }) as never,
       issuePeople: ((input: unknown) => {
@@ -104,6 +110,8 @@ function resetState() {
   state.metadata.mockReset();
   state.people.mockReset();
   state.metadataResult = undefined;
+  state.metadataError = null;
+  state.uiLanguage = "en";
   state.meituanMis = "";
   state.sources = [
     { provider: "github", host: "forge.example.test", scope: "team/repo" },
@@ -348,4 +356,26 @@ it("renders a prefilled textbox instead of a combobox when assigned options are 
   );
   await expect.element(screen.getByRole("textbox", { name: /Assignee/ })).toHaveValue("zhangsan");
   await expect.element(screen.getByRole("combobox", { name: "Assignee" })).not.toBeInTheDocument();
+});
+
+it("translates metadata errors in Simplified Chinese", async () => {
+  resetState();
+  state.uiLanguage = "zh-CN";
+  state.sources = [{ provider: "meituan", host: "mep.sankuai.com", scope: "space-1" }];
+  state.metadataError =
+    "Could not access issues on this environment. Check the connection or try again.";
+  await using screen = await render(
+    <IssueCreateDialog
+      environmentId={environmentId}
+      provider="meituan"
+      projects={[{ id: projectId, title: "Example" }]}
+      initialProjectId={projectId}
+      lockProject
+      close={vi.fn()}
+      created={vi.fn()}
+    />,
+  );
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("无法读取此环境的需求，请检查连接或重试。");
 });

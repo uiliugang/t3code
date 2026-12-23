@@ -2062,7 +2062,7 @@ function IssueCreateFormBody({
         );
       })}
       {error || metadataError ? (
-        <Text className="text-danger">{error ?? metadataError}</Text>
+        <Text className="text-danger">{error ?? (metadataError ? t(metadataError) : null)}</Text>
       ) : null}
       {submitBlockReason ? (
         <Text className="text-xs text-foreground-muted">{submitBlockReason}</Text>

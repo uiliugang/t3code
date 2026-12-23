@@ -779,7 +779,7 @@ export function IssueCreateDialog({
               ) : null}
               {metadataError || error ? (
                 <p role="alert" className="text-sm text-destructive">
-                  {error ?? metadataError}
+                  {error ?? (metadataError ? t(metadataError) : null)}
                 </p>
               ) : null}
               {fieldErrors.length ? (
