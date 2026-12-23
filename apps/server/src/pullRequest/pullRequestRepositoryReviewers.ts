@@ -372,6 +372,30 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     );
   };
 
+  const maybeTriggerSwrRefresh = Effect.fnUntraced(function* (
+    project: SupportedProject,
+    record: SourceControlRepositoryReviewers.SourceControlRepositoryReviewersRecord | null,
+    policy: { readonly autoSync: boolean; readonly autoSyncIntervalHours: number },
+  ) {
+    if (!policy.autoSync || project.api.listRepositoryDefaultReviewers === undefined) return;
+    if (record?.manualReviewers !== null && record !== null && record.manualReviewers.length > 0) {
+      return;
+    }
+    if (record !== null && record.autoReviewers.length > 0) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const syncedAtMs = record.syncedAt === null ? Number.NaN : Date.parse(record.syncedAt);
+      const ttlMs = policy.autoSyncIntervalHours * HOUR_MS;
+      const expired = !Number.isFinite(syncedAtMs) || nowMs - syncedAtMs >= ttlMs;
+      if (expired) {
+        triggerBackgroundRefresh(project);
+      }
+      return;
+    }
+    if (record?.syncedAt == null && record?.lastError == null) {
+      triggerBackgroundRefresh(project);
+    }
+  });
+
   /**
    * SWR resolution order:
    * 1. Non-empty manual override -> return immediately.
@@ -385,6 +409,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     options?: {
       readonly excludeLogins?: ReadonlyArray<string | null | undefined>;
       readonly allowRemoteFallback?: boolean;
+      readonly triggerBackgroundSync?: boolean;
     },
   ) {
     const repoKey = {
@@ -393,6 +418,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
       repository: project.repository.trim().toLowerCase(),
     };
     const excludeLogins = options?.excludeLogins ?? [];
+    const triggerBackgroundSync = options?.triggerBackgroundSync !== false;
     const repositoryStore = Option.getOrUndefined(store);
     const [record, policy, nowMs] = yield* Effect.all([
       repositoryStore === undefined
@@ -416,7 +442,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
       const syncedAtMs = record.syncedAt === null ? Number.NaN : Date.parse(record.syncedAt);
       const ttlMs = policy.autoSyncIntervalHours * HOUR_MS;
       const expired = !Number.isFinite(syncedAtMs) || nowMs - syncedAtMs >= ttlMs;
-      if (expired && policy.autoSync) {
+      if (triggerBackgroundSync && expired && policy.autoSync) {
         triggerBackgroundRefresh(project);
       }
       return {
@@ -436,6 +462,7 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     }
 
     if (
+      triggerBackgroundSync &&
       options?.allowRemoteFallback !== true &&
       policy.autoSync &&
       record?.syncedAt == null &&
@@ -730,14 +757,16 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
     const policy = yield* readSettings;
     if (!policy.autoAssignOnChecksPass) return false;
 
-    // Fast path from summary before doing any detail fetch.
+    // Fast path from summary before doing any project lookup, viewer query, or detail fetch.
     if (input.detail === undefined && input.summary !== undefined) {
       if (
         input.summary.state !== "open" ||
         input.summary.isDraft === true ||
         input.summary.mergeability === "conflicting" ||
         input.summary.rebaseRequired === true ||
-        hasSubmittedReviewDecision(input.summary.reviewDecision)
+        hasSubmittedReviewDecision(input.summary.reviewDecision) ||
+        !input.summary.author?.login ||
+        input.summary.checksState === "pending"
       ) {
         return false;
       }
@@ -760,9 +789,10 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
       Effect.gen(function* () {
         const repositoryStore = Option.getOrUndefined(store);
         let preResolved: Effect.Success<ReturnType<typeof resolveDefaultReviewers>> | undefined;
+        let verifiedViewer: string | undefined;
 
-        // Check persisted dedup, ownership, local reviewer config, and summary check status
-        // before doing any full detail fetch.
+        // Check persisted dedup, local reviewer config, and summary check status before
+        // calling viewerOf (which may hit the forge API/CLI) or fetching full PR detail.
         if (input.detail === undefined && input.summary !== undefined) {
           if (repositoryStore !== undefined && input.summary.headSha) {
             const existing = yield* repositoryStore
@@ -777,18 +807,14 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
               return false;
             }
           }
-          const viewer = yield* viewerOf(project);
           const authorLogin = input.summary.author?.login;
-          if (
-            !viewer ||
-            !authorLogin ||
-            viewer.trim().toLowerCase() !== authorLogin.trim().toLowerCase()
-          ) {
+          if (!authorLogin) {
             return false;
           }
           preResolved = yield* resolveDefaultReviewers(project, {
-            excludeLogins: [authorLogin, viewer],
+            excludeLogins: [authorLogin],
             allowRemoteFallback: false,
+            triggerBackgroundSync: false,
           });
           const hasDefaultSource =
             preResolved.reviewers.length > 0 ||
@@ -798,12 +824,15 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
           if (!hasDefaultSource) {
             return false;
           }
-          if (
-            input.summary.checksState === "pending" ||
-            (input.summary.checksState === "failing" && preResolved.ignoredChecks.length === 0)
-          ) {
+          if (input.summary.checksState === "failing" && preResolved.ignoredChecks.length === 0) {
             return false;
           }
+          const viewer = yield* viewerOf(project);
+          if (!viewer || viewer.trim().toLowerCase() !== authorLogin.trim().toLowerCase()) {
+            return false;
+          }
+          verifiedViewer = viewer;
+          yield* maybeTriggerSwrRefresh(project, preResolved.record, policy);
         }
 
         const detail =
@@ -823,13 +852,8 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
           return false;
         }
 
-        const viewer = detail.viewer ?? (yield* viewerOf(project));
         const authorLogin = detail.author?.login;
-        if (
-          !viewer ||
-          !authorLogin ||
-          viewer.trim().toLowerCase() !== authorLogin.trim().toLowerCase()
-        ) {
+        if (!authorLogin) {
           return false;
         }
 
@@ -851,11 +875,26 @@ export const make = Effect.fn("pullRequestRepositoryReviewers.make")(function* (
         const resolved =
           preResolved ??
           (yield* resolveDefaultReviewers(project, {
-            excludeLogins: [authorLogin, viewer],
+            excludeLogins: [authorLogin],
             allowRemoteFallback: false,
+            triggerBackgroundSync: false,
           }));
+        if (
+          resolved.reviewers.length === 0 &&
+          project.api.listRepositoryDefaultReviewers === undefined
+        ) {
+          return false;
+        }
         const checkEval = evaluateChecksForAutoAssign(detail.checks, resolved.ignoredChecks);
         if (!checkEval.ready) return false;
+
+        const viewer = detail.viewer ?? verifiedViewer ?? (yield* viewerOf(project));
+        if (!viewer || viewer.trim().toLowerCase() !== authorLogin.trim().toLowerCase()) {
+          return false;
+        }
+        if (preResolved === undefined) {
+          yield* maybeTriggerSwrRefresh(project, resolved.record, policy);
+        }
 
         const finalReviewers =
           resolved.reviewers.length > 0
