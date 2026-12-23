@@ -346,20 +346,23 @@ it("can show all files again from the narrow Code tab empty state", async () => 
   await expect.element(screen.getByText("a.test.ts", { exact: true }).first()).toBeVisible();
 });
 
-it("folds only the diff whose title has a leading space", async () => {
+it("renders files expanded by default without collapse controls and keeps files open on header click", async () => {
   const { tab } = setup({ paged: false });
   mocks.withLeadingSpaceFile = true;
   const container = document.createElement("div");
   container.className = "h-[700px] w-[900px]";
   await using screen = await render(tab(0), { container });
-  await screen.getByRole("button", { name: "Expand all files", exact: true }).click();
 
-  const toggle = screen.getByRole("button", { name: /^(Expand|Collapse) diff$/ });
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText('Added " note.txt"', { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /^(Expand|Collapse) diff$/ }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: /^(Expand|Collapse) all files$/ }))
+    .not.toBeInTheDocument();
   const title = await vi.waitFor(() => {
-    const element = toggle
-      .element()
-      .closest("diffs-container")
+    const element = container
+      .querySelector("diffs-container")
       ?.shadowRoot?.querySelector<HTMLElement>("[data-title]");
     expect(element?.textContent).toBe(" note.txt");
     return element!;
@@ -369,82 +372,46 @@ it("folds only the diff whose title has a leading space", async () => {
     title.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
   });
 
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-  // The fork previews one file at a time. The bulk action still reflects both fold states.
-  await expect
-    .element(screen.getByRole("button", { name: "Collapse all files", exact: true }))
-    .toBeEnabled();
+  await expect.element(screen.getByText('Added " note.txt"', { exact: true })).toBeVisible();
   await screen.getByRole("treeitem", { name: "note.txt", exact: true }).last().click();
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
   await vi.waitFor(() => {
-    const nextTitle = toggle
-      .element()
-      .closest("diffs-container")
+    const nextTitle = container
+      .querySelector("diffs-container")
       ?.shadowRoot?.querySelector<HTMLElement>("[data-title]");
     expect(nextTitle?.textContent).toBe("note.txt");
   });
+  await expect.element(screen.getByText('Added "note.txt"', { exact: true })).toBeVisible();
 });
 
-it("restores saved Viewed folds, follows cleared marks, and allows explicit expansion", async () => {
+it("updates Viewed marks without collapsing the displayed file", async () => {
   const { tab } = setup({ paged: false });
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    uiLanguage: "en",
-    diffFilesCollapsed: false,
-  });
-  using _preferences = {
-    [Symbol.dispose]() {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
-    },
-  };
   mocks.viewedPaths = new Set(["a.ts"]);
   const container = document.createElement("div");
   container.className = "h-[700px] w-[900px]";
   await using screen = await render(tab(0), { container });
   await expect.element(screen.getByRole("checkbox", { name: "Viewed" })).toBeChecked();
-  await expect
-    .element(screen.getByRole("button", { name: "Expand diff", exact: true }))
-    .toHaveAttribute("aria-expanded", "false");
-
-  await screen.getByRole("button", { name: "Expand diff", exact: true }).click();
   await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
+
   screen.getByRole("checkbox", { name: "Viewed" }).element().focus();
   await userEvent.keyboard(" ");
   await expect.element(screen.getByRole("checkbox", { name: "Viewed" })).not.toBeChecked();
   await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
   screen.getByRole("checkbox", { name: "Viewed" }).element().focus();
   await userEvent.keyboard(" ");
-  await expect
-    .element(screen.getByRole("button", { name: "Expand diff", exact: true }))
-    .toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByRole("checkbox", { name: "Viewed" })).toBeChecked();
+  await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
 
   deliverViewedPaths(new Set());
   await expect.element(screen.getByRole("checkbox", { name: "Viewed" })).not.toBeChecked();
   await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
   deliverViewedPaths(new Set(["a.ts"]));
-  await expect
-    .element(screen.getByRole("button", { name: "Expand diff", exact: true }))
-    .toHaveAttribute("aria-expanded", "false");
-  await screen.getByRole("button", { name: "Expand all files", exact: true }).click();
+  await expect.element(screen.getByRole("checkbox", { name: "Viewed" })).toBeChecked();
   await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
-
-  // A remount, as after a thread switch, keeps the folds the reader left.
-  await screen.rerender(<div />);
-  await screen.rerender(tab(1));
-  await expect
-    .element(screen.getByRole("button", { name: "Collapse diff", exact: true }))
-    .toHaveAttribute("aria-expanded", "true");
 });
 
 // regression: #13279 a Viewed answer that lands after a link reveals a file must not fold it
 it("keeps a revealed file open when its Viewed mark loads afterwards", async () => {
   const { tab } = setup({ paged: false });
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
-  using _preferences = {
-    [Symbol.dispose]() {
-      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
-    },
-  };
   mocks.viewedPaths = new Set();
   const container = document.createElement("div");
   container.className = "h-[700px] w-[900px]";
@@ -453,10 +420,6 @@ it("keeps a revealed file open when its Viewed mark loads afterwards", async () 
 
   deliverViewedPaths(new Set(["a.ts"]));
   await expect.element(screen.getByRole("checkbox", { name: "Viewed" })).toBeChecked();
-
-  await expect
-    .element(screen.getByRole("button", { name: "Collapse diff" }))
-    .toHaveAttribute("aria-expanded", "true");
   await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
 });
 
@@ -619,7 +582,7 @@ it("keeps an unfinished inline comment when a background refresh changes another
   await expect.element(input()).toHaveValue("Unsent review note");
 });
 
-// regression: a source file's fold was keyed by the whole patch's hash, so any refresh dropped it
+// regression: a source file stays expanded when a background refresh changes another file
 it("keeps a source file expanded when a background refresh changes another file", async () => {
   setup({ paged: false });
   mocks.withTestFile = true;
@@ -642,22 +605,13 @@ it("keeps a source file expanded when a background refresh changes another file"
   container.className = "flex h-[700px] w-[900px]";
   await using screen = await render(backgroundTab(0), { container });
   await expect.element(screen.getByText("3 files", { exact: true })).toBeVisible();
-  const diffToggle = async (path: string) => {
-    const header = screen.getByText(path, { exact: true }).first();
-    await expect.element(header).toBeVisible();
-    const { host } = header.element().getRootNode() as ShadowRoot;
-    return page.elementLocator(host).getByRole("button", { name: /^(Expand|Collapse) diff$/ });
-  };
-  const toggle = await diffToggle("early-0.ts");
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
-  await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
 
   mocks.refreshed = true;
   await screen.rerender(backgroundTab(1));
 
   await expect.element(screen.getByText("4 files", { exact: true })).toBeVisible();
-  await expect.element(await diffToggle("early-0.ts")).toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
 });
 
 // Two short pages of a source and a test file each; the next page loads only through the file tree.
@@ -666,11 +620,9 @@ async function renderShortPages(stack: AsyncDisposableStack) {
   mocks.shortPages = true;
   window.localStorage.setItem("t3code.pullRequestFileTreeOpen", "false");
   mocks.viewedPaths = new Set(["late.ts"]);
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, diffFilesCollapsed: false });
   stack.defer(() => {
     window.localStorage.removeItem("t3code.diffHideTestFiles");
     window.localStorage.removeItem("t3code.pullRequestFileTreeOpen");
-    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   });
   stack.use(
     stubGlobal(
@@ -692,18 +644,12 @@ async function renderShortPages(stack: AsyncDisposableStack) {
     await expect.element(loadMore).not.toBeInTheDocument();
     await screen.getByRole("button", { name: "Hide file tree", exact: true }).click();
   };
-  const diffToggle = async (path: string) => {
-    const header = screen.getByText(path, { exact: true });
-    await expect.element(header).toBeVisible();
-    const { host } = header.element().getRootNode() as ShadowRoot;
-    return page.elementLocator(host).getByRole("button", { name: /^(Expand|Collapse) diff$/ });
-  };
-  return { screen, loadNextPage, diffToggle, tab };
+  return { screen, loadNextPage, tab };
 }
 
-it("keeps a later test file folded by hand through a refresh and bulk toggles while hidden", async () => {
+it("keeps a later test file accessible and expanded through filters and refresh", async () => {
   await using stack = new AsyncDisposableStack();
-  const { screen, loadNextPage, diffToggle, tab } = await renderShortPages(stack);
+  const { screen, loadNextPage, tab } = await renderShortPages(stack);
   await expect.element(screen.getByText("4 files", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("1 / 4", { exact: true })).toBeVisible();
   await loadNextPage();
@@ -711,26 +657,23 @@ it("keeps a later test file folded by hand through a refresh and bulk toggles wh
   await screen.getByRole("button", { name: "Show file tree", exact: true }).click();
   await screen.getByRole("treeitem", { name: "late.test.ts", exact: true }).click();
   await screen.getByRole("button", { name: "Hide file tree", exact: true }).click();
-  const lateTest = await diffToggle("late.test.ts");
-  await lateTest.click();
-  await expect.element(lateTest).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByText("late.test.ts", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
   await screen.getByRole("button", { name: "Filter files", exact: true }).click();
   await page.getByRole("menuitemcheckbox", { name: "Hide test files", exact: true }).click();
   await userEvent.keyboard("{Escape}");
   await expect.element(screen.getByText("1 / 2", { exact: true })).toBeVisible();
 
-  // A refresh drops the loaded later page, so the bulk toggles below run without it.
   await screen.rerender(tab(1));
   await expect
     .element(screen.getByRole("button", { name: "1 file hidden", exact: true }))
     .toBeVisible();
-  await screen.getByRole("button", { name: "Collapse all files", exact: true }).click();
-  await screen.getByRole("button", { name: "Expand all files", exact: true }).click();
   await loadNextPage();
   await screen.getByRole("button", { name: "2 files hidden", exact: true }).click();
 
   await expect.element(screen.getByText("4 files", { exact: true })).toBeVisible();
-  await expect.element(await diffToggle("late.test.ts")).toHaveAttribute("aria-expanded", "false");
+  await expect.element(screen.getByText("late.test.ts", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
 });
 
 it("never requests the diff of a selected commit the pull request no longer has", async () => {
@@ -1210,7 +1153,7 @@ it("keeps an unsaved edit to a review comment when a background refresh changes 
   await expect.element(input()).toHaveValue("Please rename this to total.");
 });
 
-it("keeps an expanded file expanded when remounted, as after a thread switch", async () => {
+it("renders files expanded when remounted, as after a thread switch", async () => {
   const { tab } = setup({ paged: false });
   // The fork opens the file tree by default; this test needs the whole diff surface.
   window.localStorage.setItem("t3code.pullRequestFileTreeOpen", "false");
@@ -1223,9 +1166,6 @@ it("keeps an expanded file expanded when remounted, as after a thread switch", a
     const container = document.createElement("div");
     container.className = "flex h-[700px] w-[900px]";
     await using screen = await render(tab(0), { container });
-    const expand = screen.getByRole("button", { name: "Expand diff", exact: true });
-    await expect.element(expand).toHaveAttribute("aria-expanded", "false");
-    await expand.click();
     await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
   }
 
@@ -1233,9 +1173,7 @@ it("keeps an expanded file expanded when remounted, as after a thread switch", a
   container.className = "flex h-[700px] w-[900px]";
   await using screen = await render(tab(0), { container });
   await expect.element(screen.getByText("1 file", { exact: true })).toBeVisible();
-  await expect
-    .element(screen.getByRole("button", { name: "Collapse diff", exact: true }))
-    .toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("three()", { exact: true })).toBeVisible();
 });
 
 it("comes back at the diff scroll position it left when remounted", async () => {
