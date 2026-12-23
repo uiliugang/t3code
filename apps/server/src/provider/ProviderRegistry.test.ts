@@ -25,6 +25,8 @@ import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
+import { ROUTINE_ATTRIBUTE } from "@t3tools/shared/routineSpan";
 import {
   EnvironmentId,
   ClaudeSettings,
@@ -5008,6 +5010,37 @@ it.layer(
               expect(refreshed?.updateState).toEqual(state);
             }).pipe(Effect.provide(runtimeServices));
           }),
+      );
+
+      it.effect("marks upsertProviders and syncProvider as routine spans", () =>
+        Effect.gen(function* () {
+          const snapshot = yield* Ref.make<ServerProvider>(codexUpdateSnapshot("current"));
+          const runtimeServices = yield* buildRegistryOverSnapshot(snapshot);
+          const spans: Array<Tracer.NativeSpan> = [];
+          const tracer = Tracer.make({
+            span: (options) => {
+              const span = new Tracer.NativeSpan(options);
+              spans.push(span);
+              return span;
+            },
+          });
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            yield* registry.setProviderMaintenanceActionState({
+              instanceIds: [instanceId],
+              action: "update",
+              state: makeUpdateState("queued"),
+            });
+            yield* registry.refresh(ProviderDriverKind.make("codex"));
+          }).pipe(Effect.withTracer(tracer), Effect.provide(runtimeServices));
+          for (const name of ["upsertProviders", "syncProvider"] as const) {
+            const matching = spans.filter((span) => span.name === name);
+            expect(matching.length).toBeGreaterThan(0);
+            expect(matching.every((span) => span.attributes.get(ROUTINE_ATTRIBUTE) === true)).toBe(
+              true,
+            );
+          }
+        }),
       );
     });
 

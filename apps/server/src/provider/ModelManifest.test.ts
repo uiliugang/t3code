@@ -5,6 +5,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
+import { ROUTINE_ATTRIBUTE } from "@t3tools/shared/routineSpan";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
@@ -268,6 +270,35 @@ describe("ModelManifest service", () => {
           prefix: "model-manifest-optout-test",
           response: () => Response.json(REMOTE_MANIFEST),
           settings: { enableProviderUpdateChecks: false },
+        }),
+      ),
+    ),
+  );
+
+  it.effect("marks ModelManifest.refresh as a routine span", () =>
+    Effect.gen(function* () {
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const refreshed = yield* Effect.gen(function* () {
+        const service = yield* ModelManifest.make;
+        return yield* service.refresh;
+      }).pipe(Effect.withTracer(tracer));
+      assert.deepStrictEqual(refreshed, REMOTE_MANIFEST);
+      const refreshSpans = spans.filter((span) => span.name === "ModelManifest.refresh");
+      assert.isAtLeast(refreshSpans.length, 1);
+      assert.isTrue(refreshSpans.every((span) => span.attributes.get(ROUTINE_ATTRIBUTE) === true));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerService({
+          prefix: "model-manifest-routine-span-test",
+          response: () => Response.json(REMOTE_MANIFEST),
         }),
       ),
     ),

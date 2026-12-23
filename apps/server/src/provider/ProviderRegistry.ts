@@ -742,7 +742,7 @@ export const layer = Layer.effect(
       };
     });
 
-    const upsertProviders = Effect.fn("upsertProviders")(function* (
+    const upsertProviders = Effect.fn("upsertProviders", { attributes: routineSpan })(function* (
       nextProviders: ReadonlyArray<ServerProvider>,
       options?: {
         readonly publish?: boolean;
@@ -816,7 +816,7 @@ export const layer = Layer.effect(
         );
       }
     });
-    const syncProvider = Effect.fn("syncProvider")(function* (
+    const syncProvider = Effect.fn("syncProvider", { attributes: routineSpan })(function* (
       provider: ServerProvider,
       options?: {
         readonly publish?: boolean;

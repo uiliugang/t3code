@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
@@ -106,6 +107,8 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
     readonly withWorktree?: boolean;
     readonly corruptPendingFile?: boolean;
     readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
+    readonly openSessionError?: ProviderAdapter.ProviderAdapterError;
+    readonly resumeThreadError?: ProviderAdapter.ProviderAdapterError;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -183,6 +186,7 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
   }> = [];
   const openCalls: Array<ProviderAdapter.ProviderAdapterOpenSessionInput> = [];
   const ensureCalls: Array<ProviderAdapter.ProviderAdapterEnsureThreadInput> = [];
+  const resumeCalls: Array<OrchestrationV2ProviderThread> = [];
   const startTurnCalls: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
 
   const driver = ProviderDriverKind.make("codex");
@@ -212,6 +216,7 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: Effect.fn("TestAdapter.openSession")(function* (input) {
       openCalls.push(input);
+      if (options.openSessionError !== undefined) return yield* options.openSessionError;
       const now = yield* DateTime.now;
       const events = yield* Queue.unbounded<
         ProviderAdapter.ProviderAdapterEvent,
@@ -264,7 +269,12 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
                 } satisfies OrchestrationV2ProviderThread),
           );
         },
-        resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+        resumeThread: ({ providerThread }) => {
+          resumeCalls.push(providerThread);
+          return options.resumeThreadError !== undefined
+            ? Effect.fail(options.resumeThreadError)
+            : Effect.succeed(providerThread);
+        },
         startTurn: (turn) =>
           Effect.gen(function* () {
             startTurnCalls.push(turn);
@@ -504,6 +514,7 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
     takeCalls,
     openCalls,
     ensureCalls,
+    resumeCalls,
     startTurnCalls,
     closeSession: () =>
       currentSessionQueue === undefined ? Effect.void : Queue.end(currentSessionQueue),
@@ -675,6 +686,86 @@ describe("ProviderTurnStartSetup & Recovery", () => {
         assert.equal(
           error?.failure?.message,
           `Setup script exited with 2 in '${ctx.worktreePath}'.`,
+        );
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("fails without retrying when the provider session reports no Antigravity models", () =>
+    Effect.gen(function* () {
+      const ctx = yield* setupRestoreContext({
+        openSessionError: new ProviderAdapter.ProviderAdapterOpenSessionError({
+          driver: ProviderDriverKind.make("codex"),
+          providerSessionId: ProviderSessionId.make("provider-session-no-models"),
+          cause: {
+            _tag: "AcpRequestError",
+            code: -32603,
+            errorMessage:
+              "Antigravity did not report any available models for this session. Check your connection and try again.",
+            data: { reason: "antigravity_no_available_models" },
+          },
+        }),
+      });
+      const threadId = ThreadId.make("thread-antigravity-no-models");
+      yield* ctx.createThread(threadId);
+
+      yield* ctx.send(threadId, "Continue");
+      assert.equal(yield* ctx.worker.drain(), 1);
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* ctx.worker.drain(), 0);
+      assert.lengthOf(ctx.openCalls, 1);
+      const projection = yield* ctx.orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.runs.at(-1)?.status, "failed");
+      const error = projection.turnItems.findLast((item) => item.type === "error");
+      assert.equal(
+        error?.failure?.message,
+        "Antigravity did not report any available models for this session. Check your connection and try again.",
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "preserves the native thread without retrying when resumeThread reports no Antigravity models",
+    () =>
+      Effect.gen(function* () {
+        const ctx = yield* setupRestoreContext({
+          resumeThreadError: new ProviderAdapter.ProviderAdapterResumeThreadError({
+            driver: ProviderDriverKind.make("codex"),
+            providerSessionId: ProviderSessionId.make("provider-session-no-models"),
+            providerThreadId: ProviderThreadId.make(
+              "provider-thread:thread-antigravity-resume-no-models",
+            ),
+            cause: {
+              _tag: "AcpRequestError",
+              code: -32603,
+              errorMessage:
+                "Antigravity did not report any available models for this session. Check your connection and try again.",
+              data: { reason: "antigravity_no_available_models" },
+            },
+          }),
+        });
+        const threadId = ThreadId.make("thread-antigravity-resume-no-models");
+        yield* ctx.createThread(threadId);
+        yield* ctx.send(threadId, "First");
+        yield* ctx.drainAll;
+        yield* ctx.emitTurnCompleted(threadId, "Done");
+        assert.lengthOf(ctx.ensureCalls, 1);
+
+        yield* ctx.closeSession();
+        yield* ctx.drainAll;
+        yield* ctx.send(threadId, "Second");
+        assert.equal(yield* ctx.worker.drain(), 1);
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* ctx.worker.drain(), 0);
+        assert.lengthOf(ctx.resumeCalls, 1);
+        assert.lengthOf(ctx.ensureCalls, 1);
+        const projection = yield* ctx.orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(projection.providerThreads, 1);
+        assert.notEqual(projection.providerThreads[0]?.status, "error");
+        assert.equal(projection.runs.at(-1)?.status, "failed");
+        const error = projection.turnItems.findLast((item) => item.type === "error");
+        assert.equal(
+          error?.failure?.message,
+          "Antigravity did not report any available models for this session. Check your connection and try again.",
         );
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

@@ -28,6 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -588,6 +589,40 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           ).toEqual(["default"]);
         }
       }),
+  );
+
+  it.effect.skipIf(windowsHost)("shares one in-flight model refresh across concurrent calls", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      yield* Effect.all([h.refresh(), h.refresh()], { concurrency: "unbounded" });
+
+      expect(h.launches.filter((launch) => launch.agent)).toHaveLength(1);
+      expect(h.acquisitions).toHaveLength(1);
+      expect(
+        (yield* h.readRequests).filter((request) => request.method === "initialize"),
+      ).toHaveLength(1);
+      yield* h.assertClosed;
+
+      yield* h.refresh();
+      expect(h.launches.filter((launch) => launch.agent)).toHaveLength(2);
+      expect(h.acquisitions).toHaveLength(2);
+      yield* h.assertClosed;
+    }),
+  );
+
+  it.effect.skipIf(windowsHost)("fails promptly when the driver scope is already closed", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const h = yield* makeHarness().pipe(Effect.provideService(Scope.Scope, scope));
+      yield* Scope.close(scope, Exit.void);
+
+      const error = yield* h.refresh().pipe(Effect.flip);
+      expect(error._tag).toBe("ProviderDriverError");
+      // Callers using Effect.ignore (e.g. installation listeners) must not be interrupted.
+      yield* h.refresh().pipe(Effect.ignore({ log: true }));
+      expect(h.launches).toHaveLength(0);
+      expect(h.acquisitions).toHaveLength(0);
+    }),
   );
 
   it.effect.skipIf(windowsHost)(

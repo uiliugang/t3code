@@ -28,6 +28,7 @@ import {
   resolveSelfInvocation,
 } from "@t3tools/shared/nodeRuntime";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -1245,7 +1246,7 @@ export const AntigravityDriver: ProviderDriver<
       ),
     });
 
-    const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(
+    const executeModelRefresh = Effect.fn("AntigravityDriver.executeModelRefresh")(
       function* () {
         const processScope = yield* Scope.make();
         yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
@@ -1302,6 +1303,40 @@ export const AntigravityDriver: ProviderDriver<
             }),
       ),
     );
+
+    let inFlightModelRefresh: Deferred.Deferred<void, ProviderDriverError> | undefined;
+
+    const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(function* () {
+      const shared = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const deferred = yield* Deferred.make<void, ProviderDriverError>();
+          if (inFlightModelRefresh !== undefined) return inFlightModelRefresh;
+          inFlightModelRefresh = deferred;
+          const fiber = yield* executeModelRefresh().pipe(Effect.forkIn(driverScope));
+          // `forkIn` returns an already-finished fiber for a closed scope, so observe the exit
+          // synchronously: onExit only runs for a fiber that starts, which would leak `deferred`.
+          fiber.addObserver((exit) => {
+            if (inFlightModelRefresh === deferred) {
+              inFlightModelRefresh = undefined;
+            }
+            Deferred.doneUnsafe(
+              deferred,
+              Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+                ? Exit.fail(
+                    new ProviderDriverError({
+                      driver: DRIVER,
+                      instanceId,
+                      detail: REFRESH_FAILED,
+                    }),
+                  )
+                : exit,
+            );
+          });
+          return deferred;
+        }),
+      );
+      return yield* Deferred.await(shared);
+    });
 
     return {
       instanceId,

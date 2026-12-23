@@ -43,6 +43,47 @@ const MAX_PROVIDER_FAILURE_CODE_LENGTH = 128;
 
 const DEFAULT_PROVIDER_FAILURE_MESSAGE = "Provider turn failed.";
 
+export const ANTIGRAVITY_NO_AVAILABLE_MODELS_REASON = "antigravity_no_available_models";
+
+const isAntigravityNoAvailableModelsCause = (cause: object): boolean => {
+  const record = cause as Record<string, unknown>;
+  if (record._tag !== "AcpRequestError" || record.code !== -32603) return false;
+  const data = record.data;
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    (data as Record<string, unknown>).reason === ANTIGRAVITY_NO_AVAILABLE_MODELS_REASON
+  );
+};
+
+function walkCauseChain(cause: unknown, visit: (cause: object) => boolean | void): void {
+  const seen = new Set<unknown>();
+  for (let depth = 0; depth < 16 && cause != null && !seen.has(cause); depth++) {
+    seen.add(cause);
+    try {
+      if (Cause.isCause(cause)) {
+        cause = Cause.squash(cause);
+        continue;
+      }
+      if (typeof cause !== "object") return;
+      if (visit(cause) === true) return;
+      cause = (cause as Record<string, unknown>).cause;
+    } catch {
+      return;
+    }
+  }
+}
+
+export function isAntigravityNoAvailableModelsError(cause: unknown): boolean {
+  let matched = false;
+  walkCauseChain(cause, (current) => {
+    if (!isAntigravityNoAvailableModelsCause(current)) return false;
+    matched = true;
+    return true;
+  });
+  return matched;
+}
+
 // Gateways answer an oversized body with a 413 page; resending the same history fails identically.
 const REQUEST_TOO_LARGE_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)?\s*)?413\b/iu;
 const REQUEST_TOO_LARGE_REASON = /\b(?:Request Entity|Payload|Content) Too Large\b/u;
@@ -113,7 +154,6 @@ function curatedCauseMessages(cause: unknown): {
   readonly known: string | undefined;
   readonly category: string | undefined;
 } {
-  const seen = new Set<unknown>();
   let category: (typeof PROVIDER_FAILURE_CATEGORIES)[string];
   let reason: string | undefined;
   const categoryMessage = () => {
@@ -122,132 +162,122 @@ function curatedCauseMessages(cause: unknown): {
       ? `${category.summary}: ${reason}. ${category.guidance}`
       : `${category.summary}. ${category.guidance}`;
   };
-  for (let depth = 0; depth < 16 && cause != null && !seen.has(cause); depth++) {
-    seen.add(cause);
-    try {
-      if (Cause.isCause(cause)) {
-        cause = Cause.squash(cause);
-        continue;
+  let curated:
+    | { readonly known: string | undefined; readonly category: string | undefined }
+    | undefined;
+  const finish = (known: string | undefined) => {
+    curated = { known, category: categoryMessage() };
+    return true;
+  };
+  walkCauseChain(cause, (step) => {
+    const record = step as Record<string, unknown>;
+    const tag = record._tag;
+    switch (tag) {
+      case "ContextHandoffBudgetError":
+        return finish(new ContextHandoffBudgetError().message);
+      case "ContextHandoffBackgroundWorkError":
+        return finish(new ContextHandoffBackgroundWorkError().message);
+      case "AcpModelSelectionError":
+      case "ClaudeBackgroundWorkBlocksQueryReplacementError":
+      case "ClaudeAppendSystemPromptFileError":
+      case "ClaudeAppendSystemPromptMissingValueError":
+      case "ClaudeSettingsLaunchArgError":
+      case "ClaudeMcpRegistrationTimeoutError":
+      case "ClaudeCodeRootRefusalError":
+      case "ClaudeCodeStartupExitError":
+      case "ClaudeConversationNotFoundError":
+      case "CursorModelUnavailableError":
+      case "CodexGoalObjectiveTooLongError":
+      case "CodexAppServerUnresponsiveError":
+      case "CodexAppServerRetiredError":
+      case "ProviderSetupError":
+      case "ProviderAdapterThreadInUseError":
+      case "ProviderCompactionUnsupportedError":
+        return finish(stringField(step, "message"));
+      case "CodexAppServerRequestError": {
+        // Only Codex's fixed-shape goal validation and managed-requirements
+        // text is actionable and safe to show; other request error text stays hidden.
+        const rejection = stringField(step, "message");
+        if (
+          record.method === "thread/goal/set" &&
+          rejection !== undefined &&
+          CODEX_GOAL_VALIDATION_MESSAGE.test(rejection)
+        ) {
+          return finish(`Codex rejected the goal: ${rejection}.`);
+        }
+        const access =
+          rejection === undefined ? null : CODEX_ACCESS_REQUIREMENT_REJECTION.exec(rejection);
+        if (access !== null) {
+          return finish(
+            `Codex's managed requirements do not allow \`${access[1]}\` \`${access[2]}\`, which this thread's access mode uses. Switch the thread to an access mode the policy allows.`,
+          );
+        }
+        const profile =
+          rejection === undefined ? null : CODEX_PERMISSION_PROFILE_REJECTION.exec(rejection);
+        if (profile !== null) {
+          return finish(
+            `Codex's managed requirements do not allow the \`${profile[1]}\` permission profile, which this thread's access mode uses. Switch the thread to an access mode the policy allows.`,
+          );
+        }
+        break;
       }
-      if (typeof cause !== "object") break;
-      const tag = (cause as Record<string, unknown>)._tag;
-      switch (tag) {
-        case "ContextHandoffBudgetError":
-          return { known: new ContextHandoffBudgetError().message, category: categoryMessage() };
-        case "ContextHandoffBackgroundWorkError":
-          return {
-            known: new ContextHandoffBackgroundWorkError().message,
-            category: categoryMessage(),
-          };
-        case "AcpModelSelectionError":
-        case "ClaudeBackgroundWorkBlocksQueryReplacementError":
-        case "ClaudeAppendSystemPromptFileError":
-        case "ClaudeAppendSystemPromptMissingValueError":
-        case "ClaudeSettingsLaunchArgError":
-        case "ClaudeMcpRegistrationTimeoutError":
-        case "ClaudeCodeRootRefusalError":
-        case "ClaudeCodeStartupExitError":
-        case "ClaudeConversationNotFoundError":
-        case "CursorModelUnavailableError":
-        case "CodexGoalObjectiveTooLongError":
-        case "CodexAppServerUnresponsiveError":
-        case "CodexAppServerRetiredError":
-        case "ProviderSetupError":
-        case "ProviderAdapterThreadInUseError":
-        case "ProviderCompactionUnsupportedError":
-          return { known: stringField(cause, "message"), category: categoryMessage() };
-        case "CodexAppServerRequestError": {
-          // Only Codex's fixed-shape goal validation and managed-requirements
-          // text is actionable and safe to show; other request error text stays hidden.
-          const rejection = stringField(cause, "message");
-          if (
-            (cause as Record<string, unknown>).method === "thread/goal/set" &&
-            rejection !== undefined &&
-            CODEX_GOAL_VALIDATION_MESSAGE.test(rejection)
-          ) {
-            return { known: `Codex rejected the goal: ${rejection}.`, category: categoryMessage() };
-          }
-          const access =
-            rejection === undefined ? null : CODEX_ACCESS_REQUIREMENT_REJECTION.exec(rejection);
-          if (access !== null) {
-            return {
-              known: `Codex's managed requirements do not allow \`${access[1]}\` \`${access[2]}\`, which this thread's access mode uses. Switch the thread to an access mode the policy allows.`,
-              category: categoryMessage(),
-            };
-          }
-          const profile =
-            rejection === undefined ? null : CODEX_PERMISSION_PROFILE_REJECTION.exec(rejection);
-          if (profile !== null) {
-            return {
-              known: `Codex's managed requirements do not allow the \`${profile[1]}\` permission profile, which this thread's access mode uses. Switch the thread to an access mode the policy allows.`,
-              category: categoryMessage(),
-            };
-          }
+      case "CommandExecutionError": {
+        // Only OpenCode's fixed-shape goal text is shown; other command output stays hidden.
+        const rejection = stringField(step, "message");
+        if (record.command !== "goal" || rejection === undefined) {
           break;
         }
-        case "CommandExecutionError": {
-          // Only OpenCode's fixed-shape goal text is shown; other command output stays hidden.
-          const rejection = stringField(cause, "message");
-          if ((cause as Record<string, unknown>).command !== "goal" || rejection === undefined) {
-            break;
-          }
-          if (OPENCODE_GOAL_LENGTH_REJECTION.test(rejection)) {
-            return {
-              known: `OpenCode rejected the goal: ${rejection} Shorten it and send /goal again.`,
-              category: categoryMessage(),
-            };
-          }
-          if (rejection === "No paused goal to resume.") {
-            return { known: "OpenCode has no paused goal to resume.", category: categoryMessage() };
-          }
-          break;
+        if (OPENCODE_GOAL_LENGTH_REJECTION.test(rejection)) {
+          return finish(
+            `OpenCode rejected the goal: ${rejection} Shorten it and send /goal again.`,
+          );
         }
-        case "AcpProcessExitedError":
-        case "CodexAppServerProcessExitedError": {
-          const exit = `provider process exited${processExitStatus(cause)}`;
-          const stage = category === undefined ? `The ${exit}` : `${category.summary}: the ${exit}`;
-          const guidance = providerProcessExitGuidance((cause as Record<string, unknown>).stderr);
-          return {
-            known: `${stage}. ${guidance}`,
-            category: categoryMessage(),
-          };
+        if (rejection === "No paused goal to resume.") {
+          return finish("OpenCode has no paused goal to resume.");
         }
-        // ACP reserves -32000 for auth_required; the agent's own text is not shown.
-        case "AcpRequestError":
-          if ((cause as Record<string, unknown>).code !== -32000) break;
-          return {
-            known:
-              "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
-            category: categoryMessage(),
-          };
-        case "ContextHandoffDeliveryUncertainError":
-          return {
-            known:
-              "T3 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.",
-            category: categoryMessage(),
-          };
-        case "ProviderAdapterProtocolError": {
-          const typedReason = (cause as Record<string, unknown>).reason;
-          if (
-            category !== undefined &&
-            typeof typedReason === "string" &&
-            Object.hasOwn(PROVIDER_FAILURE_REASONS, typedReason)
-          ) {
-            reason ??= PROVIDER_FAILURE_REASONS[typedReason as ProviderAdapterFailureReason];
-          }
-          break;
-        }
+        break;
       }
-      if (typeof tag === "string" && Object.hasOwn(PROVIDER_FAILURE_CATEGORIES, tag)) {
-        category = PROVIDER_FAILURE_CATEGORIES[tag];
-        reason = undefined;
+      case "AcpProcessExitedError":
+      case "CodexAppServerProcessExitedError": {
+        const exit = `provider process exited${processExitStatus(step)}`;
+        const stage = category === undefined ? `The ${exit}` : `${category.summary}: the ${exit}`;
+        const guidance = providerProcessExitGuidance(record.stderr);
+        return finish(`${stage}. ${guidance}`);
       }
-      cause = (cause as Record<string, unknown>).cause;
-    } catch {
-      break;
+      // ACP reserves -32000 for auth_required; the agent's own text is not shown.
+      case "AcpRequestError":
+        if (isAntigravityNoAvailableModelsCause(step)) {
+          return finish(
+            "Antigravity did not report any available models for this session. Check your connection and try again.",
+          );
+        }
+        if (record.code !== -32000) break;
+        return finish(
+          "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
+        );
+      case "ContextHandoffDeliveryUncertainError":
+        return finish(
+          "T3 could not confirm whether conversation history reached the provider. Retry the turn to recover the session.",
+        );
+      case "ProviderAdapterProtocolError": {
+        const typedReason = record.reason;
+        if (
+          category !== undefined &&
+          typeof typedReason === "string" &&
+          Object.hasOwn(PROVIDER_FAILURE_REASONS, typedReason)
+        ) {
+          reason ??= PROVIDER_FAILURE_REASONS[typedReason as ProviderAdapterFailureReason];
+        }
+        break;
+      }
     }
-  }
-  return { known: undefined, category: categoryMessage() };
+    if (typeof tag === "string" && Object.hasOwn(PROVIDER_FAILURE_CATEGORIES, tag)) {
+      category = PROVIDER_FAILURE_CATEGORIES[tag];
+      reason = undefined;
+    }
+    return false;
+  });
+  return curated ?? { known: undefined, category: categoryMessage() };
 }
 
 // Only the structured status; stderr and the spawner cause can carry provider output.

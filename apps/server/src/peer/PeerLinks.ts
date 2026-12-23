@@ -256,6 +256,11 @@ const connectionCode = (cause: unknown) =>
     .map((error) => (Predicate.hasProperty(error, "code") ? error.code : undefined))
     .find(Predicate.isString);
 
+/** HTTP statuses a gateway or offline origin returns instead of a T3 Code answer. */
+const GATEWAY_OFFLINE_STATUSES: ReadonlySet<number> = new Set([
+  502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 530,
+]);
+
 /** Why `origin` did not answer as T3 Code, short enough for a toast. Never echoes a body. */
 const probeFailure = (
   origin: string,
@@ -270,11 +275,19 @@ const probeFailure = (
   if (Cause.isTimeoutError(error)) {
     return unreachable(`${origin} did not answer within ${Duration.toSeconds(timeout)} seconds.`);
   }
-  if (HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError") {
-    const code = connectionCode(error.reason.cause);
-    return unreachable(
-      code === undefined ? `${origin} did not answer.` : `${origin} did not answer (${code}).`,
-    );
+  if (HttpClientError.isHttpClientError(error)) {
+    const status = error.response?.status;
+    if (status !== undefined && GATEWAY_OFFLINE_STATUSES.has(status)) {
+      return unreachable(
+        `${origin} answered HTTP ${status} (origin unreachable or gateway unavailable).`,
+      );
+    }
+    if (error.reason._tag === "TransportError") {
+      const code = connectionCode(error.reason.cause);
+      return unreachable(
+        code === undefined ? `${origin} did not answer.` : `${origin} did not answer (${code}).`,
+      );
+    }
   }
   return new PeerLinkError({
     reason: "not_a_t3_environment",

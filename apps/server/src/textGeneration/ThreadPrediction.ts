@@ -188,10 +188,15 @@ const make = Effect.gen(function* () {
               Effect.timeoutOption(NATIVE_SUGGESTION_HEAD_START),
             );
             if (Option.isSome(early)) return early.value ?? (yield* modelBestEffort);
-            return yield* Effect.race(
-              Fiber.join(pending).pipe(Effect.flatMap(Effect.fromNullishOr)),
-              modelBestEffort.pipe(Effect.flatMap(Effect.fromNullishOr)),
-            ).pipe(Effect.orElseSucceed(() => null));
+            return yield* Effect.raceFirst(
+              Fiber.join(pending).pipe(
+                Effect.filterOrElse(
+                  (value): value is string => value !== null,
+                  () => Effect.never,
+                ),
+              ),
+              modelBestEffort,
+            );
           }),
         );
       } else {

@@ -8,6 +8,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
+import { ROUTINE_ATTRIBUTE } from "@t3tools/shared/routineSpan";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as ServerConfig from "../config.ts";
 import * as SkillPackages from "./SkillPackages.ts";
@@ -546,5 +547,37 @@ it.effect("emits a single SkillPackages.copy span across nested directories", ()
     const copySpans = spans.filter((span) => span.name === "SkillPackages.copy");
     expect(copySpans).toHaveLength(1);
     expect(copySpans[0]?.status._tag).toBe("Ended");
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("marks SkillPackages.metadata as a routine span", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-metadata-span-" });
+    yield* fs.writeFileString(
+      `${directory}/SKILL.md`,
+      "---\nname: metadata-skill\ndescription: Metadata skill\n---\n",
+    );
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    const metadata = yield* Effect.gen(function* () {
+      const packages = yield* SkillPackages.SkillPackages;
+      return yield* packages.metadata(directory);
+    }).pipe(
+      Effect.withTracer(tracer),
+      Effect.provide(
+        SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+      ),
+    );
+    expect(metadata).toEqual({ name: "metadata-skill", description: "Metadata skill" });
+    const metadataSpans = spans.filter((span) => span.name === "SkillPackages.metadata");
+    expect(metadataSpans).toHaveLength(1);
+    expect(metadataSpans[0]?.attributes.get(ROUTINE_ATTRIBUTE)).toBe(true);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
