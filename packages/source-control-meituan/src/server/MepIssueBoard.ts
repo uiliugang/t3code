@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Hash from "effect/Hash";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Host from "@t3tools/source-control-core/server/SourceControlHost";
 import type * as Provider from "@t3tools/source-control-core/server/SourceControlProvider";
@@ -91,7 +92,8 @@ export function mepSubtypeOptions(stdout: string): IssueOption[] {
   if (single) return [{ value: single, label: single }];
   const section = /请选择子类型[：:]\s*\n([\s\S]*?)(?:\n请输入|$)/u.exec(clean)?.[1];
   if (!section) return [];
-  const options: Array<IssueOption & { readonly isDefault: boolean }> = [];
+  const defaults: IssueOption[] = [];
+  const rest: IssueOption[] = [];
   const seen = new Set<string>();
   for (const match of section.matchAll(/^\s+\d+\.\s+(.+?)\s*$/gmu)) {
     const raw = match[1]!.trim();
@@ -99,16 +101,35 @@ export function mepSubtypeOptions(stdout: string): IssueOption[] {
     const label = raw.replace(/\s*\[默认\]\s*$/u, "").trim();
     if (!label || seen.has(label)) continue;
     seen.add(label);
-    options.push({ value: label, label, isDefault });
+    (isDefault ? defaults : rest).push({ value: label, label });
   }
-  return [
-    ...options.filter((option) => option.isDefault),
-    ...options.filter((option) => !option.isDefault),
-  ].map(({ value, label }) => ({ value, label }));
+  return [...defaults, ...rest];
+}
+
+function mepResolvedSubtype(
+  stdout: string,
+): { readonly name: string; readonly id: string } | undefined {
+  const match = /^\s*子类型[：:]\s*(.+?)\s*\(ID[：:]\s*([1-9]\d*)\)\s*$/mu.exec(stripAnsi(stdout));
+  return match ? { name: match[1]!.trim(), id: match[2]! } : undefined;
 }
 
 export function mepResolvedSubtypeId(stdout: string): string | undefined {
-  return /^\s*子类型[：:]\s*.+?\s*\(ID[：:]\s*([1-9]\d*)\)\s*$/mu.exec(stripAnsi(stdout))?.[1];
+  return mepResolvedSubtype(stdout)?.id;
+}
+
+function mepFilterSubtypeIds(stdout: string, label: string): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const match of stripAnsi(stdout).matchAll(
+    /^\s+\d+\.\s+(.+?)\s+\(value: ([1-9]\d*)\)\s*$/gmu,
+  )) {
+    if (match[1]!.trim() !== label) continue;
+    const id = match[2]!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
 }
 
 export function mepRequiredFields(output: string): string[] {
@@ -353,47 +374,105 @@ export const make = Effect.gen(function* () {
       timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
     },
   );
+  const filterSubtypesCache = yield* Cache.makeWith(
+    ({ payload }: MepMetadataKey<{ cwd: string; scope: string }>) =>
+      run(payload.cwd, ["filter-options", "query", "--type", "subtype", "--space", payload.scope]),
+    {
+      capacity: 64,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
+    },
+  );
+  const probeRequiredFields = Effect.fn("MepIssueBoard.probeRequiredFields")(function* (
+    cwd: string,
+    scope: string,
+    type: string,
+    subtypeArg: string,
+    expectedName?: string,
+  ) {
+    // An empty title makes ones2 --yes exit before writing, even when all other fields have defaults.
+    for (let attempt = 0; ; attempt++) {
+      const probe = yield* execute(cwd, [
+        "workitem-create",
+        "--type",
+        type,
+        "--project-id",
+        scope,
+        "--subtype",
+        subtypeArg,
+        "--title",
+        "",
+        "--yes",
+      ]);
+      const cleanStdout = stripAnsi(probe.stdout);
+      // Check missing-subtype before required fields: single-subtype types still print fields after fallback.
+      if (/未找到子类型/u.test(cleanStdout)) {
+        return { _tag: "not-found" as const };
+      }
+      const resolved = mepResolvedSubtype(cleanStdout);
+      if (expectedName && resolved && resolved.name !== expectedName) {
+        return { _tag: "name-mismatch" as const };
+      }
+      const required = mepRequiredFields(cleanStdout);
+      if (probe.exitCode !== 0 && required.length > 0 && /标题|无法创建/u.test(probe.stderr)) {
+        return {
+          _tag: "ok" as const,
+          required,
+          subtypeId: resolved?.id ?? (/^[1-9]\d*$/u.test(subtypeArg) ? subtypeArg : undefined),
+        };
+      }
+      if (attempt === 0 && isTransientMepFailure(probe.stderr)) continue;
+      return yield* new RequirementIssueError({
+        operation: "metadata",
+        reason: "unavailable",
+        cause: new Error(mepFailureSummary(probe.exitCode, probe.stderr)),
+      });
+    }
+  });
   const requiredFieldsCache = yield* Cache.makeWith(
     ({ payload }: MepMetadataKey<{ cwd: string; scope: string; type: string; subtype: string }>) =>
       Effect.gen(function* () {
-        // An empty title makes ones2 --yes exit before writing, even when all other fields have defaults.
-        for (let attempt = 0; ; attempt++) {
-          const probe = yield* execute(payload.cwd, [
-            "workitem-create",
-            "--type",
-            payload.type,
-            "--project-id",
-            payload.scope,
-            "--subtype",
-            payload.subtype,
-            "--title",
-            "",
-            "--yes",
-          ]);
-          const cleanStdout = stripAnsi(probe.stdout);
-          const required = mepRequiredFields(cleanStdout);
-          if (probe.exitCode !== 0 && required.length > 0 && /标题|无法创建/u.test(probe.stderr)) {
-            return {
-              required,
-              subtypeId:
-                mepResolvedSubtypeId(cleanStdout) ??
-                (/^[1-9]\d*$/u.test(payload.subtype) ? payload.subtype : undefined),
-            };
-          }
-          if (/未找到子类型/u.test(cleanStdout)) {
-            return yield* new RequirementIssueError({
-              operation: "metadata",
-              reason: "validation",
-              fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
-            });
-          }
-          if (attempt === 0 && isTransientMepFailure(probe.stderr)) continue;
-          return yield* new RequirementIssueError({
-            operation: "metadata",
-            reason: "unavailable",
-            cause: new Error(mepFailureSummary(probe.exitCode, probe.stderr)),
-          });
+        const isNumericSubtype = /^[1-9]\d*$/u.test(payload.subtype);
+        // ones2 parses --subtype with parseInt first, so digit-prefixed names fail name lookup;
+        // substring matching can also hit an earlier longer subtype name.
+        const startsWithDigit = !isNumericSubtype && /^\s*[+-]?\d/u.test(payload.subtype);
+        const direct = startsWithDigit
+          ? ({ _tag: "not-found" } as const)
+          : yield* probeRequiredFields(
+              payload.cwd,
+              payload.scope,
+              payload.type,
+              payload.subtype,
+              isNumericSubtype ? undefined : payload.subtype,
+            );
+        if (direct._tag === "ok") {
+          return { required: direct.required, subtypeId: direct.subtypeId };
         }
+        if (!isNumericSubtype && (startsWithDigit || direct._tag === "name-mismatch")) {
+          const filterStdout = yield* Cache.get(
+            filterSubtypesCache,
+            new MepMetadataKey(encodeCacheKey([payload.cwd, payload.scope]), {
+              cwd: payload.cwd,
+              scope: payload.scope,
+            }),
+          ).pipe(Effect.orElseSucceed(() => ""));
+          for (const candidateId of mepFilterSubtypeIds(filterStdout, payload.subtype)) {
+            const probed = yield* probeRequiredFields(
+              payload.cwd,
+              payload.scope,
+              payload.type,
+              candidateId,
+              payload.subtype,
+            );
+            if (probed._tag === "ok") {
+              return { required: probed.required, subtypeId: probed.subtypeId };
+            }
+          }
+        }
+        return yield* new RequirementIssueError({
+          operation: "metadata",
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
       }),
     {
       capacity: 128,
@@ -729,6 +808,21 @@ export const make = Effect.gen(function* () {
           reason: "validation",
           fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
         });
+      const cachedRequired = yield* Cache.getSuccess(
+        requiredFieldsCache,
+        new MepMetadataKey(
+          encodeCacheKey([input.cwd, input.source.scope, input.type, input.subtype]),
+          {
+            cwd: input.cwd,
+            scope: input.source.scope,
+            type: input.type,
+            subtype: input.subtype,
+          },
+        ),
+      );
+      const subtypeArg = Option.isSome(cachedRequired)
+        ? (cachedRequired.value.subtypeId ?? input.subtype)
+        : input.subtype;
       const args = [
         "workitem-create",
         "--type",
@@ -736,7 +830,7 @@ export const make = Effect.gen(function* () {
         "--project-id",
         input.source.scope,
         "--subtype",
-        input.subtype,
+        subtypeArg,
         "--title",
         input.title,
         "--desc",
@@ -756,10 +850,18 @@ export const make = Effect.gen(function* () {
       const stdout = yield* run(input.cwd, args, true).pipe(
         Effect.ensuring(Cache.invalidateAll(searchCache)),
       );
+      const cleanStdout = stripAnsi(stdout);
       // ones2 has no JSON create result; verify its returned id through the structured detail command.
-      const id = /^\s*工作项 ID[：:]\s+([1-9]\d*)\s*$/mu.exec(stripAnsi(stdout))?.[1];
-      if (!id)
+      const id = /^\s*工作项 ID[：:]\s+([1-9]\d*)\s*$/mu.exec(cleanStdout)?.[1];
+      if (!id) {
+        if (/未找到子类型/u.test(cleanStdout))
+          return yield* new RequirementIssueError({
+            operation: "create",
+            reason: "validation",
+            fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+          });
         return yield* new RequirementIssueError({ operation: "create", reason: "outcome-unknown" });
+      }
       return yield* read({
         cwd: input.cwd,
         source: input.source,
