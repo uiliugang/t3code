@@ -175,6 +175,14 @@ it.effect.each(["notes", "web"] as const)(
   (refProject) =>
     Effect.gen(function* () {
       let body = "Old description";
+      const forgetScopes: Array<
+        | {
+            readonly repository?: string;
+            readonly number?: number;
+            readonly preserveAuth?: boolean;
+          }
+        | undefined
+      > = [];
       const service = yield* makeService({
         projects: [
           project({ id: "notes", title: "notes", workspaceRoot: "/notes" }),
@@ -183,6 +191,10 @@ it.effect.each(["notes", "web"] as const)(
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
             getChangeRequest: () => Effect.sync(() => hostedChangeRequest(body)),
+            forgetChangeRequestReads: (scope) =>
+              Effect.sync(() => {
+                forgetScopes.push(scope);
+              }),
           }),
         ],
       });
@@ -198,6 +210,13 @@ it.effect.each(["notes", "web"] as const)(
       body = "New description";
       yield* service.refreshAfterTurn("notes" as ProjectId);
       assert.strictEqual((yield* service.detail(ref)).body, "New description");
+      assert.isTrue(
+        forgetScopes.some(
+          (scope) => scope?.repository === undefined && scope?.preserveAuth === true,
+        ),
+      );
+      yield* service.invalidate({});
+      assert.strictEqual(forgetScopes.at(-1), undefined);
     }),
 );
 
@@ -5638,6 +5657,36 @@ it.effect("authorizes cold source reads with paginated paths without fetching pa
     }
     assert.deepStrictEqual(pages, [undefined, "next"]);
     assert.deepStrictEqual(contents, ["before.ts->after.ts", "gone.ts->gone.ts"]);
+  }),
+);
+
+it.effect("rejects diffFileContents before reading activity or diff on unsupported hosts", () =>
+  Effect.gen(function* () {
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestActivity: () => Effect.die("Unsupported host must not read activity"),
+          getDiff: () => Effect.die("Unsupported host must not read diff"),
+          getDiffFilePaths: () => Effect.die("Unsupported host must not list diff file paths"),
+        }),
+      ],
+    });
+    const error = yield* service
+      .diffFileContents({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+        commit: "a".repeat(40),
+        changeType: "change",
+        oldPath: "a.ts",
+        newPath: "a.ts",
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(error._tag, "PullRequestOperationError");
+    if (error._tag === "PullRequestOperationError") {
+      assert.strictEqual(error.detail, "This host cannot expand unchanged pull request lines.");
+    }
   }),
 );
 

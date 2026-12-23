@@ -502,11 +502,13 @@ export interface PullRequestProviderApi {
   /**
    * For a provider that holds change request reads of its own: called when the service drops its
    * reads, so a refresh or a finished turn reaches the host. No scope forgets everything; a scope
-   * without a number forgets the repository's change requests.
+   * without a number forgets the repository's change requests; `preserveAuth` drops change request
+   * reads while keeping cached authentication probes.
    */
   readonly forgetChangeRequestReads?: (scope?: {
-    readonly repository: string;
+    readonly repository?: string;
     readonly number?: number;
+    readonly preserveAuth?: boolean;
   }) => Effect.Effect<void>;
 
   readonly getChangeRequestPreview?: (

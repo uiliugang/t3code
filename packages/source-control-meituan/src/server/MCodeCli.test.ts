@@ -284,6 +284,10 @@ describe("MCodeCli read cache", () => {
         expect(error.reason).toBe("not-found");
         expect(error.meituanSignIn).toBeUndefined();
         expect(yield* cli.cacheRevision()).toBe(revisionBefore);
+        yield* cli.invalidate(undefined, { preserveAuth: true });
+        expect(yield* cli.cacheRevision()).toBe(revisionBefore);
+        yield* cli.invalidate();
+        expect(yield* cli.cacheRevision()).toBe(revisionBefore + 1);
       }).pipe(
         Effect.provide(
           layerFor((input) => {

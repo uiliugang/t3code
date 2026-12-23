@@ -543,13 +543,19 @@ describe("Meituan pull requests", () => {
         expect(detail.viewerPermissions.verdicts).toEqual(["comment"]);
         expect(authCalls).toBe(3);
 
-        // Repo-scoped invalidation clears repository reads without dropping auth; global refresh drops auth too.
+        // Repo-scoped and preserveAuth invalidations clear PR reads without dropping auth; global refresh drops auth too.
         yield* provider.getChangeRequestSummary!(repositoryRef);
         yield* provider.getChangeRequestSummary!(repositoryRef);
         expect(repoViewCalls).toBe(1);
         yield* provider.forgetChangeRequestReads!({ repository: repositoryRef.repository });
         yield* provider.getChangeRequestSummary!(repositoryRef);
         expect(repoViewCalls).toBe(2);
+        expect(yield* provider.getViewer({ cwd: "/repo-d" })).toBe("author");
+        expect(authCalls).toBe(3);
+
+        yield* provider.forgetChangeRequestReads!({ preserveAuth: true });
+        yield* provider.getChangeRequestSummary!(repositoryRef);
+        expect(repoViewCalls).toBe(3);
         expect(yield* provider.getViewer({ cwd: "/repo-d" })).toBe("author");
         expect(authCalls).toBe(3);
 
@@ -818,17 +824,27 @@ describe("Meituan pull requests", () => {
       }),
   );
 
-  it.effect("reports hasReviewers on getChangeRequestSummary", () =>
+  it.effect("reports hasReviewers and headSha on getChangeRequestSummary", () =>
     Effect.gen(function* () {
       const provider = yield* Provider.make.pipe(
         Effect.provide(
-          layerFor(() =>
+          layerFor((input) =>
             Effect.succeed(
               TestHost.processOutput(
-                JSON.stringify({
-                  ...pullRequest,
-                  reviewers: [{ mis: "carol", name: "Carol", approved: false, action: "NULL" }],
-                }),
+                JSON.stringify(
+                  input.args.includes("43")
+                    ? {
+                        ...pullRequest,
+                        id: 43,
+                        fromRef: { ...pullRequest.fromRef, commitId: "  " },
+                      }
+                    : {
+                        ...pullRequest,
+                        reviewers: [
+                          { mis: "carol", name: "Carol", approved: false, action: "NULL" },
+                        ],
+                      },
+                ),
               ),
             ),
           ),
@@ -836,6 +852,9 @@ describe("Meituan pull requests", () => {
       );
       const summary = yield* provider.getChangeRequestSummary!(repositoryRef);
       expect(summary.hasReviewers).toBe(true);
+      expect(summary.headSha).toBe(pullRequest.fromRef.commitId);
+      const withoutSha = yield* provider.getChangeRequestSummary!({ ...repositoryRef, number: 43 });
+      expect(withoutSha.headSha).toBeUndefined();
     }),
   );
 });

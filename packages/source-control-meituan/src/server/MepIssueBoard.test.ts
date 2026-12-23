@@ -65,6 +65,12 @@ describe("MEP issue board", () => {
   );
   it("extracts structured payloads and creatable subtypes from workitem-create output", () => {
     expect(Board.mepIssueJson('Progress\n[\n{"id":1}\n]\n')).toBe('[\n{"id":1}\n]');
+    expect(
+      Board.mepIssueJson(
+        '\u001b[?25l⠋ 正在查询...\r\u001b[2K\u001b[?25h[INFO] ready\n[1] 正在拉取列表...\n[\n{"id":1,"title":"[tag] \\"ok\\""}\n]\n发现新版本 1.0.60\n',
+      ),
+    ).toBe('[\n{"id":1,"title":"[tag] \\"ok\\""}\n]');
+    expect(Board.mepIssueJson("[INFO] ready\n未找到匹配的工作项\n[TIP] 发现新版本\n")).toBe("");
     expect(Board.mepIssueJson("No payload")).toBe("");
     expect(
       Board.mepSubtypeOptions(
@@ -600,7 +606,9 @@ describe("MEP issue board", () => {
                   calls.push(input.args);
                   if (input.args.at(-1)?.includes('"IS_NULL"'))
                     return Effect.succeed(
-                      TestHost.processOutput("已加载 1 个筛选条件（--cond）\n未找到匹配的工作项\n"),
+                      TestHost.processOutput(
+                        "[INFO] 已加载 1 个筛选条件（--cond）\n\u001b[33m未找到匹配的工作项\u001b[0m\n[TIP] 发现新版本 1.0.60\n",
+                      ),
                     );
                   return Effect.succeed(
                     TestHost.processOutput(

@@ -73,9 +73,62 @@ const encodeCacheKey = Schema.encodeSync(
   Schema.fromJsonString(Schema.Array(Schema.Union([Schema.String, Schema.Array(Schema.String)]))),
 );
 
+const ANSI_ESCAPE = new RegExp("\\u001b\\[[0-9;?]*[A-Za-z]", "gu");
+
+function cleanMepStdout(stdout: string): string {
+  return stdout
+    .replaceAll("\r\n", "\n")
+    .replace(ANSI_ESCAPE, "")
+    .replace(/^[^\n]*\r/gmu, "");
+}
+
+function findBalancedJsonEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index++) {
+    const char = text[index]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+    } else if (char === "{" || char === "[") {
+      depth += 1;
+    } else if (char === "}" || char === "]") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
 export function mepIssueJson(stdout: string): string {
-  const start = stdout.search(/^[[{]/mu);
-  return start < 0 ? "" : stdout.slice(start).trim();
+  const cleaned = cleanMepStdout(stdout);
+  for (const match of cleaned.matchAll(/^[[{]/gmu)) {
+    const start = match.index;
+    const end = findBalancedJsonEnd(cleaned, start);
+    if (end < 0 || !/^[ \t]*(?:\n|$)/u.test(cleaned.slice(end + 1))) continue;
+    const candidate = cleaned.slice(start, end + 1);
+    try {
+      JSON.parse(candidate);
+      return candidate;
+    } catch {
+      // Ignore bracketed log prefixes such as `[INFO] ...` before the JSON payload.
+    }
+  }
+  return "";
+}
+
+function isEmptyMepSearchOutput(stdout: string): boolean {
+  return /^\s*未找到匹配的工作项\s*$/mu.test(cleanMepStdout(stdout));
 }
 
 const ANSI_ESCAPE = new RegExp("\\u001b\\[[0-9;]*[A-Za-z]", "gu");
@@ -643,8 +696,7 @@ export const make = Effect.gen(function* () {
       );
     const stdout = yield* run(input.cwd, args);
     const payload = mepIssueJson(stdout);
-    if (!payload && /(?:^|\n)未找到匹配的工作项\s*$/u.test(stdout))
-      return { issues: [], hasMore: false };
+    if (!payload && isEmptyMepSearchOutput(stdout)) return { issues: [], hasMore: false };
     const rows = yield* decodeRows(payload).pipe(
       Effect.mapError(
         (cause) => new RequirementIssueError({ operation: "search", reason: "unavailable", cause }),
