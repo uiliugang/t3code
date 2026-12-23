@@ -38,10 +38,12 @@ import { environmentDpopTargetUrl } from "../environment/endpoint.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import * as TokenStore from "./tokenStore.ts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -527,6 +529,10 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       identity: ClientCapabilities.CloudSessionIdentity,
       discovery: ReturnType<typeof obtainBootstrap>,
       directHttpBaseUrl?: string,
+      prefetchedRelayDescriptor?: {
+        readonly httpBaseUrl: string;
+        readonly fiber: Fiber.Fiber<ExecutionEnvironmentDescriptor, ConnectionAttemptError>;
+      },
     ) {
       const bootstrap = yield* discovery.pipe(
         Effect.mapError((cause): TokenExchangeError =>
@@ -545,20 +551,37 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       // A LAN address can change hosts during the cloud call. Check it again before signing.
       const httpBaseUrl = directHttpBaseUrl ?? bootstrap.endpoint.httpBaseUrl;
       const connectionMethod = directHttpBaseUrl === undefined ? "relay" : "direct";
-      const descriptor = yield* fetchDescriptor(httpBaseUrl, connectionMethod).pipe(
-        Effect.provideService(FetchHttpClient.RequestInit, { cache: "no-store" }),
-        Effect.mapError((cause) =>
-          directHttpBaseUrl === undefined &&
-          cause._tag === "ConnectionTransientError" &&
-          (cause.reason === "network" ||
-            cause.reason === "timeout" ||
-            isUnavailableEndpointStatus(cause.httpStatus))
-            ? unavailableAtEndpoint(cause)
-            : cause,
-        ),
-        Effect.provideService(HttpClient.HttpClient, httpClient),
-        Effect.withSpan("environment.authorization.descriptor"),
-      );
+      const mapDescriptorError = (cause: ConnectionAttemptError) =>
+        directHttpBaseUrl === undefined &&
+        cause._tag === "ConnectionTransientError" &&
+        (cause.reason === "network" ||
+          cause.reason === "timeout" ||
+          isUnavailableEndpointStatus(cause.httpStatus))
+          ? unavailableAtEndpoint(cause)
+          : cause;
+      const fetchFreshDescriptor = () =>
+        fetchDescriptor(httpBaseUrl, connectionMethod).pipe(
+          Effect.provideService(FetchHttpClient.RequestInit, { cache: "no-store" }),
+          Effect.mapError(mapDescriptorError),
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+        );
+      // When verifying a stale relay endpoint concurrently with bootstrap, reuse its live
+      // no-store probe if the relay returns the same hostname; fall back on non-timeout errors
+      // (e.g. tunnel came up during bootstrap or the initiating caller was interrupted).
+      const descriptor = yield* (
+        directHttpBaseUrl === undefined && prefetchedRelayDescriptor?.httpBaseUrl === httpBaseUrl
+          ? Fiber.await(prefetchedRelayDescriptor.fiber).pipe(
+              Effect.flatMap((exit) => {
+                if (Exit.isSuccess(exit)) return Effect.succeed(exit.value);
+                const failure = exit.cause.reasons.find(Cause.isFailReason)?.error;
+                if (failure?._tag === "ConnectionTransientError" && failure.reason === "timeout") {
+                  return Effect.fail(mapDescriptorError(failure));
+                }
+                return fetchFreshDescriptor();
+              }),
+            )
+          : fetchFreshDescriptor()
+      ).pipe(Effect.withSpan("environment.authorization.descriptor"));
       if (descriptor.environmentId !== environmentId) {
         return yield* environmentMismatchError({
           expected: environmentId,
@@ -632,12 +655,16 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
     token: TokenStore.RemoteDpopAccessToken,
     identity: ClientCapabilities.CloudSessionIdentity,
     discovery: Effect.Effect<ResolvedDpopToken, TokenExchangeError>,
+    existingReading?: Fiber.Fiber<ExecutionEnvironmentDescriptor, ConnectionAttemptError>,
   ) {
     // Only public metadata can be read before the relay makes its authorization decision.
-    const reading = yield* fetchDescriptor(token.endpoint.httpBaseUrl, "relay").pipe(
-      Effect.provideService(HttpClient.HttpClient, httpClient),
-      Effect.forkScoped,
-    );
+    const reading =
+      existingReading ??
+      (yield* fetchDescriptor(token.endpoint.httpBaseUrl, "relay").pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { cache: "no-store" }),
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.forkScoped,
+      ));
     const discovered = yield* Effect.result(discovery);
     if (Result.isSuccess(discovered)) return discovered.success;
     const error = discovered.failure;
@@ -718,6 +745,9 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       );
     };
     let staleEndpoint: TokenStore.RemoteDpopAccessToken | undefined;
+    let staleDescriptorRead:
+      | Fiber.Fiber<ExecutionEnvironmentDescriptor, ConnectionAttemptError>
+      | undefined;
     const selected = yield* tokenLock.withPermits(1)(
       Effect.gen(function* () {
         yield* assertSession(identity);
@@ -771,12 +801,29 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
           refreshToken?.accessToken ?? (observed === rejected ? null : observed);
         const startVersion = tokenCacheVersions.get(input.expectedEnvironmentId) ?? 0;
         const id = {};
+        if (staleEndpoint !== undefined) {
+          // Only public metadata can be read before the relay makes its authorization decision.
+          staleDescriptorRead = yield* fetchDescriptor(
+            staleEndpoint.endpoint.httpBaseUrl,
+            "relay",
+          ).pipe(
+            Effect.provideService(FetchHttpClient.RequestInit, { cache: "no-store" }),
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+            Effect.forkScoped,
+          );
+        }
         const renewing = exchangeDpopToken(
           input.expectedEnvironmentId,
           thumbprint,
           identity,
           discovery ?? obtainBootstrap(input.expectedEnvironmentId, identity),
           input.directEndpoint?.httpBaseUrl,
+          staleEndpoint !== undefined && staleDescriptorRead !== undefined
+            ? {
+                httpBaseUrl: staleEndpoint.endpoint.httpBaseUrl,
+                fiber: staleDescriptorRead,
+              }
+            : undefined,
         ).pipe(
           Effect.flatMap((issued) =>
             tokenLock.withPermits(1)(
@@ -862,13 +909,13 @@ const makeWithOptions = Effect.fn("RemoteEnvironmentAuthorization.make")(functio
       ? selected.pipe(
           Effect.catchTags({ AuthorizationUnavailable: ({ cause }) => Effect.fail(cause) }),
         )
-      : rediscoverOrVerifyCachedEndpoint(staleEndpoint, identity, selected);
+      : rediscoverOrVerifyCachedEndpoint(staleEndpoint, identity, selected, staleDescriptorRead);
     yield* Effect.annotateCurrentSpan({
       "connection.remote_token_cache": issued.source === "exchange" ? "miss" : "hit",
     });
     yield* assertSession(identity);
     return { ...issued, identity };
-  });
+  }, Effect.scoped);
 
   const proofError = (detail: string) => () =>
     new ConnectionBlockedError({ reason: "configuration", ...translatableDetail(detail) });
