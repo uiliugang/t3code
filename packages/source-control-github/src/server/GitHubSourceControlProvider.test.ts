@@ -742,6 +742,25 @@ describe("GitHubSourceControlProvider writes", () => {
           headRefName: "feature/perf",
         });
 
+        response = restResponse(
+          {
+            number: 42,
+            title: "Add optimization",
+            html_url: "https://github.com/acme/web/pull/42",
+            base: { ref: "main", repo: { default_branch: "main" } },
+            head: { ref: "feature/perf" },
+          },
+          201,
+        );
+        assert.deepStrictEqual(yield* gh.createChangeRequest(createInput), {
+          number: 42,
+          title: "Add optimization",
+          url: "https://github.com/acme/web/pull/42",
+          baseRefName: "main",
+          headRefName: "feature/perf",
+          baseDefaultBranch: "main",
+        });
+
         for (const incomplete of [
           restResponse(undefined, 201),
           restResponse({ number: 42 }, 201),

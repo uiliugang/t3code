@@ -221,6 +221,8 @@ export interface GitCreatePullRequestResult {
   readonly number?: number;
   readonly baseBranch: string;
   readonly headBranch: string;
+  /** Default branch reported by the forge when creating the pull request, when available. */
+  readonly baseDefaultBranch?: string;
   readonly title: string;
   /** False when labels were asked for and could not be added; the pull request is open anyway. */
   readonly labelsAdded?: boolean;
@@ -4488,6 +4490,9 @@ export const make = Effect.gen(function* () {
       number: created.number,
       baseBranch: created.baseRefName,
       headBranch: created.headRefName,
+      ...(createdDirectly?.baseDefaultBranch !== undefined
+        ? { baseDefaultBranch: createdDirectly.baseDefaultBranch }
+        : {}),
       title: created.title,
     };
   });
@@ -4583,7 +4588,10 @@ export const make = Effect.gen(function* () {
         `${definition.label} has no private ${terms.plural}. Nothing was pushed. Leave out private to open a public one.`,
       );
     }
-    const status = yield* gitCore.statusDetails(cwd, { includeNumstat: false });
+    const status = yield* gitCore.statusDetailsRemote(cwd, {
+      refreshUpstream: false,
+      includeAheadOfDefault: false,
+    });
     const branch = status.branch;
     yield* requireHeadBranch(input, branch);
     if (!branch) {
@@ -4734,6 +4742,9 @@ export const make = Effect.gen(function* () {
         ...(created ? { url: created.url, number: created.number } : {}),
         baseBranch: created?.baseRefName ?? baseBranch,
         headBranch: created?.headRefName ?? branch,
+        ...(createdDirectly?.baseDefaultBranch !== undefined
+          ? { baseDefaultBranch: createdDirectly.baseDefaultBranch }
+          : {}),
         title: created?.title ?? input.title,
       },
     };
@@ -4749,7 +4760,7 @@ export const make = Effect.gen(function* () {
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
-    const status = yield* gitCore.statusDetails(input.cwd, { includeNumstat: false });
+    const status = yield* gitCore.statusDetailsRemote(input.cwd, { includeAheadOfDefault: false });
     yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {

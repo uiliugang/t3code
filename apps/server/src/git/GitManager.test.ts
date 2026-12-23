@@ -6061,13 +6061,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             createdChangeRequest: directMetadata,
           },
         });
+        const directSpans = makeRoutineSpanRecorder();
         expect(
-          yield* direct.manager.createPullRequest({
-            cwd: repoDir,
-            projectId: ProjectId.make("project-1"),
-            title: "Direct PR",
-            body: "Body",
-          }),
+          yield* direct.manager
+            .createPullRequest({
+              cwd: repoDir,
+              projectId: ProjectId.make("project-1"),
+              title: "Direct PR",
+              body: "Body",
+            })
+            .pipe(Effect.withTracer(directSpans.tracer)),
         ).toEqual({
           status: "created",
           number: 77,
@@ -6077,6 +6080,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           title: "Direct PR",
         });
         expect(listed(direct.providerCalls)).toHaveLength(1);
+        expect(directSpans.spanCount("readStatusDetailsLocal")).toBe(0);
+        expect(directSpans.spanCount("GitVcsDriver.statusDetails.status")).toBe(0);
+        expect(directSpans.spanCount("GitVcsDriver.statusDetails.refreshIndex")).toBe(0);
 
         // When createChangeRequest returns undefined, it still falls back to a post-create lookup.
         yield* runGit(repoDir, ["checkout", "-b", "feature/fallback", "main"]);
@@ -6131,14 +6137,17 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             },
           },
         });
+        const privateSpans = makeRoutineSpanRecorder();
         expect(
-          yield* privateDirect.manager.createPullRequest({
-            cwd: repoDir,
-            projectId: ProjectId.make("project-1"),
-            title: "Private direct PR",
-            body: "Body",
-            private: true,
-          }),
+          yield* privateDirect.manager
+            .createPullRequest({
+              cwd: repoDir,
+              projectId: ProjectId.make("project-1"),
+              title: "Private direct PR",
+              body: "Body",
+              private: true,
+            })
+            .pipe(Effect.withTracer(privateSpans.tracer)),
         ).toEqual({
           status: "created",
           number: 79,
@@ -6148,6 +6157,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           title: "Private direct PR",
         });
         expect(listed(privateDirect.providerCalls)).toHaveLength(1);
+        expect(privateSpans.spanCount("GitVcsDriver.statusDetails.status")).toBe(0);
+        expect(privateSpans.spanCount("GitVcsDriver.statusDetails.refreshIndex")).toBe(0);
+        expect(privateSpans.spanCount("refreshStatusUpstreamIfStale")).toBe(0);
       }),
   );
 

@@ -1578,6 +1578,82 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         }),
     );
 
+    it.effect(
+      "skips linkStack for a newly created PR on the default branch and forwards created metadata for stacked PRs",
+      () =>
+        Effect.gen(function* () {
+          const linkStackCalls: Array<{ readonly number: number; readonly options: unknown }> = [];
+          let createResult: {
+            readonly status: "created" | "opened_existing";
+            readonly url: string;
+            readonly number: number;
+            readonly baseBranch: string;
+            readonly headBranch: string;
+            readonly baseDefaultBranch?: string;
+            readonly title: string;
+          } = {
+            status: "created",
+            url: "https://github.com/t3tools/t3code/pull/44",
+            number: 44,
+            baseBranch: "main",
+            headBranch: "feat/default",
+            baseDefaultBranch: "main",
+            title: "On default",
+          };
+          const harness = yield* makeHarness({
+            git: {
+              createPullRequest: () => Effect.sync(() => createResult),
+            },
+            pullRequests: {
+              linkStack: (input, options) =>
+                Effect.sync(() => {
+                  linkStackCalls.push({ number: input.number, options });
+                  return null;
+                }),
+            },
+          });
+
+          yield* harness.call("pull_request_create", { title: "On default", body: "Body." });
+          expect(linkStackCalls).toEqual([]);
+
+          createResult = {
+            status: "created",
+            url: "https://github.com/t3tools/t3code/pull/45",
+            number: 45,
+            baseBranch: "feat/default",
+            headBranch: "feat/stacked",
+            baseDefaultBranch: "main",
+            title: "Stacked",
+          };
+          yield* harness.call("pull_request_create", { title: "Stacked", body: "Body." });
+          expect(linkStackCalls).toEqual([
+            {
+              number: 45,
+              options: {
+                created: {
+                  headRefName: "feat/stacked",
+                  baseRefName: "feat/default",
+                  baseDefaultBranch: "main",
+                },
+              },
+            },
+          ]);
+
+          createResult = {
+            status: "opened_existing",
+            url: "https://github.com/t3tools/t3code/pull/44",
+            number: 44,
+            baseBranch: "main",
+            headBranch: "feat/default",
+            baseDefaultBranch: "main",
+            title: "On default",
+          };
+          yield* harness.call("pull_request_create", { title: "On default", body: "Body." });
+          expect(linkStackCalls).toHaveLength(2);
+          expect(linkStackCalls[1]).toEqual({ number: 44, options: undefined });
+        }),
+    );
+
     it.effect("opens a PR from the one repository inside a project folder that is not one", () =>
       Effect.gen(function* () {
         const opened: Array<string> = [];
