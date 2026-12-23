@@ -19,6 +19,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as SourceControlToolInstaller from "./SourceControlToolInstaller.ts";
+import { DUMBO_WEB_ENHANCEMENT_MAX_VERSION } from "../communication/dumboWebEnhancement.ts";
 import * as Settings from "../serverSettings.ts";
 import { SkillManager } from "../skills/SkillManager.ts";
 
@@ -233,6 +234,9 @@ const make = Effect.gen(function* () {
                       label: SourceControlToolInstaller.meituanToolLabel(id),
                       status: "unknown" as const,
                       version: null,
+                      ...(id === "dumbo-web"
+                        ? { maxSupportedVersion: DUMBO_WEB_ENHANCEMENT_MAX_VERSION }
+                        : {}),
                       executablePath: null,
                       command: null,
                       manualCommand: null,

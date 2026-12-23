@@ -9,7 +9,12 @@ vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("../../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../../lib/useUiTranslation", () => ({
-  useUiTranslation: () => (message: string) => message,
+  useUiTranslation: () => (message: string, values?: Record<string, string | number>) =>
+    values
+      ? message.replace(/\{(\w+)\}/g, (placeholder, key: string) =>
+          Object.hasOwn(values, key) ? String(values[key]) : placeholder,
+        )
+      : message,
 }));
 vi.mock("../../../state/query", () => ({ useEnvironmentQuery: mocks.query }));
 vi.mock("../../../state/sourceControl", () => ({
@@ -118,4 +123,47 @@ it("shows a missing automatic-install tool as Not installed only once", () => {
   );
   expect(mocks.query).not.toHaveBeenCalledWith("meituanTools");
   expect(container.textContent).toBe("");
+});
+
+it("shows the dumbo-web card enhancement compatibility hint on the row and confirm dialog", () => {
+  const dumboTool = {
+    id: "dumbo-web",
+    label: "Dumbo Web CLI",
+    status: "installed",
+    version: "0.6.7",
+    maxSupportedVersion: "0.6.7",
+    executablePath: "/usr/local/bin/dumbo-web",
+    command: "npm install -g @sailor/dumbo-cdp@latest",
+    manualCommand: null,
+    reason: null,
+    phase: "idle",
+    message: null,
+  } as const;
+  mocks.query.mockReset().mockImplementation((atom) => ({
+    data: atom === "meituanTools" ? { tools: [dumboTool], retrying: false } : null,
+    isPending: false,
+    refresh: mocks.refresh,
+  }));
+  const environment = {
+    environmentId: EnvironmentId.make("tools-test"),
+    label: "Tools test",
+    serverConfig: {
+      environment: {
+        capabilities: {
+          sourceControlToolMaintenance: true,
+          meituanTools: true,
+        },
+      },
+    },
+  } as SettingsTarget;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _mounted = { [Symbol.dispose]: () => act(() => root.unmount()) };
+
+  act(() => root.render(<SourceControlToolsSection environment={environment} only="dumbo-web" />));
+
+  expect(container.textContent).toContain("Dumbo Web CLI");
+  expect(container.textContent).toContain(
+    "Card enhancement supports up to 0.6.7; upgrading further may break enhanced card recognition.",
+  );
 });

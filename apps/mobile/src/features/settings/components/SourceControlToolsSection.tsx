@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { toolSubscriptionsFor } from "@t3tools/client-runtime/meituanSettings";
-import { sourceControlToolStatus } from "@t3tools/client-runtime/state/source-control";
+import {
+  sourceControlToolCompatibilityHint,
+  sourceControlToolStatus,
+} from "@t3tools/client-runtime/state/source-control";
 import type { MaintainableTool } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clipboard from "expo-clipboard";
@@ -85,6 +88,7 @@ export function SourceControlToolsSection({
   };
   const confirm = (tool: MaintainableTool) => {
     const command = tool.manualCommand ?? tool.command;
+    const compatibilityHint = sourceControlToolCompatibilityHint(tool, t);
     Dialog.alert(
       t(
         tool.command
@@ -99,6 +103,7 @@ export function SourceControlToolsSection({
         `${t("Current version")}: ${tool.version ?? t(tool.status === "missing" ? "Not installed" : "Unknown")}`,
         `${t("Executable path")}: ${tool.executablePath ?? t(tool.status === "missing" ? "Not installed" : "Unknown")}`,
         tool.reason ? t(tool.reason) : null,
+        compatibilityHint,
         command,
       ]
         .filter(Boolean)
@@ -127,29 +132,33 @@ export function SourceControlToolsSection({
     <>
       {availableTools
         .filter((tool) => onlyIds.includes(tool.id))
-        .map((tool) => (
-          <SettingsRow
-            key={tool.id}
-            icon={
-              tool.command === null
-                ? "wrench.and.screwdriver"
-                : tool.version
-                  ? "arrow.up.circle"
-                  : "arrow.down.circle"
-            }
-            label={tool.id === "mcm" ? t("Delivery CLI (optional)") + " · mcm" : tool.label}
-            value={[
-              tool.id === "ones2" ? "ones2" : null,
-              tool.version,
-              sourceControlToolStatus(tool, t),
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-            valuePosition="below"
-            disabled={busy || (tool.command !== null && !canMaintain)}
-            onPress={() => confirm(tool)}
-          />
-        ))}
+        .map((tool) => {
+          const summary = [
+            tool.id === "ones2" ? "ones2" : null,
+            tool.version,
+            sourceControlToolStatus(tool, t),
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          const compatibilityHint = sourceControlToolCompatibilityHint(tool, t);
+          return (
+            <SettingsRow
+              key={tool.id}
+              icon={
+                tool.command === null
+                  ? "wrench.and.screwdriver"
+                  : tool.version
+                    ? "arrow.up.circle"
+                    : "arrow.down.circle"
+              }
+              label={tool.id === "mcm" ? t("Delivery CLI (optional)") + " · mcm" : tool.label}
+              value={[summary, compatibilityHint].filter(Boolean).join("\n")}
+              valuePosition="below"
+              disabled={busy || (tool.command !== null && !canMaintain)}
+              onPress={() => confirm(tool)}
+            />
+          );
+        })}
       <SettingsRow
         icon="arrow.clockwise"
         label={t("Rescan server environment")}

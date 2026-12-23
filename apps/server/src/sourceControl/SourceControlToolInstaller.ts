@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { DUMBO_WEB_ENHANCEMENT_MAX_VERSION } from "../communication/dumboWebEnhancement.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as Settings from "../serverSettings.ts";
 import { makeSkillInstallerNode } from "../skills/skillInstallerNode.ts";
@@ -215,6 +216,7 @@ const make = Effect.gen(function* () {
         label: definition.label,
         status: executablePath ? "installed" : "missing",
         version,
+        ...(id === "dumbo-web" ? { maxSupportedVersion: DUMBO_WEB_ENHANCEMENT_MAX_VERSION } : {}),
         executablePath,
         command: null,
         manualCommand: null,
@@ -412,6 +414,7 @@ const make = Effect.gen(function* () {
         label: definition.label,
         status: executablePath ? ("installed" as const) : ("missing" as const),
         version,
+        ...(id === "dumbo-web" ? { maxSupportedVersion: DUMBO_WEB_ENHANCEMENT_MAX_VERSION } : {}),
         executablePath,
         command: null,
         manualCommand:

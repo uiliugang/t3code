@@ -308,6 +308,7 @@ it.effect("offers direct Dumbo installation using Node 20 instead of the first n
     const { installer, bin, root, calls } = yield* fixture({ binaries: ["npm"], legacyNode: true });
     const tool = yield* installer.inspectMeituan("dumbo-web");
     assert.strictEqual(tool.status, "missing");
+    assert.strictEqual(tool.maxSupportedVersion, "0.6.7");
     assert.isNotNull(tool.command);
     const plan = yield* installer.inspect("dumbo-web");
     assert.strictEqual(plan.executable, `${bin}/node`);
