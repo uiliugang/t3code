@@ -361,25 +361,32 @@ const make = Effect.gen(function* () {
       readonly fiber: Fiber.Fiber<void, never>;
     }
   >();
+  const inFlightRestores = new Map<string, Fiber.Fiber<void, never>>();
   const tokenLastUsedWriteMs = new Map<string, number>();
   const ensureLock = yield* KeyedLock.make<string>();
   const invalidationPubSub = yield* PubSub.unbounded<BridgeInvalidationEvent>();
   const utf8Encoder = new TextEncoder();
   const utf8Decoder = new TextDecoder();
 
-  const cancelInFlightWakeup = Effect.fn("ServerSshEnvironmentManager.cancelInFlightWakeup")(
+  const cancelInFlightConnect = Effect.fn("ServerSshEnvironmentManager.cancelInFlightConnect")(
     function* (id: string) {
       const pending = inFlightWakeups.get(id);
-      if (pending === undefined) return;
-      inFlightWakeups.delete(id);
-      yield* Deferred.fail(
-        pending.deferred,
-        new SshEnvironmentError({
-          reason: "bridge_disabled",
-          message: "SSH tunnel startup was cancelled.",
-        }),
-      ).pipe(Effect.ignore);
-      yield* Fiber.interrupt(pending.fiber);
+      if (pending !== undefined) {
+        inFlightWakeups.delete(id);
+        yield* Deferred.fail(
+          pending.deferred,
+          new SshEnvironmentError({
+            reason: "bridge_disabled",
+            message: "SSH tunnel startup was cancelled.",
+          }),
+        ).pipe(Effect.ignore);
+        yield* Fiber.interrupt(pending.fiber);
+      }
+      const restore = inFlightRestores.get(id);
+      if (restore !== undefined) {
+        inFlightRestores.delete(id);
+        yield* Fiber.interrupt(restore);
+      }
     },
   );
 
@@ -549,8 +556,12 @@ const make = Effect.gen(function* () {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const machine = resolveEnvironmentMachineKind({ environment: descriptor });
     const nextLabel = descriptor.label || current.label;
-    const markDesiredConnected = options?.markDesiredConnected === true ? 1 : 0;
-    const keepAlive = markDesiredConnected === 1 || current.desired_connected === 1;
+    // Do not persist unattended auto-reconnect for a one-time unsaved password.
+    const usesUnsavedPassword =
+      (options?.password?.length ?? 0) > 0 && current.password_secret_name === null;
+    const markDesiredConnected =
+      options?.markDesiredConnected === true && !usesUnsavedPassword ? 1 : 0;
+    const keepAlive = options?.markDesiredConnected === true || current.desired_connected === 1;
     yield* sql`
       UPDATE ssh_environments
       SET environment_id = ${descriptor.environmentId},
@@ -863,27 +874,42 @@ const make = Effect.gen(function* () {
       yield* Effect.forEach(
         rows,
         (row) =>
-          ensureLock
-            .withLock(
-              row.id,
-              Effect.gen(function* () {
-                if (activeTunnels.has(row.id)) return;
-                const liveRow = yield* readRowById(row.id);
-                if (Option.isNone(liveRow) || liveRow.value.desired_connected !== 1) return;
-                yield* ensureTunnelLocked(liveRow.value);
-              }),
-            )
-            .pipe(
-              Effect.tapError((error) =>
-                Effect.logWarning("Failed to restore hosted SSH environment on startup", {
-                  id: row.id,
-                  label: row.label,
-                  reason: error.reason,
-                  message: error.message,
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkIn(
+              ensureLock
+                .withLock(
+                  row.id,
+                  Effect.gen(function* () {
+                    if (activeTunnels.has(row.id)) return;
+                    const liveRow = yield* readRowById(row.id);
+                    if (Option.isNone(liveRow) || liveRow.value.desired_connected !== 1) return;
+                    yield* ensureTunnelLocked(liveRow.value);
+                  }),
+                )
+                .pipe(
+                  Effect.tapError((error) =>
+                    Effect.logWarning("Failed to restore hosted SSH environment on startup", {
+                      id: row.id,
+                      label: row.label,
+                      reason: error.reason,
+                      message: error.message,
+                    }),
+                  ),
+                  Effect.ignore,
+                ),
+              serviceScope,
+            );
+            inFlightRestores.set(row.id, fiber);
+            yield* Fiber.await(fiber).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (inFlightRestores.get(row.id) === fiber) {
+                    inFlightRestores.delete(row.id);
+                  }
                 }),
               ),
-              Effect.ignore,
-            ),
+            );
+          }),
         { concurrency: 4 },
       );
     }).pipe(Effect.withSpan("ServerSshEnvironmentManager.restoreDesiredConnections"));
@@ -1008,7 +1034,7 @@ const make = Effect.gen(function* () {
   const remove: ServerSshEnvironmentManager["Service"]["remove"] = Effect.fn(
     "ServerSshEnvironmentManager.remove",
   )(function* (id) {
-    yield* cancelInFlightWakeup(id);
+    yield* cancelInFlightConnect(id);
     return yield* ensureLock.withLock(
       id,
       Effect.gen(function* () {
@@ -1057,7 +1083,7 @@ const make = Effect.gen(function* () {
   const disconnect: ServerSshEnvironmentManager["Service"]["disconnect"] = Effect.fn(
     "ServerSshEnvironmentManager.disconnect",
   )(function* (id) {
-    yield* cancelInFlightWakeup(id);
+    yield* cancelInFlightConnect(id);
     yield* ensureLock.withLock(
       id,
       Effect.gen(function* () {

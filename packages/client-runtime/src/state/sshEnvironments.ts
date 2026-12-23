@@ -18,8 +18,7 @@ export function createSshEnvironmentsAtoms<R, E>(
   const listShared = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:ssh-environments:list-shared",
     tag: WS_METHODS.sshEnvironmentsListShared,
-    staleTimeMs: 5_000,
-    refreshIntervalMs: 5_000,
+    staleTimeMs: 15_000,
   });
 
   const bridgePeerTokens = createEnvironmentRpcQueryAtomFamily(runtime, {

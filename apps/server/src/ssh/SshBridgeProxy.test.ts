@@ -1098,58 +1098,74 @@ it.effect(
         const run1Activation = yield* Deferred.make<void>();
         yield* Deferred.succeed(run1Activation, undefined);
 
-        const { connectedId, bridgeOnlyId, disconnectedId } = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
-            const connected = yield* manager.add({
-              target: { alias: "connected-b", hostname: "10.0.1.1", username: "dev", port: 22 },
-              label: "Connected B",
-              bridgeEnabled: true,
-            });
-            const bridgeOnly = yield* manager.add({
-              target: { alias: "bridge-only-b", hostname: "10.0.1.2", username: "dev", port: 22 },
-              label: "Bridge Only B",
-              bridgeEnabled: true,
-            });
-            const disconnected = yield* manager.add({
-              target: { alias: "disconnected-b", hostname: "10.0.1.3", username: "dev", port: 22 },
-              label: "Disconnected B",
-              bridgeEnabled: true,
-            });
+        const { connectedId, bridgeOnlyId, disconnectedId, oneshotPasswordId } =
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+              const connected = yield* manager.add({
+                target: { alias: "connected-b", hostname: "10.0.1.1", username: "dev", port: 22 },
+                label: "Connected B",
+                bridgeEnabled: true,
+              });
+              const bridgeOnly = yield* manager.add({
+                target: { alias: "bridge-only-b", hostname: "10.0.1.2", username: "dev", port: 22 },
+                label: "Bridge Only B",
+                bridgeEnabled: true,
+              });
+              const disconnected = yield* manager.add({
+                target: {
+                  alias: "disconnected-b",
+                  hostname: "10.0.1.3",
+                  username: "dev",
+                  port: 22,
+                },
+                label: "Disconnected B",
+                bridgeEnabled: true,
+              });
+              const oneshotPassword = yield* manager.add({
+                target: { alias: "oneshot-pw-b", hostname: "10.0.1.4", username: "dev", port: 22 },
+                label: "One-shot Password B",
+                bridgeEnabled: true,
+                password: "ephemeral-password",
+                savePassword: false,
+                connectNow: true,
+              });
 
-            yield* manager.connect({ id: connected.id });
-            yield* manager.ensureBridgeUpstream(bridgeOnly.id);
-            yield* manager.connect({ id: disconnected.id });
-            yield* manager.disconnect(disconnected.id);
+              yield* manager.connect({ id: connected.id });
+              yield* manager.ensureBridgeUpstream(bridgeOnly.id);
+              yield* manager.connect({ id: disconnected.id });
+              yield* manager.disconnect(disconnected.id);
 
-            // Advance past the 15-minute idle grace period.
-            yield* TestClock.adjust(Duration.minutes(16));
+              // Advance past the 15-minute idle grace period.
+              yield* TestClock.adjust(Duration.minutes(16));
 
-            const listed = yield* manager.list;
-            const byId = new Map(listed.map((item) => [item.id, item]));
-            assert.strictEqual(byId.get(connected.id)?.status, "connected");
-            assert.strictEqual(byId.get(bridgeOnly.id)?.status, "idle");
-            assert.strictEqual(byId.get(disconnected.id)?.status, "idle");
-            // Idle sweep closes only the on-demand local tunnel and never stops the remote server.
-            assert.deepStrictEqual(run1CloseTunnel, ["bridge-only-b"]);
-            assert.deepStrictEqual(run1Disconnect, ["disconnected-b"]);
+              const listed = yield* manager.list;
+              const byId = new Map(listed.map((item) => [item.id, item]));
+              assert.strictEqual(byId.get(connected.id)?.status, "connected");
+              assert.strictEqual(byId.get(oneshotPassword.id)?.status, "connected");
+              assert.strictEqual(byId.get(bridgeOnly.id)?.status, "idle");
+              assert.strictEqual(byId.get(disconnected.id)?.status, "idle");
+              // Idle sweep closes only the on-demand local tunnel and never stops the remote server.
+              assert.deepStrictEqual(run1CloseTunnel, ["bridge-only-b"]);
+              assert.deepStrictEqual(run1Disconnect, ["disconnected-b"]);
 
-            return {
-              connectedId: connected.id,
-              bridgeOnlyId: bridgeOnly.id,
-              disconnectedId: disconnected.id,
-            };
-          }).pipe(
-            Effect.provide(
-              buildManagerLayer({
-                ensureCalls: run1Ensure,
-                closeTunnelCalls: run1CloseTunnel,
-                disconnectCalls: run1Disconnect,
-                activation: Deferred.await(run1Activation),
-              }),
+              return {
+                connectedId: connected.id,
+                bridgeOnlyId: bridgeOnly.id,
+                disconnectedId: disconnected.id,
+                oneshotPasswordId: oneshotPassword.id,
+              };
+            }).pipe(
+              Effect.provide(
+                buildManagerLayer({
+                  ensureCalls: run1Ensure,
+                  closeTunnelCalls: run1CloseTunnel,
+                  disconnectCalls: run1Disconnect,
+                  activation: Deferred.await(run1Activation),
+                }),
+              ),
             ),
-          ),
-        );
+          );
 
         // Simulated restart against the same DB: stays parked before activation, then restores only connected-b.
         const run2Ensure: Array<string> = [];
@@ -1172,6 +1188,8 @@ it.effect(
             const listed = yield* manager.list;
             const byId = new Map(listed.map((item) => [item.id, item]));
             assert.strictEqual(byId.get(connectedId)?.status, "connected");
+            assert.strictEqual(byId.get(oneshotPasswordId)?.status, "idle");
+            assert.strictEqual(byId.get(oneshotPasswordId)?.lastError, null);
             assert.strictEqual(byId.get(bridgeOnlyId)?.status, "idle");
             assert.strictEqual(byId.get(disconnectedId)?.status, "idle");
             assert.deepStrictEqual(run2Ensure, ["connected-b"]);
@@ -1186,6 +1204,41 @@ it.effect(
                   alias === "connected-b"
                     ? Deferred.succeed(restored, undefined).pipe(Effect.asVoid)
                     : Effect.void,
+              }),
+            ),
+          ),
+        );
+
+        // Simulated restart where `disconnect` cancels a blocked startup restore immediately.
+        const run3Ensure: Array<string> = [];
+        const run3CloseTunnel: Array<string> = [];
+        const run3Disconnect: Array<string> = [];
+        const run3Activation = yield* Deferred.make<void>();
+        const run3RestoreStarted = yield* Deferred.make<void>();
+        const run3RestoreGate = yield* Deferred.make<void>();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+            yield* Deferred.succeed(run3Activation, undefined);
+            yield* Deferred.await(run3RestoreStarted);
+
+            // Must complete without unblocking `run3RestoreGate`.
+            yield* manager.disconnect(connectedId);
+            assert.deepStrictEqual(run3Disconnect, ["connected-b"]);
+            const listed = yield* manager.list;
+            assert.strictEqual(listed.find((item) => item.id === connectedId)?.status, "idle");
+          }).pipe(
+            Effect.provide(
+              buildManagerLayer({
+                ensureCalls: run3Ensure,
+                closeTunnelCalls: run3CloseTunnel,
+                disconnectCalls: run3Disconnect,
+                activation: Deferred.await(run3Activation),
+                onEnsure: () =>
+                  Deferred.succeed(run3RestoreStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(run3RestoreGate)),
+                  ),
               }),
             ),
           ),
