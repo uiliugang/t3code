@@ -175,6 +175,14 @@ it.effect.each(["notes", "web"] as const)(
   (refProject) =>
     Effect.gen(function* () {
       let body = "Old description";
+      const forgetScopes: Array<
+        | {
+            readonly repository?: string;
+            readonly number?: number;
+            readonly preserveAuth?: boolean;
+          }
+        | undefined
+      > = [];
       const service = yield* makeService({
         projects: [
           project({ id: "notes", title: "notes", workspaceRoot: "/notes" }),
@@ -183,6 +191,10 @@ it.effect.each(["notes", "web"] as const)(
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
             getChangeRequest: () => Effect.sync(() => hostedChangeRequest(body)),
+            forgetChangeRequestReads: (scope) =>
+              Effect.sync(() => {
+                forgetScopes.push(scope);
+              }),
           }),
         ],
       });
@@ -198,6 +210,13 @@ it.effect.each(["notes", "web"] as const)(
       body = "New description";
       yield* service.refreshAfterTurn("notes" as ProjectId);
       assert.strictEqual((yield* service.detail(ref)).body, "New description");
+      assert.isTrue(
+        forgetScopes.some(
+          (scope) => scope?.repository === undefined && scope?.preserveAuth === true,
+        ),
+      );
+      yield* service.invalidate({});
+      assert.strictEqual(forgetScopes.at(-1), undefined);
     }),
 );
 

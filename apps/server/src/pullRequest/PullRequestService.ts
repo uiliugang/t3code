@@ -5456,7 +5456,11 @@ const make = Effect.gen(function* () {
     return { stats: [...held, ...result.stats] };
   });
 
-  const forgetProviderReads = (scope?: { readonly repository: string; readonly number?: number }) =>
+  const forgetProviderReads = (scope?: {
+    readonly repository?: string;
+    readonly number?: number;
+    readonly preserveAuth?: boolean;
+  }) =>
     Effect.forEach(
       registry.loaded(),
       (provider) => provider.forgetChangeRequestReads?.(scope) ?? Effect.void,
@@ -5732,7 +5736,8 @@ const make = Effect.gen(function* () {
     // Everything the provider holds, not just the project's repository: a turn can touch a
     // change request reached through another repository, and no epoch may move until those
     // reads are gone, or a reader in between keeps the old one under the new epoch.
-    yield* forgetProviderReads();
+    // Keep cached auth probes warm: finishing a turn does not change host authentication.
+    yield* forgetProviderReads({ preserveAuth: true });
     // The epochs below move only this project's repositories, and the pull request a turn
     // edited with the host's CLI can be in any other, also one this project has no remote for.
     yield* Cache.invalidateAll(detailCache);

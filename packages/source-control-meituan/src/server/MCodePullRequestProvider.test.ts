@@ -543,13 +543,19 @@ describe("Meituan pull requests", () => {
         expect(detail.viewerPermissions.verdicts).toEqual(["comment"]);
         expect(authCalls).toBe(3);
 
-        // Repo-scoped invalidation clears repository reads without dropping auth; global refresh drops auth too.
+        // Repo-scoped and preserveAuth invalidations clear PR reads without dropping auth; global refresh drops auth too.
         yield* provider.getChangeRequestSummary!(repositoryRef);
         yield* provider.getChangeRequestSummary!(repositoryRef);
         expect(repoViewCalls).toBe(1);
         yield* provider.forgetChangeRequestReads!({ repository: repositoryRef.repository });
         yield* provider.getChangeRequestSummary!(repositoryRef);
         expect(repoViewCalls).toBe(2);
+        expect(yield* provider.getViewer({ cwd: "/repo-d" })).toBe("author");
+        expect(authCalls).toBe(3);
+
+        yield* provider.forgetChangeRequestReads!({ preserveAuth: true });
+        yield* provider.getChangeRequestSummary!(repositoryRef);
+        expect(repoViewCalls).toBe(3);
         expect(yield* provider.getViewer({ cwd: "/repo-d" })).toBe("author");
         expect(authCalls).toBe(3);
 

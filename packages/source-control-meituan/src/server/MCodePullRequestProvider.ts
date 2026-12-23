@@ -262,7 +262,11 @@ export const make = Effect.gen(function* () {
       unauthenticated: "Run code-cli auth login on the server, then retry.",
     },
     readsPublicHostWithoutCheckout: true,
-    forgetChangeRequestReads: (scope) => cli.invalidate(scope?.repository),
+    forgetChangeRequestReads: (scope) =>
+      cli.invalidate(
+        scope?.repository,
+        scope?.preserveAuth === true ? { preserveAuth: true } : undefined,
+      ),
     getViewer,
     listChangeRequests: Effect.fn("MCodePullRequestProvider.listChangeRequests")(function* (input) {
       const offset = input.cursor?.delivered ?? 0;
