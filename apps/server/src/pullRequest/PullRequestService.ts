@@ -2848,13 +2848,16 @@ const make = Effect.gen(function* () {
       if (group === undefined) together.set(key, [project]);
       else group.push(project);
     }
-    const reads: Array<Effect.Effect<ReadonlyArray<RepositoryBatch>>> = separate.map((project) =>
-      readRepository(project).pipe(Effect.map((batch) => [batch])),
-    );
+    // Schedule batched cross-repository searches ahead of per-repository reads so fast
+    // GraphQL providers are not head-of-line blocked behind REPOSITORY_CONCURRENCY CLI repos.
+    const reads: Array<Effect.Effect<ReadonlyArray<RepositoryBatch>>> = [];
     for (const group of together.values()) {
       for (let start = 0; start < group.length; start += REPOSITORY_SEARCH_CHUNK) {
         reads.push(readTogether(group.slice(start, start + REPOSITORY_SEARCH_CHUNK)));
       }
+    }
+    for (const project of separate) {
+      reads.push(readRepository(project).pipe(Effect.map((batch) => [batch])));
     }
     const batches = (yield* Effect.all(reads, { concurrency: REPOSITORY_CONCURRENCY })).flat();
 
