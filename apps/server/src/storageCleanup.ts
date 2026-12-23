@@ -209,6 +209,7 @@ const MAX_MERGED_PR_BRANCHES_CACHE_ENTRIES = 256;
 const MAX_REMOTE_MAIN_HEADS_CACHE_ENTRIES = 256;
 const MAX_AUTOMATIC_BRANCH_PR_LOOKUPS_PER_REPOSITORY = 32;
 const MAX_REMOTE_DEFAULT_BRANCH_CACHE_ENTRIES = 256;
+const MAX_INTEGRATED_PATCHES_CACHE_ENTRIES = 1_024;
 const MERGED_BRANCH_PROJECT_CONCURRENCY = 4;
 const MERGED_BRANCH_PR_LOOKUP_CONCURRENCY = 8;
 const WORKTREE_INTEGRATION_PREWARM_CONCURRENCY = 8;
@@ -648,6 +649,8 @@ const make = Effect.gen(function* () {
       readonly expiresAt: number;
     }
   >();
+  // Patch-equivalence proofs for immutable (repo, baseSha, headSha) commit pairs reused across automatic sweeps.
+  const integratedPatchesCache = new Map<string, boolean>();
 
   const pathKey = (target: string) => path.resolve(target);
   const inside = (root: string, target: string) => {
@@ -2358,30 +2361,50 @@ const make = Effect.gen(function* () {
       }
       // A rebase or cherry-pick land rewrites SHAs; patch-equivalent commits still count.
       // Merge commits have no patch id, so `--cherry-pick` never drops them.
-      const integrated =
-        isAncestor ||
-        (yield* git
-          .execute({
-            operation: "StorageCleanup.integratedPatches",
-            cwd: worktreePath,
-            args: [
-              "rev-list",
-              "--cherry-pick",
-              "--right-only",
-              `${base.commitSha}...${head.commitSha}`,
-            ],
-            allowNonZeroExit: true,
-            appendTruncationMarker: true,
-          })
-          .pipe(
-            Effect.map(
-              (result) =>
-                result.exitCode === 0 &&
-                !result.stdoutTruncated &&
-                trimAsciiWhitespace(result.stdout) === "",
-            ),
-          ));
-      if (integrated && unchangedApplies && !detached)
+      const isPatchEquivalent = Effect.fnUntraced(function* (
+        baseSha: string,
+        headSha: string,
+        operation:
+          | "StorageCleanup.integratedPatches"
+          | "StorageCleanup.shippedThroughParentPatches",
+      ) {
+        const cacheKey = `${pathKey(repositoryCwd)}\0${baseSha}\0${headSha}`;
+        if (trigger !== "manual") {
+          const cached = integratedPatchesCache.get(cacheKey);
+          if (cached !== undefined) return cached;
+        }
+        const result = yield* git.execute({
+          operation,
+          cwd: worktreePath,
+          args: ["rev-list", "--cherry-pick", "--right-only", `${baseSha}...${headSha}`],
+          allowNonZeroExit: true,
+          appendTruncationMarker: true,
+        });
+        const matched =
+          result.exitCode === 0 &&
+          !result.stdoutTruncated &&
+          trimAsciiWhitespace(result.stdout) === "";
+        if (trigger !== "manual" && result.exitCode === 0 && !result.stdoutTruncated) {
+          integratedPatchesCache.delete(cacheKey);
+          if (integratedPatchesCache.size >= MAX_INTEGRATED_PATCHES_CACHE_ENTRIES) {
+            const oldest = integratedPatchesCache.keys().next().value;
+            if (oldest !== undefined) integratedPatchesCache.delete(oldest);
+          }
+          integratedPatchesCache.set(cacheKey, matched);
+        }
+        return matched;
+      });
+      let integratedValue: boolean | undefined = isAncestor ? true : undefined;
+      const resolveIntegrated = Effect.fnUntraced(function* () {
+        if (integratedValue !== undefined) return integratedValue;
+        integratedValue = yield* isPatchEquivalent(
+          base.commitSha,
+          head.commitSha,
+          "StorageCleanup.integratedPatches",
+        );
+        return integratedValue;
+      });
+      if (unchangedApplies && !detached && (yield* resolveIntegrated()))
         return {
           eligible: true,
           reason:
@@ -2393,10 +2416,11 @@ const make = Effect.gen(function* () {
         settings.worktreeOnMerge &&
         remote !== null &&
         settledOwner?.lineage.relationshipToParent === "subagent";
-      if (finishedSubagent && integrated && !detached)
+      if (finishedSubagent && !detached && (yield* resolveIntegrated()))
         return { eligible: true, reason: "work is on the default branch" };
       if (
-        (detached || (branchName === null && settings.worktreeOnMerge && !integrated)) &&
+        (detached ||
+          (branchName === null && settings.worktreeOnMerge && !(yield* resolveIntegrated()))) &&
         remote !== null
       ) {
         // A review checkout sits on the pull request's head, under a branch name of its own.
@@ -2429,9 +2453,17 @@ const make = Effect.gen(function* () {
             branch: branchName,
             defaultBranch: branch,
             headSha: head.commitSha,
-            integrated,
+            integrated: false,
             checkedOut,
-          })
+          }) ||
+          (pullRequest?.state === "merged" &&
+            storageCleanupPullRequestMerged(pullRequest, {
+              branch: branchName,
+              defaultBranch: branch,
+              headSha: head.commitSha,
+              integrated: yield* resolveIntegrated(),
+              checkedOut,
+            }))
         )
           return { eligible: true, reason: "pull request was merged" };
       }
@@ -2471,27 +2503,11 @@ const make = Effect.gen(function* () {
           });
           const shippedByPatch =
             shipped.exitCode === 0 ||
-            (yield* git
-              .execute({
-                operation: "StorageCleanup.shippedThroughParentPatches",
-                cwd: worktreePath,
-                args: [
-                  "rev-list",
-                  "--cherry-pick",
-                  "--right-only",
-                  `${headSha}...${head.commitSha}`,
-                ],
-                allowNonZeroExit: true,
-                appendTruncationMarker: true,
-              })
-              .pipe(
-                Effect.map(
-                  (result) =>
-                    result.exitCode === 0 &&
-                    !result.stdoutTruncated &&
-                    trimAsciiWhitespace(result.stdout) === "",
-                ),
-              ));
+            (yield* isPatchEquivalent(
+              headSha,
+              head.commitSha,
+              "StorageCleanup.shippedThroughParentPatches",
+            ));
           if (shippedByPatch) return { eligible: true, reason: "parent's pull request was merged" };
         }
       }
@@ -2499,7 +2515,7 @@ const make = Effect.gen(function* () {
         eligible: false,
         reason:
           remote === null
-            ? integrated
+            ? (yield* resolveIntegrated())
               ? notDueReason
               : "has commits beyond the project branch"
             : null,
@@ -6309,6 +6325,7 @@ const make = Effect.gen(function* () {
       mergedPrBranchesCache.clear();
       remoteMainHeadsCache.clear();
       remoteDefaultBranchCache.clear();
+      integratedPatchesCache.clear();
     }
     for (const [key, entry] of unmergedBranchPrCache)
       // A backwards wall-clock jump would otherwise keep the entry forever.

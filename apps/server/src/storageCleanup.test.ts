@@ -11757,3 +11757,67 @@ it.effect(
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
+
+it.effect(
+  "defers integratedPatches for unmerged branch PRs and caches immutable commit pairs across automatic sweeps",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnMerge: true,
+          worktreeUnchanged: true,
+        });
+        yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
+        yield* fixture.command(fixture.repo, ["fetch", "origin", "main"]);
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/feature.txt`, "wip\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
+
+        let patchChecks = 0;
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.integratedPatches") patchChecks++;
+          }),
+        );
+
+        // Active (unsettled) thread with no merged PR skips patch-equivalence rev-list entirely.
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            settledAt: null,
+            archivedAt: null,
+          }),
+        ]);
+        yield* fixture.service.runNow;
+        expect(patchChecks).toBe(0);
+
+        // Settled thread with worktreeUnchanged evaluates integratedPatches once across automatic sweeps.
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            settledAt: at(-DAY_MS),
+          }),
+        ]);
+        yield* fixture.activate(Stream.empty);
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(patchChecks).toBe(1);
+
+        yield* TestClock.adjust("31 minutes");
+        yield* fixture.service.drain;
+        expect(patchChecks).toBe(1);
+
+        // Manual run bypasses and clears the cross-sweep cache.
+        yield* fixture.service.runNow;
+        expect(patchChecks).toBe(2);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
