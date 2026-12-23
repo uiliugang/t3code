@@ -29,7 +29,9 @@ export function useBotEnvironmentHeaderChrome({
     if (item.status.pendingCount > 0) {
       subtitleParts.push(gt`${{ count: item.status.pendingCount }} pending`);
     }
-    if (item.status.tone === "danger") {
+    if (item.status.tone === "offline") {
+      subtitleParts.push(gt({ context: "bot machine switcher status" })`Offline`);
+    } else if (item.status.tone === "danger") {
       subtitleParts.push(gt({ context: "bot machine switcher status" })`Error`);
     } else if (item.status.tone === "working" && item.status.pendingCount === 0) {
       subtitleParts.push(gt({ context: "bot machine switcher status" })`Active`);

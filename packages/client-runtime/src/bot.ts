@@ -310,7 +310,7 @@ export function summarizeBotStatus(input: {
   };
 }
 
-export type BotEnvironmentSwitcherTone = "danger" | "attention" | "working" | "idle";
+export type BotEnvironmentSwitcherTone = "danger" | "attention" | "working" | "idle" | "offline";
 
 export interface BotEnvironmentSwitcherStatus {
   readonly tone: BotEnvironmentSwitcherTone;
@@ -330,7 +330,7 @@ export function resolveBotEnvironmentSwitcherStatus(input: {
   readonly overviewHasDanger?: boolean;
 }): BotEnvironmentSwitcherStatus {
   if (input.connected === false) {
-    return { tone: "idle", pendingCount: 0 };
+    return { tone: "offline", pendingCount: 0 };
   }
   const summary = summarizeBotStatus({
     environmentId: input.environmentId,

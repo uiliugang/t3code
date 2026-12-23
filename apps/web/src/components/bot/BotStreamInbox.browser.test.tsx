@@ -310,7 +310,6 @@ function Harness({
   });
   const laneSummary = summarizeBotSupervisionLanes(inbox.lanes);
   const decisionCount = inbox.buckets.needsYou.length;
-  const attentionCount = decisionCount + laneSummary.failedCount + laneSummary.attentionCount;
   return (
     <>
       <BotInboxPanel
@@ -330,14 +329,14 @@ function Harness({
         onOpenLane={(laneThreadId) => state.onOpenLane(laneThreadId)}
       />
       <BotRouterHeaderAddon
-        pendingCount={attentionCount}
+        pendingCount={decisionCount}
         runningCount={laneSummary.runningCount}
         supervisedCount={laneSummary.total}
+        failedCount={laneSummary.failedCount}
+        attentionCount={laneSummary.attentionCount}
         hasDanger={inbox.badge.danger || laneSummary.failedCount > 0}
         environmentSelector={null}
-        onOpenMissionPanel={(tab) =>
-          state.onOpenMissionPanel(tab === "queue" && decisionCount === 0 ? "fleet" : tab)
-        }
+        onOpenMissionPanel={(tab) => state.onOpenMissionPanel(tab)}
       />
       <BotRouterHeaderTrailing onToggleMissionPanel={() => state.onOpenMemory()} />
     </>
@@ -889,7 +888,7 @@ it("reports completed and idle lanes as supervised tasks rather than running", a
 
   const pill = page.getByRole("button", { name: "2 supervised · All clear" });
   await expect.element(pill).toBeVisible();
-  expect(laneDot(pill.element())).toContain("bg-muted-foreground/50");
+  expect(laneDot(pill.element())).toContain("bg-success");
   expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
     "2 supervised tasks",
   );
@@ -927,7 +926,7 @@ it("shows a failed lane on a completed target as a muted supervision error, not 
   const pill = page.getByRole("button", { name: "1 supervised · All clear" });
   await expect.element(pill).toBeVisible();
   expect(page.getByRole("button", { name: "1 task failed" }).query()).toBeNull();
-  expect(laneDot(pill.element())).toContain("bg-muted-foreground/50");
+  expect(laneDot(pill.element())).toContain("bg-success");
   expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
     "1 supervised task",
   );
@@ -966,7 +965,7 @@ it("keeps a failed lane on a completed target out of the failed headline beside 
   const pill = page.getByRole("button", { name: "1 active" });
   await expect.element(pill).toBeVisible();
   expect(page.getByRole("button", { name: "1 task failed" }).query()).toBeNull();
-  expect(laneDot(pill.element())).toContain("bg-success");
+  expect(laneDot(pill.element())).toContain("bg-info");
 });
 
 it("maps running, failed, and attention lanes to their own pill and dock states", async () => {
@@ -982,7 +981,7 @@ it("maps running, failed, and attention lanes to their own pill and dock states"
 
   const runningPill = page.getByRole("button", { name: "1 active" });
   await expect.element(runningPill).toBeVisible();
-  expect(laneDot(runningPill.element())).toContain("bg-success");
+  expect(laneDot(runningPill.element())).toContain("bg-info");
   expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
     "1 task running",
   );
@@ -993,7 +992,7 @@ it("maps running, failed, and attention lanes to their own pill and dock states"
     [laneWith({ id: "failed", title: "Failed", targetStatus: "failed" })],
   );
   await screen.rerender(<Harness overview={state.overview as BotRouterOverviewSnapshot | null} />);
-  const failedPill = page.getByRole("button", { name: "0 active · 1 needs your call" });
+  const failedPill = page.getByRole("button", { name: "1 task failed" });
   await expect.element(failedPill).toBeVisible();
   expect(laneDot(failedPill.element())).toContain("bg-destructive");
   await userEvent.click(failedPill);
@@ -1048,7 +1047,7 @@ it("summarizes mixed lanes in the status pill and opens the mission panel", asyn
     { router: false },
   );
 
-  const pill = page.getByRole("button", { name: "1 active · 3 needs your call" });
+  const pill = page.getByRole("button", { name: "1 active · 2 needs your call" });
   await expect.element(pill).toBeVisible();
   expect(laneDot(pill.element())).toContain("bg-destructive");
   await userEvent.click(pill);
@@ -1072,7 +1071,7 @@ it("keeps the pill and dock aligned on a failed lane over a running one", async 
     { router: false },
   );
 
-  const pill = page.getByRole("button", { name: "1 active · 1 needs your call" });
+  const pill = page.getByRole("button", { name: "1 active · 1 failed" });
   await expect.element(pill).toBeVisible();
   expect(laneDot(pill.element())).toContain("bg-destructive");
   expect(screen.container.querySelector("[data-bot-queue-dock]")?.textContent).toContain(
@@ -1406,13 +1405,19 @@ it("renders a collapsed inline pill switcher that expands on click or hover and 
   });
   await expect.element(switcher).toHaveAttribute("data-expanded", "false");
   await expect.element(trigger).toHaveAttribute("aria-expanded", "false");
+  expect(laneDot(trigger.element())).toContain("bg-info");
 
   // Click expands sibling machines horizontally on the same row.
   await userEvent.click(trigger);
   await expect.element(switcher).toHaveAttribute("data-expanded", "true");
   await expect.element(trigger).toHaveAttribute("aria-expanded", "true");
   const macMiniBtn = page.getByRole("button", { name: "MacMini, 2 pending" });
+  const cloudVpsBtn = page.getByRole("button", { name: "Cloud-VPS" });
   await expect.element(macMiniBtn).toBeVisible();
+  expect(laneDot(macMiniBtn.element())).toContain("bg-warning");
+  expect(laneDot(cloudVpsBtn.element())).toBe("");
+  await userEvent.hover(cloudVpsBtn);
+  await expect.element(page.getByText("Connected · Idle")).toBeVisible();
 
   // Escape collapses and returns focus to the active machine pill.
   await userEvent.keyboard("{Escape}");
@@ -1575,8 +1580,106 @@ it("announces danger elsewhere on the collapsed switcher when no pending items e
     name: "Switch Bot machine, GM5pro, error elsewhere",
   });
   await expect.element(trigger).toBeVisible();
+  // Active idle machine renders no leading dot; only the collapsed danger-elsewhere dot appears.
+  expect(laneDot(trigger.element())).toContain("bg-destructive");
   await userEvent.click(trigger);
-  await userEvent.click(page.getByRole("button", { name: "MacMini, error" }));
+  expect(laneDot(trigger.element())).toBe("");
+  const macMiniBtn = page.getByRole("button", { name: "MacMini, error" });
+  expect(laneDot(macMiniBtn.element())).toContain("bg-destructive");
+  await userEvent.click(macMiniBtn);
   expect(onSelect).toHaveBeenCalledWith(items[1]!.environmentId);
   void dangerScreen;
+});
+
+it("never pairs a red danger dot with All clear or Standing by in StatusPill and shows tooltips", async () => {
+  const onOpenMissionPanel = vi.fn();
+
+  await using screen = await render(
+    <div className="@container/chat-header" style={{ width: 720 }}>
+      <BotRouterHeaderAddon
+        pendingCount={0}
+        runningCount={0}
+        supervisedCount={2}
+        hasDanger
+        environmentSelector={null}
+        onOpenMissionPanel={onOpenMissionPanel}
+      />
+    </div>,
+    { router: false },
+  );
+
+  const errorPill = page.getByRole("button", { name: "Supervision error" });
+  await expect.element(errorPill).toBeVisible();
+  expect(page.getByRole("button", { name: /All clear/i }).query()).toBeNull();
+  expect(laneDot(errorPill.element())).toContain("bg-destructive");
+  await userEvent.hover(errorPill);
+  await expect
+    .element(page.getByText("Supervision error detected · Click to inspect"))
+    .toBeVisible();
+  await userEvent.click(errorPill);
+  expect(onOpenMissionPanel).toHaveBeenCalledWith("fleet");
+
+  await screen.rerender(
+    <div className="@container/chat-header flex items-center gap-4" style={{ width: 720 }}>
+      <BotRouterHeaderAddon
+        pendingCount={0}
+        runningCount={1}
+        supervisedCount={2}
+        hasDanger
+        environmentSelector={null}
+        onOpenMissionPanel={onOpenMissionPanel}
+      />
+      <button type="button" data-testid="pill-outside">
+        Outside
+      </button>
+    </div>,
+  );
+  const runningErrorPill = page.getByRole("button", { name: "1 active · Error" });
+  await expect.element(runningErrorPill).toBeVisible();
+  expect(laneDot(runningErrorPill.element())).toContain("bg-destructive");
+  expect(runningErrorPill.element().querySelector(".tabular-nums")).toBeNull();
+
+  await screen.rerender(
+    <div className="@container/chat-header flex items-center gap-4" style={{ width: 720 }}>
+      <BotRouterHeaderAddon
+        pendingCount={1}
+        attentionCount={2}
+        runningCount={1}
+        supervisedCount={2}
+        environmentSelector={null}
+        onOpenMissionPanel={onOpenMissionPanel}
+      />
+      <button type="button" data-testid="pill-outside">
+        Outside
+      </button>
+    </div>,
+  );
+  const maxPendingPill = page.getByRole("button", { name: "1 active · 2 needs your call" });
+  await expect.element(maxPendingPill).toBeVisible();
+  expect(laneDot(maxPendingPill.element())).toContain("bg-warning");
+  await userEvent.click(maxPendingPill);
+  expect(onOpenMissionPanel).toHaveBeenLastCalledWith("queue");
+
+  await screen.rerender(
+    <div className="@container/chat-header flex items-center gap-4" style={{ width: 720 }}>
+      <BotRouterHeaderAddon
+        pendingCount={0}
+        runningCount={0}
+        supervisedCount={0}
+        environmentSelector={null}
+        onOpenMissionPanel={onOpenMissionPanel}
+      />
+      <button type="button" data-testid="pill-outside">
+        Outside
+      </button>
+    </div>,
+  );
+  const standingByPill = page.getByRole("button", { name: "Standing by" });
+  await expect.element(standingByPill).toBeVisible();
+  expect(laneDot(standingByPill.element())).toContain("hidden");
+  await userEvent.hover(page.getByTestId("pill-outside"));
+  await userEvent.hover(standingByPill);
+  await expect
+    .element(page.getByText("No supervised tasks yet · Click to open mission panel"))
+    .toBeVisible();
 });

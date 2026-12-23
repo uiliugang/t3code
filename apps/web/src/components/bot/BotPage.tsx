@@ -529,6 +529,7 @@ function BotRouterView({
 
   const laneSummary = summarizeBotSupervisionLanes(lanes);
   const pendingCount = inbox.buckets.needsYou.length;
+  const hasDanger = inbox.badge.danger || laneSummary.failedCount > 0;
   const fallbackControls: BotDetailsPanelControls = {
     open: fallbackDetailsOpen,
     presentation: "popover",
@@ -544,7 +545,9 @@ function BotRouterView({
       pendingCount={pendingCount}
       runningCount={laneSummary.runningCount}
       supervisedCount={laneSummary.total}
-      hasDanger={inbox.badge.danger || laneSummary.failedCount > 0}
+      failedCount={laneSummary.failedCount}
+      attentionCount={laneSummary.attentionCount}
+      hasDanger={hasDanger}
       environmentSelector={environmentSelector}
       onOpenMissionPanel={onOpenMissionPanel}
     />
@@ -554,7 +557,7 @@ function BotRouterView({
       <BotRouterHeaderTrailing
         missionPanelOpen={fallbackDetailsOpen}
         pendingCount={pendingCount}
-        hasDanger={inbox.badge.danger}
+        hasDanger={hasDanger}
         onToggleMissionPanel={() => {
           setDetailsView("mission");
           setFallbackDetailsOpen((open) => !open);

@@ -24,11 +24,11 @@ import {
   type UseBotEnvironmentHeaderChromeInput,
 } from "./botEnvironmentHeader.types";
 
-const DOT_CLASS: Readonly<Record<BotEnvironmentSwitcherTone, string>> = {
+const DOT_CLASS: Readonly<Record<Exclude<BotEnvironmentSwitcherTone, "idle">, string>> = {
   danger: "bg-danger-foreground",
   attention: "bg-warning-foreground",
-  working: "bg-adaptive-emerald-600-400",
-  idle: "bg-foreground/25",
+  working: "bg-adaptive-sky-600-400",
+  offline: "bg-foreground/25",
 };
 
 function BotAndroidExpandedMachineStrip({
@@ -92,13 +92,15 @@ function BotAndroidExpandedMachineStrip({
         const selected = item.environmentId === activeEnvironmentId;
         const pending = item.status.pendingCount;
         const chipLabel =
-          pending > 0 && item.status.tone === "danger"
-            ? gt`${{ label: item.label }}, ${{ count: pending }} pending, error`
-            : pending > 0
-              ? gt`${{ label: item.label }}, ${{ count: pending }} pending`
-              : item.status.tone === "danger"
-                ? gt`${{ label: item.label }}, error`
-                : item.label;
+          item.status.tone === "offline"
+            ? gt`${{ label: item.label }}, offline`
+            : pending > 0 && item.status.tone === "danger"
+              ? gt`${{ label: item.label }}, ${{ count: pending }} pending, error`
+              : pending > 0
+                ? gt`${{ label: item.label }}, ${{ count: pending }} pending`
+                : item.status.tone === "danger"
+                  ? gt`${{ label: item.label }}, error`
+                  : item.label;
         return (
           <Pressable
             key={item.environmentId}
@@ -130,7 +132,11 @@ function BotAndroidExpandedMachineStrip({
                       : ""
                 }`}
               >
-                <View className={`size-1.5 shrink-0 rounded-full ${DOT_CLASS[item.status.tone]}`} />
+                {item.status.tone !== "idle" ? (
+                  <View
+                    className={`size-1.5 shrink-0 rounded-full ${DOT_CLASS[item.status.tone]}`}
+                  />
+                ) : null}
                 <AppText
                   textRole="caption"
                   numberOfLines={1}
@@ -254,9 +260,11 @@ export function useBotEnvironmentHeaderChrome({
                 pressed ? "bg-foreground/10" : "bg-thread-selected"
               }`}
             >
-              <View
-                className={`size-1.5 shrink-0 rounded-full ${DOT_CLASS[activeItem.status.tone]}`}
-              />
+              {activeItem.status.tone !== "idle" ? (
+                <View
+                  className={`size-1.5 shrink-0 rounded-full ${DOT_CLASS[activeItem.status.tone]}`}
+                />
+              ) : null}
               <AppText
                 textRole="caption"
                 numberOfLines={1}

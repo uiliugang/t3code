@@ -105,8 +105,10 @@ function IosHeaderPillMenuButton({ pill }: { readonly pill: AppBarPillMenu }) {
       : pill.dotTone === "attention"
         ? "bg-warning-foreground"
         : pill.dotTone === "working"
-          ? "bg-adaptive-emerald-600-400"
-          : "bg-foreground/25";
+          ? "bg-adaptive-sky-600-400"
+          : pill.dotTone === "offline"
+            ? "bg-foreground/25"
+            : null;
 
   return (
     <Menu
@@ -127,7 +129,9 @@ function IosHeaderPillMenuButton({ pill }: { readonly pill: AppBarPillMenu }) {
             : "h-8 flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-thread-selected px-2.5"
         }
       >
-        <View className={`size-1.5 shrink-0 rounded-full ${dotClass}`} />
+        {dotClass !== null ? (
+          <View className={`size-1.5 shrink-0 rounded-full ${dotClass}`} />
+        ) : null}
         <AppText
           textRole="caption"
           numberOfLines={1}
