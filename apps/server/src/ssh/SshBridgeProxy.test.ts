@@ -67,6 +67,7 @@ const startMockRemoteServer = Effect.acquireRelease(
     const pairingCalls: Array<Record<string, unknown>> = [];
     let hostTokenVersion = 1;
     let serverVersion = "0.1.14";
+    let grantedHostScope = "orchestration:read orchestration:operate access:write";
     let rejectUnknownScopeWith400 = false;
     let rejectFirstHostToken:
       | false
@@ -110,7 +111,7 @@ const startMockRemoteServer = Effect.acquireRelease(
               issued_token_type: AuthAccessTokenType,
               token_type: "Bearer",
               expires_in: 3600,
-              scope: "orchestration:read orchestration:operate access:write",
+              scope: grantedHostScope,
             }),
           );
           return;
@@ -286,8 +287,9 @@ const startMockRemoteServer = Effect.acquireRelease(
       requests,
       pairingCalls,
       wsConnections,
-      setServerVersion: (value: string) => {
+      setServerVersion: (value: string, grantedScope?: string) => {
         serverVersion = value;
+        if (grantedScope !== undefined) grantedHostScope = grantedScope;
       },
       setRejectUnknownScopeWith400: (value: boolean) => {
         rejectUnknownScopeWith400 = value;
@@ -664,8 +666,43 @@ it.live(
           );
           mockRemote.setRejectUnknownScopeWith400(false);
 
+          // Empty intersection against cached scopes falls back to bootstrapHostSession() once
+          // before failing, and recovers if Host B now grants the requested scope on the same version.
+          const emptyIntersectionError = yield* Effect.flip(
+            manager.mintBridgeClientPairing({
+              bridgeId: added.id,
+              callerScopes: [AuthBrowserBridgeConnectScope],
+              clientLabel: "Bridge Only",
+            }),
+          );
+          assert.strictEqual(emptyIntersectionError.reason, "pairing_failed");
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeEmpty400 + 2,
+          );
+          mockRemote.setServerVersion(
+            "0.1.15",
+            "orchestration:read orchestration:operate access:write browser-bridge:connect",
+          );
+          const recoveredEmptyIntersection = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [AuthBrowserBridgeConnectScope],
+            clientLabel: "Bridge Only",
+          });
+          assert.strictEqual(recoveredEmptyIntersection.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthBrowserBridgeConnectScope,
+          ]);
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeEmpty400 + 3,
+          );
+
           // Version bump invalidates cached host scopes so JSON 400 invalid_scope also triggers re-bootstrap.
-          mockRemote.setServerVersion("0.1.16");
+          mockRemote.setServerVersion(
+            "0.1.16",
+            "orchestration:read orchestration:operate access:write",
+          );
           mockRemote.setRejectFirstHostToken("bad_request_invalid_scope");
           const narrowedAfterInvalidScope = yield* manager.mintBridgeClientPairing({
             bridgeId: added.id,
@@ -680,6 +717,57 @@ it.live(
           assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
             AuthOrchestrationReadScope,
             AuthOrchestrationOperateScope,
+          ]);
+
+          // Explicit disconnect and targetVersion reconnect both clear cached host scopes even when
+          // serverVersion does not change.
+          yield* manager.disconnect(added.id);
+          const afterDisconnect = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.strictEqual(afterDisconnect.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthBrowserBridgeConnectScope,
+          ]);
+
+          mockRemote.setRejectFirstHostToken("scope");
+          yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+          ]);
+
+          yield* manager.connect({ id: added.id, targetVersion: "0.1.16" });
+          const afterTargetVersionReconnect = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.strictEqual(afterTargetVersionReconnect.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthBrowserBridgeConnectScope,
           ]);
 
           // Non-scope 400 rejections and 400 on peer-link pairings fail without redundant re-bootstrap.
