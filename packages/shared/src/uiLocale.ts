@@ -2116,6 +2116,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "Enhanced dumbo-web card support": "增强 dumbo-web 卡片识别",
   "Could not apply the dumbo-web card enhancement. Listening with the original CLI.":
     "未能应用 dumbo-web 卡片增强，已使用原版 CLI 继续监听。",
+  "Card enhancement supports up to {version}; upgrading further may break enhanced card recognition.":
+    "卡片增强最高支持 {version}，继续升级 dumbo-web CLI 可能不兼容卡片增强识别。",
   "DaXiang login required": "需要登录大象",
   "Connecting to DaXiang": "正在连接大象",
   "Listening for approval links": "正在监听审批链接",

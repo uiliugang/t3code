@@ -173,6 +173,17 @@ export function sourceControlToolStatus(tool: MaintainableTool, t: UiTranslator)
   }
 }
 
+export function sourceControlToolCompatibilityHint(
+  tool: MaintainableTool,
+  t: UiTranslator,
+): string | null {
+  if (tool.id !== "dumbo-web" || !tool.maxSupportedVersion) return null;
+  return t(
+    "Card enhancement supports up to {version}; upgrading further may break enhanced card recognition.",
+    { version: tool.maxSupportedVersion },
+  );
+}
+
 export function createSourceControlEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
   settingsValueAtom?: (id: EnvironmentId) => Atom.Atom<ServerSettings | null>,

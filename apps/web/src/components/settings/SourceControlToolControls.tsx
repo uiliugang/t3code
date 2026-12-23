@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, MaintainableTool } from "@t3tools/contracts";
-import { sourceControlToolStatus } from "@t3tools/client-runtime/state/source-control";
+import {
+  sourceControlToolCompatibilityHint,
+  sourceControlToolStatus,
+} from "@t3tools/client-runtime/state/source-control";
 import {
   ArrowUpToLineIcon,
   CheckIcon,
@@ -98,6 +101,9 @@ export function SourceControlToolControls({
           ? ArrowUpToLineIcon
           : DownloadIcon;
   const command = selected?.manualCommand ?? selected?.command;
+  const selectedCompatibilityHint = selected
+    ? sourceControlToolCompatibilityHint(selected, t)
+    : null;
   const runStart = async (target: MaintainableTool) => {
     if (!target.command || pending) return;
     setPending(true);
@@ -201,6 +207,9 @@ export function SourceControlToolControls({
             </dl>
             {selected?.reason ? (
               <p className="text-muted-foreground">{t(selected.reason)}</p>
+            ) : null}
+            {selectedCompatibilityHint ? (
+              <p className="text-muted-foreground">{selectedCompatibilityHint}</p>
             ) : null}
             {command ? (
               <div className="space-y-2">
