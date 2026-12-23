@@ -209,6 +209,7 @@ const MAX_MERGED_PR_BRANCHES_CACHE_ENTRIES = 256;
 const MAX_REMOTE_MAIN_HEADS_CACHE_ENTRIES = 256;
 const MAX_AUTOMATIC_BRANCH_PR_LOOKUPS_PER_REPOSITORY = 32;
 const MAX_REMOTE_DEFAULT_BRANCH_CACHE_ENTRIES = 256;
+const MAX_INTEGRATED_PATCHES_CACHE_ENTRIES = 1_024;
 const MERGED_BRANCH_PROJECT_CONCURRENCY = 4;
 const MERGED_BRANCH_PR_LOOKUP_CONCURRENCY = 8;
 const WORKTREE_INTEGRATION_PREWARM_CONCURRENCY = 8;
@@ -648,6 +649,8 @@ const make = Effect.gen(function* () {
       readonly expiresAt: number;
     }
   >();
+  // Patch-equivalence proofs for immutable (repo, baseSha, headSha) commit pairs reused across automatic sweeps.
+  const integratedPatchesCache = new Map<string, boolean>();
 
   const pathKey = (target: string) => path.resolve(target);
   const inside = (root: string, target: string) => {
@@ -2358,30 +2361,50 @@ const make = Effect.gen(function* () {
       }
       // A rebase or cherry-pick land rewrites SHAs; patch-equivalent commits still count.
       // Merge commits have no patch id, so `--cherry-pick` never drops them.
-      const integrated =
-        isAncestor ||
-        (yield* git
-          .execute({
-            operation: "StorageCleanup.integratedPatches",
-            cwd: worktreePath,
-            args: [
-              "rev-list",
-              "--cherry-pick",
-              "--right-only",
-              `${base.commitSha}...${head.commitSha}`,
-            ],
-            allowNonZeroExit: true,
-            appendTruncationMarker: true,
-          })
-          .pipe(
-            Effect.map(
-              (result) =>
-                result.exitCode === 0 &&
-                !result.stdoutTruncated &&
-                trimAsciiWhitespace(result.stdout) === "",
-            ),
-          ));
-      if (integrated && unchangedApplies && !detached)
+      const isPatchEquivalent = Effect.fnUntraced(function* (
+        baseSha: string,
+        headSha: string,
+        operation:
+          | "StorageCleanup.integratedPatches"
+          | "StorageCleanup.shippedThroughParentPatches",
+      ) {
+        const cacheKey = `${pathKey(repositoryCwd)}\0${baseSha}\0${headSha}`;
+        if (trigger !== "manual") {
+          const cached = integratedPatchesCache.get(cacheKey);
+          if (cached !== undefined) return cached;
+        }
+        const result = yield* git.execute({
+          operation,
+          cwd: worktreePath,
+          args: ["rev-list", "--cherry-pick", "--right-only", `${baseSha}...${headSha}`],
+          allowNonZeroExit: true,
+          appendTruncationMarker: true,
+        });
+        const matched =
+          result.exitCode === 0 &&
+          !result.stdoutTruncated &&
+          trimAsciiWhitespace(result.stdout) === "";
+        if (trigger !== "manual" && result.exitCode === 0 && !result.stdoutTruncated) {
+          integratedPatchesCache.delete(cacheKey);
+          if (integratedPatchesCache.size >= MAX_INTEGRATED_PATCHES_CACHE_ENTRIES) {
+            const oldest = integratedPatchesCache.keys().next().value;
+            if (oldest !== undefined) integratedPatchesCache.delete(oldest);
+          }
+          integratedPatchesCache.set(cacheKey, matched);
+        }
+        return matched;
+      });
+      let integratedValue: boolean | undefined = isAncestor ? true : undefined;
+      const resolveIntegrated = Effect.fnUntraced(function* () {
+        if (integratedValue !== undefined) return integratedValue;
+        integratedValue = yield* isPatchEquivalent(
+          base.commitSha,
+          head.commitSha,
+          "StorageCleanup.integratedPatches",
+        );
+        return integratedValue;
+      });
+      if (unchangedApplies && !detached && (yield* resolveIntegrated()))
         return {
           eligible: true,
           reason:
@@ -2393,10 +2416,11 @@ const make = Effect.gen(function* () {
         settings.worktreeOnMerge &&
         remote !== null &&
         settledOwner?.lineage.relationshipToParent === "subagent";
-      if (finishedSubagent && integrated && !detached)
+      if (finishedSubagent && !detached && (yield* resolveIntegrated()))
         return { eligible: true, reason: "work is on the default branch" };
       if (
-        (detached || (branchName === null && settings.worktreeOnMerge && !integrated)) &&
+        (detached ||
+          (branchName === null && settings.worktreeOnMerge && !(yield* resolveIntegrated()))) &&
         remote !== null
       ) {
         // A review checkout sits on the pull request's head, under a branch name of its own.
@@ -2429,9 +2453,17 @@ const make = Effect.gen(function* () {
             branch: branchName,
             defaultBranch: branch,
             headSha: head.commitSha,
-            integrated,
+            integrated: false,
             checkedOut,
-          })
+          }) ||
+          (pullRequest?.state === "merged" &&
+            storageCleanupPullRequestMerged(pullRequest, {
+              branch: branchName,
+              defaultBranch: branch,
+              headSha: head.commitSha,
+              integrated: yield* resolveIntegrated(),
+              checkedOut,
+            }))
         )
           return { eligible: true, reason: "pull request was merged" };
       }
@@ -2471,27 +2503,11 @@ const make = Effect.gen(function* () {
           });
           const shippedByPatch =
             shipped.exitCode === 0 ||
-            (yield* git
-              .execute({
-                operation: "StorageCleanup.shippedThroughParentPatches",
-                cwd: worktreePath,
-                args: [
-                  "rev-list",
-                  "--cherry-pick",
-                  "--right-only",
-                  `${headSha}...${head.commitSha}`,
-                ],
-                allowNonZeroExit: true,
-                appendTruncationMarker: true,
-              })
-              .pipe(
-                Effect.map(
-                  (result) =>
-                    result.exitCode === 0 &&
-                    !result.stdoutTruncated &&
-                    trimAsciiWhitespace(result.stdout) === "",
-                ),
-              ));
+            (yield* isPatchEquivalent(
+              headSha,
+              head.commitSha,
+              "StorageCleanup.shippedThroughParentPatches",
+            ));
           if (shippedByPatch) return { eligible: true, reason: "parent's pull request was merged" };
         }
       }
@@ -2499,7 +2515,7 @@ const make = Effect.gen(function* () {
         eligible: false,
         reason:
           remote === null
-            ? integrated
+            ? (yield* resolveIntegrated())
               ? notDueReason
               : "has commits beyond the project branch"
             : null,
@@ -4413,36 +4429,122 @@ const make = Effect.gen(function* () {
             })).stdout.trim();
       return { common };
     });
-    const probedProjects = yield* Effect.forEach(
-      enabledProjects,
-      (project) => {
-        const cwd = project.workspaceRoot;
-        const projectEntry = {
-          kind: "branch" as const,
-          outcome: "failed" as const,
-          reason: "",
-          path: null,
-          projectPath: cwd,
-          threadId: null,
-          threadTitle: null,
-          bytes: null,
-          files: null,
-        };
-        return Effect.gen(function* () {
-          const inspected = yield* inspectRepository(cwd);
-          if (inspected === null) return { _tag: "skip" as const };
-          return { _tag: "repo" as const, project, cwd, common: inspected.common, projectEntry };
-        }).pipe(
-          Effect.catch((error) =>
-            Effect.succeed({
-              _tag: "error" as const,
-              entry: { ...projectEntry, reason: cleanupFailureReason(error) },
-            }),
+    const standaloneGitCommonDir = Effect.fnUntraced(function* (cwd: string) {
+      const gitEntry = path.join(cwd, ".git");
+      const stat = yield* fs.lstat(gitEntry).pipe(Effect.orElseSucceed(() => null));
+      if (stat === null || stat.type !== "Directory") return null;
+      const [hasHead, hasCommonDir] = yield* Effect.all(
+        [
+          fs.exists(path.join(gitEntry, "HEAD")).pipe(Effect.orElseSucceed(() => false)),
+          fs.exists(path.join(gitEntry, "commondir")).pipe(Effect.orElseSucceed(() => true)),
+        ],
+        { concurrency: 2 },
+      );
+      if (!hasHead || hasCommonDir) return null;
+      const realGitDir = yield* fs
+        .realPath(gitEntry)
+        .pipe(Effect.orElseSucceed(() => path.resolve(gitEntry)));
+      return pathKey(realGitDir);
+    });
+    const probeCwd = Effect.fnUntraced(function* (cwd: string) {
+      return yield* inspectRepository(cwd).pipe(
+        Effect.map((inspected) =>
+          inspected === null
+            ? ({ _tag: "skip" as const } as const)
+            : ({ _tag: "repo" as const, common: inspected.common } as const),
+        ),
+        Effect.catch((error) =>
+          Effect.succeed({ _tag: "error" as const, reason: cleanupFailureReason(error) } as const),
+        ),
+      );
+    });
+    type CwdProbeResult = Effect.Success<ReturnType<typeof probeCwd>>;
+    const probedByCwd = new Map<string, CwdProbeResult>();
+    if (projectIds !== undefined) {
+      const selectedCwds = [
+        ...new Set(
+          enabledProjects
+            .filter((project) => projectIds.has(project.id))
+            .map((project) => project.workspaceRoot),
+        ),
+      ];
+      const selectedProbes = yield* Effect.forEach(
+        selectedCwds,
+        (cwd) => probeCwd(cwd).pipe(Effect.map((result) => [cwd, result] as const)),
+        { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
+      );
+      const selectedCommonKeys = new Set<string>();
+      for (const [cwd, result] of selectedProbes) {
+        probedByCwd.set(cwd, result);
+        if (result._tag === "repo") {
+          selectedCommonKeys.add(pathKey(result.common));
+          const realCommon = yield* fs
+            .realPath(result.common)
+            .pipe(Effect.orElseSucceed(() => path.resolve(result.common)));
+          selectedCommonKeys.add(pathKey(realCommon));
+        }
+      }
+      if (selectedCommonKeys.size > 0) {
+        const otherCwds = [
+          ...new Set(
+            enabledProjects
+              .map((project) => project.workspaceRoot)
+              .filter((cwd) => !probedByCwd.has(cwd)),
           ),
+        ];
+        // Unrelated standalone repositories cannot share a common Git dir with the scoped
+        // targets; skip spawning Git for them while still probing linked worktrees or nested
+        // roots so cross-project branch owners stay intact.
+        const otherProbes = yield* Effect.forEach(
+          otherCwds,
+          (cwd) =>
+            Effect.gen(function* () {
+              const standaloneCommon = yield* standaloneGitCommonDir(cwd);
+              if (standaloneCommon !== null && !selectedCommonKeys.has(standaloneCommon)) {
+                return [cwd, { _tag: "skip" as const } satisfies CwdProbeResult] as const;
+              }
+              return [cwd, yield* probeCwd(cwd)] as const;
+            }),
+          { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
         );
-      },
-      { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
-    );
+        for (const [cwd, result] of otherProbes) {
+          probedByCwd.set(cwd, result);
+        }
+      }
+    } else {
+      const uniqueCwds = [...new Set(enabledProjects.map((project) => project.workspaceRoot))];
+      const allProbes = yield* Effect.forEach(
+        uniqueCwds,
+        (cwd) => probeCwd(cwd).pipe(Effect.map((result) => [cwd, result] as const)),
+        { concurrency: MERGED_BRANCH_PROJECT_CONCURRENCY },
+      );
+      for (const [cwd, result] of allProbes) {
+        probedByCwd.set(cwd, result);
+      }
+    }
+    const probedProjects = enabledProjects.map((project) => {
+      const cwd = project.workspaceRoot;
+      const projectEntry = {
+        kind: "branch" as const,
+        outcome: "failed" as const,
+        reason: "",
+        path: null,
+        projectPath: cwd,
+        threadId: null,
+        threadTitle: null,
+        bytes: null,
+        files: null,
+      };
+      const result = probedByCwd.get(cwd);
+      if (result === undefined || result._tag === "skip") return { _tag: "skip" as const };
+      if (result._tag === "error") {
+        return {
+          _tag: "error" as const,
+          entry: { ...projectEntry, reason: result.reason },
+        };
+      }
+      return { _tag: "repo" as const, project, cwd, common: result.common, projectEntry };
+    });
     const orderedSlots: Array<{ readonly entries: StorageCleanupReportEntry[] }> = [];
     const uniqueTargets: Array<{
       readonly project: (typeof enabledProjects)[number];
@@ -6309,6 +6411,7 @@ const make = Effect.gen(function* () {
       mergedPrBranchesCache.clear();
       remoteMainHeadsCache.clear();
       remoteDefaultBranchCache.clear();
+      integratedPatchesCache.clear();
     }
     for (const [key, entry] of unmergedBranchPrCache)
       // A backwards wall-clock jump would otherwise keep the entry forever.

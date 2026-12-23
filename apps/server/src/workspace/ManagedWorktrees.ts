@@ -1310,11 +1310,17 @@ const make = Effect.gen(function* () {
               reason ??= "This worktree has local changes or untracked files.";
           }
           if (skipBlockedInspection && reason !== null) return;
-          const ref = yield* git.execute({
-            operation: "ManagedWorktrees.branch",
-            cwd: checkout,
-            args: ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
-          });
+          const [ref, hasSubmodules] = yield* Effect.all(
+            [
+              git.execute({
+                operation: "ManagedWorktrees.branch",
+                cwd: checkout,
+                args: ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+              }),
+              reason === null ? hasSubmoduleFiles(identity) : Effect.succeed(false),
+            ],
+            { concurrency: 2 },
+          );
           const refLines = ref.stdout
             .trim()
             .split(/\r?\n/)
@@ -1339,7 +1345,7 @@ const make = Effect.gen(function* () {
             ref: `refs/t3/worktree-cleanup/${group.id}/${identities.length}`,
             removed: false,
           });
-          if (reason === null && (yield* hasSubmoduleFiles(identity)))
+          if (reason === null && hasSubmodules)
             reason ??= "Worktrees containing submodules must be cleaned manually.";
         }).pipe(Effect.result);
         if (checked._tag === "Failure") {

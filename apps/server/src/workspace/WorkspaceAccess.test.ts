@@ -63,11 +63,19 @@ it.effect(
         );
         yield* access.run({ cwd: resource.checkoutRoot }, write).pipe(Effect.flip);
         yield* access.run({ cwd: `${resource.checkoutRoot}/src` }, write).pipe(Effect.flip);
-        yield* access
+        const mismatchedError = yield* access
           .run({ cwd: workspace.resources[0]!.checkoutRoot, repositoryTarget: target }, write)
           .pipe(Effect.flip);
+        assert.strictEqual(
+          mismatchedError.detail,
+          "The repository path does not match the selected workspace resource.",
+        );
+        assert.strictEqual(
+          mismatchedError.message,
+          `Git command failed in WorkspaceAccess.validate (${workspace.resources[0]!.checkoutRoot}): The repository path does not match the selected workspace resource.`,
+        );
         for (const writeAccess of [true, false]) {
-          yield* access
+          const staleError = yield* access
             .run(
               {
                 cwd: resource.checkoutRoot,
@@ -80,6 +88,10 @@ it.effect(
               writeAccess,
             )
             .pipe(Effect.flip);
+          assert.strictEqual(
+            staleError.detail,
+            "The task workspace changed. Reopen this repository action.",
+          );
         }
         assert.equal(yield* Ref.get(writes), 0);
         yield* access.run({ cwd: resource.checkoutRoot, repositoryTarget: target }, write);

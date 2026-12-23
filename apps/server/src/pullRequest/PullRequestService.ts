@@ -2200,84 +2200,111 @@ const make = Effect.gen(function* () {
     string,
     { readonly at: number; readonly result: ResolvedViewer }
   >();
+  const lookupViewerFromRoots = (input: {
+    readonly host: string;
+    readonly kind: SourceControlProviderKind;
+    readonly origin: string;
+    readonly inferredOrigin?: true | undefined;
+    readonly scope: string;
+    readonly repository: string | null;
+    readonly roots: ReadonlyArray<string>;
+    readonly allowPaused: boolean;
+  }): Effect.Effect<ResolvedViewer> => {
+    const identity = {
+      host: input.host,
+      kind: input.kind,
+      origin: input.origin,
+      inferredOrigin: input.inferredOrigin,
+      scope: input.scope,
+    };
+    return registry.get(input.kind).pipe(
+      Effect.flatMap((registered) => {
+        if (registered === null) {
+          return Effect.die(new Error(`Missing pull request provider: ${input.kind}`));
+        }
+        const api = withRateLimitBackoff(registered, input.host, rateLimits, {
+          viewerAllowsPause: input.allowPaused,
+          origin: input.origin,
+          inferredOrigin: input.inferredOrigin,
+        });
+        return Effect.firstSuccessOf(
+          input.roots.map((cwd) =>
+            Effect.suspend(() =>
+              api.getViewer({
+                cwd,
+                host: input.host,
+                ...(input.repository === null ? {} : { repository: input.repository }),
+              }),
+            ).pipe(
+              Effect.map(Result.succeed),
+              Effect.catchIf(
+                (error) => error.meituanSignIn !== undefined,
+                (error) => Effect.succeed(Result.fail(error)),
+              ),
+            ),
+          ),
+        ).pipe(
+          Effect.flatMap(Effect.fromResult),
+          Effect.map((viewer) => ({
+            ...identity,
+            viewer: viewer as string | null,
+            error: null as PullRequestProviderError | null,
+          })),
+          Effect.tap((result) =>
+            Effect.map(Clock.currentTimeMillis, (at) =>
+              viewersByAccount.set(accountKey({ ...identity, credentialScope: identity.scope }), {
+                at,
+                result,
+              }),
+            ),
+          ),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ...identity,
+              viewer: null,
+              error,
+            }),
+          ),
+        );
+      }),
+    );
+  };
+  const viewerFlightRoots = new Map<string, ReadonlyArray<string>>();
   const viewerFlights = yield* Cache.makeWith(
-    (key: string): Effect.Effect<ResolvedViewer> => {
-      const [host, kind, origin, scope, repository, roots, inferred, allowPaused] = JSON.parse(
-        key,
-      ) as [
+    (
+      key: string,
+    ): Effect.Effect<{
+      readonly resolved: ResolvedViewer;
+      readonly triedRoots: ReadonlyArray<string>;
+    }> => {
+      const [host, kind, origin, scope, repository, inferred, allowPaused] = JSON.parse(key) as [
         string,
         SourceControlProviderKind,
         string,
         string,
         string | null,
-        ReadonlyArray<string>,
         boolean,
         boolean,
       ];
-      return registry.get(kind).pipe(
-        Effect.flatMap((registered) => {
-          if (registered === null) {
-            return Effect.die(new Error(`Missing pull request provider: ${kind}`));
-          }
-          const api = withRateLimitBackoff(registered, host, rateLimits, {
-            viewerAllowsPause: allowPaused,
-            origin,
-            inferredOrigin: inferred ? true : undefined,
-          });
-          const identity = {
-            host,
-            kind,
-            origin,
-            inferredOrigin: inferred ? (true as const) : undefined,
-            scope,
-          };
-          return Effect.firstSuccessOf(
-            roots.map((cwd) =>
-              Effect.suspend(() =>
-                api.getViewer({
-                  cwd,
-                  host,
-                  ...(repository === null ? {} : { repository }),
-                }),
-              ).pipe(
-                Effect.map(Result.succeed),
-                Effect.catchIf(
-                  (error) => error.meituanSignIn !== undefined,
-                  (error) => Effect.succeed(Result.fail(error)),
-                ),
-              ),
-            ),
-          ).pipe(
-            Effect.flatMap(Effect.fromResult),
-            Effect.map((viewer) => ({
-              ...identity,
-              viewer: viewer as string | null,
-              error: null as PullRequestProviderError | null,
-            })),
-            Effect.tap((result) =>
-              Effect.map(Clock.currentTimeMillis, (at) =>
-                viewersByAccount.set(accountKey({ ...identity, credentialScope: identity.scope }), {
-                  at,
-                  result,
-                }),
-              ),
-            ),
-            Effect.catch((error) =>
-              Effect.succeed({
-                ...identity,
-                viewer: null,
-                error,
-              }),
-            ),
-          );
-        }),
-      );
+      const triedRoots = viewerFlightRoots.get(key) ?? [];
+      return lookupViewerFromRoots({
+        host,
+        kind,
+        origin,
+        inferredOrigin: inferred ? true : undefined,
+        scope,
+        repository,
+        roots: triedRoots,
+        allowPaused,
+      }).pipe(Effect.map((resolved) => ({ resolved, triedRoots })));
     },
     {
       capacity: VIEWER_CACHE_CAPACITY,
       // Share cold-page lookups briefly; keep failures retryable.
       timeToLive: (exit) =>
-        Exit.isSuccess(exit) && exit.value.error === null ? Duration.seconds(1) : Duration.zero,
+        Exit.isSuccess(exit) && exit.value.resolved.error === null
+          ? Duration.seconds(1)
+          : Duration.zero,
     },
   );
 
@@ -2300,26 +2327,59 @@ const make = Effect.gen(function* () {
           const roots =
             (scope === "" ? viewerRoots.get(projectSourceKey(first)) : undefined) ??
             candidates.map(({ project }) => project.workspaceRoot);
+          const uniqueRoots = [...new Set(roots)].sort();
           // A scoped provider names the account of the repository it is asked about.
           const repository =
             scope === "" ? null : candidates.map((project) => project.repository).toSorted()[0]!;
           const allowPaused = options?.allowPaused === true;
+          // Omit roots from the flight key so concurrent per-project lists share one viewer probe
+          // per account; if that probe fails without an account-wide sign-in error, callers with
+          // untried roots fall back to their remaining checkouts.
           const key = JSON.stringify([
             host,
             kind,
             origin,
             scope,
             repository,
-            [...new Set(roots)].sort(),
             inferredOrigin === true,
             allowPaused,
           ]);
-          if (allowPaused) return Cache.get(viewerFlights, key);
+          const runFlight = Effect.suspend(() => {
+            viewerFlightRoots.delete(key);
+            if (viewerFlightRoots.size >= VIEWER_CACHE_CAPACITY) {
+              const oldest = viewerFlightRoots.keys().next().value;
+              if (oldest !== undefined) viewerFlightRoots.delete(oldest);
+            }
+            viewerFlightRoots.set(key, uniqueRoots);
+            return Cache.get(viewerFlights, key);
+          }).pipe(
+            Effect.flatMap(({ resolved, triedRoots }) => {
+              if (resolved.error === null || resolved.error.meituanSignIn !== undefined) {
+                return Effect.succeed(resolved);
+              }
+              const tried = new Set(triedRoots);
+              const remainingRoots = uniqueRoots.filter((cwd) => !tried.has(cwd));
+              if (remainingRoots.length === 0) {
+                return Effect.succeed(resolved);
+              }
+              return lookupViewerFromRoots({
+                host,
+                kind,
+                origin,
+                inferredOrigin,
+                scope,
+                repository,
+                roots: remainingRoots,
+                allowPaused,
+              });
+            }),
+          );
+          if (allowPaused) return runFlight;
           // Check pauses outside the shared lookup so background reads cannot spawn repeated failing CLIs and extend the pause.
           return rateLimits
             .check(pullRequestRateLimitKey(kind, host, inferredOrigin ? undefined : origin))
             .pipe(
-              Effect.flatMap(() => Cache.get(viewerFlights, key)),
+              Effect.andThen(runFlight),
               Effect.catch((error) =>
                 Effect.succeed<ResolvedViewer>({
                   host,
@@ -5652,6 +5712,7 @@ const make = Effect.gen(function* () {
     clearFullWorkspaceRepoIndex();
     clearFallbackRouteProjects();
     viewersByAccount.clear();
+    viewerFlightRoots.clear();
     yield* Cache.invalidateAll(viewerFlights);
     if (options?.notifyReaders) {
       yield* emitRefresh(undefined, "invalidate");
