@@ -39,6 +39,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -323,7 +324,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       const activation = yield* Deferred.make<void>();
       const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
       const turnLookup = yield* Deferred.make<void>();
-      const lookups: Array<{ readonly refresh: boolean }> = [];
+      const lookups: Array<{ readonly refresh: boolean; readonly background: boolean }> = [];
       const dependencies = makeHarnessLayer({
         projects: [project],
         threads: [thread],
@@ -332,7 +333,8 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           branchPullRequest: (_input, options) =>
             Effect.gen(function* () {
               const refresh = options?.refresh ?? false;
-              lookups.push({ refresh });
+              const background = yield* VcsProcess.Background;
+              lookups.push({ refresh, background });
               if (refresh) yield* Deferred.succeed(turnLookup, undefined);
               return null;
             }),
@@ -359,6 +361,8 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         yield* TestClock.adjust("10 minutes");
         yield* service.drain;
 
+        expect(lookups.length).toBeGreaterThan(0);
+        expect(lookups.every((lookup) => lookup.background)).toBe(true);
         expect(lookups.slice(lookupsBeforeIdle)).toEqual([]);
       }).pipe(Effect.provide(dependencies));
     }),
