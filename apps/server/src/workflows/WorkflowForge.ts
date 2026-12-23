@@ -105,11 +105,8 @@ export interface PullRequestWatch {
 // Checks take a moment to be listed after a push, so "none" only counts once it has stayed none.
 const NO_CHECKS_AFTER_MS = 2 * 60_000;
 
-/** Required checks decide when the host marks any as required; otherwise all of them do. */
-export const standingOf = (
-  detail: Pick<PullRequestDetail, "state" | "checks" | "mergeability" | "url">,
-): PullRequestStanding => {
-  const listed = detail.checks.filter((check) => check.placeholder !== true);
+const checksStandingOf = (checks: PullRequestDetail["checks"]): PullRequestStanding["checks"] => {
+  const listed = checks.filter((check) => check.placeholder !== true);
   const counted = listed.some((check) => check.required === true)
     ? listed.filter((check) => check.required === true)
     : listed;
@@ -121,14 +118,19 @@ export const standingOf = (
       check.status === "action-required",
   );
   const pending = counted.some((check) => check.status === "pending");
-  return {
-    state: detail.state,
-    // Pending first: the wait is for none of them still running, even once one has failed.
-    checks: counted.length === 0 ? "none" : pending ? "pending" : failing ? "failing" : "passing",
-    mergeability: detail.mergeability,
-    url: detail.url,
-  };
+  // Pending first: the wait is for none of them still running, even once one has failed.
+  return counted.length === 0 ? "none" : pending ? "pending" : failing ? "failing" : "passing";
 };
+
+/** Required checks decide when the host marks any as required; otherwise all of them do. */
+export const standingOf = (
+  detail: Pick<PullRequestDetail, "state" | "checks" | "mergeability" | "url">,
+): PullRequestStanding => ({
+  state: detail.state,
+  checks: checksStandingOf(detail.checks),
+  mergeability: detail.mergeability,
+  url: detail.url,
+});
 
 /** Whether a wait `until` this is over, the host having listed no checks for `withoutChecksMs`. */
 export const isSettled = (
@@ -333,6 +335,14 @@ export class WorkflowForge extends Context.Service<
       readonly read: (
         pullRequest: PullRequestAddress,
       ) => Effect.Effect<PullRequestDetail, WorkflowForgeError>;
+      readonly watch?: (
+        pullRequest: PullRequestAddress,
+        until: PullRequestUntil,
+      ) => Effect.Effect<
+        | { readonly _tag: "open"; readonly checks: PullRequestStanding["checks"] | null }
+        | { readonly _tag: "detail"; readonly detail: PullRequestDetail },
+        WorkflowForgeError
+      >;
       readonly comment: (
         pullRequest: PullRequestAddress,
         body: string,
@@ -497,6 +507,19 @@ export const layer = Layer.effect(
       };
     });
 
+    const readPullRequestRef = Effect.fnUntraced(function* (ref: PullRequestRef) {
+      // Fresh, not a held copy: checks that passed before a push must not end a wait after it.
+      const detail = yield* pullRequests
+        .detail({ ...ref, allowStale: false })
+        .pipe(
+          Effect.mapError(
+            (cause) => new WorkflowForgeError({ reason: "Could not read the pull request", cause }),
+          ),
+        );
+      yield* pullRequestTouched(ref, detail);
+      return detail;
+    });
+
     return WorkflowForge.of({
       issues: {
         list: Effect.fn("WorkflowForge.issues.list")(function* (query) {
@@ -594,18 +617,41 @@ export const layer = Layer.effect(
         list: (query) => Effect.map(listPullRequestPage(query), (page) => page.entries),
         listPage: listPullRequestPage,
         read: Effect.fn("WorkflowForge.pullRequests.read")(function* (pullRequest) {
+          return yield* readPullRequestRef(yield* pullRequestRef(pullRequest));
+        }),
+        watch: Effect.fn("WorkflowForge.pullRequests.watch")(function* (pullRequest, until) {
           const ref = yield* pullRequestRef(pullRequest);
-          // Fresh, not a held copy: checks that passed before a push must not end a wait after it.
-          const detail = yield* pullRequests
-            .detail({ ...ref, allowStale: false })
+          if (until !== "checks") {
+            const summary = yield* pullRequests
+              .summary({ ...ref, allowStale: false }, { bypassCache: true })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new WorkflowForgeError({ reason: "Could not read the pull request", cause }),
+                ),
+              );
+            yield* pullRequestTouched(ref, summary);
+            if (summary.state === "open") {
+              return { _tag: "open" as const, checks: null };
+            }
+            return { _tag: "detail" as const, detail: yield* readPullRequestRef(ref) };
+          }
+          const checked = yield* pullRequests
+            .checks(ref)
             .pipe(
               Effect.mapError(
                 (cause) =>
                   new WorkflowForgeError({ reason: "Could not read the pull request", cause }),
               ),
             );
-          yield* pullRequestTouched(ref, detail);
-          return detail;
+          if (checked !== null && checked.state === "open") {
+            const checks = checksStandingOf(checked.checks);
+            if (checks === "pending" || checks === "none") {
+              yield* pullRequestTouched(ref, { ...seenOf(pullRequest), state: checked.state });
+              return { _tag: "open" as const, checks };
+            }
+          }
+          return { _tag: "detail" as const, detail: yield* readPullRequestRef(ref) };
         }),
         comment: Effect.fn("WorkflowForge.pullRequests.comment")(function* (pullRequest, body) {
           const ref = yield* pullRequestRef(pullRequest);

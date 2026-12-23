@@ -407,3 +407,140 @@ it.effect("a forge failure keeps what went wrong as its cause, out of its messag
     assert.strictEqual(text(list), "Could not list issues: tracker rate limited");
   }),
 );
+
+it.effect(
+  "pullRequests.watch uses lightweight summary/checks reads while open and reads full detail only when settled",
+  () =>
+    Effect.gen(function* () {
+      let summaryState: "open" | "merged" = "open";
+      let checksResponse: {
+        readonly state: "open" | "merged";
+        readonly checks: PullRequestDetail["checks"];
+      } | null = {
+        state: "open",
+        checks: [{ name: "ci", status: "pending", description: null, url: null }],
+      };
+      const summaryCalls: Array<{ readonly allowStale?: boolean; readonly bypassCache?: boolean }> =
+        [];
+      let checksCalls = 0;
+      let detailCalls = 0;
+      const noted: Array<ReferenceInput> = [];
+
+      const { pullRequests } = yield* Effect.provide(
+        WorkflowForge.WorkflowForge,
+        WorkflowForge.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              makeIssueServiceLayer({}),
+              makeProjectServiceLayer({ getByWorkspaceRoot: () => Effect.succeedSome(project) }),
+              pullRequestServiceTestLayer({
+                summary: (input, options) =>
+                  Effect.sync(() => {
+                    summaryCalls.push({
+                      ...(input.allowStale === undefined ? {} : { allowStale: input.allowStale }),
+                      ...(options?.bypassCache === undefined
+                        ? {}
+                        : { bypassCache: options.bypassCache }),
+                    });
+                    return {
+                      provider: pullRequestDetail.provider,
+                      projectId,
+                      repository: pullRequestDetail.repository,
+                      number: pullRequestDetail.number,
+                      title: pullRequestDetail.title,
+                      url: pullRequestDetail.url,
+                      state: summaryState,
+                      isDraft: false,
+                      author: null,
+                      additions: 1,
+                      deletions: 1,
+                      changedFiles: 1,
+                      mergeability: "mergeable",
+                      headBranch: pullRequestDetail.headBranch,
+                      baseBranch: pullRequestDetail.baseBranch,
+                      closedAt: null,
+                      mergedAt: summaryState === "merged" ? TIMESTAMP : null,
+                      updatedAt: TIMESTAMP,
+                    };
+                  }),
+                checks: () =>
+                  Effect.sync(() => {
+                    checksCalls += 1;
+                    return checksResponse;
+                  }),
+                detail: (input) =>
+                  Effect.sync(() => {
+                    assert.strictEqual(input.allowStale, false);
+                    detailCalls += 1;
+                    return pullRequestDetail;
+                  }),
+              }),
+            ),
+          ),
+        ),
+      );
+
+      const address = { project: "/home/me/app", url: "https://github.com/Me/App/pull/7" };
+      const inStep = Context.make(StepReferences, {
+        note: (reference) => Effect.sync(() => void noted.push(reference)),
+      });
+
+      // Waiting for merge stays on uncached summary while open and skips full detail.
+      const openMerge = yield* Effect.provideContext(
+        pullRequests.watch!(address, "merged"),
+        inStep,
+      );
+      assert.deepStrictEqual(openMerge, { _tag: "open", checks: null });
+      assert.deepStrictEqual(summaryCalls, [{ allowStale: false, bypassCache: true }]);
+      assert.strictEqual(detailCalls, 0);
+      assert.strictEqual(noted.at(-1)?.title, pullRequestDetail.title);
+      assert.strictEqual(noted.at(-1)?.state, "open");
+
+      // Once summary reports merged, watch reads full detail to return complete standing.
+      summaryState = "merged";
+      const settledMerge = yield* Effect.provideContext(
+        pullRequests.watch!(address, "merged"),
+        inStep,
+      );
+      assert.strictEqual(settledMerge._tag, "detail");
+      assert.strictEqual(detailCalls, 1);
+
+      // Waiting for checks uses PullRequestService.checks while pending or empty.
+      const pendingChecks = yield* Effect.provideContext(
+        pullRequests.watch!(address, "checks"),
+        inStep,
+      );
+      assert.deepStrictEqual(pendingChecks, { _tag: "open", checks: "pending" });
+      assert.strictEqual(checksCalls, 1);
+      assert.strictEqual(detailCalls, 1);
+
+      checksResponse = { state: "open", checks: [] };
+      const emptyChecks = yield* Effect.provideContext(
+        pullRequests.watch!(address, "checks"),
+        inStep,
+      );
+      assert.deepStrictEqual(emptyChecks, { _tag: "open", checks: "none" });
+      assert.strictEqual(checksCalls, 2);
+      assert.strictEqual(detailCalls, 1);
+
+      // Once checks settle (or provider lacks checks support), watch reads full detail.
+      checksResponse = {
+        state: "open",
+        checks: [{ name: "ci", status: "success", description: null, url: null }],
+      };
+      const passedChecks = yield* Effect.provideContext(
+        pullRequests.watch!(address, "checks"),
+        inStep,
+      );
+      assert.strictEqual(passedChecks._tag, "detail");
+      assert.strictEqual(detailCalls, 2);
+
+      checksResponse = null;
+      const unsupportedChecks = yield* Effect.provideContext(
+        pullRequests.watch!(address, "checks"),
+        inStep,
+      );
+      assert.strictEqual(unsupportedChecks._tag, "detail");
+      assert.strictEqual(detailCalls, 3);
+    }),
+);
