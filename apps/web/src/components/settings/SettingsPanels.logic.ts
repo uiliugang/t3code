@@ -336,9 +336,6 @@ export function getChangedUnifiedSettingLabels(
       ? [resolve(msg("Composer context"))]
       : []),
     ...getChangedTypographySettingLabels(settings, resolve),
-    ...(settings.diffFilesCollapsed !== DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed
-      ? [resolve(msg("Default diff file state"))]
-      : []),
     ...(settings.fileTreeLayout !== DEFAULT_UNIFIED_SETTINGS.fileTreeLayout
       ? [resolve(msg("File tree layout"))]
       : []),

@@ -6,15 +6,6 @@ import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useFileContextMenu } from "~/fileContextMenu";
 import {
-  EMPTY_PULL_REQUEST_DIFF_FOLDS,
-  foldAllPullRequestDiffs,
-  isFileDiffCollapsed,
-  withFileDiffFold,
-  withPullRequestDiffFold,
-  type FileDiffFoldChoices,
-  type PullRequestDiffFolds,
-} from "@t3tools/client-runtime/pull-request-diff-fold";
-import {
   parsePullRequestAnchor,
   pullRequestDiffPathMatches,
   pullRequestLinkCommit,
@@ -57,8 +48,6 @@ import {
   Settings2Icon,
   TextWrapIcon,
   TriangleAlertIcon,
-  ChevronsDownUpIcon,
-  ChevronsUpDownIcon,
 } from "lucide-react";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -80,14 +69,12 @@ import { observeIntersection } from "~/lib/observeIntersection";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useClientSettings, updateClientSettings } from "~/hooks/useSettings";
 import { useRenderedAppearance } from "~/hooks/useTheme";
-import { areAllDiffFilesCollapsed } from "~/lib/diffCollapse";
 import { pullRequestFindingKey } from "./pullRequestDetail.logic";
 import {
   canEditPullRequestComment,
   canResolvePullRequestThread,
 } from "@t3tools/client-runtime/pull-request-editing";
 import { fileDiffRows } from "@t3tools/client-runtime/review-guide-tour";
-import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { orderDiffFilesForReview } from "@t3tools/client-runtime/diff-file-order";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import {
@@ -121,7 +108,6 @@ import { DiffPanelLoadingState } from "../DiffPanelShell";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "../DiffWorkerPoolProvider";
 import { DiffCommentAnnotation } from "../diffs/DiffCommentAnnotation";
 import { DiffFileTree } from "../diffs/DiffFileTree";
-import { getDiffHeaderFileKey } from "../diffs/diffHeaderClick";
 import { FileExplorerPane } from "../files/FileExplorerPane";
 import { useCodeViewFileReveal } from "../diffs/useCodeViewFileReveal";
 import { useDiffFileFilters } from "../diffs/useDiffFileFilters";
@@ -421,11 +407,6 @@ export interface PullRequestAgentSelectionInput {
   readonly request: string;
 }
 
-// A fold belongs to the file even when filtering or a refresh replaces its viewer item.
-function buildFileDiffFoldKey(fileDiff: FileDiffMetadata): string {
-  return buildFileDiffIdentityKey(fileDiff);
-}
-
 function isRemovedLine(fileDiff: FileDiffMetadata, oldLine: number): boolean {
   return fileDiff.hunks.some((hunk) => {
     let next = hunk.deletionStart;
@@ -446,9 +427,6 @@ function newestCommitsFirst({ commits, provider }: PullRequestDetailView) {
     (left, right) => Date.parse(right.committedDate) - Date.parse(left.committedDate),
   );
 }
-
-// Session-only: switching threads unmounts the panel, and the Code tab comes back as it was left.
-const foldsByScopeKey = new Map<string, PullRequestDiffFolds>();
 
 function PullRequestCodeTab({
   scrollerRef,
@@ -510,7 +488,6 @@ function PullRequestCodeTab({
   // Initialize the shared tokenizer and workers while the diff request is still pending.
   const workerPoolReady = useDiffWorkerPoolReady(useDiffWorkerPool());
   const settings = useClientSettings((settings) => ({
-    diffFilesCollapsed: settings.diffFilesCollapsed,
     fileTreeLayout: settings.fileTreeLayout,
     diffIgnoreWhitespace: settings.diffIgnoreWhitespace,
     diffLayout: settings.diffLayout,
@@ -556,31 +533,11 @@ function PullRequestCodeTab({
   // The panel keeps this mounted across pull requests, so an open composer would otherwise
   // survive the switch and attach its comment to whichever one is on screen when it is sent.
   const [stateScopeKey, setStateScopeKey] = useState(scopeKey);
-  const [folds, setFoldsState] = useState(
-    () => foldsByScopeKey.get(scopeKey) ?? EMPTY_PULL_REQUEST_DIFF_FOLDS,
-  );
-  const setFolds = (update: (current: PullRequestDiffFolds) => PullRequestDiffFolds) =>
-    setFoldsState((current) => {
-      const next = update(current);
-      foldsByScopeKey.set(scopeKey, next);
-      return next;
-    });
-  const foldGroup = (path: string) => {
-    const group = isTestChangedFile(path) ? folds.test : folds.source;
-    return group.override === null && settings.diffFilesCollapsed
-      ? { ...group, override: "folded" as const }
-      : group;
-  };
-  const setFoldChoices = (
-    path: string,
-    update: (choices: FileDiffFoldChoices) => FileDiffFoldChoices,
-  ) => setFolds((current) => withPullRequestDiffFold(current, isTestChangedFile(path), update));
   if (stateScopeKey !== scopeKey) {
     setStateScopeKey(scopeKey);
     setLastViewedFileKey(null);
     setDraft(null);
     setSelectedLines(null);
-    setFoldsState(foldsByScopeKey.get(scopeKey) ?? EMPTY_PULL_REQUEST_DIFF_FOLDS);
     setVisibleCommitCount(COMMIT_PAGE_SIZE);
     setOrphansOpen(false);
     setSliceState({ key: scopeKey, cursor: null, slices: NO_SLICES });
@@ -698,9 +655,7 @@ function PullRequestCodeTab({
   const [withheldLoads, setWithheldLoads] = useState<{
     readonly scope: string;
     readonly paths: ReadonlyArray<string>;
-    /** The fold key each loaded file was last shown under. */
-    readonly shownKeys: ReadonlyMap<string, string>;
-  }>({ scope: "", paths: NO_PATHS, shownKeys: new Map() });
+  }>({ scope: "", paths: NO_PATHS });
   const withheldPaths = withheldLoads.scope === scopeKey ? withheldLoads.paths : NO_PATHS;
   const withheldInput = { ...reference, ...(commit === null ? {} : { commit }) };
   const atomRegistry = useContext(RegistryContext);
@@ -799,24 +754,6 @@ function PullRequestCodeTab({
       if (hasCutLines(data.patch)) cutFiles.add(file);
     } else withheldStatuses.set(path, "empty");
   });
-  // A withheld patch opens on first load and keeps its choice when its fold key changes.
-  const rekeyed = [...withheldFiles].flatMap(([path, file]) => {
-    const key = buildFileDiffFoldKey(file);
-    return withheldLoads.shownKeys.get(path) === key ? [] : [[path, key] as const];
-  });
-  if (withheldLoads.scope === scopeKey && rekeyed.length > 0) {
-    setWithheldLoads({
-      ...withheldLoads,
-      shownKeys: new Map([...withheldLoads.shownKeys, ...rekeyed]),
-    });
-    for (const [path, key] of rekeyed) {
-      const shown = withheldLoads.shownKeys.get(path);
-      setFoldChoices(path, (current) => {
-        const collapsed = shown === undefined ? (current.get(key) ?? false) : current.get(shown);
-        return collapsed === undefined ? current : withFileDiffFold(current, key, collapsed);
-      });
-    }
-  }
   const loadedFiles =
     withheldFiles.size === 0
       ? pagedFiles
@@ -831,7 +768,6 @@ function PullRequestCodeTab({
     setWithheldLoads({
       scope: scopeKey,
       paths: [...withheldPaths, path],
-      shownKeys: withheldLoads.scope === scopeKey ? withheldLoads.shownKeys : new Map(),
     });
   };
   const linkAnchor = parsePullRequestAnchor(revealUrl);
@@ -980,7 +916,6 @@ function PullRequestCodeTab({
     }
     return {
       fileKey,
-      foldKey: buildFileDiffFoldKey(fileDiff),
       path,
       fileDiff,
       annotations,
@@ -1046,17 +981,8 @@ function PullRequestCodeTab({
       </div>
     );
 
-  const foldsAsViewed = (path: string) =>
-    filesViewedEnabled && isFileViewed(path) && !isFileViewedStale(path);
   const items: CodeViewDiffItem<ReviewAnnotationGroup>[] = annotatedFiles.map(
-    ({ fileKey, foldKey, path, fileDiff, annotations, annotationsVersion }) => {
-      const group = foldGroup(path);
-      const collapsed = isFileDiffCollapsed(
-        foldKey,
-        group.override,
-        group.choices,
-        foldsAsViewed(path),
-      );
+    ({ fileKey, path, fileDiff, annotations, annotationsVersion }) => {
       const viewedMark = filesViewedEnabled
         ? `e${isFileViewed(path) ? "v" : ""}${isFileViewedStale(path) ? "s" : ""}`
         : "";
@@ -1065,8 +991,8 @@ function PullRequestCodeTab({
         type: "diff" as const,
         fileDiff,
         annotations,
-        collapsed,
-        version: fnv1a32(`${collapsed ? "1" : "0"}:${viewedMark}:${annotationsVersion}`),
+        collapsed: false,
+        version: fnv1a32(`${viewedMark}:${annotationsVersion}`),
       };
     },
   );
@@ -1081,10 +1007,6 @@ function PullRequestCodeTab({
   const previewItems = items.filter(
     (item) => resolveFileDiffPath(item.fileDiff) === previewFilePath,
   );
-  const collapsedFileKeys = new Set(
-    items.filter((item) => item.collapsed === true).map((item) => item.id),
-  );
-  const allFilesCollapsed = areAllDiffFilesCollapsed(fileKeys, collapsedFileKeys);
 
   // Do not re-arm the visible sentinel after failure; it would retry indefinitely.
   const canLoadNextSlice =
@@ -1118,17 +1040,6 @@ function PullRequestCodeTab({
     );
   };
 
-  const toggleFile = (fileKey: string) => {
-    const file = annotatedFiles.find((file) => file.fileKey === fileKey);
-    if (file === undefined) return;
-    const { path, foldKey } = file;
-    const { override } = foldGroup(path);
-    const viewed = foldsAsViewed(path);
-    setFoldChoices(path, (current) =>
-      withFileDiffFold(current, foldKey, !isFileDiffCollapsed(foldKey, override, current, viewed)),
-    );
-  };
-
   const setFileViewed = (fileKey: string, viewed: boolean, extendRange: boolean) => {
     const range = getFileViewedRange(
       annotatedFiles,
@@ -1139,10 +1050,6 @@ function PullRequestCodeTab({
     for (const file of range) {
       // A commit's diff names that commit's version of the file, not the head's.
       setViewed(file.path, viewed, commit === null ? file.fileDiff.newObjectId : undefined);
-    }
-    for (const file of range) {
-      const collapsed = foldGroup(file.path).override === null ? undefined : viewed;
-      setFoldChoices(file.path, (current) => withFileDiffFold(current, file.foldKey, collapsed));
     }
   };
   const fileViewedToggle = {
@@ -1156,27 +1063,9 @@ function PullRequestCodeTab({
     const item = items.find((candidate) => resolveFileDiffPath(candidate.fileDiff) === path);
     if (item === undefined) return;
     codeViewScroll.discard();
-    // Record the unfold even when already open, so a Viewed mark that loads later cannot fold it.
     setPreviewSelection({ scope: scopeKey, path });
-    setFoldChoices(path, (current) =>
-      withFileDiffFold(current, buildFileDiffFoldKey(item.fileDiff), false),
-    );
     if (range) setSelectedLines({ id: item.id, range });
     codeViewReveal.request(item.id, range);
-  };
-
-  const toggleAllFiles = () => {
-    const shownTestKeys = annotatedFiles.flatMap((file) =>
-      isTestChangedFile(file.path) ? [file.foldKey] : [],
-    );
-    codeViewScroll.discard();
-    setFolds((current) =>
-      foldAllPullRequestDiffs(
-        current,
-        allFilesCollapsed ? "expanded" : "folded",
-        fileFilters.hideTestFiles ? { shownKeys: shownTestKeys } : null,
-      ),
-    );
   };
 
   const orderedCommits = newestCommitsFirst(detail);
@@ -1258,30 +1147,6 @@ function PullRequestCodeTab({
       </div>
     );
 
-  const renderHeaderPrefix = (item: CodeViewItem<ReviewAnnotationGroup>) => {
-    const collapsed = item.collapsed === true;
-    return (
-      <Button
-        size="icon-micro"
-        variant="ghost"
-        data-diff-file-key={item.id}
-        aria-expanded={!collapsed}
-        aria-label={collapsed ? t("Expand diff") : t("Collapse diff")}
-        className="-ms-0.5"
-        onClick={(event) => {
-          event.stopPropagation();
-          toggleFile(item.id);
-        }}
-      >
-        {collapsed ? (
-          <ChevronRightIcon className="size-4" />
-        ) : (
-          <ChevronDownIcon className="size-4" />
-        )}
-      </Button>
-    );
-  };
-
   const renderHeaderMetadata = (item: CodeViewItem<ReviewAnnotationGroup>) => {
     if (item.type !== "diff") return null;
     let { additions, deletions } = sourceFileStats.get(item.id) ?? getDiffLineStat([item.fileDiff]);
@@ -1337,19 +1202,6 @@ function PullRequestCodeTab({
         "fileDiff" in instance && cutFiles.has(instance.fileDiff),
       );
       if (withheldFiles.size > 0) markCutLineNotes(fileContainer);
-    },
-    onItemCollapsedChange: (
-      _item: CodeViewItem<ReviewAnnotationGroup>,
-      nextItem: CodeViewItem<ReviewAnnotationGroup>,
-    ) => {
-      if (nextItem.type !== "diff") return;
-      setFoldChoices(resolveFileDiffPath(nextItem.fileDiff), (current) =>
-        withFileDiffFold(
-          current,
-          buildFileDiffFoldKey(nextItem.fileDiff),
-          nextItem.collapsed === true,
-        ),
-      );
     },
   };
 
@@ -1840,26 +1692,6 @@ function PullRequestCodeTab({
             <TextWrapIcon className="size-3.5" />
           </SharedTooltipTrigger>
         </div>
-        {fileKeys.length > 0 ? (
-          <SharedTooltipTrigger
-            render={
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="ghost"
-                aria-label={allFilesCollapsed ? t("Expand all files") : t("Collapse all files")}
-                onClick={toggleAllFiles}
-              />
-            }
-            label={allFilesCollapsed ? t("Expand all files") : t("Collapse all files")}
-          >
-            {allFilesCollapsed ? (
-              <ChevronsUpDownIcon className="size-3.5" />
-            ) : (
-              <ChevronsDownUpIcon className="size-3.5" />
-            )}
-          </SharedTooltipTrigger>
-        ) : null}
         <DiffFileFilterMenu filters={fileFilters} />
         {fileKeys.length > 0 ? (
           <SharedTooltipTrigger
@@ -2088,22 +1920,6 @@ function PullRequestCodeTab({
           onTouchStartCapture={codeViewReveal.cancel}
           onPointerDownCapture={codeViewReveal.cancel}
           onKeyDownCapture={codeViewReveal.cancel}
-          // Headers live in shadow DOM; composedPath crosses that boundary.
-          onClickCapture={(event) => {
-            const composedPath = event.nativeEvent.composedPath?.() ?? [];
-            for (const node of composedPath) {
-              if (!(node instanceof HTMLElement)) continue;
-              if (node instanceof HTMLButtonElement || node instanceof HTMLAnchorElement) {
-                return;
-              }
-              if (node.hasAttribute("data-viewed-toggle")) return;
-              if (node.hasAttribute("data-diffs-header")) {
-                const fileKey = getDiffHeaderFileKey(node);
-                if (fileKey) toggleFile(fileKey);
-                return;
-              }
-            }
-          }}
         >
           {/* The viewer must own its scroll element to position virtual rows within it. */}
           <FileViewedToggleContext value={fileViewedToggle}>
@@ -2121,7 +1937,6 @@ function PullRequestCodeTab({
               onSelectedLinesChange={setSelectedLines}
               options={diffViewOptions}
               renderCodeViewFooter={renderCodeViewFooter}
-              renderHeaderPrefix={renderHeaderPrefix}
               renderHeaderMetadata={renderHeaderMetadata}
               renderAnnotation={renderAnnotation}
               unsafeCSSExtra={`${REPLACE_FILE_COUNTS_CSS}\n${CUT_LINES_CSS}`}

@@ -1726,52 +1726,6 @@ export function DiffsSettingsPanel() {
             />
           }
         />
-        <SettingsRow
-          {...setting("default-diff-file-state")}
-          description={t(
-            "Preview one file at a time in Changes. This setting controls the initial file state in pull requests.",
-          )}
-          resetAction={
-            settings.diffFilesCollapsed !== DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset default diff file state to default`}
-                onClick={() =>
-                  updateSettings({
-                    diffFilesCollapsed: DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Select
-              value={settings.diffFilesCollapsed ? "collapsed" : "expanded"}
-              onValueChange={(value) => {
-                if (value === "expanded" || value === "collapsed") {
-                  updateSettings({ diffFilesCollapsed: value === "collapsed" });
-                }
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                className="w-full sm:w-40"
-                aria-label={t("Default diff file state")}
-              >
-                <SelectValue>
-                  {settings.diffFilesCollapsed ? t("Collapsed") : t("Expanded")}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                <SelectItem hideIndicator value="expanded">
-                  {t("Expanded")}
-                </SelectItem>
-                <SelectItem hideIndicator value="collapsed">
-                  {t("Collapsed")}
-                </SelectItem>
-              </SelectPopup>
-            </Select>
-          }
-        />
         <DiffColorsSettings />
       </SettingsSection>
 
