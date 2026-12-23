@@ -38,6 +38,11 @@ const PROVIDER_DISCOVERY_PROBE_TIMEOUT = Duration.seconds(5);
 const UNKNOWN_REMOTE_CACHE_CAPACITY = 512;
 const UNKNOWN_REMOTE_CACHE_TTL = Duration.hours(1);
 
+const discoveryProbeTimeout = (spec: SourceControlProviderDiscoverySpec): Duration.Duration =>
+  spec.type !== "api" && spec.probeTimeoutMs !== undefined
+    ? Duration.millis(spec.probeTimeoutMs)
+    : PROVIDER_DISCOVERY_PROBE_TIMEOUT;
+
 export interface SourceControlProviderRegistration {
   readonly kind: SourceControlProviderKind;
   readonly provider: SourceControlProvider.SourceControlProvider["Service"];
@@ -538,7 +543,7 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
                     spec,
                     process,
                     cwd: config.cwd,
-                  }).pipe(Effect.timeoutOption(PROVIDER_DISCOVERY_PROBE_TIMEOUT)),
+                  }).pipe(Effect.timeoutOption(discoveryProbeTimeout(spec))),
                 ).pipe(
                   Effect.flatMap((exit) => {
                     if (Exit.isSuccess(exit)) {

@@ -71,6 +71,7 @@ export type SourceControlApiDiscoverySpec = SourceControlDiscoverySpecBase & {
 
 export type SourceControlManagedCliDiscoverySpec = SourceControlDiscoverySpecBase & {
   readonly type: "managed-cli";
+  readonly probeTimeoutMs?: number;
   readonly probe: (cwd: string) => Effect.Effect<SourceControlProviderDiscoveryItem>;
   /** Null includes missing CLIs. Failure means unknown and must not be cached by the registry. */
   readonly refineUnknownRemote: (input: {
