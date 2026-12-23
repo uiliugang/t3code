@@ -11821,3 +11821,100 @@ it.effect(
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
+
+it.effect(
+  "deduplicates inspectRepository by cwd and skips unrelated standalone repos on project-scoped merged-branch sweeps",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(disabledCleanup, { autoDeleteMergedBranches: true });
+        yield* fixture.command(fixture.repo, ["remote", "add", "origin", fixture.repo]);
+        const siblingProjectWorktree = `${fixture.config.worktreesDir}/sibling-project`;
+        yield* fixture.command(fixture.repo, [
+          "worktree",
+          "add",
+          "-b",
+          "sibling-branch",
+          siblingProjectWorktree,
+        ]);
+        const repoB = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-unrelated-repo-" }),
+        );
+        yield* fixture.command(repoB, ["init", "-b", "main"]);
+        yield* fixture.command(repoB, ["config", "user.email", "cleanup@example.test"]);
+        yield* fixture.command(repoB, ["config", "user.name", "Cleanup test"]);
+        yield* fixture.fs.writeFileString(`${repoB}/tracked.txt`, "original\n");
+        yield* fixture.command(repoB, ["add", "."]);
+        yield* fixture.command(repoB, ["commit", "-m", "initial"]);
+
+        // Two projects share fixture.repo, one points at a sibling worktree, and one is unrelated.
+        fixture.setProjectRoots([fixture.repo, fixture.repo, siblingProjectWorktree, repoB]);
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-sibling"),
+            projectId: ProjectId.make("project-3"),
+            branch: "feature",
+            worktreePath: null,
+          }),
+        ]);
+        fixture.setPullRequestListResult(mergedPullRequestList([]));
+
+        const inspectedCwds: string[] = [];
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.inspectRepository") {
+              inspectedCwds.push(input.cwd);
+            }
+          }),
+        );
+
+        // Full sweep probes each unique workspaceRoot at most once (fixture.repo only once).
+        yield* fixture.service.runNow;
+        expect(inspectedCwds.filter((cwd) => cwd === fixture.repo)).toHaveLength(1);
+        expect(inspectedCwds.filter((cwd) => cwd === siblingProjectWorktree)).toHaveLength(1);
+        expect(inspectedCwds.filter((cwd) => cwd === repoB)).toHaveLength(1);
+
+        // Project-scoped sweep skips unrelated standalone repoB while still discovering sibling
+        // worktree owners so project-3's active thread continues protecting the shared branch.
+        const triggerMerge = yield* Deferred.make<void>();
+        const mergeDelivered = yield* Deferred.make<void>();
+        yield* fixture.activate(
+          Stream.empty,
+          Stream.fromEffect(Deferred.await(triggerMerge)).pipe(
+            Stream.map(() => ({
+              projectId: ProjectId.make("project-1"),
+              repository: "owner/repo",
+              url: "https://github.com/owner/repo/pull/77",
+              number: 77,
+              baseBranch: "main",
+              mergedAt: DateTime.formatIso(at(0)),
+            })),
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(mergeDelivered, undefined)).pipe(Stream.drain),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+
+        inspectedCwds.length = 0;
+        yield* TestClock.adjust("30 seconds");
+        yield* Deferred.succeed(triggerMerge, undefined);
+        yield* Deferred.await(mergeDelivered);
+        yield* fixture.service.drain;
+
+        expect(inspectedCwds.filter((cwd) => cwd === fixture.repo)).toHaveLength(1);
+        expect(inspectedCwds.filter((cwd) => cwd === siblingProjectWorktree)).toHaveLength(1);
+        expect(inspectedCwds.filter((cwd) => cwd === repoB)).toHaveLength(0);
+        // The merged `feature` branch stays protected because project-3's sibling thread owns it.
+        const branches = (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"]))
+          .stdout;
+        expect(branches).toContain("feature");
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
