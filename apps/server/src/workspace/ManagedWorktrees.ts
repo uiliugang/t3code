@@ -1137,6 +1137,20 @@ const make = Effect.gen(function* () {
     }
     return false;
   });
+  const worktreeStatusArgs = (options: {
+    readonly includeIgnored: boolean;
+    readonly includeUntracked: boolean;
+  }) => [
+    "status",
+    "--porcelain",
+    "-z",
+    // Git's `--untracked-files=no` silently suppresses `--ignored` output.
+    options.includeUntracked || options.includeIgnored
+      ? "--untracked-files=normal"
+      : "--untracked-files=no",
+    ...(options.includeIgnored ? ["--ignored"] : []),
+    "--ignore-submodules=none",
+  ];
   const INSPECTION_FAILURE_WARNING_COOLDOWN_MS = 30 * 60_000;
   const inspectionFailureWarnings = new Map<
     string,
@@ -1145,9 +1159,15 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("ManagedWorktrees.inspect")(function* (
     group: Group,
     context: Effect.Success<ReturnType<typeof inspectionContext>>,
-    keepWhen?: WorktreeKeepWhen,
-    skipBlockedInspection = false,
+    options?: {
+      readonly keepWhen?: WorktreeKeepWhen | undefined;
+      readonly skipBlockedInspection?: boolean | undefined;
+      readonly reportIgnoredFiles?: boolean | undefined;
+    },
   ) {
+    const keepWhen = options?.keepWhen;
+    const skipBlockedInspection = options?.skipBlockedInspection ?? false;
+    const reportIgnoredFiles = options?.reportIgnoredFiles ?? true;
     const { projectRows, projectPaths, scopes, managedRoots } = context;
     const owner = group.threads.find((thread) => thread.deletedAt === null) ?? group.threads[0]!;
     const project = projectRows.find((item) => item.projectId === owner.projectId);
@@ -1280,14 +1300,10 @@ const make = Effect.gen(function* () {
             const status = yield* git.execute({
               operation: "ManagedWorktrees.inspect",
               cwd: checkout,
-              args: [
-                "status",
-                "--porcelain",
-                "-z",
-                "--untracked-files=normal",
-                "--ignored",
-                "--ignore-submodules=none",
-              ],
+              args: worktreeStatusArgs({
+                includeIgnored: reportIgnoredFiles || keepWhen === "any-local-files",
+                includeUntracked: keepWhen !== "tracked-changes",
+              }),
               appendTruncationMarker: true,
             });
             if (status.stdoutTruncated)
@@ -1510,12 +1526,11 @@ const make = Effect.gen(function* () {
     return yield* Effect.forEach(
       filteredGroups,
       (group) =>
-        inspect(
-          group,
-          context,
-          resolveGroupKeepWhen(group, input.resolveKeepWhen),
-          input.skipBlockedInspection,
-        ).pipe(
+        inspect(group, context, {
+          keepWhen: resolveGroupKeepWhen(group, input.resolveKeepWhen),
+          skipBlockedInspection: input.skipBlockedInspection,
+          reportIgnoredFiles: !input.skipBlockedInspection,
+        }).pipe(
           Effect.map((result) => (result.excluded ? null : result.report)),
           Effect.catch((cause) =>
             Effect.succeed({
@@ -1606,7 +1621,10 @@ const make = Effect.gen(function* () {
                         ? {}
                         : { registrationTargets: current }),
                     });
-                    const checked = yield* inspect(current, checkedContext, options?.keepWhen);
+                    const checked = yield* inspect(current, checkedContext, {
+                      keepWhen: options?.keepWhen,
+                      reportIgnoredFiles: options === undefined && !input.deleteIgnoredFiles,
+                    });
                     if (checked.report.fingerprint !== target.fingerprint)
                       return yield* new ManagedWorktreeError({
                         detail: "The worktree changed since inspection. Refresh and confirm again.",
@@ -1661,14 +1679,12 @@ const make = Effect.gen(function* () {
                       const status = yield* git.execute({
                         operation: "ManagedWorktrees.recheck",
                         cwd: resource.identity.checkoutRoot,
-                        args: [
-                          "status",
-                          "--porcelain",
-                          "-z",
-                          "--untracked-files=normal",
-                          "--ignored",
-                          "--ignore-submodules=none",
-                        ],
+                        args: worktreeStatusArgs({
+                          includeIgnored:
+                            options?.keepWhen === "any-local-files" ||
+                            (options?.keepWhen === undefined && !input.deleteIgnoredFiles),
+                          includeUntracked: options?.keepWhen !== "tracked-changes",
+                        }),
                         appendTruncationMarker: true,
                       });
                       if (
