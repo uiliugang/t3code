@@ -7,8 +7,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as WorkspaceRepositoryResolver from "./WorkspaceRepositoryResolver.ts";
+
+const isGitCommandError = Schema.is(GitCommandError);
 
 export class WorkspaceAccess extends Context.Service<
   WorkspaceAccess,
@@ -129,15 +132,16 @@ export const layer = Layer.effect(
       },
       (effect, input) =>
         effect.pipe(
-          Effect.mapError(
-            (cause) =>
-              new GitCommandError({
-                operation: "WorkspaceAccess.validate",
-                command: "git",
-                cwd: input.cwd,
-                detail: cause instanceof Error ? cause.message : "Repository validation failed.",
-                cause,
-              }),
+          Effect.mapError((cause) =>
+            isGitCommandError(cause)
+              ? cause
+              : new GitCommandError({
+                  operation: "WorkspaceAccess.validate",
+                  command: "git",
+                  cwd: input.cwd,
+                  detail: cause instanceof Error ? cause.message : "Repository validation failed.",
+                  cause,
+                }),
           ),
         ),
     );
