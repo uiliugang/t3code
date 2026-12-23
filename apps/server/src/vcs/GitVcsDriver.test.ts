@@ -1934,7 +1934,7 @@ it.effect(
         (yield* git(["show", `${checkpointRef}:excluded/file.txt`])).stdout,
         "absent\n",
       );
-    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+    }).pipe(Effect.scoped, withIsolatedGitConfig, Effect.provide(layerGitContract)),
 );
 
 it.effect("a capture through a kept index skips the index rebuild and its scan", () =>
