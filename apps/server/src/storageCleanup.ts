@@ -36,6 +36,7 @@ import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import { makeDrainableWorker, type DrainableWorker } from "@t3tools/shared/DrainableWorker";
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
@@ -209,6 +210,7 @@ const MAX_REMOTE_MAIN_HEADS_CACHE_ENTRIES = 256;
 const MAX_AUTOMATIC_BRANCH_PR_LOOKUPS_PER_REPOSITORY = 32;
 const MAX_REMOTE_DEFAULT_BRANCH_CACHE_ENTRIES = 256;
 const MERGED_BRANCH_PROJECT_CONCURRENCY = 4;
+const WORKTREE_INTEGRATION_PREWARM_CONCURRENCY = 8;
 const formatDays = (count: number | null) => (count === 1 ? "1 day" : `${count} days`);
 // Give settle scripts time to open terminals that protect the worktree.
 const SETTLE_SCRIPT_GRACE_MS = 60_000;
@@ -597,6 +599,16 @@ const make = Effect.gen(function* () {
   const unmergedCommitPrCache = new Map<
     string,
     {
+      readonly pullRequest: GitManager.GitBranchPullRequest | null;
+      readonly checkedAt: number;
+      readonly expiresAt: number;
+    }
+  >();
+  // Unmerged (repo, branch, headSha) worktree PR proofs reused across automatic sweeps until TTL, merge, or manual run.
+  const unmergedWorktreePrCache = new Map<
+    string,
+    {
+      readonly branch: string;
       readonly pullRequest: GitManager.GitBranchPullRequest | null;
       readonly checkedAt: number;
       readonly expiresAt: number;
@@ -1985,162 +1997,34 @@ const make = Effect.gen(function* () {
     const snapshot =
       sharedThreadSnapshot === undefined ? yield* readThreads() : yield* sharedThreadSnapshot;
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
-    const defaultBranches = new Map<string, string | null>();
     const repoBaseAncestorChecks = new Map<string, number>();
+    const successOnlyTtl = <A, E>(exit: Exit.Exit<A, E>) =>
+      Exit.isSuccess(exit) ? Duration.infinity : Duration.zero;
     // Every worktree of a repository shares one primary remote; resolve it once per sweep.
-    const primaryRemotes = new Map<string, string | null>();
-    const primaryRemote = (repositoryCwd: string) =>
-      Effect.suspend(() => {
-        const cached = primaryRemotes.get(repositoryCwd);
-        if (cached !== undefined) return Effect.succeed(cached);
-        return Effect.gen(function* () {
+    const primaryRemoteCache = yield* Cache.makeWith(
+      (repositoryCwd: string) =>
+        Effect.gen(function* () {
           const remotes = yield* git.execute({
             operation: "StorageCleanup.listRemotes",
             cwd: repositoryCwd,
             args: ["remote"],
           });
-          const remote =
-            remotes.stdout.trim() === ""
-              ? null
-              : yield* git.resolvePrimaryRemoteName(repositoryCwd);
-          primaryRemotes.set(repositoryCwd, remote);
-          return remote;
-        });
-      });
-    // Every worktree of a repository shares refs and config, so base commits and pull request
-    // lookups resolve once per repository instead of once per worktree.
-    type ResolvedCommit = Effect.Success<ReturnType<typeof git.resolveCommit>>;
-    const commitsByRepositoryRef = new Map<string, ResolvedCommit>();
-    const resolveRepositoryCommit = (repositoryCwd: string, revision: string) =>
-      Effect.suspend(() => {
-        const key = `${repositoryCwd}\0${revision}`;
-        const cached = commitsByRepositoryRef.get(key);
-        if (cached !== undefined) return Effect.succeed(cached);
-        return Effect.tap(git.resolveCommit({ cwd: repositoryCwd, revision }), (commit) =>
-          Effect.sync(() => commitsByRepositoryRef.set(key, commit)),
-        );
-      });
-    type ResolvedBranchPullRequest = Effect.Success<
-      ReturnType<typeof gitManager.branchPullRequest>
-    >;
-    const branchPullRequestsByRepositoryBranch = new Map<string, ResolvedBranchPullRequest>();
-    const resolveBranchPullRequest = (repositoryCwd: string, branch: string) =>
-      Effect.suspend(() => {
-        const key = `${repositoryCwd}\0${branch}`;
-        // Branch cleanup may spell the same repository through a symlink; the shared map is
-        // keyed by the resolved path so both phases hit the same entry.
-        const sharedKey = `${pathKey(repositoryCwd)}\0${branch}`;
-        const cached = branchPullRequestsByRepositoryBranch.get(key);
-        if (cached !== undefined) return Effect.succeed(cached);
-        // Reuse a non-null lookup from branch cleanup earlier in this automatic sweep. A null
-        // there may have missed a fork's pull request, so it is queried again with the wider
-        // `includeHeadRepository` search.
-        const shared = trigger === "automatic" ? sweepPullRequests.get(sharedKey) : undefined;
-        if (shared != null) return Effect.succeed(shared);
-        return Effect.tap(
-          gitManager.branchPullRequest(
-            { cwd: repositoryCwd, branch },
-            {
-              refresh: trigger === "manual",
-              retryFailure: trigger === "manual",
-              includeHeadRepository: true,
-            },
-          ),
-          (pullRequest) =>
-            Effect.sync(() => {
-              branchPullRequestsByRepositoryBranch.set(key, pullRequest);
-              if (trigger === "automatic" && pullRequest !== null)
-                sweepPullRequests.set(sharedKey, pullRequest);
-            }),
-        );
-      });
-    const commitPullRequestsByRepositoryCommit = new Map<string, ResolvedBranchPullRequest>();
-    const refreshedCommitPullRequestRepos = new Set<string>();
-    const resolveCommitPullRequest = (repositoryCwd: string, commit: string) =>
-      Effect.suspend(() => {
-        const repoKey = pathKey(repositoryCwd);
-        const key = `${repoKey}\0${commit}`;
-        const cached = commitPullRequestsByRepositoryCommit.get(key);
-        if (cached !== undefined) return Effect.succeed(cached);
-        if (trigger !== "manual") {
-          const crossSweepCached = unmergedCommitPrCache.get(key);
-          if (
-            crossSweepCached !== undefined &&
-            crossSweepCached.checkedAt <= now &&
-            now < crossSweepCached.expiresAt
-          ) {
-            commitPullRequestsByRepositoryCommit.set(key, crossSweepCached.pullRequest);
-            return Effect.succeed(crossSweepCached.pullRequest);
-          }
-        }
-        const refresh = trigger === "manual" && !refreshedCommitPullRequestRepos.has(repoKey);
-        return Effect.tap(
-          gitManager.commitPullRequest(
-            { cwd: repositoryCwd, commit },
-            refresh ? { refresh: true } : undefined,
-          ),
-          (pullRequest) =>
-            Effect.sync(() => {
-              commitPullRequestsByRepositoryCommit.set(key, pullRequest);
-              if (refresh) refreshedCommitPullRequestRepos.add(repoKey);
-              if (pullRequest === null || pullRequest.state !== "merged") {
-                const ttlMs =
-                  pullRequest === null
-                    ? UNMERGED_BRANCH_PR_CACHE_TTL_MS
-                    : RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS;
-                unmergedCommitPrCache.delete(key);
-                if (unmergedCommitPrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
-                  const oldest = unmergedCommitPrCache.keys().next().value;
-                  if (oldest !== undefined) unmergedCommitPrCache.delete(oldest);
-                }
-                unmergedCommitPrCache.set(key, {
-                  pullRequest,
-                  checkedAt: now,
-                  expiresAt: now + ttlMs,
-                });
-              } else {
-                unmergedCommitPrCache.delete(key);
-              }
-            }),
-        );
-      });
-    const integrationReason = Effect.fn("StorageCleanup.integrationReason")(function* (
-      worktreePath: string,
-      repositoryCwd: string,
-      branchName: string | null,
-      settings: WorktreeCleanupRules,
-      unchangedApplies: boolean,
-      notDueReason: string,
-      settledOwner: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "projectId"> | undefined,
-      detached = false,
-    ) {
-      const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
-      const remote = yield* primaryRemote(repositoryCwd);
-      let branch: string | null | undefined;
-      let defaultRef: string;
-      if (remote === null) {
-        if (!unchangedApplies)
-          return {
-            eligible: false,
-            reason: settings.worktreeUnchanged
-              ? notDueReason
-              : "no remote is configured for merged-worktree cleanup",
-          };
-        const projectHead = yield* git.execute({
-          operation: "StorageCleanup.resolveProjectBranch",
-          cwd: repositoryCwd,
-          args: ["symbolic-ref", "--quiet", "HEAD"],
-          allowNonZeroExit: true,
-        });
-        if (projectHead.exitCode !== 0)
-          return { eligible: false, reason: "project branch is unavailable" };
-        defaultRef = trimAsciiWhitespace(projectHead.stdout);
-        branch = defaultRef.slice("refs/heads/".length);
-      } else {
-        const key = `${repositoryCwd}\0${remote}`;
-        branch = defaultBranches.get(key);
-        if (branch === undefined) {
-          branch = yield* git.resolveDefaultBranchName(repositoryCwd, remote);
+          return remotes.stdout.trim() === ""
+            ? null
+            : yield* git.resolvePrimaryRemoteName(repositoryCwd);
+        }),
+      { capacity: 256, timeToLive: successOnlyTtl },
+    );
+    const primaryRemote = (repositoryCwd: string) => Cache.get(primaryRemoteCache, repositoryCwd);
+    const defaultBranchInputs = new Map<
+      string,
+      { readonly repositoryCwd: string; readonly remote: string }
+    >();
+    const defaultBranchCache = yield* Cache.makeWith(
+      (key: string) =>
+        Effect.gen(function* () {
+          const { repositoryCwd, remote } = defaultBranchInputs.get(key)!;
+          let branch = yield* git.resolveDefaultBranchName(repositoryCwd, remote);
           branch ??= sweepRemoteHeads.get(`${pathKey(repositoryCwd)}\0${remote}`) ?? null;
           if (branch === null) {
             const remoteCacheKey = `${pathKey(repositoryCwd)}\0${remote}`;
@@ -2177,14 +2061,26 @@ const make = Effect.gen(function* () {
               }
             }
           }
-          defaultBranches.set(key, branch);
-        }
-        if (branch === null) return { eligible: false, reason: "default branch is unavailable" };
-        defaultRef = `refs/remotes/${remote}/${branch}`;
-        const refreshKey = `${pathKey(repositoryCwd)}\0${defaultRef}`;
-        let refresh = sweepRefreshedDefaultRefs.get(refreshKey);
-        if (refresh === undefined) {
-          refresh = yield* Effect.exit(
+          return branch;
+        }),
+      { capacity: 256, timeToLive: successOnlyTtl },
+    );
+    const resolveDefaultBranch = (repositoryCwd: string, remote: string) => {
+      const key = `${repositoryCwd}\0${remote}`;
+      defaultBranchInputs.set(key, { repositoryCwd, remote });
+      return Cache.get(defaultBranchCache, key);
+    };
+    const refreshDefaultRefInputs = new Map<
+      string,
+      { readonly repositoryCwd: string; readonly remote: string; readonly branch: string }
+    >();
+    const refreshDefaultRefCache = yield* Cache.makeWith(
+      (refreshKey: string) =>
+        Effect.gen(function* () {
+          const existing = sweepRefreshedDefaultRefs.get(refreshKey);
+          if (existing !== undefined) return existing;
+          const { repositoryCwd, remote, branch } = refreshDefaultRefInputs.get(refreshKey)!;
+          const refresh = yield* Effect.exit(
             git.fetchRemoteTrackingBranch({
               cwd: repositoryCwd,
               remoteName: remote,
@@ -2195,8 +2091,241 @@ const make = Effect.gen(function* () {
             remoteDefaultBranchCache.delete(`${pathKey(repositoryCwd)}\0${remote}`);
           }
           sweepRefreshedDefaultRefs.set(refreshKey, refresh);
+          return refresh;
+        }),
+      { capacity: 256, timeToLive: () => Duration.infinity },
+    );
+    const refreshDefaultRef = (
+      repositoryCwd: string,
+      remote: string,
+      branch: string,
+      defaultRef: string,
+    ) => {
+      const refreshKey = `${pathKey(repositoryCwd)}\0${defaultRef}`;
+      refreshDefaultRefInputs.set(refreshKey, { repositoryCwd, remote, branch });
+      return Cache.get(refreshDefaultRefCache, refreshKey).pipe(Effect.flatten);
+    };
+    const mergedCommitsByBaseInputs = new Map<
+      string,
+      { readonly repositoryCwd: string; readonly baseSha: string }
+    >();
+    const mergedCommitsByBaseCache = yield* Cache.makeWith(
+      (repoBaseKey: string) =>
+        Effect.gen(function* () {
+          const existing = sweepMergedCommitsByBase.get(repoBaseKey);
+          if (existing !== undefined) return existing;
+          const { repositoryCwd, baseSha } = mergedCommitsByBaseInputs.get(repoBaseKey)!;
+          const mergedResult = yield* git
+            .execute({
+              operation: "StorageCleanup.mergedWorktreeCommits",
+              cwd: repositoryCwd,
+              args: [
+                "for-each-ref",
+                `--merged=${baseSha}`,
+                "--format=%(objectname)",
+                "refs/heads/",
+              ],
+              allowNonZeroExit: true,
+              appendTruncationMarker: true,
+            })
+            .pipe(Effect.option);
+          const commits = new Set<string>();
+          if (
+            Option.isSome(mergedResult) &&
+            mergedResult.value.exitCode === 0 &&
+            !mergedResult.value.stdoutTruncated
+          ) {
+            for (const line of mergedResult.value.stdout.split(/\r?\n/)) {
+              const sha = line.trim();
+              if (sha) commits.add(sha);
+            }
+          }
+          sweepMergedCommitsByBase.set(repoBaseKey, commits);
+          return commits as ReadonlySet<string>;
+        }),
+      { capacity: 256, timeToLive: () => Duration.infinity },
+    );
+    // Every worktree of a repository shares refs and config, so base commits and pull request
+    // lookups resolve once per repository instead of once per worktree.
+    const repositoryCommitInputs = new Map<
+      string,
+      { readonly repositoryCwd: string; readonly revision: string }
+    >();
+    const repositoryCommitCache = yield* Cache.makeWith(
+      (key: string) => {
+        const { repositoryCwd, revision } = repositoryCommitInputs.get(key)!;
+        return git.resolveCommit({ cwd: repositoryCwd, revision });
+      },
+      { capacity: 512, timeToLive: successOnlyTtl },
+    );
+    const resolveRepositoryCommit = (repositoryCwd: string, revision: string) => {
+      const key = `${repositoryCwd}\0${revision}`;
+      repositoryCommitInputs.set(key, { repositoryCwd, revision });
+      return Cache.get(repositoryCommitCache, key);
+    };
+    const branchPullRequestInputs = new Map<
+      string,
+      { readonly repositoryCwd: string; readonly branch: string }
+    >();
+    const branchPullRequestCache = yield* Cache.makeWith(
+      (key: string) => {
+        const { repositoryCwd, branch } = branchPullRequestInputs.get(key)!;
+        // Branch cleanup may spell the same repository through a symlink; the shared map is
+        // keyed by the resolved path so both phases hit the same entry.
+        const sharedKey = `${pathKey(repositoryCwd)}\0${branch}`;
+        // Reuse a non-null lookup from branch cleanup earlier in this automatic sweep. A null
+        // there may have missed a fork's pull request, so it is queried again with the wider
+        // `includeHeadRepository` search.
+        const shared = trigger === "automatic" ? sweepPullRequests.get(sharedKey) : undefined;
+        if (shared != null) return Effect.succeed(shared);
+        return Effect.tap(
+          gitManager.branchPullRequest(
+            { cwd: repositoryCwd, branch },
+            {
+              refresh: trigger === "manual",
+              retryFailure: trigger === "manual",
+              includeHeadRepository: true,
+            },
+          ),
+          (pullRequest) =>
+            Effect.sync(() => {
+              if (trigger === "automatic" && pullRequest !== null)
+                sweepPullRequests.set(sharedKey, pullRequest);
+            }),
+        );
+      },
+      { capacity: 512, timeToLive: successOnlyTtl },
+    );
+    const resolveBranchPullRequest = (repositoryCwd: string, branch: string, headSha?: string) =>
+      Effect.suspend(() => {
+        const crossSweepKey =
+          headSha === undefined ? null : `${pathKey(repositoryCwd)}\0${branch}\0${headSha}`;
+        if (trigger !== "manual" && crossSweepKey !== null) {
+          const crossSweepCached = unmergedWorktreePrCache.get(crossSweepKey);
+          if (
+            crossSweepCached !== undefined &&
+            crossSweepCached.checkedAt <= now &&
+            now < crossSweepCached.expiresAt
+          ) {
+            return Effect.succeed(crossSweepCached.pullRequest);
+          }
         }
-        yield* refresh;
+        const key = `${repositoryCwd}\0${branch}`;
+        branchPullRequestInputs.set(key, { repositoryCwd, branch });
+        return Effect.tap(Cache.get(branchPullRequestCache, key), (pullRequest) =>
+          Effect.sync(() => {
+            if (crossSweepKey === null) return;
+            if (pullRequest === null || pullRequest.state !== "merged") {
+              unmergedWorktreePrCache.delete(crossSweepKey);
+              if (unmergedWorktreePrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
+                const oldest = unmergedWorktreePrCache.keys().next().value;
+                if (oldest !== undefined) unmergedWorktreePrCache.delete(oldest);
+              }
+              unmergedWorktreePrCache.set(crossSweepKey, {
+                branch,
+                pullRequest,
+                checkedAt: now,
+                expiresAt: now + RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS,
+              });
+            } else {
+              unmergedWorktreePrCache.delete(crossSweepKey);
+            }
+          }),
+        );
+      });
+    const refreshedCommitPullRequestRepos = new Set<string>();
+    const commitPullRequestInputs = new Map<
+      string,
+      { readonly repositoryCwd: string; readonly repoKey: string; readonly commit: string }
+    >();
+    const commitPullRequestCache = yield* Cache.makeWith(
+      (key: string) => {
+        const { repositoryCwd, repoKey, commit } = commitPullRequestInputs.get(key)!;
+        if (trigger !== "manual") {
+          const crossSweepCached = unmergedCommitPrCache.get(key);
+          if (
+            crossSweepCached !== undefined &&
+            crossSweepCached.checkedAt <= now &&
+            now < crossSweepCached.expiresAt
+          ) {
+            return Effect.succeed(crossSweepCached.pullRequest);
+          }
+        }
+        const refresh = trigger === "manual" && !refreshedCommitPullRequestRepos.has(repoKey);
+        return Effect.tap(
+          gitManager.commitPullRequest(
+            { cwd: repositoryCwd, commit },
+            refresh ? { refresh: true } : undefined,
+          ),
+          (pullRequest) =>
+            Effect.sync(() => {
+              if (refresh) refreshedCommitPullRequestRepos.add(repoKey);
+              if (pullRequest === null || pullRequest.state !== "merged") {
+                const ttlMs =
+                  pullRequest === null
+                    ? UNMERGED_BRANCH_PR_CACHE_TTL_MS
+                    : RECENT_UNMERGED_BRANCH_PR_CACHE_TTL_MS;
+                unmergedCommitPrCache.delete(key);
+                if (unmergedCommitPrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
+                  const oldest = unmergedCommitPrCache.keys().next().value;
+                  if (oldest !== undefined) unmergedCommitPrCache.delete(oldest);
+                }
+                unmergedCommitPrCache.set(key, {
+                  pullRequest,
+                  checkedAt: now,
+                  expiresAt: now + ttlMs,
+                });
+              } else {
+                unmergedCommitPrCache.delete(key);
+              }
+            }),
+        );
+      },
+      { capacity: 512, timeToLive: successOnlyTtl },
+    );
+    const resolveCommitPullRequest = (repositoryCwd: string, commit: string) => {
+      const repoKey = pathKey(repositoryCwd);
+      const key = `${repoKey}\0${commit}`;
+      commitPullRequestInputs.set(key, { repositoryCwd, repoKey, commit });
+      return Cache.get(commitPullRequestCache, key);
+    };
+    const integrationReason = Effect.fn("StorageCleanup.integrationReason")(function* (
+      worktreePath: string,
+      repositoryCwd: string,
+      branchName: string | null,
+      settings: WorktreeCleanupRules,
+      unchangedApplies: boolean,
+      notDueReason: string,
+      settledOwner: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "projectId"> | undefined,
+      detached = false,
+    ) {
+      const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
+      const remote = yield* primaryRemote(repositoryCwd);
+      let branch: string | null | undefined;
+      let defaultRef: string;
+      if (remote === null) {
+        if (!unchangedApplies)
+          return {
+            eligible: false,
+            reason: settings.worktreeUnchanged
+              ? notDueReason
+              : "no remote is configured for merged-worktree cleanup",
+          };
+        const projectHead = yield* git.execute({
+          operation: "StorageCleanup.resolveProjectBranch",
+          cwd: repositoryCwd,
+          args: ["symbolic-ref", "--quiet", "HEAD"],
+          allowNonZeroExit: true,
+        });
+        if (projectHead.exitCode !== 0)
+          return { eligible: false, reason: "project branch is unavailable" };
+        defaultRef = trimAsciiWhitespace(projectHead.stdout);
+        branch = defaultRef.slice("refs/heads/".length);
+      } else {
+        branch = yield* resolveDefaultBranch(repositoryCwd, remote);
+        if (branch === null) return { eligible: false, reason: "default branch is unavailable" };
+        defaultRef = `refs/remotes/${remote}/${branch}`;
+        yield* refreshDefaultRef(repositoryCwd, remote, branch, defaultRef);
       }
       const base = yield* resolveRepositoryCommit(repositoryCwd, defaultRef);
       let isAncestor = head.commitSha === base.commitSha;
@@ -2207,33 +2336,11 @@ const make = Effect.gen(function* () {
           const checks = (repoBaseAncestorChecks.get(repoBaseKey) ?? 0) + 1;
           repoBaseAncestorChecks.set(repoBaseKey, checks);
           if (checks >= 2) {
-            const mergedResult = yield* git
-              .execute({
-                operation: "StorageCleanup.mergedWorktreeCommits",
-                cwd: repositoryCwd,
-                args: [
-                  "for-each-ref",
-                  `--merged=${base.commitSha}`,
-                  "--format=%(objectname)",
-                  "refs/heads/",
-                ],
-                allowNonZeroExit: true,
-                appendTruncationMarker: true,
-              })
-              .pipe(Effect.option);
-            const commits = new Set<string>();
-            if (
-              Option.isSome(mergedResult) &&
-              mergedResult.value.exitCode === 0 &&
-              !mergedResult.value.stdoutTruncated
-            ) {
-              for (const line of mergedResult.value.stdout.split(/\r?\n/)) {
-                const sha = line.trim();
-                if (sha) commits.add(sha);
-              }
-            }
-            sweepMergedCommitsByBase.set(repoBaseKey, commits);
-            mergedCommits = commits;
+            mergedCommitsByBaseInputs.set(repoBaseKey, {
+              repositoryCwd,
+              baseSha: base.commitSha,
+            });
+            mergedCommits = yield* Cache.get(mergedCommitsByBaseCache, repoBaseKey);
           }
         }
         if (mergedCommits?.has(head.commitSha) === true) {
@@ -2303,7 +2410,11 @@ const make = Effect.gen(function* () {
         )
           return { eligible: true, reason: "pull request was merged", headSha: head.commitSha };
       } else if (remote !== null && settings.worktreeOnMerge && branchName !== null) {
-        const pullRequest = yield* resolveBranchPullRequest(repositoryCwd, branchName);
+        const pullRequest = yield* resolveBranchPullRequest(
+          repositoryCwd,
+          branchName,
+          head.commitSha,
+        );
         const checkedOut =
           pullRequest?.state === "merged" &&
           pullRequest.headRef !== branchName &&
@@ -2396,6 +2507,213 @@ const make = Effect.gen(function* () {
     const handledWorkspaces = new Set<string>();
     type WorkspaceGroup = Effect.Success<ReturnType<typeof managedWorktrees.list>>[number];
     let workspaceByThread: Map<ThreadId, WorkspaceGroup> | undefined;
+    type WorkspaceIntegrationInput = {
+      readonly resourcePath: string;
+      readonly sourcePathAtBind: string;
+      readonly branchName: string | null;
+      readonly rules: WorktreeCleanupRules;
+      readonly unchangedApplies: boolean;
+      readonly detached: boolean;
+      readonly settledOwner: OrchestrationV2ThreadShell | undefined;
+    };
+    const workspacePathReasonCache = yield* Cache.makeWith(
+      (resourcePath: string) => worktreePathReason(resourcePath),
+      { capacity: 512, timeToLive: () => Duration.infinity },
+    );
+    const workspaceBranchChangedCache = yield* Cache.makeWith(
+      (resourcePath: string) => branchChanged(resourcePath, undefined),
+      { capacity: 512, timeToLive: () => Duration.infinity },
+    );
+    const workspaceIntegrationInputs = new Map<string, WorkspaceIntegrationInput>();
+    const workspaceIntegrationCache = yield* Cache.makeWith(
+      (key: string) => {
+        const input = workspaceIntegrationInputs.get(key)!;
+        return integrationReason(
+          input.resourcePath,
+          input.sourcePathAtBind,
+          input.branchName,
+          input.rules,
+          input.unchangedApplies,
+          "not settled",
+          input.settledOwner,
+          input.detached,
+        );
+      },
+      { capacity: 512, timeToLive: () => Duration.infinity },
+    );
+    const checkWorkspaceIntegration = (input: WorkspaceIntegrationInput) => {
+      const key = JSON.stringify([
+        input.resourcePath,
+        input.sourcePathAtBind,
+        input.branchName,
+        input.rules.worktreeOnMerge,
+        input.rules.worktreeUnchanged,
+        input.unchangedApplies,
+        input.detached,
+        input.settledOwner?.lineage.relationshipToParent === "subagent"
+          ? input.settledOwner.id
+          : "",
+      ]);
+      workspaceIntegrationInputs.set(key, input);
+      return Cache.get(workspaceIntegrationCache, key);
+    };
+    type WorkspaceGroupMemberCheck = {
+      readonly member: OrchestrationV2ThreadShell;
+      readonly rules: WorktreeCleanupRules;
+      readonly settlement: OrchestrationV2ThreadShell | undefined;
+      readonly settlementChain: ReadonlyArray<OrchestrationV2ThreadShell>;
+      readonly subagentSettled: ReturnType<typeof subagentRootSettledAt>;
+      readonly old: boolean;
+      readonly settled: boolean;
+      readonly subagentSettledDue: boolean;
+      readonly dueByAgeOrSettlement: boolean;
+    };
+    const prepareWorkspaceGroup = Effect.fnUntraced(function* (workspaceGroup: WorkspaceGroup) {
+      const members = workspaceGroup.threads.map((member) => threadsById.get(member.id));
+      if (members.some((member) => member === undefined)) return "workspace membership changed";
+      const allMembersSubagent =
+        members.length > 0 &&
+        members.every(
+          (member) => member !== undefined && member.lineage.relationshipToParent === "subagent",
+        );
+      const policies = members.flatMap((member) =>
+        member ? [resolveWorktreeCleanup(serverSettings, member.projectId).worktreeKeepWhen] : [],
+      );
+      const keepWhen = policies.includes("any-local-files")
+        ? ("any-local-files" as const)
+        : policies.includes("uncommitted-changes")
+          ? ("uncommitted-changes" as const)
+          : ("tracked-changes" as const);
+      const memberChecks: WorkspaceGroupMemberCheck[] = [];
+      for (const member of members) {
+        if (!member) continue;
+        const rules = resolveWorktreeCleanup(serverSettings, member.projectId);
+        if (!worktreeCleanupEnabled(rules)) return "no rules apply to a shared task";
+        if (!threadIdle(member, now, serverSettings))
+          return "thread is running or has pending work";
+        const activity = storageCleanupActivityAt(member);
+        const settlementChain = worktreeSettlementChain(member, threadsById, now, serverSettings);
+        const subagentSettled =
+          allMembersSubagent && rules.worktreeSubagentSettledAfterDays !== null
+            ? subagentRootSettledAt(member, threadsById, now, serverSettings)
+            : null;
+        // A queued settle script still needs its checkout. The idle checks above cover a
+        // running thread but not one whose script waits for the server-wide slot.
+        if (
+          pendingSettleScripts.has(member.id) ||
+          settlementChain.some((ancestor) => pendingSettleScripts.has(ancestor.id)) ||
+          (subagentSettled?.chain.some((ancestor) => pendingSettleScripts.has(ancestor.id)) ??
+            false)
+        )
+          return "settle script is queued";
+        const settlement = settlementChain.at(-1);
+        const settledAt =
+          settlement?.settledAt == null ? null : DateTime.toEpochMillis(settlement.settledAt);
+        const latestSettleBoundary = Math.max(
+          DateTime.toEpochMillis(member.updatedAt),
+          activity,
+          ...(subagentSettled?.chain
+            .slice(1)
+            .map((ancestor) => DateTime.toEpochMillis(ancestor.updatedAt)) ?? []),
+        );
+        if (
+          (settledAt !== null || subagentSettled !== null) &&
+          now - latestSettleBoundary < SETTLE_SCRIPT_GRACE_MS
+        )
+          return "settled moments ago";
+        const old =
+          rules.worktreeAfterDays !== null && activity < now - rules.worktreeAfterDays * DAY_MS;
+        const settled =
+          settledAt !== null &&
+          rules.worktreeSettledAfterDays !== null &&
+          now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
+        const subagentSettledDue =
+          subagentSettled !== null &&
+          now - Math.max(subagentSettled.settledAt, activity) >=
+            rules.worktreeSubagentSettledAfterDays! * DAY_MS;
+        const dueByAgeOrSettlement = old || settled || subagentSettledDue;
+        memberChecks.push({
+          member,
+          rules,
+          settlement,
+          settlementChain,
+          subagentSettled,
+          old,
+          settled,
+          subagentSettledDue,
+          dueByAgeOrSettlement,
+        });
+      }
+      const realCheckoutPaths = new Map<string, string>();
+      const bindings = new Map<string, WorkspaceRootBinding>();
+      for (const { member } of memberChecks) {
+        if (!member.workspace) continue;
+        for (const resource of member.workspace.resources) {
+          const binding = member.workspace.bindings.find(
+            (binding) => binding.resourceId === resource.id,
+          );
+          if (!binding) continue;
+          let checkout = realCheckoutPaths.get(resource.checkoutRoot);
+          if (checkout === undefined) {
+            checkout = yield* fs
+              .realPath(resource.checkoutRoot)
+              .pipe(Effect.orElseSucceed(() => path.resolve(resource.checkoutRoot)));
+            realCheckoutPaths.set(resource.checkoutRoot, checkout);
+          }
+          bindings.set(checkout, binding);
+        }
+      }
+      for (const resource of workspaceGroup.resources) {
+        if (!resource.present) return "some working directories are missing";
+        if (!bindings.has(resource.path)) return "workspace branch or source is unavailable";
+      }
+      return { keepWhen, memberChecks, bindings };
+    });
+    const prewarmWorkspaceGroup = Effect.fnUntraced(function* (workspaceGroup: WorkspaceGroup) {
+      const prepared = yield* prepareWorkspaceGroup(workspaceGroup);
+      if (typeof prepared === "string") return;
+      for (const { member, rules, settlement, dueByAgeOrSettlement } of prepared.memberChecks) {
+        for (const resource of workspaceGroup.resources) {
+          const binding = prepared.bindings.get(resource.path)!;
+          const pathReason = yield* Cache.get(workspacePathReasonCache, resource.path);
+          if (pathReason !== null) return;
+          if (resource.branch === null) {
+            const changed = yield* Cache.get(workspaceBranchChangedCache, resource.path);
+            const allowMergedDetached = changed === "detached" && rules.worktreeOnMerge;
+            if (changed !== false && !allowMergedDetached) return;
+            if (allowMergedDetached || !dueByAgeOrSettlement) {
+              if (!allowMergedDetached && !rules.worktreeUnchanged && !rules.worktreeOnMerge)
+                return;
+              const integrated = yield* checkWorkspaceIntegration({
+                resourcePath: resource.path,
+                sourcePathAtBind: binding.sourcePathAtBind,
+                branchName: null,
+                rules,
+                unchangedApplies:
+                  rules.worktreeUnchanged &&
+                  (settlement !== undefined || member.archivedAt !== null),
+                detached: allowMergedDetached,
+                settledOwner: settlement === undefined ? undefined : member,
+              });
+              if (!integrated.eligible) return;
+            }
+          } else if (!dueByAgeOrSettlement) {
+            if (!rules.worktreeUnchanged && !rules.worktreeOnMerge) return;
+            const integrated = yield* checkWorkspaceIntegration({
+              resourcePath: resource.path,
+              sourcePathAtBind: binding.sourcePathAtBind,
+              branchName: resource.branch,
+              rules,
+              unchangedApplies:
+                rules.worktreeUnchanged && (settlement !== undefined || member.archivedAt !== null),
+              detached: false,
+              settledOwner: settlement === undefined ? undefined : member,
+            });
+            if (!integrated.eligible) return;
+          }
+        }
+      }
+    });
     // A cwd in a deleted folder cannot be resolved, so stored spellings are compared too.
     const occupies = Effect.fnUntraced(function* (
       worktreePaths: ReadonlyArray<string>,
@@ -2591,6 +2909,42 @@ const make = Effect.gen(function* () {
                 if (!workspaceByThread.has(member.id)) workspaceByThread.set(member.id, group);
               }
             }
+            const prewarmSeen = new Set<string>();
+            const prewarmGroups: WorkspaceGroup[] = [];
+            for (const candidate of candidates) {
+              if (
+                (projectIds && !projectIds.has(candidate.projectId)) ||
+                candidate.workspace === undefined ||
+                "workspaceRoot" in candidate ||
+                !worktreeCleanupEnabled({
+                  ...resolveWorktreeCleanup(serverSettings, candidate.projectId),
+                  worktreeOnDelete: false,
+                }) ||
+                !threadIdle(candidate, now, serverSettings) ||
+                workspacePrechecks.has(candidate.id)
+              ) {
+                continue;
+              }
+              const group = workspaceByThread.get(candidate.id);
+              if (!group || prewarmSeen.has(group.id)) continue;
+              prewarmSeen.add(group.id);
+              if (group.resources.every((resource) => !resource.present)) continue;
+              if (
+                (group.status === "blocked" || group.status === "failed") &&
+                group.reason !== null
+              )
+                continue;
+              prewarmGroups.push(group);
+            }
+            // Prewarm independent workspace groups concurrently so GitHub head-PR lookups
+            // share one GraphQL batch window instead of sleeping 500ms serially per worktree.
+            if (prewarmGroups.length >= 2) {
+              yield* Effect.forEach(
+                prewarmGroups,
+                (group) => prewarmWorkspaceGroup(group).pipe(Effect.ignore),
+                { concurrency: WORKTREE_INTEGRATION_PREWARM_CONCURRENCY, discard: true },
+              );
+            }
           }
           const workspaceGroup = workspaceByThread.get(thread.id);
           if (!workspaceGroup || handledWorkspaces.has(workspaceGroup.id)) continue;
@@ -2621,9 +2975,9 @@ const make = Effect.gen(function* () {
             continue;
           }
           const result = yield* Effect.gen(function* () {
-            const members = workspaceGroup.threads.map((member) => threadsById.get(member.id));
-            if (members.some((member) => member === undefined))
-              return "workspace membership changed";
+            const prepared = yield* prepareWorkspaceGroup(workspaceGroup);
+            if (typeof prepared === "string") return prepared;
+            const { keepWhen, memberChecks, bindings } = prepared;
             const cached = Effect.fnUntraced(function* <K, A, E, R>(
               cache: Map<K, A>,
               key: K,
@@ -2635,174 +2989,15 @@ const make = Effect.gen(function* () {
               cache.set(key, value);
               return value;
             });
-            const allMembersSubagent =
-              members.length > 0 &&
-              members.every(
-                (member) =>
-                  member !== undefined && member.lineage.relationshipToParent === "subagent",
-              );
-            const policies = members.flatMap((member) =>
-              member
-                ? [resolveWorktreeCleanup(serverSettings, member.projectId).worktreeKeepWhen]
-                : [],
-            );
-            const keepWhen = policies.includes("any-local-files")
-              ? "any-local-files"
-              : policies.includes("uncommitted-changes")
-                ? "uncommitted-changes"
-                : "tracked-changes";
-            const memberChecks: Array<{
-              readonly member: OrchestrationV2ThreadShell;
-              readonly rules: WorktreeCleanupRules;
-              readonly settlement: OrchestrationV2ThreadShell | undefined;
-              readonly settlementChain: ReadonlyArray<OrchestrationV2ThreadShell>;
-              readonly subagentSettled: ReturnType<typeof subagentRootSettledAt>;
-              readonly old: boolean;
-              readonly settled: boolean;
-              readonly subagentSettledDue: boolean;
-              readonly dueByAgeOrSettlement: boolean;
-            }> = [];
-            for (const member of members) {
-              if (!member) continue;
-              const rules = resolveWorktreeCleanup(serverSettings, member.projectId);
-              if (!worktreeCleanupEnabled(rules)) return "no rules apply to a shared task";
-              if (!threadIdle(member, now, serverSettings))
-                return "thread is running or has pending work";
-              const activity = storageCleanupActivityAt(member);
-              const settlementChain = worktreeSettlementChain(
-                member,
-                threadsById,
-                now,
-                serverSettings,
-              );
-              const subagentSettled =
-                allMembersSubagent && rules.worktreeSubagentSettledAfterDays !== null
-                  ? subagentRootSettledAt(member, threadsById, now, serverSettings)
-                  : null;
-              // A queued settle script still needs its checkout. The idle checks above cover a
-              // running thread but not one whose script waits for the server-wide slot.
-              if (
-                pendingSettleScripts.has(member.id) ||
-                settlementChain.some((ancestor) => pendingSettleScripts.has(ancestor.id)) ||
-                (subagentSettled?.chain.some((ancestor) => pendingSettleScripts.has(ancestor.id)) ??
-                  false)
-              )
-                return "settle script is queued";
-              const settlement = settlementChain.at(-1);
-              const settledAt =
-                settlement?.settledAt == null ? null : DateTime.toEpochMillis(settlement.settledAt);
-              const latestSettleBoundary = Math.max(
-                DateTime.toEpochMillis(member.updatedAt),
-                activity,
-                ...(subagentSettled?.chain
-                  .slice(1)
-                  .map((ancestor) => DateTime.toEpochMillis(ancestor.updatedAt)) ?? []),
-              );
-              if (
-                (settledAt !== null || subagentSettled !== null) &&
-                now - latestSettleBoundary < SETTLE_SCRIPT_GRACE_MS
-              )
-                return "settled moments ago";
-              const old =
-                rules.worktreeAfterDays !== null &&
-                activity < now - rules.worktreeAfterDays * DAY_MS;
-              const settled =
-                settledAt !== null &&
-                rules.worktreeSettledAfterDays !== null &&
-                now - Math.max(settledAt, activity) >= rules.worktreeSettledAfterDays * DAY_MS;
-              const subagentSettledDue =
-                subagentSettled !== null &&
-                now - Math.max(subagentSettled.settledAt, activity) >=
-                  rules.worktreeSubagentSettledAfterDays! * DAY_MS;
-              const dueByAgeOrSettlement = old || settled || subagentSettledDue;
-              memberChecks.push({
-                member,
-                rules,
-                settlement,
-                settlementChain,
-                subagentSettled,
-                old,
-                settled,
-                subagentSettledDue,
-                dueByAgeOrSettlement,
-              });
-            }
-            const realCheckoutPaths = new Map<string, string>();
-            const bindings = new Map<string, WorkspaceRootBinding>();
-            for (const { member } of memberChecks) {
-              if (!member.workspace) continue;
-              for (const resource of member.workspace.resources) {
-                const binding = member.workspace.bindings.find(
-                  (binding) => binding.resourceId === resource.id,
-                );
-                if (!binding) continue;
-                const checkout = yield* cached(realCheckoutPaths, resource.checkoutRoot, () =>
-                  fs
-                    .realPath(resource.checkoutRoot)
-                    .pipe(Effect.orElseSucceed(() => path.resolve(resource.checkoutRoot))),
-                );
-                bindings.set(checkout, binding);
-              }
-            }
-            for (const resource of workspaceGroup.resources) {
-              if (!resource.present) return "some working directories are missing";
-              if (!bindings.has(resource.path)) return "workspace branch or source is unavailable";
-            }
             let reason = "";
             const observed = new Map<ThreadId, OrchestrationV2ThreadShell>();
             const settlementChains = new Map<ThreadId, ReadonlyArray<ThreadId>>();
             const subagentSettledChains = new Map<ThreadId, ReadonlyArray<ThreadId>>();
             const detachedChecks = new Map<string, string | undefined>();
-            const pathReasonCache = new Map<
-              string,
-              Effect.Success<ReturnType<typeof worktreePathReason>>
-            >();
-            const branchChangedCache = new Map<
-              string,
-              Effect.Success<ReturnType<typeof branchChanged>>
-            >();
             const localChangesCache = new Map<
               string,
               Effect.Success<ReturnType<typeof localChangesReason>>
             >();
-            const integrationCache = new Map<
-              string,
-              Effect.Success<ReturnType<typeof integrationReason>>
-            >();
-            const checkIntegration = (input: {
-              readonly resourcePath: string;
-              readonly sourcePathAtBind: string;
-              readonly branchName: string | null;
-              readonly rules: WorktreeCleanupRules;
-              readonly unchangedApplies: boolean;
-              readonly detached: boolean;
-              readonly settledOwner: OrchestrationV2ThreadShell | undefined;
-            }) => {
-              const key = JSON.stringify([
-                input.resourcePath,
-                input.sourcePathAtBind,
-                input.branchName,
-                input.rules.worktreeOnMerge,
-                input.rules.worktreeUnchanged,
-                input.unchangedApplies,
-                input.detached,
-                input.settledOwner?.lineage.relationshipToParent === "subagent"
-                  ? input.settledOwner.id
-                  : "",
-              ]);
-              return cached(integrationCache, key, () =>
-                integrationReason(
-                  input.resourcePath,
-                  input.sourcePathAtBind,
-                  input.branchName,
-                  input.rules,
-                  input.unchangedApplies,
-                  "not settled",
-                  input.settledOwner,
-                  input.detached,
-                ),
-              );
-            };
             for (const {
               member,
               rules,
@@ -2817,14 +3012,10 @@ const make = Effect.gen(function* () {
               for (const resource of workspaceGroup.resources) {
                 const binding = bindings.get(resource.path)!;
                 // A damaged checkout must be kept before git status turns it into a failure.
-                const pathReason = yield* cached(pathReasonCache, resource.path, () =>
-                  worktreePathReason(resource.path),
-                );
+                const pathReason = yield* Cache.get(workspacePathReasonCache, resource.path);
                 if (pathReason !== null) return pathReason;
                 if (resource.branch === null) {
-                  const changed = yield* cached(branchChangedCache, resource.path, () =>
-                    branchChanged(resource.path, undefined),
-                  );
+                  const changed = yield* Cache.get(workspaceBranchChangedCache, resource.path);
                   const allowMergedDetached = changed === "detached" && rules.worktreeOnMerge;
                   if (changed !== false && !allowMergedDetached)
                     return "repository or branch changed";
@@ -2832,7 +3023,7 @@ const make = Effect.gen(function* () {
                   if (allowMergedDetached || !dueByAgeOrSettlement) {
                     if (!allowMergedDetached && !rules.worktreeUnchanged && !rules.worktreeOnMerge)
                       return "no cleanup rule is due";
-                    const integrated = yield* checkIntegration({
+                    const integrated = yield* checkWorkspaceIntegration({
                       resourcePath: resource.path,
                       sourcePathAtBind: binding.sourcePathAtBind,
                       branchName: null,
@@ -2857,7 +3048,7 @@ const make = Effect.gen(function* () {
                 } else if (!dueByAgeOrSettlement) {
                   if (!rules.worktreeUnchanged && !rules.worktreeOnMerge)
                     return "no cleanup rule is due";
-                  const integrated = yield* checkIntegration({
+                  const integrated = yield* checkWorkspaceIntegration({
                     resourcePath: resource.path,
                     sourcePathAtBind: binding.sourcePathAtBind,
                     branchName: resource.branch,
@@ -6035,6 +6226,7 @@ const make = Effect.gen(function* () {
     if (trigger === "manual") {
       unmergedBranchPrCache.clear();
       unmergedCommitPrCache.clear();
+      unmergedWorktreePrCache.clear();
       mergedPrBranchesCache.clear();
       remoteMainHeadsCache.clear();
       remoteDefaultBranchCache.clear();
@@ -6044,6 +6236,8 @@ const make = Effect.gen(function* () {
       if (entry.checkedAt > now || now >= entry.expiresAt) unmergedBranchPrCache.delete(key);
     for (const [key, entry] of unmergedCommitPrCache)
       if (entry.checkedAt > now || now >= entry.expiresAt) unmergedCommitPrCache.delete(key);
+    for (const [key, entry] of unmergedWorktreePrCache)
+      if (entry.checkedAt > now || now >= entry.expiresAt) unmergedWorktreePrCache.delete(key);
     for (const [key, entry] of mergedPrBranchesCache)
       if (entry.checkedAt > now || now >= entry.expiresAt) mergedPrBranchesCache.delete(key);
     for (const [key, entry] of remoteMainHeadsCache)
@@ -6254,6 +6448,15 @@ const make = Effect.gen(function* () {
     PullRequestService.PullRequestMergeEvent,
     "projectId" | "url" | "number" | "baseBranch" | "headBranch"
   >;
+  const invalidateUnmergedWorktreePrCache = (mergedBranch: string | null) => {
+    if (mergedBranch === null) {
+      unmergedWorktreePrCache.clear();
+    } else {
+      for (const [key, entry] of unmergedWorktreePrCache) {
+        if (entry.branch === mergedBranch) unmergedWorktreePrCache.delete(key);
+      }
+    }
+  };
   const clearPrCachesFallback = (mergedBranch: string | null) => {
     if (mergedBranch === null) {
       unmergedBranchPrCache.clear();
@@ -6262,20 +6465,22 @@ const make = Effect.gen(function* () {
         if (entry.branch === mergedBranch) unmergedBranchPrCache.delete(key);
       }
     }
+    invalidateUnmergedWorktreePrCache(mergedBranch);
     mergedPrBranchesCache.clear();
     remoteMainHeadsCache.clear();
   };
   // Inner git.execute traces actual repo lookups; avoid empty-cache wrapper spans on PR merges.
   const invalidatePrCachesForMerge = Effect.fnUntraced(
     function* (merge: MergedBase) {
+      const mergedBranch = merge.headBranch?.trim() || null;
       unmergedCommitPrCache.clear();
+      invalidateUnmergedWorktreePrCache(mergedBranch);
       if (
         unmergedBranchPrCache.size === 0 &&
         mergedPrBranchesCache.size === 0 &&
         remoteMainHeadsCache.size === 0
       )
         return;
-      const mergedBranch = merge.headBranch?.trim() || null;
       // Only skip repo lookup when mergedPrBranchesCache and remoteMainHeadsCache are empty and no unmerged branch matches.
       if (
         mergedPrBranchesCache.size === 0 &&
