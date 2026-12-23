@@ -1591,6 +1591,7 @@ it.live(
       });
       let inspectCalls = 0;
       const operations: string[] = [];
+      const inspectArgs: Array<ReadonlyArray<string>> = [];
       const layer = context.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -1611,6 +1612,9 @@ it.live(
                 execute: (input) =>
                   Effect.sync(() => {
                     operations.push(input.operation);
+                    if (input.operation === "ManagedWorktrees.inspect") {
+                      inspectArgs.push(input.args);
+                    }
                   }).pipe(Effect.andThen(git.execute(input))),
               }),
             ),
@@ -1648,6 +1652,7 @@ it.live(
         }
 
         operations.length = 0;
+        inspectArgs.length = 0;
         const [dirtyBlocked] = yield* service.list({
           skipBlockedInspection: true,
           resolveKeepWhen: () => "uncommitted-changes",
@@ -1655,10 +1660,17 @@ it.live(
         assert.equal(dirtyBlocked?.status, "blocked");
         assert.equal(dirtyBlocked?.reason, "This worktree has local changes or untracked files.");
         assert.include(operations, "ManagedWorktrees.inspect");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => !args.includes("--ignored") && args.includes("--untracked-files=normal"),
+          ),
+        );
         assert.notInclude(operations, "ManagedWorktrees.branch");
         assert.notInclude(operations, "ManagedWorktrees.submodules");
 
         operations.length = 0;
+        inspectArgs.length = 0;
         const [trackedOnly] = yield* service.list({
           skipBlockedInspection: true,
           resolveKeepWhen: () => "tracked-changes",
@@ -1666,14 +1678,54 @@ it.live(
         assert.equal(trackedOnly?.status, "ready");
         assert.isTrue(trackedOnly?.resources.every((resource) => resource.branchSource === "git"));
         assert.include(operations, "ManagedWorktrees.inspect");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => !args.includes("--ignored") && args.includes("--untracked-files=no"),
+          ),
+        );
         assert.include(operations, "ManagedWorktrees.branch");
 
         operations.length = 0;
+        inspectArgs.length = 0;
+        const [anyLocal] = yield* service.list({
+          skipBlockedInspection: true,
+          resolveKeepWhen: () => "any-local-files",
+        });
+        assert.equal(anyLocal?.status, "blocked");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => args.includes("--ignored") && args.includes("--untracked-files=normal"),
+          ),
+        );
+
+        operations.length = 0;
+        inspectArgs.length = 0;
+        const [manualTrackedOnly] = yield* service.list({
+          resolveKeepWhen: () => "tracked-changes",
+        });
+        assert.equal(manualTrackedOnly?.status, "ready");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => args.includes("--ignored") && args.includes("--untracked-files=normal"),
+          ),
+        );
+
+        operations.length = 0;
+        inspectArgs.length = 0;
         const [manualDirty] = yield* service.list({});
         assert.equal(manualDirty?.status, "blocked");
         assert.equal(manualDirty?.reason, "This worktree has local changes or untracked files.");
         assert.isTrue(manualDirty?.resources.every((resource) => resource.branchSource === "git"));
         assert.include(operations, "ManagedWorktrees.inspect");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => args.includes("--ignored") && args.includes("--untracked-files=normal"),
+          ),
+        );
         assert.include(operations, "ManagedWorktrees.branch");
         assert.notInclude(operations, "ManagedWorktrees.submodules");
         for (const untrackedFile of untrackedFiles) {
