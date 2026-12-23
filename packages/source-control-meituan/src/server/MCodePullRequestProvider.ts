@@ -302,10 +302,14 @@ export const make = Effect.gen(function* () {
     }),
     getChangeRequestSummary: (input) =>
       getPr(input).pipe(
-        Effect.map((pr) => ({
-          ...Json.providerChangeRequest(pr),
-          hasReviewers: pr.reviewers.length > 0,
-        })),
+        Effect.map((pr) => {
+          const headSha = pr.fromRef.commitId.trim();
+          return {
+            ...Json.providerChangeRequest(pr),
+            ...(headSha ? { headSha } : {}),
+            hasReviewers: pr.reviewers.length > 0,
+          };
+        }),
       ),
     getChangeRequestChecks: Effect.fn("MCodePullRequestProvider.getChangeRequestChecks")(
       function* (input) {
