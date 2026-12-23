@@ -12,7 +12,7 @@ import {
   type PeerLinkSummary,
   type SshEnvironmentSummary,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -381,4 +381,137 @@ it.effect("refreshes other hosts' peer link lists when an SSH bridge changes rea
     expect(disabled.bridgeEnabled).toBe(false);
     expect(yield* Queue.take(listStatuses)).toBe("unreachable");
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "refreshes mounted sshEnvironments.list queries on interval to reflect background reconnects and stops after unmount",
+  () =>
+    Effect.gen(function* () {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const hostA = id("host-a");
+      const bridgeId = SshBridgeId.make("bridge-1");
+      const now = DateTime.makeUnsafe("2026-04-01T00:00:00.000Z");
+      let status: SshEnvironmentSummary["status"] = "idle";
+      let listCalls = 0;
+      const clientA = {
+        [WS_METHODS.sshEnvironmentsList]: () =>
+          Effect.sync(() => {
+            listCalls += 1;
+            return {
+              environments: [
+                {
+                  id: bridgeId,
+                  target: { alias: "cloud-ide", hostname: "cloud.ide", username: null, port: null },
+                  environmentId: id("cloud-ide"),
+                  label: "Cloud IDE",
+                  machine: "linux" as const,
+                  bridgeEnabled: true,
+                  hasSavedPassword: false,
+                  status,
+                  lastReachedAt: now,
+                  lastError: null,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              ],
+            };
+          }),
+      } as unknown as RpcSession["client"];
+      const connectedState: SupervisorConnectionState = {
+        ...AVAILABLE_CONNECTION_STATE,
+        desired: true,
+        network: "online",
+        phase: "connected",
+      };
+      const target = new PrimaryConnectionTarget({
+        environmentId: hostA,
+        label: hostA,
+        httpBaseUrl: "https://host-a.example",
+        wsBaseUrl: "wss://host-a.example",
+      });
+      const supervisor = EnvironmentSupervisor.of({
+        target,
+        state: yield* SubscriptionRef.make(connectedState),
+        session: yield* SubscriptionRef.make(
+          Option.some({
+            client: clientA,
+            closed: Effect.never,
+            transport: "noise" as const,
+            authSessionState: {
+              authenticated: true,
+              auth: {
+                policy: "remote-reachable",
+                bootstrapMethods: [],
+                sessionMethods: [],
+                sessionCookieName: "t3_session",
+              },
+              scopes: [...AuthStandardClientScopes, AuthAccessWriteScope],
+            },
+          }),
+        ),
+        prepared: yield* SubscriptionRef.make(
+          Option.some({
+            environmentId: hostA,
+            label: hostA,
+            httpBaseUrl: target.httpBaseUrl,
+            socketUrl: `${target.wsBaseUrl}/ws`,
+            httpAuthorization: { _tag: "Bearer", token: "test-token" },
+            target,
+            transport: "noise" as const,
+          }),
+        ),
+      } as unknown as EnvironmentSupervisor["Service"]);
+      const environment = EnvironmentRegistry.of({
+        run: (_environmentId, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+        followStream: (_environmentId, stream) =>
+          Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+        stateChanges: () => SubscriptionRef.changes(supervisor.state),
+      } as Pick<
+        EnvironmentRegistry["Service"],
+        "run" | "followStream" | "stateChanges"
+      > as EnvironmentRegistry["Service"]);
+      const atomRuntime = Atom.runtime(Layer.succeed(EnvironmentRegistry, environment));
+      const sshEnvironments = createSshEnvironmentsAtoms(atomRuntime);
+      const registry = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          AtomRegistry.make({
+            scheduleTask: (task) => {
+              let cancelled = false;
+              queueMicrotask(() => {
+                if (!cancelled) task();
+              });
+              return () => {
+                cancelled = true;
+              };
+            },
+          }),
+        ),
+        (registry) => Effect.sync(() => registry.dispose()),
+      );
+      const observed = yield* Queue.unbounded<SshEnvironmentSummary["status"]>();
+      const unmount = registry.subscribe(
+        sshEnvironments.list({ environmentId: hostA, input: {} }),
+        (result) => {
+          if (AsyncResult.isSuccess(result) && !result.waiting) {
+            const next = result.value.environments[0]?.status;
+            if (next !== undefined) Queue.offerUnsafe(observed, next);
+          }
+        },
+        { immediate: true },
+      );
+
+      expect(yield* Queue.take(observed)).toBe("idle");
+
+      status = "connected";
+      vi.advanceTimersByTime(5_000);
+      expect(yield* Queue.take(observed)).toBe("connected");
+
+      unmount();
+      yield* Effect.promise(() => Promise.resolve().then(() => Promise.resolve()));
+      const callsAfterUnmount = listCalls;
+      vi.advanceTimersByTime(15_000);
+      expect(listCalls).toBe(callsAfterUnmount);
+    }).pipe(Effect.scoped),
 );

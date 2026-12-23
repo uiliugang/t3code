@@ -25,12 +25,14 @@ import {
 import * as NetService from "@t3tools/shared/Net";
 import * as SshTunnel from "@t3tools/ssh/tunnel";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
 import {
   FetchHttpClient,
   HttpClient,
@@ -48,6 +50,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { isPeerRoute } from "../peer/noiseTrust.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerSshEnvironmentManager from "./ServerSshEnvironmentManager.ts";
 import * as SshBridgeProxy from "./SshBridgeProxy.ts";
@@ -376,6 +379,7 @@ const makeHostALayer = (
         }),
       finishTunnelClaim: () => Effect.void,
       disconnectEnvironment: () => Effect.void,
+      closeTunnel: () => Effect.void,
       closeAllTunnels: Effect.void,
       markTunnelsUnverified: Effect.void,
     }),
@@ -1087,6 +1091,246 @@ it.live(
           const cancelled = yield* Fiber.join(blockedWakeup).pipe(Effect.flip);
           assert.strictEqual(cancelled.reason, "bridge_disabled");
         }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
+it.effect(
+  "persists explicit connect intent, skips keep-alive idle sweep, closes idle on-demand tunnels without stopping remote servers, and restores only desired_connected hosts after activation",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const mockRemote = yield* startMockRemoteServer;
+        const layerBase = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          FetchHttpClient.layer,
+          NetService.layer,
+        );
+        const layerConfig = ServerConfig.layerTest(process.cwd(), {
+          prefix: "ssh-restore-test-",
+        });
+        const sharedStorage = yield* Layer.build(
+          Layer.mergeAll(
+            SqlitePersistence.layerMemory,
+            ServerSecretStore.layer.pipe(Layer.provide(layerConfig), Layer.provide(layerBase)),
+          ),
+        );
+        const layerSharedStorage = Layer.succeedContext(sharedStorage);
+        const layerPolicy = ManagedPolicy.layerTest();
+        const layerSettings = ServerSettings.layer.pipe(
+          Layer.provide(layerPolicy),
+          Layer.provide(layerSharedStorage),
+          Layer.provide(layerConfig),
+          Layer.provide(layerBase),
+        );
+        const layerEnv = ServerEnvironment.layer.pipe(
+          Layer.provide(layerSettings),
+          Layer.provide(layerSharedStorage),
+          Layer.provide(layerConfig),
+          Layer.provide(layerBase),
+        );
+
+        const buildManagerLayer = (input: {
+          readonly ensureCalls: Array<string>;
+          readonly closeTunnelCalls: Array<string>;
+          readonly disconnectCalls: Array<string>;
+          readonly onEnsure?: (alias: string) => Effect.Effect<void>;
+          readonly activation: Effect.Effect<void>;
+        }) =>
+          ServerSshEnvironmentManager.layerWithTunnelManager.pipe(
+            Layer.provide(
+              Layer.succeed(
+                SshTunnel.SshEnvironmentManager,
+                SshTunnel.SshEnvironmentManager.of({
+                  ensureEnvironment: (target) =>
+                    Effect.gen(function* () {
+                      input.ensureCalls.push(target.alias);
+                      if (input.onEnsure !== undefined) {
+                        yield* input.onEnsure(target.alias);
+                      }
+                      return {
+                        target,
+                        remotePort: mockRemote.port,
+                        httpBaseUrl: mockRemote.httpBaseUrl,
+                        wsBaseUrl: mockRemote.wsBaseUrl,
+                        pairingToken: null,
+                        remoteServerKind: "managed" as const,
+                      };
+                    }),
+                  finishTunnelClaim: () => Effect.void,
+                  disconnectEnvironment: (target) =>
+                    Effect.sync(() => {
+                      input.disconnectCalls.push(target.alias);
+                    }),
+                  closeTunnel: (target) =>
+                    Effect.sync(() => {
+                      input.closeTunnelCalls.push(target.alias);
+                    }),
+                  closeAllTunnels: Effect.void,
+                  markTunnelsUnverified: Effect.void,
+                }),
+              ),
+            ),
+            Layer.provide(layerEnv),
+            Layer.provide(layerSharedStorage),
+            Layer.provide(layerConfig),
+            Layer.provide(layerBase),
+            Layer.provide(Layer.succeed(ServerActivation, input.activation)),
+          );
+
+        // First server run: connect one host explicitly, wake one on demand, disconnect one.
+        const run1Ensure: Array<string> = [];
+        const run1CloseTunnel: Array<string> = [];
+        const run1Disconnect: Array<string> = [];
+        const run1Activation = yield* Deferred.make<void>();
+        yield* Deferred.succeed(run1Activation, undefined);
+
+        const { connectedId, bridgeOnlyId, disconnectedId, oneshotPasswordId } =
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+              const connected = yield* manager.add({
+                target: { alias: "connected-b", hostname: "10.0.1.1", username: "dev", port: 22 },
+                label: "Connected B",
+                bridgeEnabled: true,
+              });
+              const bridgeOnly = yield* manager.add({
+                target: { alias: "bridge-only-b", hostname: "10.0.1.2", username: "dev", port: 22 },
+                label: "Bridge Only B",
+                bridgeEnabled: true,
+              });
+              const disconnected = yield* manager.add({
+                target: {
+                  alias: "disconnected-b",
+                  hostname: "10.0.1.3",
+                  username: "dev",
+                  port: 22,
+                },
+                label: "Disconnected B",
+                bridgeEnabled: true,
+              });
+              const oneshotPassword = yield* manager.add({
+                target: { alias: "oneshot-pw-b", hostname: "10.0.1.4", username: "dev", port: 22 },
+                label: "One-shot Password B",
+                bridgeEnabled: true,
+                password: "ephemeral-password",
+                savePassword: false,
+                connectNow: true,
+              });
+
+              yield* manager.connect({ id: connected.id });
+              yield* manager.ensureBridgeUpstream(bridgeOnly.id);
+              yield* manager.connect({ id: disconnected.id });
+              yield* manager.disconnect(disconnected.id);
+
+              // Advance past the 15-minute idle grace period.
+              yield* TestClock.adjust(Duration.minutes(16));
+
+              const listed = yield* manager.list;
+              const byId = new Map(listed.map((item) => [item.id, item]));
+              assert.strictEqual(byId.get(connected.id)?.status, "connected");
+              assert.strictEqual(byId.get(oneshotPassword.id)?.status, "connected");
+              assert.strictEqual(byId.get(bridgeOnly.id)?.status, "idle");
+              assert.strictEqual(byId.get(disconnected.id)?.status, "idle");
+              // Idle sweep closes only the on-demand local tunnel and never stops the remote server.
+              assert.deepStrictEqual(run1CloseTunnel, ["bridge-only-b"]);
+              assert.deepStrictEqual(run1Disconnect, ["disconnected-b"]);
+
+              return {
+                connectedId: connected.id,
+                bridgeOnlyId: bridgeOnly.id,
+                disconnectedId: disconnected.id,
+                oneshotPasswordId: oneshotPassword.id,
+              };
+            }).pipe(
+              Effect.provide(
+                buildManagerLayer({
+                  ensureCalls: run1Ensure,
+                  closeTunnelCalls: run1CloseTunnel,
+                  disconnectCalls: run1Disconnect,
+                  activation: Deferred.await(run1Activation),
+                }),
+              ),
+            ),
+          );
+
+        // Simulated restart against the same DB: stays parked before activation, then restores only connected-b.
+        const run2Ensure: Array<string> = [];
+        const run2CloseTunnel: Array<string> = [];
+        const run2Disconnect: Array<string> = [];
+        const run2Activation = yield* Deferred.make<void>();
+        const restored = yield* Deferred.make<void>();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+            yield* Effect.yieldNow;
+            assert.deepStrictEqual(run2Ensure, []);
+
+            yield* Deferred.succeed(run2Activation, undefined);
+            yield* Deferred.await(restored);
+            // Serializes behind the in-flight startup restore lock without triggering a second ensure.
+            yield* manager.ensureBridgeUpstream(connectedId);
+
+            const listed = yield* manager.list;
+            const byId = new Map(listed.map((item) => [item.id, item]));
+            assert.strictEqual(byId.get(connectedId)?.status, "connected");
+            assert.strictEqual(byId.get(oneshotPasswordId)?.status, "idle");
+            assert.strictEqual(byId.get(oneshotPasswordId)?.lastError, null);
+            assert.strictEqual(byId.get(bridgeOnlyId)?.status, "idle");
+            assert.strictEqual(byId.get(disconnectedId)?.status, "idle");
+            assert.deepStrictEqual(run2Ensure, ["connected-b"]);
+          }).pipe(
+            Effect.provide(
+              buildManagerLayer({
+                ensureCalls: run2Ensure,
+                closeTunnelCalls: run2CloseTunnel,
+                disconnectCalls: run2Disconnect,
+                activation: Deferred.await(run2Activation),
+                onEnsure: (alias) =>
+                  alias === "connected-b"
+                    ? Deferred.succeed(restored, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+              }),
+            ),
+          ),
+        );
+
+        // Simulated restart where `disconnect` cancels a blocked startup restore immediately.
+        const run3Ensure: Array<string> = [];
+        const run3CloseTunnel: Array<string> = [];
+        const run3Disconnect: Array<string> = [];
+        const run3Activation = yield* Deferred.make<void>();
+        const run3RestoreStarted = yield* Deferred.make<void>();
+        const run3RestoreGate = yield* Deferred.make<void>();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+            yield* Deferred.succeed(run3Activation, undefined);
+            yield* Deferred.await(run3RestoreStarted);
+
+            // Must complete without unblocking `run3RestoreGate`.
+            yield* manager.disconnect(connectedId);
+            assert.deepStrictEqual(run3Disconnect, ["connected-b"]);
+            const listed = yield* manager.list;
+            assert.strictEqual(listed.find((item) => item.id === connectedId)?.status, "idle");
+          }).pipe(
+            Effect.provide(
+              buildManagerLayer({
+                ensureCalls: run3Ensure,
+                closeTunnelCalls: run3CloseTunnel,
+                disconnectCalls: run3Disconnect,
+                activation: Deferred.await(run3Activation),
+                onEnsure: () =>
+                  Deferred.succeed(run3RestoreStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(run3RestoreGate)),
+                  ),
+              }),
+            ),
+          ),
+        );
       }),
     ),
 );
