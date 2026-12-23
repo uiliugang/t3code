@@ -23,7 +23,7 @@ export default Effect.gen(function* () {
       thread_id,
       group_id
     )
-    SELECT json_extract(t.value, '$.id'), s.group_id
+    SELECT DISTINCT json_extract(t.value, '$.id'), s.group_id
     FROM managed_worktree_snapshots AS s,
       json_each(
         CASE WHEN json_valid(s.payload_json) THEN s.payload_json ELSE '{}' END,
@@ -49,7 +49,7 @@ export default Effect.gen(function* () {
         thread_id,
         group_id
       )
-      SELECT json_extract(t.value, '$.id'), NEW.group_id
+      SELECT DISTINCT json_extract(t.value, '$.id'), NEW.group_id
       FROM json_each(
         CASE WHEN json_valid(NEW.payload_json) THEN NEW.payload_json ELSE '{}' END,
         '$.threads'
@@ -68,13 +68,13 @@ export default Effect.gen(function* () {
     AFTER UPDATE OF group_id, payload_json ON managed_worktree_snapshots
     BEGIN
       DELETE FROM managed_worktree_snapshot_threads
-      WHERE group_id = OLD.group_id;
+      WHERE group_id IN (OLD.group_id, NEW.group_id);
 
       INSERT OR IGNORE INTO managed_worktree_snapshot_threads (
         thread_id,
         group_id
       )
-      SELECT json_extract(t.value, '$.id'), NEW.group_id
+      SELECT DISTINCT json_extract(t.value, '$.id'), NEW.group_id
       FROM json_each(
         CASE WHEN json_valid(NEW.payload_json) THEN NEW.payload_json ELSE '{}' END,
         '$.threads'

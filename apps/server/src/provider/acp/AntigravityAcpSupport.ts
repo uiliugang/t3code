@@ -358,7 +358,7 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
             Effect.timeoutOption(input.emptyModelsWaitTimeout ?? "2 seconds"),
             Effect.map(Option.flatten),
           );
-          return Option.isSome(recovered) ? recovered.value : configOptions;
+          return Option.isSome(recovered) ? recovered.value : rechecked;
         }),
       );
     }

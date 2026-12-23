@@ -28,6 +28,7 @@ import {
   resolveSelfInvocation,
 } from "@t3tools/shared/nodeRuntime";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -1318,7 +1319,18 @@ export const AntigravityDriver: ProviderDriver<
             if (inFlightModelRefresh === deferred) {
               inFlightModelRefresh = undefined;
             }
-            Deferred.doneUnsafe(deferred, exit);
+            Deferred.doneUnsafe(
+              deferred,
+              Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+                ? Exit.fail(
+                    new ProviderDriverError({
+                      driver: DRIVER,
+                      instanceId,
+                      detail: REFRESH_FAILED,
+                    }),
+                  )
+                : exit,
+            );
           });
           return deferred;
         }),

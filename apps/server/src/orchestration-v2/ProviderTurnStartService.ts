@@ -1921,7 +1921,11 @@ export const layer: Layer.Layer<
         ) {
           const loaded = yield* Effect.result(load);
           if (loaded._tag === "Success") return loaded.success;
-          if (input.willRetry === true && !outcomeUnknown(loaded.failure)) {
+          if (
+            input.willRetry === true &&
+            !outcomeUnknown(loaded.failure) &&
+            !isAntigravityNoAvailableModelsError(loaded.failure)
+          ) {
             return yield* loaded.failure;
           }
           yield* settleStartFailure({
@@ -2936,7 +2940,8 @@ export const layer: Layer.Layer<
             resumed._tag === "Failure" &&
             (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
               resumed.failure._tag === "ProviderAdapterConnectionMismatchError" ||
-              outcomeUnknown(resumed.failure))
+              outcomeUnknown(resumed.failure) ||
+              isAntigravityNoAvailableModelsError(resumed.failure))
           ) {
             return yield* loadFromProvider(Effect.fail(resumed.failure));
           }

@@ -616,9 +616,10 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       const h = yield* makeHarness().pipe(Effect.provideService(Scope.Scope, scope));
       yield* Scope.close(scope, Exit.void);
 
-      const exit = yield* h.refresh().pipe(Effect.exit);
-
-      expect(Exit.isFailure(exit)).toBe(true);
+      const error = yield* h.refresh().pipe(Effect.flip);
+      expect(error._tag).toBe("ProviderDriverError");
+      // Callers using Effect.ignore (e.g. installation listeners) must not be interrupted.
+      yield* h.refresh().pipe(Effect.ignore({ log: true }));
       expect(h.launches).toHaveLength(0);
       expect(h.acquisitions).toHaveLength(0);
     }),

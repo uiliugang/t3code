@@ -1998,7 +1998,7 @@ it.effect("maintains managed_worktree_snapshot_threads across backfill and snaps
     ]);
 
     yield* sql`INSERT INTO managed_worktree_snapshots (group_id, payload_json)
-        VALUES ('group', ${snapshot([{ id: "b" }, { id: "c" }])})
+        VALUES ('group', ${snapshot([{ id: "b" }, { id: "b" }, { id: "c" }])})
         ON CONFLICT(group_id) DO UPDATE SET payload_json = excluded.payload_json`;
     assert.deepStrictEqual(yield* rows(), [
       { thread_id: "b", group_id: "group" },
@@ -2052,8 +2052,12 @@ it.effect("maintains managed_worktree_snapshot_threads across backfill and snaps
       { thread_id: "legacy", group_id: "stock" },
     ]);
 
-    yield* sql`DELETE FROM managed_worktree_snapshots WHERE group_id = 'renamed'`;
-    assert.deepStrictEqual(yield* rows(), [{ thread_id: "legacy", group_id: "stock" }]);
+    yield* sql`UPDATE OR REPLACE managed_worktree_snapshots SET group_id = 'stock'
+        WHERE group_id = 'renamed'`;
+    assert.deepStrictEqual(yield* rows(), [{ thread_id: "g", group_id: "stock" }]);
+
+    yield* sql`DELETE FROM managed_worktree_snapshots WHERE group_id = 'stock'`;
+    assert.deepStrictEqual(yield* rows(), []);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
