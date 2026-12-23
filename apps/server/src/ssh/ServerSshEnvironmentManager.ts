@@ -68,6 +68,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { forkParked, ServerActivation } from "../serverActivation.ts";
 import * as SshBridgeTickets from "./SshBridgeTickets.ts";
 
 const RemoteHostHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
@@ -90,6 +91,7 @@ interface SshEnvironmentRow {
   readonly label: string;
   readonly machine: string | null;
   readonly bridge_enabled: number;
+  readonly desired_connected: number;
   readonly password_secret_name: string | null;
   readonly host_session_secret_name: string | null;
   readonly created_at: string;
@@ -121,6 +123,7 @@ interface ActiveTunnelState {
   localPort: number;
   remotePort: number;
   remoteServerKind: "external" | "managed" | null;
+  keepAlive: boolean;
   activeConnections: number;
   lastActivityMs: number;
 }
@@ -496,6 +499,7 @@ const make = Effect.gen(function* () {
       readonly issuePairingToken?: boolean | undefined;
       readonly bypassUnreachableBackoff?: boolean | undefined;
       readonly targetVersion?: string | undefined;
+      readonly markDesiredConnected?: boolean | undefined;
     },
   ) {
     const liveRow = yield* readRowById(row.id);
@@ -545,11 +549,14 @@ const make = Effect.gen(function* () {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const machine = resolveEnvironmentMachineKind({ environment: descriptor });
     const nextLabel = descriptor.label || current.label;
+    const markDesiredConnected = options?.markDesiredConnected === true ? 1 : 0;
+    const keepAlive = markDesiredConnected === 1 || current.desired_connected === 1;
     yield* sql`
       UPDATE ssh_environments
       SET environment_id = ${descriptor.environmentId},
           label = ${nextLabel},
           machine = ${machine},
+          desired_connected = CASE WHEN ${markDesiredConnected} = 1 THEN 1 ELSE desired_connected END,
           last_reached_at = ${nowIso},
           last_error = NULL,
           updated_at = ${nowIso}
@@ -568,6 +575,7 @@ const make = Effect.gen(function* () {
       prev.localPort = localPort;
       prev.remotePort = remotePort;
       prev.remoteServerKind = bootstrap.remoteServerKind ?? null;
+      prev.keepAlive = keepAlive;
       prev.lastActivityMs = nowMs;
     } else {
       activeTunnels.set(row.id, {
@@ -576,6 +584,7 @@ const make = Effect.gen(function* () {
         localPort,
         remotePort,
         remoteServerKind: bootstrap.remoteServerKind ?? null,
+        keepAlive,
         activeConnections: 0,
         lastActivityMs: nowMs,
       });
@@ -798,12 +807,16 @@ const make = Effect.gen(function* () {
     };
   });
 
-  // Periodically close idle SSH tunnels that have no active proxied WS/SSE sockets.
+  // Periodically close idle on-demand SSH tunnels without stopping the remote server.
   yield* Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const staleIds: Array<string> = [];
     for (const [id, state] of activeTunnels) {
-      if (state.activeConnections <= 0 && nowMs - state.lastActivityMs >= IDLE_TUNNEL_GRACE_MS) {
+      if (
+        !state.keepAlive &&
+        state.activeConnections <= 0 &&
+        nowMs - state.lastActivityMs >= IDLE_TUNNEL_GRACE_MS
+      ) {
         staleIds.push(id);
       }
     }
@@ -821,6 +834,7 @@ const make = Effect.gen(function* () {
             const checkNowMs = yield* Clock.currentTimeMillis;
             if (
               current === undefined ||
+              current.keepAlive ||
               current.activeConnections > 0 ||
               checkNowMs - current.lastActivityMs < IDLE_TUNNEL_GRACE_MS
             ) {
@@ -828,13 +842,53 @@ const make = Effect.gen(function* () {
             }
             activeTunnels.delete(id);
             yield* tunnelManager
-              .disconnectEnvironment(rowTarget(row.value))
+              .closeTunnel(rowTarget(row.value))
               .pipe(Effect.provide(sshRuntimeContext), Effect.ignore);
           }),
         )
         .pipe(Effect.ignore);
     }
-  }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
+  }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), forkParked);
+
+  // Only long-lived server runtimes provide `ServerActivation`; CLI commands leave it unset.
+  if ((yield* ServerActivation) !== undefined) {
+    const restoreDesiredConnections = Effect.gen(function* () {
+      const rows = yield* sql<SshEnvironmentRow>`
+        SELECT * FROM ssh_environments WHERE desired_connected = 1 ORDER BY label, created_at, id
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => []),
+      );
+      if (rows.length === 0) return;
+      yield* Effect.forEach(
+        rows,
+        (row) =>
+          ensureLock
+            .withLock(
+              row.id,
+              Effect.gen(function* () {
+                if (activeTunnels.has(row.id)) return;
+                const liveRow = yield* readRowById(row.id);
+                if (Option.isNone(liveRow) || liveRow.value.desired_connected !== 1) return;
+                yield* ensureTunnelLocked(liveRow.value);
+              }),
+            )
+            .pipe(
+              Effect.tapError((error) =>
+                Effect.logWarning("Failed to restore hosted SSH environment on startup", {
+                  id: row.id,
+                  label: row.label,
+                  reason: error.reason,
+                  message: error.message,
+                }),
+              ),
+              Effect.ignore,
+            ),
+        { concurrency: 4 },
+      );
+    }).pipe(Effect.withSpan("ServerSshEnvironmentManager.restoreDesiredConnections"));
+    yield* forkParked(restoreDesiredConnections);
+  }
 
   const list: ServerSshEnvironmentManager["Service"]["list"] = Effect.gen(function* () {
     const rows = yield* readAllRows;
@@ -899,11 +953,11 @@ const make = Effect.gen(function* () {
     yield* sql`
       INSERT INTO ssh_environments (
         id, alias, hostname, username, port, environment_id, label, machine,
-        bridge_enabled, password_secret_name, host_session_secret_name,
+        bridge_enabled, desired_connected, password_secret_name, host_session_secret_name,
         created_at, updated_at, last_reached_at, last_error
       ) VALUES (
         ${id}, ${target.alias}, ${target.hostname}, ${target.username}, ${target.port},
-        NULL, ${label}, NULL, ${bridgeEnabled}, ${passwordSecretName}, NULL,
+        NULL, ${label}, NULL, ${bridgeEnabled}, 0, ${passwordSecretName}, NULL,
         ${nowIso}, ${nowIso}, NULL, NULL
       )
     `.pipe(
@@ -993,6 +1047,7 @@ const make = Effect.gen(function* () {
         password: input.password,
         bypassUnreachableBackoff: input.bypassUnreachableBackoff,
         targetVersion: input.targetVersion,
+        markDesiredConnected: true,
       }),
     );
     const refreshed = yield* readRowById(input.id);
@@ -1009,6 +1064,12 @@ const make = Effect.gen(function* () {
         const rowOpt = yield* readRowById(id);
         activeTunnels.delete(id);
         if (Option.isNone(rowOpt)) return;
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          UPDATE ssh_environments
+          SET desired_connected = 0, updated_at = ${nowIso}
+          WHERE id = ${id}
+        `.pipe(Effect.catch(failStorage));
         yield* tunnelManager
           .disconnectEnvironment(rowTarget(rowOpt.value))
           .pipe(Effect.provide(sshRuntimeContext), Effect.mapError(toSshConnectError));

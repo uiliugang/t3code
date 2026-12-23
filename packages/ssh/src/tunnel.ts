@@ -284,6 +284,10 @@ export interface SshEnvironmentManagerShape {
   readonly disconnectEnvironment: (
     target: DesktopSshEnvironmentTarget,
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
+  /** Closes the local forward tunnel for `target` without stopping the remote server. */
+  readonly closeTunnel: (
+    target: DesktopSshEnvironmentTarget,
+  ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
   /** Closes every tunnel, as the manager's scope finalizer does. */
   readonly closeAllTunnels: Effect.Effect<void>;
   /**
@@ -3395,10 +3399,32 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     );
   });
 
+  const closeTunnel = Effect.fn("ssh/tunnel.closeTunnel")(function* (
+    target: DesktopSshEnvironmentTarget,
+  ): Effect.fn.Return<void, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
+    const baseResolved = yield* resolveSshTarget(target.alias || target.hostname);
+    const resolvedTarget: DesktopSshEnvironmentTarget = {
+      ...baseResolved,
+      ...(target.username !== null ? { username: target.username } : {}),
+      ...(target.port !== null ? { port: target.port } : {}),
+    };
+    const key = targetConnectionKey(resolvedTarget);
+    yield* withTargetLock(
+      key,
+      Effect.gen(function* () {
+        const entry = tunnels.get(key) ?? null;
+        if (entry === null) return;
+        tunnels.delete(key);
+        yield* closeTunnelEntry(entry);
+      }).pipe(Effect.uninterruptible),
+    );
+  });
+
   return SshEnvironmentManager.of({
     ensureEnvironment,
     finishTunnelClaim,
     disconnectEnvironment,
+    closeTunnel,
     closeAllTunnels,
     markTunnelsUnverified,
   });

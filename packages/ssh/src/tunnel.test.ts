@@ -332,6 +332,7 @@ esac
   it.effect("replaces healthy tunnels only for explicit version updates", () => {
     let launches = 0;
     let closed = 0;
+    let stops = 0;
     const spawner = ChildProcessSpawner.make((command) =>
       Effect.gen(function* () {
         const args = commandArgs(command);
@@ -349,6 +350,8 @@ esac
             const chunks = yield* Stream.runCollect(stdin.stream);
             assert.isAbove(chunks.length, 0);
           }
+        } else if (args.includes("sh")) {
+          stops++;
         }
         return makeSuccessfulProcess('{"remotePort":3773,"serverKind":"managed"}\n');
       }),
@@ -376,7 +379,12 @@ esac
       assert.equal(closed, 1);
       yield* manager.ensureEnvironment(target);
       assert.equal(launches, 2);
+      yield* manager.closeTunnel(target);
+      assert.equal(closed, 2);
+      assert.equal(stops, 0);
+      assert.equal(launches, 2);
       yield* manager.disconnectEnvironment(target);
+      assert.equal(stops, 1);
       yield* manager.ensureEnvironment(target);
       assert.equal(launches, 3);
     }).pipe(Effect.provide(layer), Effect.scoped);
