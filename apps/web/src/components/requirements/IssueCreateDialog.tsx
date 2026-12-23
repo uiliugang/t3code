@@ -779,13 +779,13 @@ export function IssueCreateDialog({
               ) : null}
               {metadataError || error ? (
                 <p role="alert" className="text-sm text-destructive">
-                  {error ?? (metadataError ? t(metadataError) : null)}
+                  {error ?? metadataError}
                 </p>
               ) : null}
               {fieldErrors.length ? (
                 <ul className="space-y-1 text-sm text-destructive">
                   {fieldErrors.map((field) => (
-                    <li key={field.variable}>{field.message}</li>
+                    <li key={field.variable}>{t(field.message)}</li>
                   ))}
                 </ul>
               ) : null}

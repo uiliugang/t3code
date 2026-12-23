@@ -1838,7 +1838,9 @@ function IssueCreateFormBody({
     const failure = squashAtomCommandFailure(result);
     setError(
       isIssueError(failure)
-        ? [t(failure.message), ...(failure.fields ?? []).map((field) => field.message)].join("\n")
+        ? [t(failure.message), ...(failure.fields ?? []).map((field) => t(field.message))].join(
+            "\n",
+          )
         : failure instanceof Error
           ? t(failure.message)
           : t("Could not create issue."),
@@ -2062,7 +2064,7 @@ function IssueCreateFormBody({
         );
       })}
       {error || metadataError ? (
-        <Text className="text-danger">{error ?? (metadataError ? t(metadataError) : null)}</Text>
+        <Text className="text-danger">{error ?? metadataError}</Text>
       ) : null}
       {submitBlockReason ? (
         <Text className="text-xs text-foreground-muted">{submitBlockReason}</Text>

@@ -84,7 +84,6 @@ describe("MEP issue board", () => {
       { value: "任务", label: "任务" },
     ]);
     expect(Board.mepSubtypeOptions("invalid (value: 1)")).toEqual([]);
-    expect(Board.mepResolvedSubtypeId("  子类型: 技术需求 (ID: 266386)\n")).toBe("266386");
     expect(Board.mepRequiredFields(requiredOutput)).toEqual(["标题", "优先级", "技术主R"]);
     expect(Board.mepRequiredFields("Permission denied")).toEqual([]);
   });
@@ -278,22 +277,31 @@ describe("MEP issue board", () => {
       }),
   );
   it.effect(
-    "rejects missing subtypes even after single-subtype fallback and on create, and disambiguates digit-prefixed or substring-colliding names via numeric IDs",
+    "rejects missing subtypes even after single-subtype fallback and on create, and disambiguates digit-prefixed, numeric, or substring-colliding names across cache expiry",
     () =>
       Effect.gen(function* () {
         const createArgs: ReadonlyArray<string>[] = [];
+        let failFilterOptions = false;
         const board = yield* Board.make.pipe(
           Effect.provide(
             TestHost.layer({
               process: {
                 run: (input) => {
                   if (input.args[0] === "filter-options") {
+                    if (failFilterOptions) {
+                      return Effect.succeed({
+                        ...TestHost.processOutput(""),
+                        exitCode: ChildProcessSpawner.ExitCode(1),
+                        stderr: "[越权防护] 403\n",
+                      });
+                    }
                     return Effect.succeed(
                       TestHost.processOutput(
                         [
                           "    1. 2B需求 (value: 999001)",
                           "    2. 2B需求 (value: 999002)",
                           "    3. 线下Bug (value: 266391)",
+                          "    4. 123 (value: 999)",
                         ].join("\n"),
                       ),
                     );
@@ -328,9 +336,9 @@ describe("MEP issue board", () => {
                   const title = input.args[input.args.indexOf("--title") + 1];
                   if (title) {
                     createArgs.push(input.args);
-                    if (subtypeArg === "不存在") {
+                    if (subtypeArg === "999999") {
                       return Effect.succeed(
-                        TestHost.processOutput('⚠️  未找到子类型 "不存在"，请手动选择\n'),
+                        TestHost.processOutput('⚠️  未找到子类型 "999999"，请手动选择\n'),
                       );
                     }
                     return Effect.succeed(TestHost.processOutput("工作项 ID： 42\n"));
@@ -352,7 +360,7 @@ describe("MEP issue board", () => {
                     }
                     return Effect.succeed(
                       TestHost.processOutput(
-                        "📂 请选择子类型：\n\n   1. 2B需求\n\n请输入编号或值: \n",
+                        "📂 请选择子类型：\n\n   1. 2B需求\n   2. 123\n\n请输入编号或值: \n",
                       ),
                     );
                   }
@@ -361,6 +369,30 @@ describe("MEP issue board", () => {
                     return Effect.succeed({
                       ...TestHost.processOutput(
                         `⚠️  未找到子类型 "旧任务"，请手动选择\n  自动选择子类型: 任务\n${requiredOutput}`,
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  if (subtypeArg === "不存在") {
+                    return Effect.succeed(
+                      TestHost.processOutput('⚠️  未找到子类型 "不存在"，请手动选择\n'),
+                    );
+                  }
+                  if (type === "REQUIREMENT" && subtypeArg === "123") {
+                    // Another subtype owns ID 123 while label "123" has ID 999.
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        "  子类型: 其他 (ID: 123)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  if (type === "REQUIREMENT" && subtypeArg === "999") {
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        "  子类型: 123 (ID: 999)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
                       ),
                       exitCode: ChildProcessSpawner.ExitCode(1),
                       stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
@@ -419,6 +451,24 @@ describe("MEP issue board", () => {
           fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
         });
 
+        // Stale label on single-subtype type must be rejected before invoking a write.
+        const staleCreateRejected = yield* board
+          .create({
+            ...base,
+            type: "DEVTASK",
+            subtype: "旧任务",
+            title: "Stale subtype",
+            body: "",
+            assignees: [],
+            fields: {},
+          })
+          .pipe(Effect.flip);
+        expect(staleCreateRejected).toMatchObject({
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
+        expect(createArgs).toHaveLength(0);
+
         const digitPrefixed = yield* board.metadata({
           ...base,
           type: "REQUIREMENT",
@@ -436,38 +486,78 @@ describe("MEP issue board", () => {
         });
         expect(createArgs[0]).toContain("999002");
 
-        const substringDisambiguated = yield* board.metadata({
+        // Purely numeric subtype label "123" disambiguates to ID 999 instead of colliding with ID 123.
+        const numericLabel = yield* board.metadata({
           ...base,
-          type: "DEFECT",
-          subtype: "线下Bug",
+          type: "REQUIREMENT",
+          subtype: "123",
         });
-        expect(substringDisambiguated.fields.map((field) => field.variable)).toEqual(["priority"]);
+        expect(numericLabel.fields.map((field) => field.variable)).toEqual(["priority"]);
+
+        // Cold-cache and expired-cache creates still resolve verified numeric IDs before writing.
+        yield* TestClock.adjust("6 minutes");
         yield* board.create({
           ...base,
           type: "DEFECT",
           subtype: "线下Bug",
-          title: "Short subtype",
+          title: "Cold cache short subtype",
           body: "",
           assignees: [],
           fields: {},
         });
         expect(createArgs[1]).toContain("266391");
 
-        const invalidCreate = yield* board
+        yield* board.create({
+          ...base,
+          type: "REQUIREMENT",
+          subtype: "123",
+          title: "Expired cache numeric label",
+          body: "",
+          assignees: [],
+          fields: {},
+        });
+        expect(createArgs[2]).toContain("999");
+
+        const invalidLabelCreate = yield* board
           .create({
             ...base,
             type: "REQUIREMENT",
             subtype: "不存在",
-            title: "Invalid subtype",
+            title: "Invalid subtype label",
             body: "",
             assignees: [],
             fields: {},
           })
           .pipe(Effect.flip);
-        expect(invalidCreate).toMatchObject({
+        expect(invalidLabelCreate).toMatchObject({
           reason: "validation",
           fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
         });
+        expect(createArgs).toHaveLength(3);
+
+        const invalidIdCreate = yield* board
+          .create({
+            ...base,
+            type: "REQUIREMENT",
+            subtype: "999999",
+            title: "Invalid subtype id",
+            body: "",
+            assignees: [],
+            fields: {},
+          })
+          .pipe(Effect.flip);
+        expect(invalidIdCreate).toMatchObject({
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
+
+        // Lookup failures in filter-options must remain unavailable, not turn into validation.
+        failFilterOptions = true;
+        yield* TestClock.adjust("6 minutes");
+        const lookupFailed = yield* board
+          .metadata({ ...base, type: "DEFECT", subtype: "线下Bug" })
+          .pipe(Effect.flip);
+        expect(lookupFailed.reason).toBe("unavailable");
       }),
   );
   it.effect(
@@ -512,7 +602,8 @@ describe("MEP issue board", () => {
                     return Effect.succeed({
                       ...TestHost.processOutput(""),
                       exitCode: ChildProcessSpawner.ExitCode(1),
-                      stderr: "[越权防护] 无权访问 access_token=secret-sub\n",
+                      stderr:
+                        "[越权防护] 无权访问\nAuthorization: Bearer secret-sub-jwt\nCookie: a=1; session=secret-sub-cookie\n",
                     });
                   }
                   if (!subtypeArg) {
@@ -581,7 +672,8 @@ describe("MEP issue board", () => {
         expect(subtypePermanentAttempts).toBe(1);
         expect(permanentSubtype.cause).toBeInstanceOf(Error);
         expect((permanentSubtype.cause as Error).message).toContain("ones2 exited with code 1");
-        expect((permanentSubtype.cause as Error).message).not.toContain("secret-sub");
+        expect((permanentSubtype.cause as Error).message).not.toContain("secret-sub-jwt");
+        expect((permanentSubtype.cause as Error).message).not.toContain("secret-sub-cookie");
 
         const permanentRequired = yield* board
           .metadata({ ...base, type: "REQUIREMENT", subtype: "受限需求" })

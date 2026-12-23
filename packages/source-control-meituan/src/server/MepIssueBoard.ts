@@ -131,16 +131,10 @@ function isEmptyMepSearchOutput(stdout: string): boolean {
   return /^\s*未找到匹配的工作项\s*$/mu.test(cleanMepStdout(stdout));
 }
 
-const ANSI_ESCAPE = new RegExp("\\u001b\\[[0-9;]*[A-Za-z]", "gu");
-
-function stripAnsi(text: string): string {
-  return text.replace(ANSI_ESCAPE, "");
-}
-
 export function mepSubtypeOptions(stdout: string): IssueOption[] {
-  // ones2 1.0.56's filter-options ignores --workitem-types and returns non-creatable subtypes;
-  // workitem-create prints the forCreate subtype list or auto-selects the sole subtype.
-  const clean = stripAnsi(stdout);
+  // shortcut: ones2 1.0.56 has no read-only forCreate subtypes command (filter-options ignores
+  // --workitem-types and includes non-creatable items); switch when ones2 exposes one.
+  const clean = cleanMepStdout(stdout);
   const single = /^\s*自动选择子类型[：:]\s*(.+?)\s*$/mu.exec(clean)?.[1]?.trim();
   if (single) return [{ value: single, label: single }];
   const section = /请选择子类型[：:]\s*\n([\s\S]*?)(?:\n请输入|$)/u.exec(clean)?.[1];
@@ -162,18 +156,16 @@ export function mepSubtypeOptions(stdout: string): IssueOption[] {
 function mepResolvedSubtype(
   stdout: string,
 ): { readonly name: string; readonly id: string } | undefined {
-  const match = /^\s*子类型[：:]\s*(.+?)\s*\(ID[：:]\s*([1-9]\d*)\)\s*$/mu.exec(stripAnsi(stdout));
+  const match = /^\s*子类型[：:]\s*(.+?)\s*\(ID[：:]\s*([1-9]\d*)\)\s*$/mu.exec(
+    cleanMepStdout(stdout),
+  );
   return match ? { name: match[1]!.trim(), id: match[2]! } : undefined;
-}
-
-export function mepResolvedSubtypeId(stdout: string): string | undefined {
-  return mepResolvedSubtype(stdout)?.id;
 }
 
 function mepFilterSubtypeIds(stdout: string, label: string): string[] {
   const ids: string[] = [];
   const seen = new Set<string>();
-  for (const match of stripAnsi(stdout).matchAll(
+  for (const match of cleanMepStdout(stdout).matchAll(
     /^\s+\d+\.\s+(.+?)\s+\(value: ([1-9]\d*)\)\s*$/gmu,
   )) {
     if (match[1]!.trim() !== label) continue;
@@ -187,7 +179,7 @@ function mepFilterSubtypeIds(stdout: string, label: string): string[] {
 
 export function mepRequiredFields(output: string): string[] {
   const block = /本次创建的必填字段清单：[\s\S]*?\n[─-]+\n([\s\S]*?)\n[─-]+/u.exec(
-    stripAnsi(output),
+    cleanMepStdout(output),
   )?.[1];
   return block ? [...block.matchAll(/^\s*• (.+?)：/gmu)].map((match) => match[1]!) : [];
 }
@@ -200,15 +192,18 @@ function validationFields(output: string) {
 }
 
 function sanitizeMepStderr(stderr: string): string {
-  return stripAnsi(stderr)
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
+  return cleanMepStdout(stderr)
+    .split("\n")
+    .map((line) =>
+      line
+        .trim()
+        .replace(
+          /(?:access[_-]?token|refresh[_-]?token|ssoid|set-cookie|cookie|authorization|secret)\s*[=:]\s*.+$/giu,
+          "[redacted]",
+        ),
+    )
     .filter((line) => line.length > 0 && !/^[-\\|/\u2800-\u28FF]\s*正在/u.test(line))
-    .join(": ")
-    .replace(
-      /(?:access[_-]?token|refresh[_-]?token|ssoid|cookie|authorization|secret)\s*[=:]\s*\S+/giu,
-      "[redacted]",
-    );
+    .join(": ");
 }
 
 function isTransientMepFailure(stderr: string): boolean {
@@ -385,6 +380,7 @@ export const make = Effect.gen(function* () {
         ...(row.extra?.category ? { category: row.extra.category } : {}),
       }));
   });
+  const seenNumericSubtypeLabels = new Set<string>();
   const subtypesCache = yield* Cache.makeWith(
     ({ payload }: MepMetadataKey<{ cwd: string; scope: string; type: string }>) =>
       Effect.gen(function* () {
@@ -400,8 +396,17 @@ export const make = Effect.gen(function* () {
             "--yes",
           ]);
           const subtypes = mepSubtypeOptions(probe.stdout);
-          if (subtypes.length > 0) return subtypes;
-          if (/没有可用的[\s\S]*子类型/u.test(stripAnsi(probe.stderr))) return [];
+          if (subtypes.length > 0) {
+            for (const option of subtypes) {
+              if (/^[1-9]\d*$/u.test(option.value)) {
+                seenNumericSubtypeLabels.add(
+                  encodeCacheKey([payload.cwd, payload.scope, payload.type, option.value]),
+                );
+              }
+            }
+            return subtypes;
+          }
+          if (/没有可用的[\s\S]*子类型/u.test(cleanMepStdout(probe.stderr))) return [];
           if (attempt === 0 && isTransientMepFailure(probe.stderr)) continue;
           return yield* new RequirementIssueError({
             operation: "metadata",
@@ -442,7 +447,8 @@ export const make = Effect.gen(function* () {
     subtypeArg: string,
     expectedName?: string,
   ) {
-    // An empty title makes ones2 --yes exit before writing, even when all other fields have defaults.
+    // shortcut: ones2 1.0.56 has no read-only create-view command; empty title exits before write
+    // when title has no default value. Switch to a read-only CLI command when ones2 adds one.
     for (let attempt = 0; ; attempt++) {
       const probe = yield* execute(cwd, [
         "workitem-create",
@@ -456,7 +462,7 @@ export const make = Effect.gen(function* () {
         "",
         "--yes",
       ]);
-      const cleanStdout = stripAnsi(probe.stdout);
+      const cleanStdout = cleanMepStdout(probe.stdout);
       // Check missing-subtype before required fields: single-subtype types still print fields after fallback.
       if (/未找到子类型/u.test(cleanStdout)) {
         return { _tag: "not-found" as const };
@@ -470,6 +476,7 @@ export const make = Effect.gen(function* () {
         return {
           _tag: "ok" as const,
           required,
+          resolvedName: resolved?.name,
           subtypeId: resolved?.id ?? (/^[1-9]\d*$/u.test(subtypeArg) ? subtypeArg : undefined),
         };
       }
@@ -484,30 +491,32 @@ export const make = Effect.gen(function* () {
   const requiredFieldsCache = yield* Cache.makeWith(
     ({ payload }: MepMetadataKey<{ cwd: string; scope: string; type: string; subtype: string }>) =>
       Effect.gen(function* () {
-        const isNumericSubtype = /^[1-9]\d*$/u.test(payload.subtype);
-        // ones2 parses --subtype with parseInt first, so digit-prefixed names fail name lookup;
-        // substring matching can also hit an earlier longer subtype name.
-        const startsWithDigit = !isNumericSubtype && /^\s*[+-]?\d/u.test(payload.subtype);
-        const direct = startsWithDigit
-          ? ({ _tag: "not-found" } as const)
-          : yield* probeRequiredFields(
-              payload.cwd,
-              payload.scope,
-              payload.type,
-              payload.subtype,
-              isNumericSubtype ? undefined : payload.subtype,
-            );
-        if (direct._tag === "ok") {
+        const isPureDigits = /^[1-9]\d*$/u.test(payload.subtype);
+        // ones2 parses --subtype with parseInt first, so digit-prefixed names fail name lookup,
+        // pure-digit labels can collide with another subtype's ID, and substring matching can hit
+        // an earlier longer subtype name.
+        const startsWithDigit = /^\s*[+-]?\d/u.test(payload.subtype);
+        const direct =
+          startsWithDigit && !isPureDigits
+            ? ({ _tag: "not-found" } as const)
+            : yield* probeRequiredFields(
+                payload.cwd,
+                payload.scope,
+                payload.type,
+                payload.subtype,
+                isPureDigits ? undefined : payload.subtype,
+              );
+        if (direct._tag === "ok" && (!isPureDigits || direct.resolvedName === payload.subtype)) {
           return { required: direct.required, subtypeId: direct.subtypeId };
         }
-        if (!isNumericSubtype && (startsWithDigit || direct._tag === "name-mismatch")) {
+        if (startsWithDigit || direct._tag === "name-mismatch") {
           const filterStdout = yield* Cache.get(
             filterSubtypesCache,
             new MepMetadataKey(encodeCacheKey([payload.cwd, payload.scope]), {
               cwd: payload.cwd,
               scope: payload.scope,
             }),
-          ).pipe(Effect.orElseSucceed(() => ""));
+          );
           for (const candidateId of mepFilterSubtypeIds(filterStdout, payload.subtype)) {
             const probed = yield* probeRequiredFields(
               payload.cwd,
@@ -520,6 +529,9 @@ export const make = Effect.gen(function* () {
               return { required: probed.required, subtypeId: probed.subtypeId };
             }
           }
+        }
+        if (direct._tag === "ok" && isPureDigits) {
+          return { required: direct.required, subtypeId: direct.subtypeId };
         }
         return yield* new RequirementIssueError({
           operation: "metadata",
@@ -860,21 +872,29 @@ export const make = Effect.gen(function* () {
           reason: "validation",
           fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
         });
-      const cachedRequired = yield* Cache.getSuccess(
-        requiredFieldsCache,
-        new MepMetadataKey(
-          encodeCacheKey([input.cwd, input.source.scope, input.type, input.subtype]),
-          {
-            cwd: input.cwd,
-            scope: input.source.scope,
-            type: input.type,
-            subtype: input.subtype,
-          },
-        ),
+      const requiredKey = new MepMetadataKey(
+        encodeCacheKey([input.cwd, input.source.scope, input.type, input.subtype]),
+        {
+          cwd: input.cwd,
+          scope: input.source.scope,
+          type: input.type,
+          subtype: input.subtype,
+        },
       );
-      const subtypeArg = Option.isSome(cachedRequired)
-        ? (cachedRequired.value.subtypeId ?? input.subtype)
-        : input.subtype;
+      const cachedRequired = yield* Cache.getSuccess(requiredFieldsCache, requiredKey);
+      const isLabelInput =
+        !/^[1-9]\d*$/u.test(input.subtype) ||
+        seenNumericSubtypeLabels.has(
+          encodeCacheKey([input.cwd, input.source.scope, input.type, input.subtype]),
+        );
+      // Resolve non-numeric (and known numeric-label) subtypes before writing so expired/cold
+      // cache cannot fall back to raw labels that match another subtype or single-subtype fallback.
+      const resolvedSubtype = Option.isSome(cachedRequired)
+        ? cachedRequired.value
+        : isLabelInput
+          ? yield* Cache.get(requiredFieldsCache, requiredKey)
+          : undefined;
+      const subtypeArg = resolvedSubtype?.subtypeId ?? input.subtype;
       const args = [
         "workitem-create",
         "--type",
@@ -902,7 +922,7 @@ export const make = Effect.gen(function* () {
       const stdout = yield* run(input.cwd, args, true).pipe(
         Effect.ensuring(Cache.invalidateAll(searchCache)),
       );
-      const cleanStdout = stripAnsi(stdout);
+      const cleanStdout = cleanMepStdout(stdout);
       // ones2 has no JSON create result; verify its returned id through the structured detail command.
       const id = /^\s*工作项 ID[：:]\s+([1-9]\d*)\s*$/mu.exec(cleanStdout)?.[1];
       if (!id) {
