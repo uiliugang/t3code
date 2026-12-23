@@ -1883,6 +1883,60 @@ it.effect.each([
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect(
+  "sparse checkout reusing a full checkout index does not force index.sparse=true on add or write-tree",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const liveProcess = yield* VcsProcess.VcsProcess;
+      const stagingCalls: Array<ReadonlyArray<string>> = [];
+      const driver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) => {
+            if (
+              input.operation === VcsProcess.CHECKPOINT_CAPTURE_OPERATION &&
+              ((input.args.includes("add") && !input.args.includes("-h")) ||
+                input.args.includes("write-tree"))
+            ) {
+              stagingCalls.push(input.args);
+            }
+            return liveProcess.run(input);
+          },
+        }),
+      );
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-capture-sparse-full-index-" });
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      yield* fs.makeDirectory(path.join(cwd, "included"));
+      yield* fs.makeDirectory(path.join(cwd, "excluded"));
+      yield* fs.writeFileString(path.join(cwd, "included/file.txt"), "original\n");
+      yield* fs.writeFileString(path.join(cwd, "excluded/file.txt"), "absent\n");
+      yield* git(["add", "."]);
+      yield* git(["commit", "-m", "sparse full-index fixture"]);
+      yield* git(["sparse-checkout", "set", "--cone", "--no-sparse-index", "included"]);
+      yield* fs.writeFileString(path.join(cwd, "included/file.txt"), "updated\n");
+
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+      const addCall = stagingCalls.find((args) => args.includes("add"));
+      const writeTreeCall = stagingCalls.find((args) => args.includes("write-tree"));
+      assert.isDefined(addCall);
+      assert.isDefined(writeTreeCall);
+      assert.include(addCall!, "--sparse");
+      assert.include(addCall!, "--pathspec-from-file=-");
+      assert.notInclude(addCall!, "index.sparse=true");
+      assert.notInclude(writeTreeCall!, "index.sparse=true");
+      assert.strictEqual(
+        (yield* git(["show", `${checkpointRef}:included/file.txt`])).stdout,
+        "updated\n",
+      );
+      assert.strictEqual(
+        (yield* git(["show", `${checkpointRef}:excluded/file.txt`])).stdout,
+        "absent\n",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("a capture through a kept index skips the index rebuild and its scan", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
