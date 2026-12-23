@@ -5660,6 +5660,36 @@ it.effect("authorizes cold source reads with paginated paths without fetching pa
   }),
 );
 
+it.effect("rejects diffFileContents before reading activity or diff on unsupported hosts", () =>
+  Effect.gen(function* () {
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestActivity: () => Effect.die("Unsupported host must not read activity"),
+          getDiff: () => Effect.die("Unsupported host must not read diff"),
+          getDiffFilePaths: () => Effect.die("Unsupported host must not list diff file paths"),
+        }),
+      ],
+    });
+    const error = yield* service
+      .diffFileContents({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+        commit: "a".repeat(40),
+        changeType: "change",
+        oldPath: "a.ts",
+        newPath: "a.ts",
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(error._tag, "PullRequestOperationError");
+    if (error._tag === "PullRequestOperationError") {
+      assert.strictEqual(error.detail, "This host cannot expand unchanged pull request lines.");
+    }
+  }),
+);
+
 const activityListing = (
   ...oids: ReadonlyArray<string>
 ): Pick<PullRequestProviderApi, "getChangeRequestActivity"> => ({

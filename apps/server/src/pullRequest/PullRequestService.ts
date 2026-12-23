@@ -3440,6 +3440,12 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const unsupportedDiffFileContentsError = () =>
+    new PullRequestOperationError({
+      operation: "diffFileContents",
+      detail: "This host cannot expand unchanged pull request lines.",
+    });
+
   const readDiffFileContents: PullRequestService["Service"]["diffFileContents"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project) => {
@@ -3455,12 +3461,7 @@ const make = Effect.gen(function* () {
               oldPath: input.oldPath,
               newPath: input.newPath,
             }).pipe(Effect.mapError(toPullRequestError("diffFileContents")))
-          : Effect.fail(
-              new PullRequestOperationError({
-                operation: "diffFileContents",
-                detail: "This host cannot expand unchanged pull request lines.",
-              }),
-            );
+          : Effect.fail(unsupportedDiffFileContentsError());
       }),
     );
 
@@ -6134,21 +6135,27 @@ const make = Effect.gen(function* () {
   // PR read access does not grant arbitrary repository reads with the project credential; restrict to changed files.
   const listedActivity = credentialCached(activity);
   const diffFileContents: PullRequestService["Service"]["diffFileContents"] = (input) =>
-    withListedCommit("diffFileContents", input, listedActivity).pipe(
-      Effect.flatMap((input) =>
-        changesFile(input).pipe(
-          Effect.flatMap((changed) =>
-            changed
-              ? readDiffFileContents(input)
-              : Effect.fail(
-                  new PullRequestOperationError({
-                    operation: "diffFileContents",
-                    detail: "This file is not part of the change request.",
-                    reason: "not-found",
-                  }),
+    requireProject(input).pipe(
+      Effect.flatMap((project) =>
+        project.api.capabilities.diff && project.api.getDiffFileContents
+          ? withListedCommit("diffFileContents", input, listedActivity).pipe(
+              Effect.flatMap((listedInput) =>
+                changesFile(listedInput).pipe(
+                  Effect.flatMap((changed) =>
+                    changed
+                      ? readDiffFileContents(listedInput)
+                      : Effect.fail(
+                          new PullRequestOperationError({
+                            operation: "diffFileContents",
+                            detail: "This file is not part of the change request.",
+                            reason: "not-found",
+                          }),
+                        ),
+                  ),
                 ),
-          ),
-        ),
+              ),
+            )
+          : Effect.fail(unsupportedDiffFileContentsError()),
       ),
     );
 
