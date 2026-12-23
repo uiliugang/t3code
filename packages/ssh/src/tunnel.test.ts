@@ -2491,7 +2491,7 @@ test ! -e "$PARTIAL"
         if (resumed) yield* manager.markTunnelsUnverified;
         const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(result.success.target));
         yield* Deferred.await(reconnectProbed);
-        yield* TestClock.adjust(Duration.seconds(60));
+        yield* TestClock.adjust(serverGone ? Duration.millis(500) : Duration.seconds(60));
         const outcome = yield* Effect.raceFirst(
           Fiber.join(reconnect).pipe(Effect.map((environment) => environment.httpBaseUrl)),
           Deferred.await(forwardReplaced).pipe(Effect.as("replaced the forward")),

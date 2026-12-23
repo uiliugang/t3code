@@ -1,7 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -9,12 +11,16 @@ import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProcessRunner from "../processRunner.ts";
 import { MEITUAN_OIDC_AUDIENCE_MCM, MeituanOidcService } from "../meituan/MeituanOidcService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import {
   makeRecoverMcmAuthentication,
   makeResolveMCodeCommand,
   mcodeCommandNeedsMoa,
 } from "./MCodeRuntime.ts";
+import * as ServerSourceControlHost from "./ServerSourceControlHost.ts";
 
 it.effect.each([
   { command: "code-cli", args: ["auth", "status"], renewal: false },
@@ -243,7 +249,10 @@ it.effect(
       const bin = path.join(cwd, "bin");
       yield* fs.makeDirectory(bin);
       const entry = path.join(bin, "code-cli");
-      yield* fs.writeFileString(entry, '#!/usr/bin/env node\nconsole.log("ok");\n');
+      yield* fs.writeFileString(
+        entry,
+        "#!/usr/bin/env node\nconsole.log(JSON.stringify({ skipMoa: process.env.MCODE_SKIP_MOA ?? null }));\n",
+      );
       yield* fs.chmod(entry, 0o755);
 
       const storage = path.join(bin, "sso/storage.js");
@@ -251,6 +260,7 @@ it.effect(
       const refreshLog = path.join(cwd, "refreshes.log");
       const tokenFile = path.join(cwd, "token.json");
       const failFlagFile = path.join(cwd, "fail-refresh.txt");
+      const returnDirectFlagFile = path.join(cwd, "return-direct.txt");
       yield* fs.makeDirectory(path.dirname(storage), { recursive: true });
       yield* fs.makeDirectory(path.dirname(sdk), { recursive: true });
 
@@ -277,6 +287,9 @@ it.effect(
           async refresh() {
             fs.appendFileSync(${JSON.stringify(refreshLog)}, "refresh\\n");
             if (fs.existsSync(${JSON.stringify(failFlagFile)})) throw new Error("network down");
+            if (fs.existsSync(${JSON.stringify(returnDirectFlagFile)})) {
+              return { access_token: "direct-opaque-token", refresh_token: "test-refresh", error: null };
+            }
             await this.tokenStorage.set({ access_token: "opaque-access-token" });
           }
         };`,
@@ -284,21 +297,29 @@ it.effect(
 
       const resolveMCodeCommand = yield* makeResolveMCodeCommand;
       const process = yield* VcsProcess.VcsProcess;
-      const run = (args: ReadonlyArray<string>) =>
+      const run = (args: ReadonlyArray<string>, extraEnv: NodeJS.ProcessEnv = {}) =>
         resolveMCodeCommand({
           operation: "test.mcode",
           command: "code-cli",
           args,
           cwd,
-          env: { PATH: bin, MCODE_SKIP_MOA: "1" },
+          env: { PATH: bin, ...extraEnv },
         }).pipe(
           Effect.provideService(HostProcess.IsExecutable, false),
           Effect.flatMap((resolved) => process.run(resolved)),
         );
 
-      // Fresh JWT skips sdk.refresh().
-      yield* run(["pr", "list"]);
+      // Fresh JWT skips sdk.refresh() and bypasses redundant MOA probes on non-login commands.
+      expect(JSON.parse((yield* run(["pr", "list"])).stdout.trim())).toEqual({ skipMoa: "1" });
       expect(yield* fs.exists(refreshLog)).toBe(false);
+
+      // Explicit auth login and MCODE_FORCE_MOA keep MOA enabled even when a fresh token is stored.
+      expect(JSON.parse((yield* run(["auth", "login", "--moa"])).stdout.trim())).toEqual({
+        skipMoa: null,
+      });
+      expect(
+        JSON.parse((yield* run(["pr", "list"], { MCODE_FORCE_MOA: "1" })).stdout.trim()),
+      ).toEqual({ skipMoa: null });
 
       // --version bypasses oidcRefreshBootstrap even when the stored token is expired.
       yield* fs.writeFileString(
@@ -308,18 +329,33 @@ it.effect(
       yield* run(["--version"]);
       expect(yield* fs.exists(refreshLog)).toBe(false);
 
-      // A failed refresh must not lock out subsequent invocations from retrying.
+      // A failed refresh leaves MOA available as fallback and does not lock out subsequent retries.
       yield* fs.writeFileString(failFlagFile, "1");
-      yield* run(["pr", "list"]);
+      expect(JSON.parse((yield* run(["pr", "list"])).stdout.trim())).toEqual({ skipMoa: null });
       expect((yield* fs.readFileString(refreshLog)).trim().split("\n")).toHaveLength(1);
 
       yield* fs.remove(failFlagFile);
-      yield* run(["pr", "list"]);
+      expect(JSON.parse((yield* run(["pr", "list"])).stdout.trim())).toEqual({ skipMoa: "1" });
       expect((yield* fs.readFileString(refreshLog)).trim().split("\n")).toHaveLength(2);
 
       // Successful refresh stamps modified_at on the opaque token, so the next call skips refresh.
-      yield* run(["pr", "list"]);
+      expect(JSON.parse((yield* run(["pr", "list"])).stdout.trim())).toEqual({ skipMoa: "1" });
       expect((yield* fs.readFileString(refreshLog)).trim().split("\n")).toHaveLength(2);
+
+      // SDK refreshes that resolve a token object directly without calling tokenStorage.set() still stamp modified_at.
+      yield* fs.writeFileString(
+        tokenFile,
+        JSON.stringify({
+          access_token: "stale-opaque-token",
+          refresh_token: "test-refresh",
+          modified_at: 1,
+        }),
+      );
+      yield* fs.writeFileString(returnDirectFlagFile, "1");
+      expect(JSON.parse((yield* run(["pr", "list"])).stdout.trim())).toEqual({ skipMoa: "1" });
+      expect((yield* fs.readFileString(refreshLog)).trim().split("\n")).toHaveLength(3);
+      expect(JSON.parse((yield* run(["pr", "list"])).stdout.trim())).toEqual({ skipMoa: "1" });
+      expect((yield* fs.readFileString(refreshLog)).trim().split("\n")).toHaveLength(3);
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -328,4 +364,147 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect(
+  "ServerSourceControlHost retries code-cli once with MCODE_FORCE_MOA=1 on auth failure",
+  () =>
+    Effect.gen(function* () {
+      const calls: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly forceMoa: string | undefined;
+      }> = [];
+      const responses: Array<
+        | {
+            readonly kind: "output";
+            readonly exitCode: number;
+            readonly stdout: string;
+            readonly stderr: string;
+          }
+        | { readonly kind: "stderr-exit"; readonly stderr: string }
+      > = [
+        { kind: "stderr-exit", stderr: "HTTP 401 unauthorized" },
+        { kind: "output", exitCode: 0, stdout: "ok-after-moa", stderr: "" },
+        { kind: "stderr-exit", stderr: "HTTP 401 unauthorized" },
+        { kind: "stderr-exit", stderr: "pull request not found" },
+        { kind: "output", exitCode: 1, stdout: "", stderr: "all tokens are invalid or expired" },
+        {
+          kind: "output",
+          exitCode: 0,
+          stdout: "Logged in to http://git.sankuai.com as alice",
+          stderr: "",
+        },
+      ];
+      const stubProcess = Layer.succeed(
+        VcsProcess.VcsProcess,
+        VcsProcess.VcsProcess.of({
+          run: (input) =>
+            Effect.suspend(() => {
+              calls.push({ args: input.args, forceMoa: input.env?.MCODE_FORCE_MOA });
+              const next = responses.shift()!;
+              if (next.kind === "output") {
+                return Effect.succeed({
+                  exitCode: ChildProcessSpawner.ExitCode(next.exitCode),
+                  stdout: next.stdout,
+                  stderr: next.stderr,
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                });
+              }
+              const failureKind = input.classifyFailure?.(next.stderr) ?? "command-failed";
+              return Effect.fail(
+                VcsProcessExitError.fromProcessExit(
+                  {
+                    operation: input.operation,
+                    command: input.command,
+                    cwd: input.cwd,
+                    argumentCount: input.args.length,
+                  },
+                  { exitCode: 1, stderr: next.stderr, stderrTruncated: false },
+                  failureKind,
+                ),
+              );
+            }),
+        }),
+      );
+      const layer = ServerSourceControlHost.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            stubProcess,
+            ServerSettings.ServerSettingsService.layerTest({
+              meituanIntegrationEnabled: true,
+              sourceControlHosts: {
+                meituan: {
+                  enabled: true,
+                  moaClientId: "test-moa-client",
+                },
+              },
+            }),
+            Layer.succeed(GitVcsDriver.GitVcsDriver, {} as GitVcsDriver.GitVcsDriver["Service"]),
+            Layer.succeed(
+              VcsDriverRegistry.VcsDriverRegistry,
+              {} as VcsDriverRegistry.VcsDriverRegistry["Service"],
+            ),
+          ),
+        ),
+      );
+      const host = yield* Effect.provide(SourceControlHost.SourceControlHost, layer);
+      let signInIssue: string | undefined;
+      const classifyFailure = (stderr: string) => {
+        signInIssue = undefined;
+        if (/401|unauthorized/iu.test(stderr)) {
+          signInIssue = "expired";
+          return "authentication" as const;
+        }
+        return /not found/iu.test(stderr) ? ("not-found" as const) : null;
+      };
+
+      // Attempt 1 auth failure retries once with MCODE_FORCE_MOA=1 and returns Attempt 2's output.
+      const recovered = yield* host.process.run({
+        operation: "view",
+        command: "code-cli",
+        args: ["pr", "view", "1"],
+        cwd: ".",
+        classifyFailure,
+      });
+      expect(recovered.stdout).toBe("ok-after-moa");
+
+      // Attempt 1 auth failure followed by Attempt 2 non-auth error preserves Attempt 2's classification.
+      const secondError = yield* Effect.flip(
+        host.process.run({
+          operation: "view",
+          command: "code-cli",
+          args: ["pr", "view", "2"],
+          cwd: ".",
+          classifyFailure,
+        }),
+      );
+      expect(secondError._tag).toBe("VcsProcessExitError");
+      if (secondError._tag === "VcsProcessExitError") {
+        expect(secondError.failureKind).toBe("not-found");
+      }
+      expect(signInIssue).toBeUndefined();
+
+      // allowNonZeroExit auth stderr also retries once with MCODE_FORCE_MOA=1.
+      const status = yield* host.process.run({
+        operation: "authStatus",
+        command: "code-cli",
+        args: ["auth", "status"],
+        cwd: ".",
+        allowNonZeroExit: true,
+      });
+      expect(status.exitCode).toBe(0);
+      expect(status.stdout).toContain("alice");
+
+      expect(calls.map((call) => call.forceMoa)).toEqual([
+        undefined,
+        "1",
+        undefined,
+        "1",
+        undefined,
+        "1",
+      ]);
+    }).pipe(Effect.scoped),
 );

@@ -38,6 +38,7 @@ export const waitForHttpReady = Effect.fn("shared.httpReadiness.waitForHttpReady
   readonly timeoutMs?: number;
   readonly intervalMs?: number;
   readonly probeTimeoutMs?: number;
+  readonly maxAttempts?: number;
   /** Decides from the body of a successful response whether the listener counts as ready. */
   readonly accept?: (body: string) => Effect.Effect<boolean>;
   readonly makeError: (info: {
@@ -50,9 +51,14 @@ export const waitForHttpReady = Effect.fn("shared.httpReadiness.waitForHttpReady
   const timeoutMs = input.timeoutMs ?? 30_000;
   const intervalMs = input.intervalMs ?? 100;
   const probeTimeoutMs = input.probeTimeoutMs ?? DEFAULT_HTTP_READY_PROBE_TIMEOUT_MS;
-  const retryPolicy = Schedule.spaced(Duration.millis(intervalMs)).pipe(
-    Schedule.upTo({ times: Math.max(0, Math.ceil(timeoutMs / intervalMs)) }),
-  );
+  const maxRetries =
+    input.maxAttempts === undefined
+      ? Math.max(0, Math.ceil(timeoutMs / intervalMs))
+      : Math.max(0, Math.trunc(input.maxAttempts) - 1);
+  const retryPolicy =
+    maxRetries > 0
+      ? Schedule.spaced(Duration.millis(intervalMs)).pipe(Schedule.upTo({ times: maxRetries }))
+      : null;
   const requestUrl = new URL(input.path ?? "/", input.baseUrl).toString();
   const client = yield* HttpClient.HttpClient;
   const lastProbeFailure = yield* Ref.make<unknown>(null);
@@ -78,7 +84,7 @@ export const waitForHttpReady = Effect.fn("shared.httpReadiness.waitForHttpReady
     probeTimeoutMs,
   });
 
-  const readinessClient = client.pipe(
+  const baseReadinessClient = client.pipe(
     HttpClient.filterStatusOk,
     HttpClient.transform((effect) =>
       Effect.gen(function* () {
@@ -116,8 +122,11 @@ export const waitForHttpReady = Effect.fn("shared.httpReadiness.waitForHttpReady
         ),
       ),
     ),
-    HttpClient.retry(retryPolicy),
   );
+  const readinessClient =
+    retryPolicy === null
+      ? baseReadinessClient
+      : baseReadinessClient.pipe(HttpClient.retry(retryPolicy));
 
   const result = yield* readinessClient.execute(HttpClientRequest.get(requestUrl)).pipe(
     // Transient ECONNREFUSED probes during startup are expected; timeout fails the enclosing span.
