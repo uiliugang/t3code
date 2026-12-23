@@ -408,6 +408,10 @@ describe("Meituan authorization", () => {
           expect(authCalls).toBe(1);
           expect((yield* probe()).auth.account).toEqual(Option.some("alice"));
           expect(authCalls).toBe(1);
+          expect(
+            (yield* auth.discovery.probe("/other-repo").pipe(withMCodeCli)).auth.account,
+          ).toEqual(Option.some("alice"));
+          expect(authCalls).toBe(1);
 
           yield* TestClock.adjust("29 minutes");
           expect((yield* probe()).auth.account).toEqual(Option.some("alice"));

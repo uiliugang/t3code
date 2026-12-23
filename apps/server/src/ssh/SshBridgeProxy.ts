@@ -13,10 +13,12 @@ import {
 } from "@t3tools/contracts";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
+import * as NodeWS from "@effect/platform-node/NodeWS";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -32,7 +34,6 @@ import * as Socket from "effect/socket/Socket";
 
 import { noiseHttpSession } from "../auth/noiseHttp.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
-import { upstreamWebSocketConstructor } from "../device/DeviceHubProxy.ts";
 import { allowLongUpload } from "../httpResponseErrorGuard.ts";
 import { isPeerRequest, PeerTrust } from "../peer/noiseTrust.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -115,6 +116,30 @@ const DROPPED_RESPONSE_HEADERS = new Set([
   "set-cookie",
   "clear-site-data",
 ]);
+
+const MAX_WS_REJECTION_BODY_BYTES = 64 * 1024;
+const WS_REJECTION_BODY_TIMEOUT_MS = 2_000;
+
+const filterProxyResponseHeaders = (
+  rawHeaders: Readonly<Record<string, string | ReadonlyArray<string> | undefined>>,
+  options?: { readonly dropContentLength?: boolean },
+): Record<string, string> => {
+  const responseHeaders: Record<string, string> = {};
+  const hasContentEncoding = rawHeaders["content-encoding"] !== undefined;
+  for (const [name, value] of Object.entries(rawHeaders)) {
+    const lower = name.toLowerCase();
+    if (
+      DROPPED_RESPONSE_HEADERS.has(lower) ||
+      lower.startsWith("access-control-") ||
+      (lower === "content-length" && (hasContentEncoding || options?.dropContentLength === true)) ||
+      value === undefined
+    ) {
+      continue;
+    }
+    responseHeaders[lower] = typeof value === "string" ? value : value.join(", ");
+  }
+  return responseHeaders;
+};
 
 const isWebSocketUpgrade = (request: HttpServerRequest.HttpServerRequest): boolean =>
   request.headers.upgrade?.toLowerCase() === "websocket";
@@ -242,19 +267,146 @@ const proxyWebSocket = Effect.fn("SshBridgeProxy.proxyWebSocket")(function* (
     .split(",")
     .map((value) => value.trim())
     .filter((value) => value.length > 0);
-  const upstream = yield* Socket.makeWebSocket(upstreamUrl, {
-    openTimeout: "10 seconds",
-    ...(protocols.length > 0 ? { protocols } : {}),
-    headers: { ...headers },
-  }).pipe(Effect.provide(upstreamWebSocketConstructor));
+  const unavailableResponse = () =>
+    HttpServerResponse.jsonUnsafe(
+      {
+        error: "ssh_bridge_upstream_unavailable",
+        message: "Could not open bridged WebSocket to the remote SSH environment.",
+      },
+      { status: 502 },
+    );
+
   return yield* Effect.scoped(
     Effect.gen(function* () {
       yield* manager.trackActiveConnection(bridgeId);
-      // Acquire upstream.reader before upgrading the client: Socket.makeWebSocket dials and waits
-      // for open on reader acquisition, so handshake failures surface as HTTP 502 before upgrade.
-      const upstreamReader = yield* upstream.reader.pipe(
-        Effect.tapError(() => manager.invalidateTunnel(bridgeId)),
+      interface RejectedUpstreamResponse {
+        readonly status: number;
+        readonly headers: Record<string, string>;
+        readonly bodyPromise: Promise<Uint8Array>;
+        readonly abort: () => void;
+      }
+      let activeRejection: RejectedUpstreamResponse | null = null;
+      let resolveRejectionStarted: ((rejected: RejectedUpstreamResponse) => void) | undefined;
+      const rejectionStarted = new Promise<RejectedUpstreamResponse>((resolve) => {
+        resolveRejectionStarted = resolve;
+      });
+
+      const ws = yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const socket =
+            protocols.length > 0
+              ? new NodeWS.WebSocket(upstreamUrl, protocols, { headers: { ...headers } })
+              : new NodeWS.WebSocket(upstreamUrl, { headers: { ...headers } });
+          // Closing before the handshake finishes emits an error after Socket's listeners are gone.
+          socket.on("error", () => undefined);
+          socket.on("unexpected-response", (_req, res) => {
+            const status = res.statusCode ?? 502;
+            const responseHeaders = filterProxyResponseHeaders(res.headers, {
+              dropContentLength: true,
+            });
+            const chunks: Array<Buffer> = [];
+            let totalBytes = 0;
+            let settled = false;
+            let resolveBody: ((body: Uint8Array) => void) | undefined;
+            const bodyPromise = new Promise<Uint8Array>((resolve) => {
+              resolveBody = resolve;
+            });
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              resolveBody?.(
+                chunks.length === 0 ? new Uint8Array(0) : Buffer.concat(chunks, totalBytes),
+              );
+              res.destroy();
+              socket.terminate();
+            };
+            res.on("data", (chunk: Buffer | string) => {
+              const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+              const remaining = MAX_WS_REJECTION_BODY_BYTES - totalBytes;
+              if (remaining > 0) {
+                const slice = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+                chunks.push(slice);
+                totalBytes += slice.length;
+              }
+              if (totalBytes >= MAX_WS_REJECTION_BODY_BYTES) {
+                finish();
+              }
+            });
+            res.once("end", finish);
+            res.once("close", finish);
+            res.once("error", finish);
+            activeRejection = {
+              status,
+              headers: responseHeaders,
+              bodyPromise,
+              abort: finish,
+            };
+            resolveRejectionStarted?.(activeRejection);
+          });
+          return socket;
+        }),
+        (socket) =>
+          Effect.sync(() => {
+            activeRejection?.abort();
+            if (
+              socket.readyState === NodeWS.WebSocket.CONNECTING ||
+              socket.readyState === NodeWS.WebSocket.OPEN
+            ) {
+              socket.terminate();
+            }
+          }),
       );
+
+      const upstream = yield* Socket.fromWebSocket(Effect.succeed(ws), {
+        openTimeout: "10 seconds",
+      });
+      // Acquire upstream.reader before upgrading the client so Host B's HTTP rejection (such as
+      // /api/preview/tunnel returning 404 with x-t3-tunnel-port-refused) forwards intact instead
+      // of turning into a 502 and invalidating a healthy SSH tunnel.
+      const dialed = yield* Effect.raceFirst(
+        Effect.raceFirst(
+          upstream.reader.pipe(
+            Effect.result,
+            Effect.map((result) => ({ _tag: "reader" as const, result })),
+          ),
+          Effect.promise(() => rejectionStarted).pipe(
+            Effect.map((rejected) => ({ _tag: "rejected" as const, rejected })),
+          ),
+        ),
+        invalidated.pipe(
+          Effect.andThen(invalidationResponse(manager, bridgeId)),
+          Effect.map((response) => ({ _tag: "invalidated" as const, response })),
+        ),
+      );
+      const forwardRejection = (rejected: RejectedUpstreamResponse) =>
+        Effect.promise(() => rejected.bodyPromise).pipe(
+          Effect.timeoutOption(`${WS_REJECTION_BODY_TIMEOUT_MS} millis`),
+          Effect.ensuring(Effect.sync(() => rejected.abort())),
+          Effect.map(Option.getOrElse(() => new Uint8Array(0))),
+          Effect.map((body) =>
+            HttpServerResponse.uint8Array(body, {
+              status: rejected.status,
+              headers: rejected.headers,
+              ...(rejected.headers["content-type"]
+                ? { contentType: rejected.headers["content-type"] }
+                : {}),
+            }),
+          ),
+        );
+      if (dialed._tag === "invalidated") {
+        return dialed.response;
+      }
+      if (dialed._tag === "rejected") {
+        return yield* forwardRejection(dialed.rejected);
+      }
+      if (Result.isFailure(dialed.result)) {
+        if (activeRejection !== null) {
+          return yield* forwardRejection(activeRejection);
+        }
+        yield* manager.invalidateTunnel(bridgeId);
+        return unavailableResponse();
+      }
+      const upstreamReader = dialed.result.success;
       const writeToUpstream = yield* upstream.writer;
       const client = yield* request.upgrade;
       const clientReader = yield* client.reader;
@@ -268,17 +420,7 @@ const proxyWebSocket = Effect.fn("SshBridgeProxy.proxyWebSocket")(function* (
       ).pipe(Effect.ensuring(Effect.sync(() => transport.destroy())), Effect.ignoreCause);
       return HttpServerResponse.empty();
     }),
-  ).pipe(
-    Effect.orElseSucceed(() =>
-      HttpServerResponse.jsonUnsafe(
-        {
-          error: "ssh_bridge_upstream_unavailable",
-          message: "Could not open bridged WebSocket to the remote SSH environment.",
-        },
-        { status: 502 },
-      ),
-    ),
-  );
+  ).pipe(Effect.orElseSucceed(unavailableResponse));
 });
 
 const invalidationResponse = (
@@ -343,20 +485,7 @@ const proxyHttp = Effect.fn("SshBridgeProxy.proxyHttp")(function* (
   if (HttpServerResponse.isHttpServerResponse(response)) {
     return response;
   }
-  const responseHeaders: Record<string, string> = {};
-  const hasContentEncoding = response.headers["content-encoding"] !== undefined;
-  for (const [name, value] of Object.entries(response.headers)) {
-    const lower = name.toLowerCase();
-    if (
-      DROPPED_RESPONSE_HEADERS.has(lower) ||
-      lower.startsWith("access-control-") ||
-      (lower === "content-length" && hasContentEncoding) ||
-      value === undefined
-    ) {
-      continue;
-    }
-    responseHeaders[lower] = value;
-  }
+  const responseHeaders = filterProxyResponseHeaders(response.headers);
   const trackedBody = Stream.unwrap(
     Effect.gen(function* () {
       const scope = yield* Scope.make();
