@@ -3482,11 +3482,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           ],
         },
       });
+      let targetProbes = 0;
+      let targetRepo = "pingdotgg/codething-mvp";
       const { manager } = yield* makeManager({
         sourceControlProvider: {
           ...service,
           createsChangeRequestsIn: ({ repository }) =>
-            Effect.succeed(repository === "pingdotgg/codething-mvp"),
+            Effect.sync(() => {
+              targetProbes += 1;
+              return repository === targetRepo;
+            }),
         },
       });
 
@@ -3528,6 +3533,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(
         yield* manager.branchPullRequest({ cwd: repoDir, branch: "feature/fork-merged" }),
       ).toBeNull();
+      // Across all four branch lookups on the same repo, origin's target probe runs once.
+      expect(targetProbes).toBe(1);
+
       // Cleanup also accepts a pull request merged inside the fork.
       const mergedInFork = yield* manager
         .branchPullRequest(
@@ -3547,6 +3555,17 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           { refresh: true, includeHeadRepository: true },
         ),
       ).toBeNull();
+      expect(targetProbes).toBe(3);
+
+      // A fresh lookup invalidates the remembered target verdict when the target changes.
+      targetRepo = "contributor/codething-mvp";
+      yield* manager.branchPullRequest(
+        { cwd: repoDir, branch: "feature/published" },
+        { refresh: true },
+      );
+      expect(targetProbes).toBe(4);
+      yield* manager.branchPullRequest({ cwd: repoDir, branch: "main" });
+      expect(targetProbes).toBe(5);
     }),
   );
 

@@ -1432,3 +1432,62 @@ it.effect("reads git remotes and gh-resolved config concurrently", () =>
     }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
   }),
 );
+
+it.effect(
+  "coalesces and briefly caches git remote reads for background listChangeRequests while keeping interactive and createsChangeRequestsIn fresh",
+  () => {
+    const { layer, processCalls } = harness({
+      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      graphql: () => ({ pullRequests: { nodes: [] } }),
+    });
+
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      const context = githubContext("github.com");
+
+      const batch = yield* Effect.all(
+        [
+          gh.listChangeRequests({ cwd: "/repo", headSelector: "feat-a", state: "all", context }),
+          gh.listChangeRequests({ cwd: "/repo", headSelector: "feat-b", state: "all", context }),
+          gh.listChangeRequests({ cwd: "/repo", headSelector: "feat-c", state: "all", context }),
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("500 millis");
+      yield* Fiber.join(batch);
+      // One remote -v and one gh-resolved config read shared across all three concurrent lookups.
+      assert.lengthOf(processCalls, 2);
+
+      // A follow-up background lookup within the 5s window reuses the cached remote config.
+      const followUp = yield* gh
+        .listChangeRequests({ cwd: "/repo", headSelector: "feat-d", state: "all", context })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("500 millis");
+      yield* Fiber.join(followUp);
+      assert.lengthOf(processCalls, 2);
+
+      // Interactive lookups and createsChangeRequestsIn always read fresh git remotes.
+      const interactive = yield* gh
+        .listChangeRequests({ cwd: "/repo", headSelector: "feat-e", state: "all", context })
+        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true), Effect.forkChild);
+      yield* TestClock.adjust("50 millis");
+      yield* Fiber.join(interactive);
+      assert.lengthOf(processCalls, 4);
+
+      assert.strictEqual(
+        yield* gh.createsChangeRequestsIn!({ cwd: "/repo", context, repository: "acme/web" }),
+        true,
+      );
+      assert.lengthOf(processCalls, 6);
+
+      // After TTL expiry, a background lookup probes git remotes again.
+      yield* TestClock.adjust("6 seconds");
+      const expired = yield* gh
+        .listChangeRequests({ cwd: "/repo", headSelector: "feat-f", state: "all", context })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("500 millis");
+      yield* Fiber.join(expired);
+      assert.lengthOf(processCalls, 8);
+    }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+  },
+);

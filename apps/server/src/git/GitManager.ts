@@ -440,6 +440,7 @@ interface SharedPrLookupGitReads {
   readonly configValues: Map<string, RememberedPrLookupValue>;
   readonly remoteUrls: Map<string, RememberedPrLookupValue>;
   readonly remoteTrackingRemotesByBranch: Map<string, ReadonlyArray<string>>;
+  readonly targetsRemotes: Map<string, boolean>;
 }
 
 const prLookupGitReads = Context.Reference<SharedPrLookupGitReads | null>(
@@ -2166,6 +2167,7 @@ export const make = Effect.gen(function* () {
         configValues: handoff?.configValues ?? new Map(),
         remoteUrls: handoff?.remoteUrls ?? new Map(),
         remoteTrackingRemotesByBranch: new Map(),
+        targetsRemotes: new Map(),
       };
       return effect.pipe(
         Effect.provideService(prLookupGitReads, shared),
@@ -2177,6 +2179,7 @@ export const make = Effect.gen(function* () {
             shared.configValues.clear();
             shared.remoteUrls.clear();
             shared.remoteTrackingRemotesByBranch.clear();
+            shared.targetsRemotes.clear();
           }),
         ),
       );
@@ -3007,11 +3010,45 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => null));
     const createsChangeRequestsIn = handle?.provider.createsChangeRequestsIn;
     if (createsChangeRequestsIn === undefined) return true;
-    return yield* createsChangeRequestsIn({
+    const resolvedContext = handle?.context ?? context;
+    const probe = createsChangeRequestsIn({
       cwd,
-      context: handle?.context ?? context,
+      context: resolvedContext,
       repository: remote.repositoryNameWithOwner,
-    });
+    }).pipe(Effect.map((targets) => (targets ? "1" : "0")));
+    const shared = yield* prLookupGitReads;
+    const targetsKey = [
+      "targetsRemote",
+      resolvedContext.provider.kind,
+      resolvedContext.provider.baseUrl,
+      remoteName,
+      remote.remoteUrl,
+      remote.repositoryNameWithOwner ?? "",
+    ].join("\u0000");
+    const activeShared = isActivePrLookupGitReads(shared, cwd) ? shared : null;
+    if (activeShared !== null && !activeShared.queriedProvider) {
+      const memoized = activeShared.targetsRemotes.get(targetsKey);
+      if (memoized !== undefined) return memoized;
+    }
+    if (canReuseRememberedPrLookupGitState(shared, cwd)) {
+      const targets = (yield* rememberPrLookupGitState(cwd, targetsKey, false, probe)) !== "0";
+      if (activeShared !== null && isActivePrLookupGitReads(activeShared, cwd)) {
+        activeShared.targetsRemotes.set(targetsKey, targets);
+      }
+      return targets;
+    }
+    const readAtMs = yield* Clock.currentTimeMillis;
+    const result = yield* probe;
+    const entryKey = `${cwd}\u0000${targetsKey}`;
+    const cached = prLookupGitStateByKey.get(entryKey);
+    if (cached !== undefined && cached.readAtMs <= readAtMs && cached.value !== result) {
+      prLookupGitStateByKey.delete(entryKey);
+    }
+    const targets = result !== "0";
+    if (activeShared !== null && isActivePrLookupGitReads(activeShared, cwd)) {
+      activeShared.targetsRemotes.set(targetsKey, targets);
+    }
+    return targets;
   });
 
   const resolveHostingProvider = Effect.fn("resolveHostingProvider", { attributes: routineSpan })(
@@ -3048,6 +3085,7 @@ export const make = Effect.gen(function* () {
         configValues: new Map(),
         remoteUrls: new Map(),
         remoteTrackingRemotesByBranch: new Map(),
+        targetsRemotes: new Map(),
       };
       // One config read answers both the branch's remote and that remote's URL.
       const preload = Effect.gen(function* () {
@@ -3081,6 +3119,7 @@ export const make = Effect.gen(function* () {
           Effect.sync(() => {
             reads.open = false;
             reads.remoteTrackingRemotesByBranch.clear();
+            reads.targetsRemotes.clear();
             localStatusGitReads.delete(cwd);
             if (localStatusGitReads.size >= STATUS_RESULT_CACHE_CAPACITY) {
               const oldestCwd = localStatusGitReads.keys().next().value;
