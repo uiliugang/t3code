@@ -43,6 +43,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as WorkItemService from "../work-items/WorkItemService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { BotIssueTriageService, canonicalizeIssueUrl } from "./BotIssueTriageService.ts";
 import * as TriageModule from "./BotIssueTriageService.ts";
 
@@ -213,6 +214,7 @@ interface Harness {
   >;
   readonly settings: Partial<ServerSettingsType>;
   readonly listCalls: Array<IssueListInput>;
+  readonly listBackgroundFlags: Array<boolean>;
   readonly mutations: Array<Record<string, unknown>>;
   readonly launches: Array<Record<string, unknown>>;
   readonly links: Array<Record<string, unknown>>;
@@ -289,6 +291,7 @@ function makeHarness(input: {
   };
 }): Harness {
   const listCalls: Array<IssueListInput> = [];
+  const listBackgroundFlags: Array<boolean> = [];
   const mutations = input.mutations ?? [];
   const launches = input.launches ?? [];
   const links: Array<Record<string, unknown>> = [];
@@ -382,9 +385,11 @@ function makeHarness(input: {
     Layer.provide(
       Layer.mock(IssueService.IssueService)({
         list: (call) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            const background = yield* VcsProcess.Background;
             const result = input.list(call, listCalls.length);
             listCalls.push(call);
+            listBackgroundFlags.push(background);
             return result;
           }),
         detail: () =>
@@ -491,6 +496,7 @@ function makeHarness(input: {
     layer,
     settings: input.settings,
     listCalls,
+    listBackgroundFlags,
     mutations,
     launches,
     links,
@@ -566,6 +572,7 @@ describe("BotIssueTriageService", () => {
         assert.deepEqual(yield* triage.listPendingInboxItems(new Set()), []);
         yield* triage.sweepNewIssues();
         assert.deepEqual(yield* triage.listPendingInboxItems(new Set()), []);
+        assert.deepEqual(harness.listBackgroundFlags, [true, true]);
       }).pipe(Effect.provide(harness.layer));
     }).pipe(Effect.provide(NodeServices.layer)),
   );

@@ -692,10 +692,13 @@ export const make = Effect.gen(function* () {
     });
 
   const readRemotes = (cwd: string, options?: { readonly routine?: boolean }) =>
-    Effect.all([
-      gitRead(cwd, ["remote", "-v"], options),
-      gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"], options),
-    ]).pipe(
+    Effect.all(
+      [
+        gitRead(cwd, ["remote", "-v"], options),
+        gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"], options),
+      ],
+      { concurrency: 2 },
+    ).pipe(
       Effect.orElseSucceed(() => [null, null] as const),
       Effect.map(([remotes, resolved]) => ({
         remotes: remotes?.exitCode === 0 ? remotes.stdout : "",
