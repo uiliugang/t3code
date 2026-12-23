@@ -1197,6 +1197,7 @@ const zhCN: Readonly<Record<string, string>> = {
     "无法发现此仓库的需求来源，请检查仓库的需求关联，或在需求设置中手动配置来源。",
   "Could not access issues on this environment. Check the connection or try again.":
     "无法读取此环境的需求，请检查连接或重试。",
+  "Select a work item subtype.": "请选择工作项子类型。",
   "Add device host": "添加设备主机",
   "Edit device host": "编辑设备主机",
   "{tool}: {version}. Show details": "{tool}：{version}。显示详情",

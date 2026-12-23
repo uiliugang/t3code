@@ -63,7 +63,7 @@ describe("MEP issue board", () => {
       expect(writes[0]).toContain("state=20");
     }),
   );
-  it("extracts structured payloads after CLI output and only accepts numbered subtype rows", () => {
+  it("extracts structured payloads and creatable subtypes from workitem-create output", () => {
     expect(Board.mepIssueJson('Progress\n[\n{"id":1}\n]\n')).toBe('[\n{"id":1}\n]');
     expect(
       Board.mepIssueJson(
@@ -74,37 +74,50 @@ describe("MEP issue board", () => {
     expect(Board.mepIssueJson("No payload")).toBe("");
     expect(
       Board.mepSubtypeOptions(
-        "结果数量: 2\n    1. 技术需求        (value: 267596)\n    2. 产品需求   (value: 267605)\ninvalid (value: 1)",
+        "📂 请选择子类型：\n\n   1. 产品需求\n   2. 技术需求 [默认]\n\n请输入编号或值: \n",
       ),
     ).toEqual([
-      { value: "267596", label: "技术需求" },
-      { value: "267605", label: "产品需求" },
+      { value: "技术需求", label: "技术需求" },
+      { value: "产品需求", label: "产品需求" },
     ]);
+    expect(Board.mepSubtypeOptions("  工作项类型: 任务\n  自动选择子类型: 任务\n")).toEqual([
+      { value: "任务", label: "任务" },
+    ]);
+    expect(Board.mepSubtypeOptions("invalid (value: 1)")).toEqual([]);
     expect(Board.mepRequiredFields(requiredOutput)).toEqual(["标题", "优先级", "技术主R"]);
     expect(Board.mepRequiredFields("Permission denied")).toEqual([]);
   });
-  it.effect("uses a title-free CLI validation attempt for subtype-specific required fields", () =>
-    Effect.gen(function* () {
-      const calls: ReadonlyArray<string>[] = [];
-      const board = yield* Board.make.pipe(
-        Effect.provide(
-          TestHost.layer({
-            process: {
-              run: (input) => {
-                calls.push(input.args);
-                if (input.args[0] === "workitem-create") {
-                  expect(input.args.slice(-3)).toEqual(["--title", "", "--yes"]);
-                  return Effect.succeed({
-                    ...TestHost.processOutput(requiredOutput),
-                    exitCode: ChildProcessSpawner.ExitCode(1),
-                    stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
-                  });
-                }
-                return Effect.succeed(
-                  TestHost.processOutput(
-                    input.args[0] === "filter-options"
-                      ? "    1. 技术需求 (value: 267596)"
-                      : input.args[0] === "field-opt"
+  it.effect(
+    "uses workitem-create probes for creatable subtypes and subtype-specific required fields",
+    () =>
+      Effect.gen(function* () {
+        const calls: ReadonlyArray<string>[] = [];
+        const board = yield* Board.make.pipe(
+          Effect.provide(
+            TestHost.layer({
+              process: {
+                run: (input) => {
+                  calls.push(input.args);
+                  if (input.args[0] === "workitem-create") {
+                    expect(input.args.slice(-3)).toEqual(["--title", "", "--yes"]);
+                    if (!input.args.includes("--subtype")) {
+                      return Effect.succeed(
+                        TestHost.processOutput(
+                          "📂 请选择子类型：\n\n   1. 产品需求\n   2. 技术需求 [默认]\n\n请输入编号或值: \n",
+                        ),
+                      );
+                    }
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        `  子类型: 技术需求 (ID: 267596)\n${requiredOutput}`,
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  return Effect.succeed(
+                    TestHost.processOutput(
+                      input.args[0] === "field-opt"
                         ? '[{"value":"me","displayValue":"Me"}]'
                         : JSON.stringify({
                             fields: [
@@ -143,44 +156,534 @@ describe("MEP issue board", () => {
                               },
                             ],
                           }),
-                  ),
-                );
+                    ),
+                  );
+                },
               },
-            },
-          }),
-        ),
-      );
-      const input = {
-        cwd: "/repo",
-        source,
-        projectId: ProjectId.make("p"),
-        provider: "meituan" as const,
-        type: "REQUIREMENT" as const,
-        subtype: "",
-      };
-      expect((yield* board.metadata(input)).fields).toEqual([]);
-      expect(calls.some((args) => args[0] === "workitem-create")).toBe(false);
-      const metadata = yield* board.metadata({ ...input, subtype: "267596" });
-      expect(metadata.fields.map((field) => field.variable)).toEqual([
-        "priority",
-        "customField25045",
-      ]);
-      expect(metadata.fields.every((field) => field.required)).toBe(true);
-      expect(calls.find((args) => args[0] === "field-opt")).toContain("--field-id");
-      expect(calls.filter((args) => args[0] === "filter-options")).toHaveLength(1);
-      // Searching people reuses cached subtypes, required-field probe, and container fields.
-      yield* board.metadata({ ...input, subtype: "267596", query: "alice" });
-      expect(calls.filter((args) => args[0] === "filter-options")).toHaveLength(1);
-      expect(calls.filter((args) => args[0] === "workitem-create")).toHaveLength(1);
-      expect(calls.filter((args) => args[0] === "container-fields")).toHaveLength(1);
-      expect(calls.filter((args) => args[0] === "field-opt")).toHaveLength(2);
-      // Different working directories must not share cached metadata or option entries.
-      yield* board.metadata({ ...input, cwd: "/other-repo", subtype: "267596", query: "alice" });
-      expect(calls.filter((args) => args[0] === "filter-options")).toHaveLength(2);
-      expect(calls.filter((args) => args[0] === "workitem-create")).toHaveLength(2);
-      expect(calls.filter((args) => args[0] === "container-fields")).toHaveLength(2);
-      expect(calls.filter((args) => args[0] === "field-opt")).toHaveLength(3);
-    }),
+            }),
+          ),
+        );
+        const input = {
+          cwd: "/repo",
+          source,
+          projectId: ProjectId.make("p"),
+          provider: "meituan" as const,
+          type: "REQUIREMENT" as const,
+          subtype: "",
+        };
+        const base = yield* board.metadata(input);
+        expect(base).toEqual({
+          subtypes: [
+            { value: "技术需求", label: "技术需求" },
+            { value: "产品需求", label: "产品需求" },
+          ],
+          fields: [],
+        });
+        expect(calls.filter((args) => args[0] === "workitem-create")).toHaveLength(1);
+        expect(calls.some((args) => args.includes("--subtype"))).toBe(false);
+        const metadata = yield* board.metadata({ ...input, subtype: "技术需求" });
+        expect(metadata.fields.map((field) => field.variable)).toEqual([
+          "priority",
+          "customField25045",
+        ]);
+        expect(metadata.fields.every((field) => field.required)).toBe(true);
+        const fieldOptCall = calls.find((args) => args[0] === "field-opt");
+        expect(fieldOptCall).toContain("--field-id");
+        expect(
+          fieldOptCall?.slice(
+            fieldOptCall.indexOf("--subtype-id"),
+            fieldOptCall.indexOf("--subtype-id") + 2,
+          ),
+        ).toEqual(["--subtype-id", "267596"]);
+        expect(calls.filter((args) => args[0] === "workitem-create")).toHaveLength(2);
+        // Searching people reuses cached subtypes, required-field probe, and container fields.
+        yield* board.metadata({ ...input, subtype: "技术需求", query: "alice" });
+        expect(calls.filter((args) => args[0] === "workitem-create")).toHaveLength(2);
+        expect(calls.filter((args) => args[0] === "container-fields")).toHaveLength(1);
+        expect(calls.filter((args) => args[0] === "field-opt")).toHaveLength(2);
+        // Different working directories must not share cached metadata or option entries.
+        yield* board.metadata({
+          ...input,
+          cwd: "/other-repo",
+          subtype: "技术需求",
+          query: "alice",
+        });
+        expect(calls.filter((args) => args[0] === "workitem-create")).toHaveLength(4);
+        expect(calls.filter((args) => args[0] === "container-fields")).toHaveLength(2);
+        expect(calls.filter((args) => args[0] === "field-opt")).toHaveLength(3);
+      }),
+  );
+  it.effect(
+    "handles single auto-selected subtypes, empty subtype lists, and missing-subtype probes",
+    () =>
+      Effect.gen(function* () {
+        const board = yield* Board.make.pipe(
+          Effect.provide(
+            TestHost.layer({
+              process: {
+                run: (input) => {
+                  const type = input.args[input.args.indexOf("--type") + 1];
+                  if (type === "DEVTASK") {
+                    return Effect.succeed({
+                      ...TestHost.processOutput("  工作项类型: 任务\n  自动选择子类型: 任务\n"),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  if (type === "DEFECT") {
+                    return Effect.succeed({
+                      ...TestHost.processOutput(""),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "空间 1031008 下没有可用的 缺陷 子类型",
+                    });
+                  }
+                  if (input.args.includes("--subtype")) {
+                    return Effect.succeed(
+                      TestHost.processOutput('⚠️  未找到子类型 "旧子类型"，请手动选择\n'),
+                    );
+                  }
+                  return Effect.succeed(
+                    TestHost.processOutput(
+                      "📂 请选择子类型：\n\n   1. 旧子类型\n\n请输入编号或值: \n",
+                    ),
+                  );
+                },
+              },
+            }),
+          ),
+        );
+        const base = {
+          cwd: "/repo",
+          source,
+          projectId: ProjectId.make("p"),
+          provider: "meituan" as const,
+          subtype: "",
+        };
+        expect(yield* board.metadata({ ...base, type: "DEVTASK" })).toEqual({
+          subtypes: [{ value: "任务", label: "任务" }],
+          fields: [],
+        });
+        expect(yield* board.metadata({ ...base, type: "DEFECT" })).toEqual({
+          subtypes: [],
+          fields: [],
+        });
+        const missing = yield* board
+          .metadata({ ...base, type: "REQUIREMENT", subtype: "旧子类型" })
+          .pipe(Effect.flip);
+        expect(missing).toMatchObject({
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
+      }),
+  );
+  it.effect(
+    "rejects missing subtypes even after single-subtype fallback and on create, and disambiguates digit-prefixed, numeric, or substring-colliding names across cache expiry",
+    () =>
+      Effect.gen(function* () {
+        const createArgs: ReadonlyArray<string>[] = [];
+        let failFilterOptions = false;
+        const board = yield* Board.make.pipe(
+          Effect.provide(
+            TestHost.layer({
+              process: {
+                run: (input) => {
+                  if (input.args[0] === "filter-options") {
+                    if (failFilterOptions) {
+                      return Effect.succeed({
+                        ...TestHost.processOutput(""),
+                        exitCode: ChildProcessSpawner.ExitCode(1),
+                        stderr: "[越权防护] 403\n",
+                      });
+                    }
+                    return Effect.succeed(
+                      TestHost.processOutput(
+                        [
+                          "    1. 2B需求 (value: 999001)",
+                          "    2. 2B需求 (value: 999002)",
+                          "    3. 线下Bug (value: 266391)",
+                          "    4. 123 (value: 999)",
+                        ].join("\n"),
+                      ),
+                    );
+                  }
+                  if (input.args[0] === "container-fields") {
+                    return Effect.succeed(
+                      TestHost.processOutput(
+                        JSON.stringify({
+                          fields: [
+                            {
+                              id: 1,
+                              name: "优先级",
+                              variable: "priority",
+                              type: "component_priority",
+                              required: true,
+                              multiple: false,
+                              canEdit: true,
+                              scopes: ["REQUIREMENT", "DEFECT"],
+                              possibleValues: [{ value: 2, displayValue: "中" }],
+                            },
+                          ],
+                        }),
+                      ),
+                    );
+                  }
+                  if (input.args[0] === "workitem-detail") {
+                    return Effect.succeed(TestHost.processOutput(JSON.stringify(row)));
+                  }
+                  const type = input.args[input.args.indexOf("--type") + 1];
+                  const subtypeIdx = input.args.indexOf("--subtype");
+                  const subtypeArg = subtypeIdx >= 0 ? input.args[subtypeIdx + 1] : undefined;
+                  const title = input.args[input.args.indexOf("--title") + 1];
+                  if (title) {
+                    createArgs.push(input.args);
+                    if (subtypeArg === "999999") {
+                      return Effect.succeed(
+                        TestHost.processOutput('⚠️  未找到子类型 "999999"，请手动选择\n'),
+                      );
+                    }
+                    return Effect.succeed(TestHost.processOutput("工作项 ID： 42\n"));
+                  }
+                  if (!subtypeArg) {
+                    if (type === "DEVTASK") {
+                      return Effect.succeed({
+                        ...TestHost.processOutput("  自动选择子类型: 旧任务\n"),
+                        exitCode: ChildProcessSpawner.ExitCode(1),
+                        stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                      });
+                    }
+                    if (type === "DEFECT") {
+                      return Effect.succeed(
+                        TestHost.processOutput(
+                          "📂 请选择子类型：\n\n   1. 线下Bug（版本化）\n   2. 线下Bug\n\n请输入编号或值: \n",
+                        ),
+                      );
+                    }
+                    return Effect.succeed(
+                      TestHost.processOutput(
+                        "📂 请选择子类型：\n\n   1. 2B需求\n   2. 123\n\n请输入编号或值: \n",
+                      ),
+                    );
+                  }
+                  if (type === "DEVTASK" && subtypeArg === "旧任务") {
+                    // Single-subtype fallback prints required fields even after missing-subtype warning.
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        `⚠️  未找到子类型 "旧任务"，请手动选择\n  自动选择子类型: 任务\n${requiredOutput}`,
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  if (subtypeArg === "不存在") {
+                    return Effect.succeed(
+                      TestHost.processOutput('⚠️  未找到子类型 "不存在"，请手动选择\n'),
+                    );
+                  }
+                  if (type === "REQUIREMENT" && subtypeArg === "123") {
+                    // Another subtype owns ID 123 while label "123" has ID 999.
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        "  子类型: 其他 (ID: 123)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  if (type === "REQUIREMENT" && subtypeArg === "999") {
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        "  子类型: 123 (ID: 999)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  if (type === "REQUIREMENT" && subtypeArg === "999001") {
+                    return Effect.succeed(
+                      TestHost.processOutput('⚠️  未找到子类型 "999001"，请手动选择\n'),
+                    );
+                  }
+                  if (type === "REQUIREMENT" && subtypeArg === "999002") {
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        "  子类型: 2B需求 (ID: 999002)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  if (type === "DEFECT" && subtypeArg === "线下Bug") {
+                    // Simulates ones2 substring match hitting an earlier longer subtype name.
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        "  子类型: 线下Bug（版本化） (ID: 268838)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  if (type === "DEFECT" && subtypeArg === "266391") {
+                    return Effect.succeed({
+                      ...TestHost.processOutput(
+                        "  子类型: 线下Bug (ID: 266391)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
+                      ),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                    });
+                  }
+                  return Effect.succeed(TestHost.processOutput(""));
+                },
+              },
+            }),
+          ),
+        );
+        const base = {
+          cwd: "/repo",
+          source,
+          projectId: ProjectId.make("p"),
+          provider: "meituan" as const,
+        };
+        const fallbackRejected = yield* board
+          .metadata({ ...base, type: "DEVTASK", subtype: "旧任务" })
+          .pipe(Effect.flip);
+        expect(fallbackRejected).toMatchObject({
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
+
+        // Stale label on single-subtype type must be rejected before invoking a write.
+        const staleCreateRejected = yield* board
+          .create({
+            ...base,
+            type: "DEVTASK",
+            subtype: "旧任务",
+            title: "Stale subtype",
+            body: "",
+            assignees: [],
+            fields: {},
+          })
+          .pipe(Effect.flip);
+        expect(staleCreateRejected).toMatchObject({
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
+        expect(createArgs).toHaveLength(0);
+
+        const digitPrefixed = yield* board.metadata({
+          ...base,
+          type: "REQUIREMENT",
+          subtype: "2B需求",
+        });
+        expect(digitPrefixed.fields.map((field) => field.variable)).toEqual(["priority"]);
+        yield* board.create({
+          ...base,
+          type: "REQUIREMENT",
+          subtype: "2B需求",
+          title: "Digit subtype",
+          body: "",
+          assignees: [],
+          fields: {},
+        });
+        expect(createArgs[0]).toContain("999002");
+
+        // Purely numeric subtype label "123" disambiguates to ID 999 instead of colliding with ID 123.
+        const numericLabel = yield* board.metadata({
+          ...base,
+          type: "REQUIREMENT",
+          subtype: "123",
+        });
+        expect(numericLabel.fields.map((field) => field.variable)).toEqual(["priority"]);
+
+        // Cold-cache and expired-cache creates still resolve verified numeric IDs before writing.
+        yield* TestClock.adjust("6 minutes");
+        yield* board.create({
+          ...base,
+          type: "DEFECT",
+          subtype: "线下Bug",
+          title: "Cold cache short subtype",
+          body: "",
+          assignees: [],
+          fields: {},
+        });
+        expect(createArgs[1]).toContain("266391");
+
+        yield* board.create({
+          ...base,
+          type: "REQUIREMENT",
+          subtype: "123",
+          title: "Expired cache numeric label",
+          body: "",
+          assignees: [],
+          fields: {},
+        });
+        expect(createArgs[2]).toContain("999");
+
+        const invalidLabelCreate = yield* board
+          .create({
+            ...base,
+            type: "REQUIREMENT",
+            subtype: "不存在",
+            title: "Invalid subtype label",
+            body: "",
+            assignees: [],
+            fields: {},
+          })
+          .pipe(Effect.flip);
+        expect(invalidLabelCreate).toMatchObject({
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
+        expect(createArgs).toHaveLength(3);
+
+        const invalidIdCreate = yield* board
+          .create({
+            ...base,
+            type: "REQUIREMENT",
+            subtype: "999999",
+            title: "Invalid subtype id",
+            body: "",
+            assignees: [],
+            fields: {},
+          })
+          .pipe(Effect.flip);
+        expect(invalidIdCreate).toMatchObject({
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
+
+        // Lookup failures in filter-options must remain unavailable, not turn into validation.
+        failFilterOptions = true;
+        yield* TestClock.adjust("6 minutes");
+        const lookupFailed = yield* board
+          .metadata({ ...base, type: "DEFECT", subtype: "线下Bug" })
+          .pipe(Effect.flip);
+        expect(lookupFailed.reason).toBe("unavailable");
+      }),
+  );
+  it.effect(
+    "retries transient metadata probe failures once and stops immediately on permanent failures with redacted cause",
+    () =>
+      Effect.gen(function* () {
+        let subtypeAttempts = 0;
+        let requiredAttempts = 0;
+        let subtypePermanentAttempts = 0;
+        let requiredPermanentAttempts = 0;
+        const board = yield* Board.make.pipe(
+          Effect.provide(
+            TestHost.layer({
+              process: {
+                run: (input) => {
+                  if (input.args[0] === "container-fields") {
+                    return Effect.succeed(
+                      TestHost.processOutput(
+                        JSON.stringify({
+                          fields: [
+                            {
+                              id: 1,
+                              name: "优先级",
+                              variable: "priority",
+                              type: "component_priority",
+                              required: true,
+                              multiple: false,
+                              canEdit: true,
+                              scopes: ["REQUIREMENT", "DEFECT"],
+                              possibleValues: [{ value: 2, displayValue: "中" }],
+                            },
+                          ],
+                        }),
+                      ),
+                    );
+                  }
+                  const type = input.args[input.args.indexOf("--type") + 1];
+                  const subtypeIdx = input.args.indexOf("--subtype");
+                  const subtypeArg = subtypeIdx >= 0 ? input.args[subtypeIdx + 1] : undefined;
+                  if (type === "DEVTASK") {
+                    subtypePermanentAttempts++;
+                    return Effect.succeed({
+                      ...TestHost.processOutput(""),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr:
+                        "[越权防护] 无权访问\nAuthorization: Bearer secret-sub-jwt\nCookie: a=1; session=secret-sub-cookie\n",
+                    });
+                  }
+                  if (!subtypeArg) {
+                    subtypeAttempts++;
+                    if (subtypeAttempts === 1) {
+                      return Effect.succeed({
+                        ...TestHost.processOutput(""),
+                        exitCode: ChildProcessSpawner.ExitCode(1),
+                        stderr: "网络请求失败，请检查网络连接\n",
+                      });
+                    }
+                    return Effect.succeed(
+                      TestHost.processOutput(
+                        "📂 请选择子类型：\n\n   1. 技术需求\n   2. 受限需求\n\n请输入编号或值: \n",
+                      ),
+                    );
+                  }
+                  if (subtypeArg === "受限需求") {
+                    requiredPermanentAttempts++;
+                    return Effect.succeed({
+                      ...TestHost.processOutput(""),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "[越权防护] 无权访问 cookie=secret-req\n",
+                    });
+                  }
+                  requiredAttempts++;
+                  if (requiredAttempts === 1) {
+                    return Effect.succeed({
+                      ...TestHost.processOutput(""),
+                      exitCode: ChildProcessSpawner.ExitCode(1),
+                      stderr: "ETIMEDOUT\n",
+                    });
+                  }
+                  return Effect.succeed({
+                    ...TestHost.processOutput(
+                      "  子类型: 技术需求 (ID: 266386)\n本次创建的必填字段清单：\n────────\n  • 标题：未填\n  • 优先级：未填\n────────\n",
+                    ),
+                    exitCode: ChildProcessSpawner.ExitCode(1),
+                    stderr: "错误：字段配置中未包含标题字段，且未通过 --title 传入标题",
+                  });
+                },
+              },
+            }),
+          ),
+        );
+        const base = {
+          cwd: "/repo",
+          source,
+          projectId: ProjectId.make("p"),
+          provider: "meituan" as const,
+        };
+
+        const recovered = yield* board.metadata({
+          ...base,
+          type: "REQUIREMENT",
+          subtype: "技术需求",
+        });
+        expect(recovered.fields.map((field) => field.variable)).toEqual(["priority"]);
+        expect(subtypeAttempts).toBe(2);
+        expect(requiredAttempts).toBe(2);
+
+        const permanentSubtype = yield* board
+          .metadata({ ...base, type: "DEVTASK", subtype: "" })
+          .pipe(Effect.flip);
+        expect(permanentSubtype.reason).toBe("unavailable");
+        expect(subtypePermanentAttempts).toBe(1);
+        expect(permanentSubtype.cause).toBeInstanceOf(Error);
+        expect((permanentSubtype.cause as Error).message).toContain("ones2 exited with code 1");
+        expect((permanentSubtype.cause as Error).message).not.toContain("secret-sub-jwt");
+        expect((permanentSubtype.cause as Error).message).not.toContain("secret-sub-cookie");
+
+        const permanentRequired = yield* board
+          .metadata({ ...base, type: "REQUIREMENT", subtype: "受限需求" })
+          .pipe(Effect.flip);
+        expect(permanentRequired.reason).toBe("unavailable");
+        expect(requiredPermanentAttempts).toBe(1);
+        expect(permanentRequired.cause).toBeInstanceOf(Error);
+        expect((permanentRequired.cause as Error).message).toContain("ones2 exited with code 1");
+        expect((permanentRequired.cause as Error).message).not.toContain("secret-req");
+      }),
   );
   it.effect(
     "queries team members without an implicit current-user filter and keeps unknown states",

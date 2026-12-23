@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Hash from "effect/Hash";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Host from "@t3tools/source-control-core/server/SourceControlHost";
 import type * as Provider from "@t3tools/source-control-core/server/SourceControlProvider";
@@ -131,15 +132,55 @@ function isEmptyMepSearchOutput(stdout: string): boolean {
 }
 
 export function mepSubtypeOptions(stdout: string): IssueOption[] {
-  // ones2 1.0.56 exposes subtype filters only as numbered text rows.
-  return [...stdout.matchAll(/^\s+\d+\.\s+(.+?)\s+\(value: ([1-9]\d*)\)\s*$/gmu)].map((match) => ({
-    value: match[2]!,
-    label: match[1]!.trim(),
-  }));
+  // shortcut: ones2 1.0.56 has no read-only forCreate subtypes command (filter-options ignores
+  // --workitem-types and includes non-creatable items); switch when ones2 exposes one.
+  const clean = cleanMepStdout(stdout);
+  const single = /^\s*自动选择子类型[：:]\s*(.+?)\s*$/mu.exec(clean)?.[1]?.trim();
+  if (single) return [{ value: single, label: single }];
+  const section = /请选择子类型[：:]\s*\n([\s\S]*?)(?:\n请输入|$)/u.exec(clean)?.[1];
+  if (!section) return [];
+  const defaults: IssueOption[] = [];
+  const rest: IssueOption[] = [];
+  const seen = new Set<string>();
+  for (const match of section.matchAll(/^\s+\d+\.\s+(.+?)\s*$/gmu)) {
+    const raw = match[1]!.trim();
+    const isDefault = /\s*\[默认\]\s*$/u.test(raw);
+    const label = raw.replace(/\s*\[默认\]\s*$/u, "").trim();
+    if (!label || seen.has(label)) continue;
+    seen.add(label);
+    (isDefault ? defaults : rest).push({ value: label, label });
+  }
+  return [...defaults, ...rest];
+}
+
+function mepResolvedSubtype(
+  stdout: string,
+): { readonly name: string; readonly id: string } | undefined {
+  const match = /^\s*子类型[：:]\s*(.+?)\s*\(ID[：:]\s*([1-9]\d*)\)\s*$/mu.exec(
+    cleanMepStdout(stdout),
+  );
+  return match ? { name: match[1]!.trim(), id: match[2]! } : undefined;
+}
+
+function mepFilterSubtypeIds(stdout: string, label: string): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const match of cleanMepStdout(stdout).matchAll(
+    /^\s+\d+\.\s+(.+?)\s+\(value: ([1-9]\d*)\)\s*$/gmu,
+  )) {
+    if (match[1]!.trim() !== label) continue;
+    const id = match[2]!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
 }
 
 export function mepRequiredFields(output: string): string[] {
-  const block = /本次创建的必填字段清单：[\s\S]*?\n[─-]+\n([\s\S]*?)\n[─-]+/u.exec(output)?.[1];
+  const block = /本次创建的必填字段清单：[\s\S]*?\n[─-]+\n([\s\S]*?)\n[─-]+/u.exec(
+    cleanMepStdout(output),
+  )?.[1];
   return block ? [...block.matchAll(/^\s*• (.+?)：/gmu)].map((match) => match[1]!) : [];
 }
 
@@ -151,16 +192,18 @@ function validationFields(output: string) {
 }
 
 function sanitizeMepStderr(stderr: string): string {
-  return stderr
-    .replace(ANSI_ESCAPE, "")
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
+  return cleanMepStdout(stderr)
+    .split("\n")
+    .map((line) =>
+      line
+        .trim()
+        .replace(
+          /(?:access[_-]?token|refresh[_-]?token|ssoid|set-cookie|cookie|authorization|secret)\s*[=:]\s*.+$/giu,
+          "[redacted]",
+        ),
+    )
     .filter((line) => line.length > 0 && !/^[-\\|/\u2800-\u28FF]\s*正在/u.test(line))
-    .join(": ")
-    .replace(
-      /(?:access[_-]?token|refresh[_-]?token|ssoid|cookie|authorization|secret)\s*[=:]\s*\S+/giu,
-      "[redacted]",
-    );
+    .join(": ");
 }
 
 function isTransientMepFailure(stderr: string): boolean {
@@ -337,18 +380,41 @@ export const make = Effect.gen(function* () {
         ...(row.extra?.category ? { category: row.extra.category } : {}),
       }));
   });
+  const seenNumericSubtypeLabels = new Set<string>();
   const subtypesCache = yield* Cache.makeWith(
     ({ payload }: MepMetadataKey<{ cwd: string; scope: string; type: string }>) =>
-      run(payload.cwd, [
-        "filter-options",
-        "query",
-        "--type",
-        "subtype",
-        "--space",
-        payload.scope,
-        "--workitem-types",
-        payload.type,
-      ]).pipe(Effect.map(mepSubtypeOptions)),
+      Effect.gen(function* () {
+        for (let attempt = 0; ; attempt++) {
+          const probe = yield* execute(payload.cwd, [
+            "workitem-create",
+            "--type",
+            payload.type,
+            "--project-id",
+            payload.scope,
+            "--title",
+            "",
+            "--yes",
+          ]);
+          const subtypes = mepSubtypeOptions(probe.stdout);
+          if (subtypes.length > 0) {
+            for (const option of subtypes) {
+              if (/^[1-9]\d*$/u.test(option.value)) {
+                seenNumericSubtypeLabels.add(
+                  encodeCacheKey([payload.cwd, payload.scope, payload.type, option.value]),
+                );
+              }
+            }
+            return subtypes;
+          }
+          if (/没有可用的[\s\S]*子类型/u.test(cleanMepStdout(probe.stderr))) return [];
+          if (attempt === 0 && isTransientMepFailure(probe.stderr)) continue;
+          return yield* new RequirementIssueError({
+            operation: "metadata",
+            reason: "unavailable",
+            cause: new Error(mepFailureSummary(probe.exitCode, probe.stderr)),
+          });
+        }
+      }),
     {
       capacity: 64,
       timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
@@ -366,26 +432,112 @@ export const make = Effect.gen(function* () {
       timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
     },
   );
+  const filterSubtypesCache = yield* Cache.makeWith(
+    ({ payload }: MepMetadataKey<{ cwd: string; scope: string }>) =>
+      run(payload.cwd, ["filter-options", "query", "--type", "subtype", "--space", payload.scope]),
+    {
+      capacity: 64,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? METADATA_CACHE_TTL : Duration.zero),
+    },
+  );
+  const probeRequiredFields = Effect.fn("MepIssueBoard.probeRequiredFields")(function* (
+    cwd: string,
+    scope: string,
+    type: string,
+    subtypeArg: string,
+    expectedName?: string,
+  ) {
+    // shortcut: ones2 1.0.56 has no read-only create-view command; empty title exits before write
+    // when title has no default value. Switch to a read-only CLI command when ones2 adds one.
+    for (let attempt = 0; ; attempt++) {
+      const probe = yield* execute(cwd, [
+        "workitem-create",
+        "--type",
+        type,
+        "--project-id",
+        scope,
+        "--subtype",
+        subtypeArg,
+        "--title",
+        "",
+        "--yes",
+      ]);
+      const cleanStdout = cleanMepStdout(probe.stdout);
+      // Check missing-subtype before required fields: single-subtype types still print fields after fallback.
+      if (/未找到子类型/u.test(cleanStdout)) {
+        return { _tag: "not-found" as const };
+      }
+      const resolved = mepResolvedSubtype(cleanStdout);
+      if (expectedName && resolved && resolved.name !== expectedName) {
+        return { _tag: "name-mismatch" as const };
+      }
+      const required = mepRequiredFields(cleanStdout);
+      if (probe.exitCode !== 0 && required.length > 0 && /标题|无法创建/u.test(probe.stderr)) {
+        return {
+          _tag: "ok" as const,
+          required,
+          resolvedName: resolved?.name,
+          subtypeId: resolved?.id ?? (/^[1-9]\d*$/u.test(subtypeArg) ? subtypeArg : undefined),
+        };
+      }
+      if (attempt === 0 && isTransientMepFailure(probe.stderr)) continue;
+      return yield* new RequirementIssueError({
+        operation: "metadata",
+        reason: "unavailable",
+        cause: new Error(mepFailureSummary(probe.exitCode, probe.stderr)),
+      });
+    }
+  });
   const requiredFieldsCache = yield* Cache.makeWith(
     ({ payload }: MepMetadataKey<{ cwd: string; scope: string; type: string; subtype: string }>) =>
       Effect.gen(function* () {
-        // An empty title makes ones2 --yes exit before writing, even when all other fields have defaults.
-        const probe = yield* execute(payload.cwd, [
-          "workitem-create",
-          "--type",
-          payload.type,
-          "--project-id",
-          payload.scope,
-          "--subtype",
-          payload.subtype,
-          "--title",
-          "",
-          "--yes",
-        ]);
-        const required = mepRequiredFields(probe.stdout);
-        if (probe.exitCode === 0 || !required.length || !/标题|无法创建/u.test(probe.stderr))
-          return yield* new RequirementIssueError({ operation: "metadata", reason: "unavailable" });
-        return required;
+        const isPureDigits = /^[1-9]\d*$/u.test(payload.subtype);
+        // ones2 parses --subtype with parseInt first, so digit-prefixed names fail name lookup,
+        // pure-digit labels can collide with another subtype's ID, and substring matching can hit
+        // an earlier longer subtype name.
+        const startsWithDigit = /^\s*[+-]?\d/u.test(payload.subtype);
+        const direct =
+          startsWithDigit && !isPureDigits
+            ? ({ _tag: "not-found" } as const)
+            : yield* probeRequiredFields(
+                payload.cwd,
+                payload.scope,
+                payload.type,
+                payload.subtype,
+                isPureDigits ? undefined : payload.subtype,
+              );
+        if (direct._tag === "ok" && (!isPureDigits || direct.resolvedName === payload.subtype)) {
+          return { required: direct.required, subtypeId: direct.subtypeId };
+        }
+        if (startsWithDigit || direct._tag === "name-mismatch") {
+          const filterStdout = yield* Cache.get(
+            filterSubtypesCache,
+            new MepMetadataKey(encodeCacheKey([payload.cwd, payload.scope]), {
+              cwd: payload.cwd,
+              scope: payload.scope,
+            }),
+          );
+          for (const candidateId of mepFilterSubtypeIds(filterStdout, payload.subtype)) {
+            const probed = yield* probeRequiredFields(
+              payload.cwd,
+              payload.scope,
+              payload.type,
+              candidateId,
+              payload.subtype,
+            );
+            if (probed._tag === "ok") {
+              return { required: probed.required, subtypeId: probed.subtypeId };
+            }
+          }
+        }
+        if (direct._tag === "ok" && isPureDigits) {
+          return { required: direct.required, subtypeId: direct.subtypeId };
+        }
+        return yield* new RequirementIssueError({
+          operation: "metadata",
+          reason: "validation",
+          fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+        });
       }),
     {
       capacity: 128,
@@ -633,7 +785,7 @@ export const make = Effect.gen(function* () {
           reason: "validation",
           fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
         });
-      const [required, allFields] = yield* Effect.all(
+      const [requiredInfo, allFields] = yield* Effect.all(
         [
           Cache.get(
             requiredFieldsCache,
@@ -659,7 +811,7 @@ export const make = Effect.gen(function* () {
         { concurrency: 2 },
       );
       const fields = yield* Effect.forEach(
-        required.filter((name) => name !== "标题"),
+        requiredInfo.required.filter((name) => name !== "标题"),
         (name) =>
           Effect.gen(function* () {
             const field = allFields.find(
@@ -669,6 +821,7 @@ export const make = Effect.gen(function* () {
               return yield* new RequirementIssueError({
                 operation: "metadata",
                 reason: "unavailable",
+                cause: new Error(`Required MEP field "${name}" is missing from container fields.`),
               });
             const isPersonField = field.type.includes("user");
             const choices = field.possibleValues?.length
@@ -685,8 +838,7 @@ export const make = Effect.gen(function* () {
                     field.variable,
                     input.type,
                     [
-                      "--subtype-id",
-                      input.subtype,
+                      ...(requiredInfo.subtypeId ? ["--subtype-id", requiredInfo.subtypeId] : []),
                       "--field-id",
                       String(field.id),
                       "--keyword",
@@ -720,6 +872,29 @@ export const make = Effect.gen(function* () {
           reason: "validation",
           fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
         });
+      const requiredKey = new MepMetadataKey(
+        encodeCacheKey([input.cwd, input.source.scope, input.type, input.subtype]),
+        {
+          cwd: input.cwd,
+          scope: input.source.scope,
+          type: input.type,
+          subtype: input.subtype,
+        },
+      );
+      const cachedRequired = yield* Cache.getSuccess(requiredFieldsCache, requiredKey);
+      const isLabelInput =
+        !/^[1-9]\d*$/u.test(input.subtype) ||
+        seenNumericSubtypeLabels.has(
+          encodeCacheKey([input.cwd, input.source.scope, input.type, input.subtype]),
+        );
+      // Resolve non-numeric (and known numeric-label) subtypes before writing so expired/cold
+      // cache cannot fall back to raw labels that match another subtype or single-subtype fallback.
+      const resolvedSubtype = Option.isSome(cachedRequired)
+        ? cachedRequired.value
+        : isLabelInput
+          ? yield* Cache.get(requiredFieldsCache, requiredKey)
+          : undefined;
+      const subtypeArg = resolvedSubtype?.subtypeId ?? input.subtype;
       const args = [
         "workitem-create",
         "--type",
@@ -727,7 +902,7 @@ export const make = Effect.gen(function* () {
         "--project-id",
         input.source.scope,
         "--subtype",
-        input.subtype,
+        subtypeArg,
         "--title",
         input.title,
         "--desc",
@@ -747,10 +922,18 @@ export const make = Effect.gen(function* () {
       const stdout = yield* run(input.cwd, args, true).pipe(
         Effect.ensuring(Cache.invalidateAll(searchCache)),
       );
+      const cleanStdout = cleanMepStdout(stdout);
       // ones2 has no JSON create result; verify its returned id through the structured detail command.
-      const id = /^\s*工作项 ID[：:]\s+([1-9]\d*)\s*$/mu.exec(stdout)?.[1];
-      if (!id)
+      const id = /^\s*工作项 ID[：:]\s+([1-9]\d*)\s*$/mu.exec(cleanStdout)?.[1];
+      if (!id) {
+        if (/未找到子类型/u.test(cleanStdout))
+          return yield* new RequirementIssueError({
+            operation: "create",
+            reason: "validation",
+            fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+          });
         return yield* new RequirementIssueError({ operation: "create", reason: "outcome-unknown" });
+      }
       return yield* read({
         cwd: input.cwd,
         source: input.source,

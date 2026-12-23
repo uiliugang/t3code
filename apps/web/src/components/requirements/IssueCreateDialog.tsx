@@ -785,7 +785,7 @@ export function IssueCreateDialog({
               {fieldErrors.length ? (
                 <ul className="space-y-1 text-sm text-destructive">
                   {fieldErrors.map((field) => (
-                    <li key={field.variable}>{field.message}</li>
+                    <li key={field.variable}>{t(field.message)}</li>
                   ))}
                 </ul>
               ) : null}
