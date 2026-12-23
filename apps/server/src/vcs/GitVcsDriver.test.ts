@@ -2852,6 +2852,11 @@ it.effect.each(["local", "mixed", "exit", "non-UTF-8 refs", "pruned ref"] as con
                   ? "refs"
                   : "HEAD";
             reflogScopes.push(scope);
+            if (scope === "HEAD") {
+              assert.isAtLeast(input.timeoutMs ?? 0, 5_000);
+              assert.isTrue(input.args.some((arg) => arg.startsWith("--max-age=")));
+              assert.isFalse(input.args.some((arg) => arg.startsWith("--since=")));
+            }
             if (scope !== "HEAD" || mode !== "exit") return liveProcess.run(input);
             return Effect.fail(
               new VcsProcessExitError({
