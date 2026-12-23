@@ -781,6 +781,65 @@ it.effect("reads each repository as the account its scope names", () =>
   }),
 );
 
+it.effect(
+  "starts batched cross-repository searches without waiting behind REPOSITORY_CONCURRENCY per-repository reads",
+  () =>
+    Effect.gen(function* () {
+      const releasePerRepo = yield* Deferred.make<void>();
+      const batchedStarted = yield* Deferred.make<void>();
+      const perRepoProjects = Array.from({ length: 13 }, (_, index) =>
+        project({
+          id: `m${index + 1}`,
+          title: `repo-${index + 1}`,
+          workspaceRoot: `/m/${index + 1}`,
+          repository: `group/repo-${index + 1}`,
+          provider: SourceControlProviderKind.make("gitlab"),
+        }),
+      );
+      const service = yield* makeService({
+        projects: [
+          ...perRepoProjects,
+          project({
+            id: "g1",
+            title: "t3code",
+            workspaceRoot: "/g/1",
+            repository: "acme/web",
+            provider: SourceControlProviderKind.make("github"),
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
+            listChangeRequests: () =>
+              Deferred.await(releasePerRepo).pipe(
+                Effect.as({ items: [], truncated: false, continues: false }),
+              ),
+          }),
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequestsAcross: () =>
+              Deferred.succeed(batchedStarted, undefined).pipe(
+                Effect.as({
+                  items: [batchedChangeRequest(7, "acme/web", "2026-07-02T00:00:00Z")],
+                  truncated: false,
+                }),
+              ),
+          }),
+        ],
+      });
+
+      const listing = yield* service
+        .list({ state: "open", involvement: "all" })
+        .pipe(Effect.forkChild);
+      // The batched GitHub read must start even while all per-repository reads are still blocked.
+      yield* Deferred.await(batchedStarted);
+      yield* Deferred.succeed(releasePerRepo, undefined);
+      const result = yield* Fiber.join(listing);
+      assert.deepStrictEqual(
+        result.entries.map((entry) => entry.number),
+        [7],
+      );
+    }),
+);
+
 it.effect("reads nothing from a host with no implementation, but reports it", () =>
   Effect.gen(function* () {
     const listed: string[] = [];

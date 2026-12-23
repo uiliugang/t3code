@@ -407,6 +407,7 @@ const cleanupFixture = (
     let outboxStatus: string | null = null;
     let scheduledThreadIds: string[] = [];
     let branchPullRequests: Record<string, GitManager.GitBranchPullRequest> = {};
+    let onBranchPullRequest: (branch: string) => Effect.Effect<void> = () => Effect.void;
     const branchPullRequestCalls: Array<{
       readonly branch: string;
       readonly options: Parameters<GitManager.GitManager["Service"]["branchPullRequest"]>[1];
@@ -741,6 +742,7 @@ const cleanupFixture = (
           Effect.gen(function* () {
             backgroundVcsProcessFlags.push(yield* VcsProcess.Background);
             branchPullRequestCalls.push({ branch: input.branch, options });
+            yield* onBranchPullRequest(input.branch);
             return branchPullRequests[input.branch] ?? null;
           }),
         commitPullRequest: (
@@ -873,6 +875,9 @@ const cleanupFixture = (
       sessionLiveChecks: () => sessionLiveChecks,
       setBranchPullRequests: (next: typeof branchPullRequests) => {
         branchPullRequests = next;
+      },
+      setOnBranchPullRequest: (hook: (branch: string) => Effect.Effect<void>) => {
+        onBranchPullRequest = hook;
       },
       branchPullRequestCalls: () => [...branchPullRequestCalls],
       clearBranchPullRequestCalls: () => {
@@ -10652,6 +10657,262 @@ it.effect(
           { cwd: path.resolve(repo), commit: headSha, options: undefined },
         ]);
         expect(yield* fs.exists(worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "reuses unmergedWorktreePrCache across automatic sweeps until TTL, merge event, or manual refresh",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: true,
+          worktreeAfterDays: 30,
+          worktreeSettledAfterDays: null,
+        });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "worktree branch work\n");
+        yield* command(worktree, ["commit", "-am", "worktree branch work"]);
+        const headSha = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
+
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-1"),
+            branch: "feature",
+            worktreePath: worktree,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+            createdAt: at(-3 * DAY_MS),
+            updatedAt: at(-DAY_MS),
+          }),
+        ]);
+
+        const sweepQueue = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        let sweepCounter = 0;
+        const triggerAutomaticSweep = Effect.gen(function* () {
+          sweepCounter += 1;
+          const delivered = yield* Deferred.make<void>();
+          const id = `event:worktree-pr-cache-${sweepCounter}`;
+          yield* Queue.offer(sweepQueue, {
+            event: {
+              id: EventId.make(id),
+              type: "thread.deleted",
+              threadId: ThreadId.make(id),
+              occurredAt: at(0),
+              payload: shell({ id: ThreadId.make(id) }),
+            } as unknown as OrchestrationV2DomainEvent,
+            delivered,
+          });
+          yield* Deferred.await(delivered);
+          yield* fixture.service.drain;
+        });
+        const triggerMerge = yield* Deferred.make<void>();
+        const mergeDelivered = yield* Deferred.make<void>();
+        yield* fixture.activate(
+          Stream.fromQueue(sweepQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+          Stream.fromEffect(Deferred.await(triggerMerge)).pipe(
+            Stream.map(() => ({
+              projectId: ProjectId.make("project-1"),
+              repository: "owner/repo",
+              url: "https://github.com/owner/repo/pull/101",
+              number: 101,
+              baseBranch: "main",
+              headBranch: "feature",
+              mergedAt: DateTime.formatIso(at(0)),
+            })),
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(mergeDelivered, undefined)).pipe(Stream.drain),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
+
+        // Rapid automatic sweep within 15 minutes reuses unmergedWorktreePrCache.
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.adjust("5 minutes");
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+
+        // TTL expiry (15 minutes) re-queries the branch PR on the next automatic sweep.
+        yield* TestClock.adjust("10 minutes");
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
+
+        // Manual runNow bypasses and clears the cache.
+        fixture.clearBranchPullRequestCalls();
+        yield* fixture.service.runNow;
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
+
+        // Merge event for the branch invalidates unmergedWorktreePrCache and removes the worktree.
+        fixture.setBranchPullRequests({
+          feature: {
+            number: 101,
+            title: "Merged Feature",
+            url: "https://github.com/owner/repo/pull/101",
+            baseRef: "main",
+            headRef: "feature",
+            headSha,
+            state: "merged",
+            repositoryKey: null,
+            updatedAt: DateTime.formatIso(at(0)),
+          } as GitManager.GitBranchPullRequest,
+        });
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.succeed(triggerMerge, undefined);
+        yield* Deferred.await(mergeDelivered);
+        yield* fixture.service.drain;
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual(["feature"]);
+        expect(yield* fs.exists(worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "prewarms workspace worktree integration PR lookups concurrently so batch resolvers coalesce",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnMerge: true,
+        });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "feature change\n");
+        yield* command(worktree, ["commit", "-am", "feature change"]);
+
+        const second = `${fixture.config.worktreesDir}/second`;
+        yield* command(repo, ["worktree", "add", "-b", "second", second]);
+        yield* fs.writeFileString(`${second}/tracked.txt`, "second change\n");
+        yield* command(second, ["commit", "-am", "second change"]);
+
+        const makeSingleWorkspace = (id: string, checkoutRoot: string, launchBranch: string) => {
+          const base = workspaceFixture();
+          return {
+            ...base,
+            id: WorkspaceRevisionId.make(id),
+            projectId: ProjectId.make("project-1"),
+            resources: [
+              {
+                ...base.resources[0]!,
+                checkoutRoot,
+              },
+            ],
+            bindings: [
+              {
+                ...base.bindings[0]!,
+                sourcePathAtBind: repo,
+                executionPath: checkoutRoot,
+                launchBranch,
+              },
+            ],
+          };
+        };
+
+        fixture.setThreads([
+          shell({
+            id: ThreadId.make("thread-1"),
+            branch: "feature",
+            worktreePath: worktree,
+            workspace: makeSingleWorkspace("workspace:1", worktree, "feature"),
+            status: "completed",
+            settledAt: at(-2 * DAY_MS),
+          }),
+          shell({
+            id: ThreadId.make("thread-2"),
+            branch: "second",
+            worktreePath: second,
+            workspace: makeSingleWorkspace("workspace:2", second, "second"),
+            status: "completed",
+            settledAt: at(-2 * DAY_MS),
+          }),
+        ]);
+
+        const started = yield* Queue.unbounded<string>();
+        const release = yield* Deferred.make<void>();
+        fixture.setOnBranchPullRequest((branch) =>
+          Queue.offer(started, branch).pipe(Effect.andThen(Deferred.await(release))),
+        );
+
+        const sweep = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        const firstStarted = yield* Queue.take(started);
+        const secondStarted = yield* Queue.take(started);
+        expect(new Set([firstStarted, secondStarted])).toEqual(new Set(["feature", "second"]));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(sweep);
+        expect(fixture.branchPullRequestCalls()).toHaveLength(2);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
+  "prefetches merged-branch PR lookups concurrently within a repository so batch resolvers coalesce",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(disabledCleanup);
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const { repo, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+
+        for (const branch of ["branch-a", "branch-b"] as const) {
+          yield* command(repo, ["checkout", "-b", branch, "main"]);
+          yield* fs.writeFileString(`${repo}/${branch}.txt`, `${branch}\n`);
+          yield* command(repo, ["add", `${branch}.txt`]);
+          yield* command(repo, ["commit", "-m", branch]);
+        }
+        yield* command(repo, ["checkout", "main"]);
+        yield* command(repo, ["worktree", "remove", "--force", fixture.worktree]);
+        yield* command(repo, ["branch", "-D", "feature"]);
+
+        const started = yield* Queue.unbounded<string>();
+        const release = yield* Deferred.make<void>();
+        fixture.setOnBranchPullRequest((branch) =>
+          Queue.offer(started, branch).pipe(Effect.andThen(Deferred.await(release))),
+        );
+
+        const sweep = yield* fixture.service.runNow.pipe(Effect.forkChild);
+        const firstStarted = yield* Queue.take(started);
+        const secondStarted = yield* Queue.take(started);
+        expect(new Set([firstStarted, secondStarted])).toEqual(new Set(["branch-a", "branch-b"]));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(sweep);
+        expect(fixture.branchPullRequestCalls()).toHaveLength(2);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
 );
