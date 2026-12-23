@@ -17,12 +17,14 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import {
+  ANTIGRAVITY_NO_AVAILABLE_MODELS_REASON,
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
   MAX_PROVIDER_FAILURE_MESSAGE_LENGTH,
   ContextHandoffBudgetError,
   ContextHandoffBackgroundWorkError,
+  isAntigravityNoAvailableModelsError,
 } from "./failure.ts";
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -152,6 +154,44 @@ it("tells the user to sign in only when an ACP agent answers auth_required", () 
     "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
   );
   assert.isUndefined(knownProviderFailureMessage(sessionOpenFailure(-32603)));
+});
+
+it("surfaces Antigravity's empty model catalog with an actionable message", () => {
+  const acpError = {
+    _tag: "AcpRequestError",
+    code: -32603,
+    errorMessage: "Antigravity did not report any available models for this session.",
+    data: { reason: ANTIGRAVITY_NO_AVAILABLE_MODELS_REASON },
+  };
+  const sessionOpenFailure = {
+    _tag: "ProviderSessionOpenError",
+    cause: new ProviderAdapter.ProviderAdapterOpenSessionError({
+      driver: ProviderDriverKind.make("antigravity"),
+      providerSessionId: ProviderSessionId.make("provider-session:no-models"),
+      cause: acpError,
+    }),
+  };
+  const message =
+    "Antigravity did not report any available models for this session. Check your connection and try again.";
+
+  assert.isTrue(isAntigravityNoAvailableModelsError(acpError));
+  assert.isTrue(isAntigravityNoAvailableModelsError(Cause.fail(sessionOpenFailure)));
+  assert.isFalse(
+    isAntigravityNoAvailableModelsError({
+      _tag: "AcpRequestError",
+      code: -32602,
+      data: { reason: ANTIGRAVITY_NO_AVAILABLE_MODELS_REASON },
+    }),
+  );
+  assert.isFalse(
+    isAntigravityNoAvailableModelsError({
+      _tag: "AcpRequestError",
+      code: -32603,
+      data: { reason: "another_reason" },
+    }),
+  );
+  assert.equal(makeProviderFailure({ cause: Cause.fail(sessionOpenFailure) }).message, message);
+  assert.equal(knownProviderFailureMessage(sessionOpenFailure), message);
 });
 
 it("surfaces Codex managed requirements rejections for simple and compound policy variants", () => {

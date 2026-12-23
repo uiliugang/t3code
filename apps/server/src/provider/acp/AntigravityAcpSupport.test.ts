@@ -3,15 +3,19 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ChildProcessSpawner } from "effect/process";
 import { describe, expect, it } from "@effect/vitest";
 import { ANTIGRAVITY_DEFAULT_MODEL, type ChatAttachment } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import { isAntigravityNoAvailableModelsError } from "@t3tools/provider-core/server/failure";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
@@ -327,10 +331,118 @@ describe("applyAntigravityAcpModelSelection", () => {
         expect(error).toMatchObject({
           _tag: "AcpRequestError",
           code: -32603,
+          data: { reason: "antigravity_no_available_models" },
           errorMessage: expect.stringContaining("did not report any available models"),
         });
+        expect(isAntigravityNoAvailableModelsError(error)).toBe(true);
         expect(selections).toEqual([]);
       }),
+  );
+
+  it.effect("selects the saved model when config options arrive within the grace window", () =>
+    Effect.gen(function* () {
+      const { runtime, selections } = makeModelRuntime([]);
+      const lateConfigOptions =
+        yield* Deferred.make<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>();
+      const model = yield* applyAntigravityAcpModelSelection({
+        runtime: {
+          ...runtime,
+          configOptionChanges: Stream.fromEffect(Deferred.await(lateConfigOptions)),
+        },
+        model: "gemini-saved",
+        mapError: (cause) => cause,
+      }).pipe(
+        Effect.forkChild({ startImmediately: true }),
+        Effect.flatMap((fiber) =>
+          Deferred.succeed(lateConfigOptions, [modelConfig]).pipe(
+            Effect.andThen(Fiber.join(fiber)),
+          ),
+        ),
+      );
+
+      expect(model).toBe("gemini-saved");
+      expect(selections).toEqual(["gemini-saved"]);
+    }),
+  );
+
+  it.effect("fails after the grace window when no model options arrive", () =>
+    Effect.gen(function* () {
+      const { runtime, selections } = makeModelRuntime([]);
+      const subscribed = yield* Deferred.make<void>();
+      const never = yield* Deferred.make<ReadonlyArray<EffectAcpSchema.SessionConfigOption>>();
+      const fiber = yield* applyAntigravityAcpModelSelection({
+        runtime: {
+          ...runtime,
+          configOptionChanges: Stream.unwrap(
+            Deferred.succeed(subscribed, undefined).pipe(
+              Effect.as(Stream.fromEffect(Deferred.await(never))),
+            ),
+          ),
+        },
+        model: "gemini-saved",
+        mapError: (cause) => cause,
+        emptyModelsWaitTimeout: "2 seconds",
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(subscribed);
+      yield* TestClock.adjust("2 seconds");
+      const error = yield* Fiber.join(fiber).pipe(Effect.flip);
+
+      expect(error).toMatchObject({
+        _tag: "AcpRequestError",
+        code: -32603,
+        data: { reason: "antigravity_no_available_models" },
+        errorMessage: expect.stringContaining("did not report any available models"),
+      });
+      expect(selections).toEqual([]);
+    }),
+  );
+
+  it.effect.each([undefined, ANTIGRAVITY_DEFAULT_MODEL])(
+    "returns immediately without waiting when no model needs selection (%s)",
+    (model) =>
+      Effect.gen(function* () {
+        const { runtime, selections } = makeModelRuntime([]);
+        const result = yield* TestClock.withLive(
+          applyAntigravityAcpModelSelection({
+            runtime: { ...runtime, configOptionChanges: Stream.never },
+            model,
+            mapError: (cause) => cause,
+          }).pipe(Effect.timeout("1 second")),
+        );
+
+        expect(result).toBeUndefined();
+        expect(selections).toEqual([]);
+      }),
+  );
+
+  it.effect("re-reads config options after subscribing so an early change is not missed", () =>
+    Effect.gen(function* () {
+      const { runtime, selections } = makeModelRuntime([]);
+      const state = { subscribed: false, reads: 0 };
+      const result = yield* TestClock.withLive(
+        applyAntigravityAcpModelSelection({
+          runtime: {
+            ...runtime,
+            getConfigOptions: Effect.sync(() => {
+              state.reads += 1;
+              return state.subscribed ? [modelConfig] : [];
+            }),
+            configOptionChanges: Stream.unwrap(
+              Effect.sync(() => {
+                state.subscribed = true;
+                return Stream.never;
+              }),
+            ),
+          },
+          model: "gemini-saved",
+          mapError: (cause) => cause,
+        }).pipe(Effect.timeout("1 second")),
+      );
+
+      expect(result).toBe("gemini-saved");
+      expect(state.reads).toBe(2);
+      expect(selections).toEqual(["gemini-saved"]);
+    }),
   );
 });
 

@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Exit from "effect/Exit";
 import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
@@ -27,6 +28,7 @@ import * as Sqlite from "./persistence/Sqlite.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
+  OrchestrationV2AppThreadJson,
   WorkspaceRevisionId,
   type ManagedWorktreeGroup,
   type WorktreeKeepWhen,
@@ -82,6 +84,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import { storageCleanupPullRequestMerged, storageCleanupThreadIdle } from "./storageCleanup.ts";
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
+
+const encodeCleanupThread = Schema.encodeUnknownEffect(OrchestrationV2AppThreadJson);
 
 const NOW_MS = Date.parse("2026-06-10T12:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -2312,9 +2316,144 @@ describe("merged local branch cleanup", () => {
               "SEARCH w USING INDEX sqlite_autoindex_orchestration_v2_projection_workspace_revisions_1 (revision_id=?)",
             );
             expect(workspaceRevisionsPlan).not.toMatch(/\bSCAN w\b/);
+            expect(workspaceRevisionsPlan).toContain(
+              "SCAN t USING INDEX orchestration_v2_projection_threads_active_workspace_id_idx",
+            );
+            const snapshotReferencesPlan = plan.split("\nRIGHT\n")[2] ?? "";
+            expect(snapshotReferencesPlan).toContain(
+              "SCAN st USING COVERING INDEX managed_worktree_snapshot_threads_group_id_idx",
+            );
+            expect(snapshotReferencesPlan).toContain(
+              "SEARCH w USING INDEX sqlite_autoindex_managed_worktree_snapshots_1 (group_id=?)",
+            );
+            expect(snapshotReferencesPlan).not.toMatch(/\bSCAN w\b/);
           } else expect(branch).toBe("");
         }).pipe(Effect.provide(Sqlite.layerMemory)),
       ),
+  );
+
+  it.live.each(["active", "archived", "deleted"] as const)(
+    "protects merged branch references from active snapshot members (%s)",
+    (owner) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const fixture = yield* cleanupFixture(undefined, {}, sql);
+          fixture.disable();
+          fixture.setSettings({ autoDeleteMergedBranches: true });
+          fixture.setThreads([]);
+          yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+          const timestamp = DateTime.formatIso(at(0));
+          yield* sql`INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, archived_at, deleted_at, payload_json
+            ) VALUES (
+              'snapshot-owner', 'project-1', 'owner', 'codex', 'full-access', 'default',
+              ${timestamp}, ${timestamp},
+              ${owner === "archived" ? timestamp : null}, ${owner === "deleted" ? timestamp : null},
+              '{}'
+            )`;
+          const payload = JSON.stringify({
+            id: "snapshot-group",
+            threads: [{ id: "snapshot-owner" }],
+            resources: [
+              {
+                id: "repository",
+                branch: "feature",
+                identity: {
+                  checkoutRoot: `${fixture.repo}/old-checkout`,
+                  commonDir: `${fixture.repo}/.git`,
+                },
+              },
+            ],
+          });
+          yield* sql`INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+            VALUES ('snapshot-group', ${payload})`;
+          const report = yield* fixture.service.runNow;
+          expect(report.counts.failed).toBe(0);
+          const branch = (yield* fixture.command(fixture.repo, ["branch", "--list", "feature"]))
+            .stdout;
+          if (owner === "active") {
+            expect(branch).toContain("feature");
+            expect(report.entries).toContainEqual(
+              expect.objectContaining({
+                kind: "branch",
+                outcome: "kept",
+                reason: "Branch is retained by a multi-repository workspace",
+              }),
+            );
+          } else expect(branch).toBe("");
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
+      ),
+  );
+
+  it.live("uses the snapshot thread index to protect branches during deleted thread cleanup", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        let snapshotProtectionQuery = "";
+        const fixture = yield* cleanupFixture(
+          undefined,
+          {},
+          new Proxy(sql, {
+            apply(target, thisArg, args) {
+              const text = args[0].join("");
+              if (
+                text.includes('SELECT w.payload_json AS "payloadJson"') &&
+                text.includes("JOIN managed_worktree_snapshots w")
+              )
+                snapshotProtectionQuery = text;
+              return Reflect.apply(target, thisArg, args);
+            },
+          }),
+        );
+        fixture.setThreads([]);
+        const timestamp = DateTime.formatIso(at(0));
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: "project-1",
+          title: "Project",
+          workspace_root: fixture.repo,
+          scripts_json: "[]",
+          created_at: timestamp,
+          updated_at: timestamp,
+        })}`;
+        const deletedShell = shell({
+          id: ThreadId.make("deleted-thread"),
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          deletedAt: at(0),
+        });
+        const payload = JSON.stringify(yield* encodeCleanupThread(deletedShell));
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+          thread_id: "deleted-thread",
+          project_id: "project-1",
+          title: "deleted-thread",
+          default_provider: "codex",
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_at: timestamp,
+          updated_at: timestamp,
+          deleted_at: timestamp,
+          payload_json: payload,
+        })}`;
+        const report = yield* fixture.service.runNow;
+        expect(report.counts.failed).toBe(0);
+        expect(snapshotProtectionQuery).not.toBe("");
+        const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${snapshotProtectionQuery}`,
+        ))
+          .map((row) => row.detail)
+          .join("\n");
+        expect(plan).toContain(
+          "SCAN st USING COVERING INDEX managed_worktree_snapshot_threads_group_id_idx",
+        );
+        expect(plan).toContain(
+          "SEARCH w USING INDEX sqlite_autoindex_managed_worktree_snapshots_1 (group_id=?)",
+        );
+        expect(plan).not.toMatch(/\bSCAN w\b/);
+        expect(plan).not.toMatch(/\bSCAN managed_worktree_snapshots\b/);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
   );
 
   it.effect("skips remote inspection when there are no candidate branches", () =>

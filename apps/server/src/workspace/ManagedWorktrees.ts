@@ -332,22 +332,10 @@ const make = Effect.gen(function* () {
     const rows = yield* sql<{
       payload_json: string;
     }>`
-      SELECT payload_json
-      FROM managed_worktree_snapshots
-      WHERE instr(payload_json, json_quote(${threadId})) > 0
-        AND CASE
-          WHEN json_valid(payload_json) THEN
-            CASE
-              WHEN json_type(payload_json, '$.threads') = 'array' THEN
-                EXISTS (
-                  SELECT 1
-                  FROM json_each(payload_json, '$.threads')
-                  WHERE type = 'object' AND json_extract(value, '$.id') = ${threadId}
-                )
-              ELSE 0
-            END
-          ELSE 0
-        END
+      SELECT s.payload_json
+      FROM managed_worktree_snapshot_threads AS st
+      JOIN managed_worktree_snapshots AS s ON s.group_id = st.group_id
+      WHERE st.thread_id = ${threadId}
       LIMIT 1
     `.pipe(NodeSqliteClient.readOnly);
     const row = rows[0];

@@ -955,9 +955,11 @@ const make = Effect.gen(function* () {
         WHERE (is_deleted = 0 OR thread_id IN busy) AND worktree_path IS NOT NULL
       ), removed(path) AS (
         SELECT json_extract(r.value, '$.identity.checkoutRoot')
-        FROM managed_worktree_snapshots s, json_each(s.payload_json, '$.resources') r
-        WHERE json_extract(r.value, '$.removed') = 1 AND json_extract(r.value, '$.restoredIdentity') IS NULL
-          AND NOT EXISTS (SELECT 1 FROM json_each(s.payload_json, '$.threads') t WHERE json_extract(t.value, '$.id') IN busy)
+        FROM managed_worktree_snapshots s,
+          json_each(CASE WHEN json_valid(s.payload_json) THEN s.payload_json ELSE '{}' END, '$.resources') r
+        WHERE json_valid(s.payload_json)
+          AND json_extract(r.value, '$.removed') = 1 AND json_extract(r.value, '$.restoredIdentity') IS NULL
+          AND NOT EXISTS (SELECT 1 FROM managed_worktree_snapshot_threads st WHERE st.group_id = s.group_id AND st.thread_id IN busy)
         UNION
         SELECT worktree_path FROM thread_rows
         WHERE is_deleted = 1
@@ -4294,11 +4296,11 @@ const make = Effect.gen(function* () {
           LEFT JOIN json_each(w.payload_json, '$.bindings') b
             ON json_extract(b.value, '$.resourceId') = json_extract(r.value, '$.id')
           WHERE w.revision_id IN (
-            SELECT json_extract(t.payload_json, '$.workspace.id')
+            SELECT CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.workspace.id') END
             FROM orchestration_v2_projection_threads t
+              INDEXED BY orchestration_v2_projection_threads_active_workspace_id_idx
             WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-              AND json_valid(t.payload_json)
-              AND json_extract(t.payload_json, '$.workspace.id') IS NOT NULL
+              AND CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json, '$.workspace.id') END IS NOT NULL
           )
           UNION SELECT json_extract(r.value, '$.path'),
             json_extract(r.value, '$.source.identity.commonDir'),
@@ -4317,16 +4319,18 @@ const make = Effect.gen(function* () {
           UNION SELECT json_extract(r.value, '$.identity.checkoutRoot'),
             json_extract(r.value, '$.identity.commonDir'),
             json_extract(r.value, '$.branch')
-          FROM managed_worktree_snapshots w, json_each(w.payload_json, '$.resources') r
-          WHERE EXISTS (
-            SELECT 1 FROM json_each(w.payload_json, '$.threads') s
+          FROM (
+            SELECT DISTINCT st.group_id
+            FROM managed_worktree_snapshot_threads st
             JOIN orchestration_v2_projection_threads t
-              ON t.thread_id = json_extract(s.value, '$.id')
+              ON t.thread_id = st.thread_id
             WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-          )
+          ) AS matched
+          JOIN managed_worktree_snapshots w ON w.group_id = matched.group_id,
+            json_each(w.payload_json, '$.resources') r
           UNION SELECT json_extract(r.value, '$.sourcePath'), NULL, NULL
           FROM projection_projects p, json_each(p.workspace_config_json, '$.roots') r
-          WHERE p.deleted_at IS NULL
+          WHERE p.deleted_at IS NULL AND p.workspace_config_json IS NOT NULL
         `.pipe(NodeSqliteClient.readOnly);
       const uniqueWorkspaceRoots = [
         ...new Set(
@@ -6061,7 +6065,14 @@ const make = Effect.gen(function* () {
             }
           }
           const liveSnapshots = yield* sql<{ payloadJson: string }>`
-            SELECT payload_json AS "payloadJson" FROM managed_worktree_snapshots
+            SELECT w.payload_json AS "payloadJson"
+            FROM (
+              SELECT DISTINCT st.group_id
+              FROM managed_worktree_snapshot_threads st
+              JOIN orchestration_v2_projection_threads t ON t.thread_id = st.thread_id
+              WHERE t.deleted_at IS NULL
+            ) AS matched
+            JOIN managed_worktree_snapshots w ON w.group_id = matched.group_id
           `.pipe(NodeSqliteClient.readOnly);
           for (const row of liveSnapshots) {
             if (typeof row.payloadJson !== "string") continue;

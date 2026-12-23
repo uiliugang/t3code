@@ -14,10 +14,11 @@ import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
-import type * as Tracer from "effect/Tracer";
+import * as Tracer from "effect/Tracer";
 import { vi } from "vite-plus/test";
 
 import * as SqliteClient from "./nodeSqliteClient.ts";
+import { ROUTINE_ATTRIBUTE } from "./routineSpan.ts";
 
 const startedWorkers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
 const workerExits = vi.hoisted(() => new WeakMap<NodeWorkerThreads.Worker, Promise<void>>());
@@ -91,6 +92,26 @@ layer("NodeSqliteClient", (it) => {
       yield* sql`INSERT INTO created_after_prepare_failure VALUES ('recovered')`;
       assert.deepEqual(yield* select, [{ name: "recovered" }]);
       assert.deepEqual(yield* select.values, [["recovered"]]);
+    }),
+  );
+
+  it.effect("marks SqliteClient.withAtomicBatches as a routine span", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      yield* SqliteClient.withAtomicBatches(sql, (batch) => batch([sql`SELECT 1`])).pipe(
+        Effect.withTracer(tracer),
+      );
+      const batchSpans = spans.filter((span) => span.name === "SqliteClient.withAtomicBatches");
+      assert.equal(batchSpans.length, 1);
+      assert.equal(batchSpans[0]?.attributes.get(ROUTINE_ATTRIBUTE), true);
     }),
   );
 });

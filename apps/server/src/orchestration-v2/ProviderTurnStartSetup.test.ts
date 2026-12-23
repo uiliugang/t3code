@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
@@ -106,6 +107,7 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
     readonly withWorktree?: boolean;
     readonly corruptPendingFile?: boolean;
     readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
+    readonly openSessionError?: ProviderAdapter.ProviderAdapterError;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -212,6 +214,7 @@ const setupRestoreContext = Effect.fn("ProviderTurnStartSetup.setupRestoreContex
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: Effect.fn("TestAdapter.openSession")(function* (input) {
       openCalls.push(input);
+      if (options.openSessionError !== undefined) return yield* options.openSessionError;
       const now = yield* DateTime.now;
       const events = yield* Queue.unbounded<
         ProviderAdapter.ProviderAdapterEvent,
@@ -677,6 +680,39 @@ describe("ProviderTurnStartSetup & Recovery", () => {
           `Setup script exited with 2 in '${ctx.worktreePath}'.`,
         );
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("fails without retrying when the provider session reports no Antigravity models", () =>
+    Effect.gen(function* () {
+      const ctx = yield* setupRestoreContext({
+        openSessionError: new ProviderAdapter.ProviderAdapterOpenSessionError({
+          driver: ProviderDriverKind.make("codex"),
+          providerSessionId: ProviderSessionId.make("provider-session-no-models"),
+          cause: {
+            _tag: "AcpRequestError",
+            code: -32603,
+            errorMessage:
+              "Antigravity did not report any available models for this session. Check your connection and try again.",
+            data: { reason: "antigravity_no_available_models" },
+          },
+        }),
+      });
+      const threadId = ThreadId.make("thread-antigravity-no-models");
+      yield* ctx.createThread(threadId);
+
+      yield* ctx.send(threadId, "Continue");
+      assert.equal(yield* ctx.worker.drain(), 1);
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* ctx.worker.drain(), 0);
+      assert.lengthOf(ctx.openCalls, 1);
+      const projection = yield* ctx.orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.runs.at(-1)?.status, "failed");
+      const error = projection.turnItems.findLast((item) => item.type === "error");
+      assert.equal(
+        error?.failure?.message,
+        "Antigravity did not report any available models for this session. Check your connection and try again.",
+      );
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect(
