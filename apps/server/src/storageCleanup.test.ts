@@ -11939,6 +11939,87 @@ it.effect(
 );
 
 it.effect(
+  "prechecks local remote-tracking main to skip speculative merged-PR listing without trusting a rewound remote",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.disable();
+        fixture.setSettings({ autoDeleteMergedBranches: true });
+        const remote = yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* fixture.command(remote, ["init", "--bare", "-b", "main"]);
+        yield* fixture.command(fixture.repo, ["remote", "add", "origin", remote]);
+        yield* fixture.command(fixture.repo, ["push", "origin", "main"]);
+
+        // Advance feature and remote origin/main while leaving local main behind.
+        yield* fixture.fs.writeFileString(`${fixture.worktree}/merged-remotely.txt`, "done\n");
+        yield* fixture.command(fixture.worktree, ["add", "."]);
+        yield* fixture.command(fixture.worktree, ["commit", "-m", "merged remotely"]);
+        yield* fixture.command(fixture.worktree, ["push", "origin", "HEAD:refs/heads/main"]);
+        yield* fixture.command(fixture.repo, ["fetch", "origin", "main"]);
+        // Remove the worktree checkout so only the local merged branch remains.
+        yield* fixture.command(fixture.repo, ["worktree", "remove", "--force", fixture.worktree]);
+        fixture.setPullRequestListResult(mergedPullRequestList([]));
+
+        const mergedBranchBases: string[] = [];
+        fixture.setBeforeGitExecute((input) =>
+          Effect.sync(() => {
+            if (input.operation === "StorageCleanup.mergedBranches") {
+              const flag = input.args.find((arg) => arg.startsWith("--merged="));
+              if (flag) mergedBranchBases.push(flag.slice("--merged=".length));
+            }
+          }),
+        );
+
+        const report = yield* fixture.service.runNow;
+        expect(fixture.pullRequestListCalls()).toBe(0);
+        expect(report.entries).toContainEqual(
+          expect.objectContaining({ kind: "branch", outcome: "removed", path: "feature" }),
+        );
+        // Tracking ref precheck is reused after ls-remote confirms the SHA instead of re-running.
+        expect(new Set(mergedBranchBases).size).toBe(mergedBranchBases.length);
+
+        // Safety: if remote main is rewound after local refs/remotes/origin/main was fetched,
+        // the stale local tracking ref must not prove the branch merged or suppress PR fallback.
+        const initialMainSha = (yield* fixture.command(fixture.repo, [
+          "rev-parse",
+          "main",
+        ])).stdout.trim();
+        const advancedSha = (yield* fixture.command(fixture.repo, [
+          "rev-parse",
+          "refs/remotes/origin/main",
+        ])).stdout.trim();
+        yield* fixture.command(fixture.repo, ["branch", "rewound-feature", advancedSha]);
+        yield* fixture.command(fixture.repo, [
+          "push",
+          "--force",
+          "origin",
+          `${initialMainSha}:refs/heads/main`,
+        ]);
+        // Keep local refs/remotes/origin/main pointing at advancedSha to simulate stale tracking ref.
+        yield* fixture.command(fixture.repo, [
+          "update-ref",
+          "refs/remotes/origin/main",
+          advancedSha,
+        ]);
+
+        yield* TestClock.adjust("5 minutes");
+        const afterRewind = yield* fixture.service.runNow;
+        expect(fixture.pullRequestListCalls()).toBe(1);
+        expect(afterRewind.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "branch",
+            outcome: "kept",
+            path: "rewound-feature",
+            reason: "Not merged into main or master",
+          }),
+        );
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
   "defers integratedPatches for unmerged branch PRs and caches immutable commit pairs across automatic sweeps",
   () =>
     runCleanupTest(
