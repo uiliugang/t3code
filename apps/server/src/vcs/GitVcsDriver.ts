@@ -832,6 +832,9 @@ const gitCommand = Effect.fn("GitVcsDriver.gitCommand")(function* (
 });
 
 const HEAD_MOVES_SCAN_LIMIT = 512;
+// Multi-pack repositories under turn-finalization I/O routinely exceed 1s per git call,
+// and timing out here falls back to a multi-second `for-each-ref --contains refs/remotes` scan.
+const LOCAL_AUTHORSHIP_PROBE_TIMEOUT_MS = 5_000;
 const HEAD_MARK_TRAILER = "T3-Head-Moved-At";
 const HEAD_MARK_TRAILER_PATTERN = new RegExp(`^${HEAD_MARK_TRAILER}: (\\d+) (\\d+)$`, "m");
 
@@ -3787,11 +3790,11 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             "--walk-reflogs",
             `--max-count=${HEAD_MOVES_SCAN_LIMIT}`,
             "HEAD",
-            `--since=@${capturedAt}`,
+            `--max-age=${capturedAt}`,
             "--format=%H %gD %gs",
           ],
           undefined,
-          1_000,
+          LOCAL_AUTHORSHIP_PROBE_TIMEOUT_MS,
         ).pipe(
           Effect.map((lines) => {
             for (const line of lines) {
