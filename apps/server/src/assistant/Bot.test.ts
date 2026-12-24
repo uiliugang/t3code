@@ -1,5 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeServicesRaw from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import {
@@ -134,6 +134,15 @@ import * as BotWatchdogService from "./BotWatchdogService.ts";
 import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
 import { readBotStatus } from "./botStatus.ts";
 import { buildBotAgentsMd } from "./botCharter.ts";
+
+// Keep every Bot.test.ts FileSystem handle synchronous so TestClock-driven tests
+// never race libuv disk callbacks, including custom wrappers around `yield* FileSystem.FileSystem`.
+const NodeServices = {
+  layer: Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, makeSyncDiskFileSystem),
+  ).pipe(Layer.provideMerge(NodeServicesRaw.layer)),
+};
 
 const CODEX_INSTANCE_ID = ProviderInstanceId.make("codex");
 const CLAUDE_INSTANCE_ID = ProviderInstanceId.make("claudeAgent");
@@ -13585,12 +13594,7 @@ function makeReactorBaseHarness(input: {
       Layer.provide(input.workItemsLayer ?? Layer.empty),
       Layer.provide(
         input.fileSystemLayer ??
-          (input.serverConfigBaseDir === undefined
-            ? Layer.empty
-            : Layer.effect(
-                FileSystem.FileSystem,
-                Effect.map(FileSystem.FileSystem, makeSyncDiskFileSystem),
-              ).pipe(Layer.provide(NodeServices.layer))),
+          (input.serverConfigBaseDir === undefined ? Layer.empty : NodeServices.layer),
       ),
       Layer.provide(
         input.serverConfigBaseDir === undefined
@@ -13799,6 +13803,25 @@ function makeSyncDiskFileSystem(fileSystem: FileSystem.FileSystem): FileSystem.F
       Effect.try({
         try: () => makeFileInfo(NodeFS.statSync(targetPath)),
         catch: (cause) => toPlatformError("stat", targetPath, cause),
+      }),
+    lstat: (targetPath) =>
+      Effect.try({
+        try: () => makeFileInfo(NodeFS.lstatSync(targetPath)),
+        catch: (cause) => toPlatformError("lstat", targetPath, cause),
+      }),
+    link: (fromPath, toPath) =>
+      Effect.try({
+        try: () => NodeFS.linkSync(fromPath, toPath),
+        catch: (cause) => toPlatformError("link", toPath, cause),
+      }),
+    readDirectory: (targetPath, options) =>
+      Effect.try({
+        try: () =>
+          NodeFS.readdirSync(targetPath, {
+            encoding: "utf8",
+            ...(options?.recursive === true ? { recursive: true } : {}),
+          }),
+        catch: (cause) => toPlatformError("readDirectory", targetPath, cause),
       }),
     chmod: (targetPath, mode) =>
       Effect.try({

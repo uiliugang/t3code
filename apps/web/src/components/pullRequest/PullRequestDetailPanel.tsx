@@ -113,6 +113,7 @@ import {
 import { PullRequestDetailGhost, PullRequestTimelineGhost } from "./PullRequestGhosts";
 import { PullRequestCopyableCode } from "./PullRequestCopyableCode";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   internPullRequestReference,
@@ -181,6 +182,8 @@ import {
   shouldLoadPullRequestActivity,
   shouldRefreshPullRequestActivity,
   shouldRefreshPullRequestActivityRead,
+  PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY,
+  PullRequestCommentOrderSchema,
 } from "./pullRequestDetail.logic";
 import { resolvePickableEnvironments } from "./pullRequestProjectAssignment.logic";
 import { PullRequestChecksPopover } from "./PullRequestChecksPopover";
@@ -504,7 +507,11 @@ export function PullRequestDetailPanel({
     else setTab(next);
     onTabChange?.(next);
   };
-  const [timelineOrder, setTimelineOrder] = useState<"newest" | "oldest">("newest");
+  const [timelineOrder, setTimelineOrder] = useLocalStorage(
+    PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY,
+    "newest",
+    PullRequestCommentOrderSchema,
+  );
   const [codeCommitScope, setCodeCommitScope] = useState<{
     readonly pullRequestKey: string;
     readonly oid: string | null;
@@ -1444,9 +1451,13 @@ export function PullRequestDetailPanel({
     setHandoff("findings");
     void (async () => {
       const activityAtom = pullRequestEnvironment.activity({ environmentId, input: reference });
+      // Read the held atom underneath revalidateOnMount so an expired cache is not reported as waiting.
+      const cachedActivity = appAtomRegistry.get(
+        (activityAtom.initialValueTarget ?? activityAtom) as typeof activityAtom,
+      );
       const fetched = await executeAtomQuery(appAtomRegistry, activityAtom, {
         refresh: shouldRefreshPullRequestActivityRead(
-          appAtomRegistry.get(activityAtom),
+          cachedActivity,
           PULL_REQUEST_ACTIVITY_STALE_TIME_MS,
         ),
         reportFailure: false,

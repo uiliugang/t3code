@@ -1,5 +1,4 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -48,7 +47,9 @@ import { useAssetResourceRefresher, useAssetUrls } from "../../assets/assetUrls"
 import { AttachmentImage } from "../media/AttachmentImage";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { threadEnvironment } from "../../state/threads";
-import { useQuietThreadProjection, useQuietThreadShellSelector } from "../../state/entities";
+import { useQuietThreadProjection } from "../../state/entities";
+import { useThreadTitle } from "../../state/threadTitles";
+import { messageSenderReference, threadReferenceRef } from "@t3tools/client-runtime/thread-origin";
 import { useEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isImageAttachment, type ChatImageAttachment, type ChatMessage } from "../../types";
@@ -77,8 +78,6 @@ export interface EditQueuedRunRequest {
 
 // A longer queue shows its first messages and a button that shows the rest.
 const QUEUE_VISIBLE_ROWS = 3;
-const selectShellTitle = (shell: EnvironmentThreadShell | null) =>
-  shell === null ? null : shell.title.trim();
 
 export interface QueuedRunsControlHandle {
   steerNext: (repeat: boolean) => boolean;
@@ -615,21 +614,13 @@ function QueuedMessage(props: {
   const presentation = props.message ? resolveUserMessagePresentation(props.message) : null;
   const attribution = presentation?.attribution ?? null;
   const scheduledTaskId = presentation?.scheduledTaskId;
-  const senderThreadId = props.message?.senderThreadId;
-  // A linked environment's agent sent it from a thread there.
-  const senderRef =
-    props.message?.linkedSender ??
-    (senderThreadId === undefined ? null : scopeThreadRef(props.environmentId, senderThreadId));
+  const sender =
+    attribution === "agent" && props.message ? messageSenderReference(props.message) : null;
+  const senderRef = sender === null ? null : threadReferenceRef(sender, props.environmentId);
   const [expanded, setExpanded] = useState(false);
   const taskTitle = useScheduledTaskTitle(props.environmentId, scheduledTaskId);
-  const senderShellTitle = useQuietThreadShellSelector(
-    attribution === "agent" ? senderRef : null,
-    selectShellTitle,
-  );
-  const linkedSenderEnvironment = useEnvironment(
-    props.message?.linkedSender?.environmentId ?? null,
-  );
-  const senderTitle = senderShellTitle || props.message?.linkedSender?.title.trim();
+  const linkedSenderEnvironment = useEnvironment(sender?.environmentId ?? null);
+  const senderTitle = useThreadTitle(senderRef, props.environmentId) || sender?.title?.trim();
   const summaryText =
     attribution === "automation" || attribution === "agent"
       ? assistantCitationsToPlainText(props.previewText).trim()
@@ -685,6 +676,11 @@ function QueuedMessage(props: {
             summaryDataPrivacy={attribution === "automation" && taskTitle ? "title" : "message"}
             expanded={expanded}
             onToggle={() => setExpanded((value) => !value)}
+            onOpenLabel={
+              senderRef === null
+                ? undefined
+                : () => props.onOpenThread(senderRef.threadId, senderRef.environmentId)
+            }
           />
         ) : null}
         {bodyVisible ? (

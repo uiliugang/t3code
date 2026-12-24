@@ -1056,7 +1056,11 @@ export const layer: Layer.Layer<
       const nested = yield* resolveNestedScopePaths(input.scopes);
       const realPath = (cwd: string) =>
         fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
-      const snapshots: Array<Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead">> = [];
+      const snapshots: Array<
+        Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead"> & {
+          readonly putIndexBack: Effect.Effect<void>;
+        }
+      > = [];
       // Refs written before `snapshots.push` still need cleanup if a sibling target interrupts us.
       const createdPreRewindRefs: Array<{
         readonly cwd: string;
@@ -1101,6 +1105,10 @@ export const layer: Layer.Layer<
                 cwd: target.scope.cwd,
                 checkpointRef: preRewindRef,
               });
+              // Next to a kept snapshot, the index may be what the earlier attempt left behind.
+              const putIndexBack = kept
+                ? Effect.void
+                : yield* checkpointStore.saveIndex(folder.cwd);
               if (!kept) {
                 createdPreRewindRefs.push({
                   cwd: target.scope.cwd,
@@ -1112,7 +1120,7 @@ export const layer: Layer.Layer<
                 });
                 yield* Cache.invalidate(preparationAttempts, folder.cwd);
               }
-              snapshots.push({ ...folder, checkpointRef: preRewindRef });
+              snapshots.push({ ...folder, checkpointRef: preRewindRef, putIndexBack });
               const restored = yield* checkpointStore.restoreCheckpoint({
                 ...folder,
                 checkpointRef: target.checkpoint.ref,
@@ -1134,7 +1142,7 @@ export const layer: Layer.Layer<
                   .pipe(
                     Effect.flatMap((restored) =>
                       restored
-                        ? Effect.void
+                        ? snapshot.putIndexBack
                         : Effect.fail("Pre-rewind checkpoint ref is unavailable."),
                     ),
                   ),
@@ -1176,7 +1184,7 @@ export const layer: Layer.Layer<
           }),
         ),
       );
-    });
+    }, Effect.scoped);
 
     const repositoryScopesIfReadable: CheckpointServiceV2Shape["repositoryScopesIfReadable"] =
       Effect.fn("CheckpointService.repositoryScopes")(

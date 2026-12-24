@@ -454,7 +454,7 @@ describe("AgentDevice startup", () => {
         yield* host.ensureReady(() => Effect.void);
         hub.running = true;
         expect(hub.spawnedEnvironments.at(-1)?.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(
-          "-camera-front emulated -camera-back emulated",
+          "-gpu host -camera-front emulated -camera-back emulated",
         );
 
         // A live hub with an unchanged emulator answers without probing it.
@@ -466,7 +466,9 @@ describe("AgentDevice startup", () => {
         yield* fs.writeFileString(`${sdk}/emulator/emulator`, "updated");
         hub.cameraHelp = "emulated imagefile:<filename> none";
         yield* host.ensureReady(() => Effect.void);
-        expect(hub.spawnedEnvironments.at(-1)?.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBeUndefined();
+        expect(hub.spawnedEnvironments.at(-1)?.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(
+          "-gpu host",
+        );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -783,7 +785,7 @@ it.effect.each([
     back: "emulated virtualscene none",
     code: 0,
     extra: undefined,
-    expected: "-camera-front emulated -camera-back emulated",
+    expected: "-gpu host -camera-front emulated -camera-back emulated",
   },
   {
     name: "imagefile-capable SDK",
@@ -791,7 +793,7 @@ it.effect.each([
     back: "emulated imagefile:<path> none",
     code: 0,
     extra: undefined,
-    expected: undefined,
+    expected: "-gpu host",
   },
 ])("configures supported emulator cameras for $name", ({ front, back, code, extra, expected }) =>
   Effect.gen(function* () {

@@ -187,6 +187,7 @@ function curatedCauseMessages(cause: unknown): {
       case "ClaudeCodeStartupExitError":
       case "ClaudeConversationNotFoundError":
       case "CursorModelUnavailableError":
+      case "CursorSandboxUnavailableError":
       case "CodexGoalObjectiveTooLongError":
       case "CodexAppServerUnresponsiveError":
       case "CodexAppServerRetiredError":
@@ -251,6 +252,22 @@ function curatedCauseMessages(cause: unknown): {
             "Antigravity did not report any available models for this session. Check your connection and try again.",
           );
         }
+        if (
+          record.code === -32603 &&
+          (record.method === "session/new" ||
+            record.method === "session/load" ||
+            record.method === "session/resume" ||
+            record.method === "session/fork")
+        ) {
+          // The server name and diagnostic can contain private configuration.
+          // Recognize the failure without echoing either into the thread.
+          const details = stringField(record.data, "details");
+          if (details && /^MCP .+ initialize failed:/u.test(details)) {
+            return finish(
+              "The agent could not initialize an MCP server. Check the agent's MCP server settings and reconnect.",
+            );
+          }
+        }
         if (record.code !== -32000) break;
         return finish(
           "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
@@ -298,7 +315,7 @@ export function knownProviderFailureMessage(cause: unknown): string | undefined 
   return curatedCauseMessages(cause).known;
 }
 
-function stringField(value: unknown, key: "message" | "code"): string | undefined {
+function stringField(value: unknown, key: "message" | "code" | "details"): string | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   try {
     const candidate = (value as Record<string, unknown>)[key];

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 
-import { render } from "../../test/render";
+import { act, render, stubGlobal } from "../../test/render";
 import { SidebarFooter, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
 
@@ -44,18 +44,32 @@ describe("sidebar toggle shortcut", () => {
     await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed"));
   });
 
-  it("renders the sidebar control before the sidebar and main content in DOM order", async () => {
+  it("keeps the fixed sidebar toggle clickable after sidebar and workspace drag regions in DOM order", async () => {
+    localStorage.removeItem("chat_thread_sidebar_open");
     await page.viewport(1280, 800);
     await using screen = await render(
       <AppSidebarLayout>
-        <main>Workspace</main>
+        <main>
+          <header className="drag-region h-[var(--workspace-topbar-height)]" />
+        </main>
       </AppSidebarLayout>,
     );
+    const wrapper = screen.container.querySelector('[data-slot="sidebar-wrapper"]')!;
     const control = screen.container.querySelector("[data-sidebar-control]")!;
     const sidebar = screen.container.querySelector("[data-app-sidebar]")!;
     const main = screen.container.querySelector("main")!;
-    expect(control.compareDocumentPosition(sidebar) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(control.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    const trigger = screen.container.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')!;
+
+    expect(sidebar.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(main.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(getComputedStyle(trigger).getPropertyValue("-webkit-app-region")).toBe("no-drag");
+    expect(getComputedStyle(trigger).pointerEvents).toBe("auto");
+
+    expect(wrapper.getAttribute("data-sidebar-state")).toBe("expanded");
+    await userEvent.click(trigger);
+    await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed"));
+    await userEvent.click(trigger);
+    await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("expanded"));
   });
 
   it("aligns the sidebar toggle icon with the sidebar icon column on Linux", async () => {
@@ -100,7 +114,10 @@ describe("sidebar toggle shortcut", () => {
       document.documentElement.style.fontSize = "16px";
       await page.viewport(375, 800);
       await vi.waitFor(() => {
-        const mobileTriggerRect = triggerIcon.getBoundingClientRect();
+        const mobileTriggerIcon = screen.container.querySelector<SVGElement>(
+          '[data-sidebar="trigger"] svg',
+        )!;
+        const mobileTriggerRect = mobileTriggerIcon.getBoundingClientRect();
         const mobileFooterRect = footerIcon.getBoundingClientRect();
         expect(mobileTriggerRect.left + mobileTriggerRect.width / 2).toBeCloseTo(
           mobileFooterRect.left + mobileFooterRect.width / 2,
@@ -111,5 +128,29 @@ describe("sidebar toggle shortcut", () => {
       document.documentElement.classList.remove("wco");
       document.documentElement.style.fontSize = previousFontSize;
     }
+  });
+
+  // regression: #19079
+  it("disables macOS window dragging in native fullscreen and restores it on exit", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    let setFullscreen: (fullscreen: boolean) => void;
+    using _bridge = stubGlobal("desktopBridge", {
+      getWindowFullscreenState: () => true,
+      onWindowFullscreenStateChange: (listener: (fullscreen: boolean) => void) => {
+        setFullscreen = listener;
+        return () => {};
+      },
+      onMenuAction: () => () => {},
+    });
+    await using screen = await render(
+      <AppSidebarLayout>
+        <header className="drag-region" />
+      </AppSidebarLayout>,
+    );
+    const titlebar = screen.getByRole("banner").element();
+    const region = () => getComputedStyle(titlebar).getPropertyValue("-webkit-app-region");
+    expect(region()).not.toBe("drag");
+    await act(() => setFullscreen(false));
+    expect(region()).toBe("drag");
   });
 });

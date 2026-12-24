@@ -29,15 +29,29 @@ function makeHarness(options?: {
   const notifications: Array<QuitShortcutHintEvent> = [];
   const concealWindow = vi.fn();
   const quit = vi.fn();
+  // The system sees every press and release, including the keyUps macOS never sends the app.
+  const keyboard = { down: false, releases: 0 };
+  const releaseUnseen = () => {
+    keyboard.down = false;
+    keyboard.releases += 1;
+  };
   const handler = makeQuitShortcutHandler({
     platform: options?.platform ?? "darwin",
     getMode: options?.getMode ?? (() => Promise.resolve(options?.mode ?? "hold")),
+    watchKeyHold: () => {
+      const { releases } = keyboard;
+      return () => keyboard.down && keyboard.releases === releases;
+    },
     notify: (event) => notifications.push(event),
     concealWindow,
     quit,
   });
   const preventDefault = vi.fn();
   const send = async (input: QuitHoldKeyInput) => {
+    if (input.key.toLowerCase() === "q") {
+      if (input.type === "keyUp") releaseUnseen();
+      else if (input.type === "keyDown") keyboard.down = true;
+    }
     handler({ preventDefault }, input);
     await Promise.resolve();
     await Promise.resolve();
@@ -52,7 +66,7 @@ function makeHarness(options?: {
       await send(makeInput({ isAutoRepeat: true, ...repeatOverrides }));
     }
   };
-  return { notifications, concealWindow, quit, preventDefault, send, holdFor };
+  return { notifications, concealWindow, quit, preventDefault, send, holdFor, releaseUnseen };
 }
 
 describe("makeQuitShortcutHandler", () => {
@@ -80,6 +94,30 @@ describe("makeQuitShortcutHandler", () => {
 
     expect(harness.quit).toHaveBeenCalledTimes(1);
     expect(harness.notifications).toEqual([]);
+  });
+
+  it("quits after a full hold when macOS does not flag the key repeats", async () => {
+    const harness = makeHarness({ mode: "hold" });
+    await harness.send(makeInput({}));
+    await harness.holdFor(QUIT_HOLD_DURATION_MS + 200, { isAutoRepeat: false });
+    await harness.send(makeInput({ type: "keyUp" }));
+
+    expect(harness.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not quit after quick presses whose releases macOS drops", async () => {
+    const harness = makeHarness({ mode: "hold" });
+    for (let press = 0; press < 20; press += 1) {
+      await harness.send(makeInput({}));
+      await vi.advanceTimersByTimeAsync(50);
+      harness.releaseUnseen();
+      // Stay past the fork's double-press window so this only checks dropped releases in hold mode.
+      await vi.advanceTimersByTimeAsync(QUIT_DOUBLE_PRESS_MS + 50);
+    }
+    await vi.advanceTimersByTimeAsync(QUIT_HOLD_DURATION_MS * 3);
+
+    expect(harness.concealWindow).not.toHaveBeenCalled();
+    expect(harness.quit).not.toHaveBeenCalled();
   });
 
   it("does not arm hold mode after a released key's mode read settles", async () => {

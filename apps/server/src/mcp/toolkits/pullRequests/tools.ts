@@ -85,9 +85,19 @@ export type PullRequestTargetInput = typeof PullRequestTargetInput.Type;
 export class PullRequestThreadRequiredError extends Schema.TaggedError<
   PullRequestThreadRequiredError,
   { readonly brand: unique symbol }
->()("PullRequestThreadRequiredError", {}) {
+>()("PullRequestThreadRequiredError", {
+  acceptsThreadId: Schema.optional(Schema.Boolean),
+  linked: Schema.optional(Schema.Boolean),
+}) {
   override get message(): string {
-    return "Pass threadId: this MCP client is not running inside a T3 thread.";
+    if (this.linked === true) {
+      return this.acceptsThreadId === false
+        ? "This tool acts on the calling thread, so it cannot run in a linked environment."
+        : "Pass threadId explicitly for calls to a linked environment.";
+    }
+    return this.acceptsThreadId === false
+      ? "This tool requires a T3 thread: this MCP client is not running inside one."
+      : "Pass threadId: this MCP client is not running inside a T3 thread.";
   }
 }
 
@@ -560,6 +570,10 @@ export const ReadPullRequestResult = Schema.Struct({
   checkRuns: Schema.optional(Schema.Array(PullRequestCheck)),
   conversation: Schema.optional(
     Schema.Struct({
+      currentApprovers: Schema.optional(Schema.Array(Schema.String)).annotate({
+        description:
+          "Current approver logins confirmed independently of incomplete comment history.",
+      }),
       reviewThreads: Schema.optional(
         Schema.Array(
           Schema.Struct({
@@ -581,6 +595,12 @@ export const ReadPullRequestResult = Schema.Struct({
             kind: PullRequestCommentKind,
             path: Schema.NullOr(Schema.String),
             reviewState: Schema.NullOr(Schema.String),
+            approvalConfirmed: Schema.optional(
+              Schema.Boolean.annotate({
+                description:
+                  "Whether this approval is confirmed as current. When false, treat APPROVED as history only.",
+              }),
+            ),
           }),
         ),
       ),
@@ -616,6 +636,7 @@ export const ListPullRequestsResult = Schema.Struct({
   ),
   truncated: Schema.Boolean,
   nextCursor: Schema.NullOr(Schema.String),
+  note: Schema.optional(Schema.String),
 });
 export type ListPullRequestsResult = typeof ListPullRequestsResult.Type;
 
@@ -830,7 +851,7 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
     method: Schema.optional(PullRequestMergeMethod),
     auto: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Merge when required checks pass, including later pushes.",
+        description: "Merge when required checks pass. GitLab: a push cancels.",
       }),
     ),
     stack: Schema.optional(

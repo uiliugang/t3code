@@ -1,5 +1,6 @@
 import * as HomeProjectScopes from "@t3tools/client-runtime/state/home-project-scopes";
 import {
+  isSubfolderOfRepositoryGroup,
   pickableProjectGroups,
   resolveScratchProjectScopeKey,
 } from "@t3tools/client-runtime/state/project-grouping";
@@ -22,6 +23,27 @@ export {
   type HomeProjectScope,
   type HomeProjectSortOrder,
 } from "@t3tools/client-runtime/state/home-project-scopes";
+
+export function homeProjectDisplayNamesByKey(
+  projects: ReadonlyArray<EnvironmentProject>,
+  scopes: ReadonlyArray<HomeProjectScopes.HomeProjectScope>,
+): ReadonlyMap<string, string> {
+  const projectByKey = new Map<string, EnvironmentProject>(
+    projects.map((project) => [`${project.environmentId}:${project.id}`, project]),
+  );
+  return new Map(
+    scopes.flatMap((scope) =>
+      scope.projectRefs.map((ref) => {
+        const key = `${ref.environmentId}:${ref.projectId}`;
+        const project = projectByKey.get(key);
+        return [
+          key,
+          project && isSubfolderOfRepositoryGroup(scope.key, project) ? project.title : scope.title,
+        ] as const;
+      }),
+    ),
+  );
+}
 
 export function buildHomeProjectScopes(
   input: {

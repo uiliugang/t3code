@@ -22,7 +22,6 @@ vi.mock(import("../../hooks/useUiTranslation"), async () => {
 vi.mock("./useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => settingsSearch.items,
   useHasSecretProvidersEnvironment: () => false,
-  useHasMcpGatewayEnvironment: () => false,
   useHasBotEnvironment: () => false,
   useHasMeituanIntegrationEnvironment: () => false,
 }));

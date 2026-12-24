@@ -5306,7 +5306,9 @@ const make = Effect.gen(function* () {
                     });
                   } else {
                     // The checkout is already gone; drop its stale registration so the branch can go.
-                    yield* git.pruneWorktrees({ cwd }).pipe(Effect.ignoreCause({ log: true }));
+                    yield* git
+                      .pruneWorktrees({ cwd, path: branch.worktreePath, branch: branch.name })
+                      .pipe(Effect.ignoreCause({ log: true }));
                   }
                 }
                 const latest = (yield* readBranches(cwd, branch.name)).find(
@@ -6205,7 +6207,7 @@ const make = Effect.gen(function* () {
                     Effect.orElseSucceed(() => null),
                   );
           let repoBranches = yield* readRepoBranches(commonDir);
-          let pruned = false;
+          const prunedPaths = new Set<string>();
           const invalidatedSources = new Set<string>();
           for (const candidate of candidates) {
             if (remoteDefaultBranch !== null && candidate.branch === remoteDefaultBranch) continue;
@@ -6216,11 +6218,15 @@ const make = Effect.gen(function* () {
                 .exists(info.worktreePath)
                 .pipe(Effect.orElseSucceed(() => true));
               if (checkedOutExists) continue;
-              if (!pruned) {
+              if (!prunedPaths.has(info.worktreePath)) {
+                prunedPaths.add(info.worktreePath);
                 yield* git
-                  .pruneWorktrees({ cwd: commonDir })
+                  .pruneWorktrees({
+                    cwd: commonDir,
+                    path: info.worktreePath,
+                    branch: candidate.branch,
+                  })
                   .pipe(Effect.ignoreCause({ log: true }));
-                pruned = true;
                 repoBranches = yield* readRepoBranches(commonDir);
                 info = repoBranches.get(candidate.branch);
                 if (info === undefined || info.worktreePath !== null) continue;

@@ -46,10 +46,11 @@ export function resolveChangeRequestMediaUrl(
   url: string,
   page: { readonly provider: string; readonly url: string },
 ): string {
-  if (!/^\/(?![/\\])/u.test(url)) return url;
-  const repositoryUrl = sourceControlClients.find(page.provider)?.isRepositoryRelativePath?.(url)
-    ? pageRepositoryUrl(page)
-    : null;
+  const host = sourceControlClients.find(page.provider);
+  if (!/^\/(?![/\\])/u.test(url)) {
+    return host?.referenceFormat ? url.replace(host.referenceFormat, "$1") : url;
+  }
+  const repositoryUrl = host?.isRepositoryRelativePath?.(url) ? pageRepositoryUrl(page) : null;
   try {
     return repositoryUrl === null
       ? new URL(url, page.url).href

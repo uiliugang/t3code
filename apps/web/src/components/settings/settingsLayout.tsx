@@ -493,6 +493,8 @@ export function SettingsRow({
         environments={context.connectedEnvironments}
         keys={settingKeys}
         field={settingField}
+        // Actions save together with their shortcuts, on their own page.
+        canApplyToAll={canWriteSettings && !settingKeys.includes("defaultProjectScripts")}
         overridingProjects={overridingProjects}
         {...(canWriteSettings
           ? {
@@ -751,11 +753,14 @@ export function SettingsLoadingNotice() {
 }
 
 export function SettingsPageContainer({
+  banner,
   children,
   className,
   width = "readable",
   searchTargetFallbacks,
 }: {
+  /** Goes above the content. */
+  banner?: ReactNode;
   children: ReactNode;
   className?: string;
   width?: WorkspacePageWidth;
@@ -788,6 +793,7 @@ export function SettingsPageContainer({
         data-settings-page-scroll
       >
         <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
+          {banner}
           {children}
         </WorkspacePageContainer>
       </div>

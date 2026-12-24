@@ -69,7 +69,6 @@ import {
 import {
   useAvailableSettingsSearchItems,
   useHasBotEnvironment,
-  useHasMcpGatewayEnvironment,
   useHasMeituanIntegrationEnvironment,
   useHasSecretProvidersEnvironment,
 } from "./useAvailableSettingsSearchItems";
@@ -186,7 +185,6 @@ export function SettingsSidebarNav({
       : SETTINGS_SECTION_LABELS[to];
   const navGroups = settingsNavGroups(
     useHasSecretProvidersEnvironment(),
-    useHasMcpGatewayEnvironment(),
     useHasBotEnvironment(),
     useHasMeituanIntegrationEnvironment(),
   );

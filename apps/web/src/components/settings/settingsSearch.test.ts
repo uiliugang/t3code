@@ -128,7 +128,7 @@ describe("searchSettings", () => {
       hasThreadAutoSettlement: false,
     };
     for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(enabled, false, false).flatMap((group) => group.paths);
+      const navPaths = settingsNavGroups(enabled, false).flatMap((group) => group.paths);
       const searchPaths = searchSettings(
         "1password",
         filterAvailableSettingsSearchItems({
@@ -141,28 +141,25 @@ describe("searchSettings", () => {
     }
   });
 
-  it("shows the Tools page in nav and search only when an environment has the Labs MCP gateway on", () => {
-    for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(false, enabled, false).flatMap((group) => group.paths);
-      const searchPaths = searchSettings(
-        "mcp",
-        filterAvailableSettingsSearchItems({
-          hasCloudPublicConfig: false,
-          hasEnvironment: true,
-          hasProviderSettingsEnvironment: true,
-          canManageLocalBackend: false,
-          hasThreadAutoSettlement: false,
-          hasMcpGatewayEnvironment: enabled,
-        }),
-      ).map((item) => item.to);
-      expect(navPaths.includes("/settings/tools")).toBe(enabled);
-      expect(searchPaths.includes("/settings/tools")).toBe(enabled);
-    }
+  it("always shows the Tools page in nav and search", () => {
+    const navPaths = settingsNavGroups(false, false).flatMap((group) => group.paths);
+    const searchPaths = searchSettings(
+      "mcp",
+      filterAvailableSettingsSearchItems({
+        hasCloudPublicConfig: false,
+        hasEnvironment: true,
+        hasProviderSettingsEnvironment: true,
+        canManageLocalBackend: false,
+        hasThreadAutoSettlement: false,
+      }),
+    ).map((item) => item.to);
+    expect(navPaths).toContain("/settings/tools");
+    expect(searchPaths).toContain("/settings/tools");
   });
 
   it("always shows the Bot page in nav and search so it can be enabled", () => {
     for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(false, false, enabled).flatMap((group) => group.paths);
+      const navPaths = settingsNavGroups(false, enabled).flatMap((group) => group.paths);
       const searchItems = filterAvailableSettingsSearchItems({
         hasCloudPublicConfig: false,
         hasEnvironment: true,
@@ -210,12 +207,8 @@ describe("searchSettings", () => {
   });
 
   it("hides Meituan integration from sidebar nav and /settings/meituan search entries until enabled", () => {
-    const disabledNavPaths = settingsNavGroups(false, false, false, false).flatMap(
-      (group) => group.paths,
-    );
-    const enabledNavPaths = settingsNavGroups(false, false, false, true).flatMap(
-      (group) => group.paths,
-    );
+    const disabledNavPaths = settingsNavGroups(false, false, false).flatMap((group) => group.paths);
+    const enabledNavPaths = settingsNavGroups(false, false, true).flatMap((group) => group.paths);
     expect(disabledNavPaths).not.toContain("/settings/meituan");
     expect(enabledNavPaths).toContain("/settings/meituan");
     expect(enabledNavPaths[enabledNavPaths.indexOf("/settings/connections") + 1]).toBe(
@@ -268,7 +261,7 @@ describe("searchSettings", () => {
       id: "delegation-profiles",
       to: "/settings/agents",
     });
-    const paths = settingsNavGroups(false, false, false).flatMap((group) => group.paths);
+    const paths = settingsNavGroups(false, false).flatMap((group) => group.paths);
     expect(paths[paths.indexOf("/settings/providers") + 1]).toBe("/settings/agents");
   });
 
@@ -483,9 +476,9 @@ describe("searchSettings", () => {
       managedTunnelActive: true,
       hasPeerLinkHost: true,
       hasFastWorktreeCheckoutEnvironment: true,
+      hasDeleteOldToolCallsEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
-      hasMcpGatewayEnvironment: true,
     }).filter((item) => item.to === "/settings/labs");
 
     const blockedInAllScope = labsItems

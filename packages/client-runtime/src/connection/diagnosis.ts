@@ -131,6 +131,8 @@ function headline(
     case "gateway_error":
     case "relay_error":
       return t("T3 Connect returned an error");
+    case "server_error":
+      return resolve(msg`T3 Code on ${{ host }} returned an error`);
     case "tunnel_pending":
       return t("{host}'s tunnel is still being set up", { host });
     case "tunnel_not_enabled":
@@ -284,6 +286,13 @@ function steps(
         t("Wait a few minutes. T3 Code retries on its own."),
         t("If it keeps failing, copy the diagnostics and report it."),
       ];
+    case "server_error":
+      return [
+        resolve(msg`Retry. If it keeps failing, restart T3 Code on ${{ host }}.`),
+        resolve(
+          msg`If that doesn't help, copy the diagnostics and check T3 Code's log on ${{ host }} for the trace ID.`,
+        ),
+      ];
     case "tunnel_not_enabled":
       return [t("On {host}, open Settings > Sharing & access and turn T3 Connect on.", { host })];
     case "released":
@@ -387,6 +396,8 @@ function helpSection(
     case "tunnel_down":
     case "tunnel_pending":
       return "the-hosts-tunnel-is-offline";
+    case "server_error":
+      return "t3-code-on-the-host-returned-an-error";
     case "origin_unreachable":
     case "invalid_response":
       return "the-tunnel-works-but-t3-code-does-not-answer";

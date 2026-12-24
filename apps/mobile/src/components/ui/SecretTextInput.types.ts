@@ -15,5 +15,7 @@ export interface SecretTextInputProps {
   readonly secret?: boolean;
   /** "next" keeps the keyboard open for the following field. */
   readonly returnKeyType?: "next" | "done";
+  /** For a field inside a list row: no box of its own. */
+  readonly plain?: boolean;
   readonly onMount?: (handle: SecretTextInputHandle | null) => void;
 }

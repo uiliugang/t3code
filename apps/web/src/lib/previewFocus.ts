@@ -1,8 +1,11 @@
+export const FILE_PREVIEW_DIALOG_ID = "file-preview-dialog";
+
 /** `doc` is the window to ask about: each thread pop-out has its own focus. */
 export function isPreviewFocused(doc: Document = document): boolean {
   const activeElement = doc.activeElement;
   if (!(activeElement instanceof HTMLElement)) return false;
   if (!activeElement.isConnected) return false;
+  if (activeElement.closest(`#${FILE_PREVIEW_DIALOG_ID}`)) return true;
   if (activeElement.tagName.toLowerCase() === "webview") return true;
   // Page overlays of a sheet-hosted browser render outside the panel, above its webview.
   if (activeElement.closest("[data-browser-surface-overlay]")) return true;

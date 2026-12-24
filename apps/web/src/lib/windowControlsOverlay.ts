@@ -81,7 +81,7 @@ let windowFullscreenSnapshot: boolean | null = null;
 let unsubscribeWindowFullscreenBridge: (() => void) | null = null;
 
 function macosDesktopBridge() {
-  if (!isElectron || !isMacPlatform(navigator.platform)) return null;
+  if (!isMacPlatform(navigator.platform)) return null;
   return window.desktopBridge ?? null;
 }
 
@@ -121,13 +121,13 @@ function readWindowFullscreen(): boolean {
   return windowFullscreenSnapshot;
 }
 
+export function useMacosWindowFullscreen(): boolean {
+  return useSyncExternalStore(subscribeToWindowFullscreen, readWindowFullscreen, () => false);
+}
+
 export function useMacosWindowControlsVisible(): boolean {
-  const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
-  const isWindowFullscreen = useSyncExternalStore(
-    subscribeToWindowFullscreen,
-    readWindowFullscreen,
-    () => false,
-  );
+  const isMacosDesktop = macosDesktopBridge() !== null;
+  const isWindowFullscreen = useMacosWindowFullscreen();
   return isMacosDesktop && !isWindowFullscreen;
 }
 

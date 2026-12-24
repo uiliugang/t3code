@@ -204,7 +204,6 @@ describe("built-in preferences", () => {
       deviceHosts: [],
       easDeviceHosts: [],
       simlockDeviceHosts: [],
-      simlockDeviceHostsEnabled: false,
       projectSettingsFolded: false,
       providerInstances: {},
       sourceControlHosts: {},

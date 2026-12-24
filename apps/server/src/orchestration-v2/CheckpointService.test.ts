@@ -176,6 +176,7 @@ it.effect("skips capture and restore when the checkout already matches the check
                 return true;
               }),
             copyCheckpointRef: () => Effect.succeed(true),
+            saveIndex: () => Effect.succeed(Effect.void),
             diffCheckpoints: () => Effect.succeed(""),
             listAuthoredPaths: () => Effect.succeed(null),
             deleteCheckpointRefs: () => Effect.void,
@@ -978,6 +979,7 @@ it.effect("cleans up an interrupted pre-rewind ref when a concurrent target fail
                 deletedRefs.push(...checkpointRefs);
               }),
             copyCheckpointRef: () => Effect.succeed(true),
+            saveIndex: () => Effect.succeed(Effect.void),
             diffCheckpoints: () => Effect.succeed(""),
             listAuthoredPaths: () => Effect.succeed(null),
           }),

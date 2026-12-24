@@ -1041,7 +1041,11 @@ describe("ChatMarkdown copy", () => {
     range.selectNode(note);
     selection.removeAllRanges();
     selection.addRange(range);
-    expect(chatMarkdownClipboardPayload(selection)?.text).toBe("[^2]: Second.");
+    const copied = chatMarkdownClipboardPayload(selection);
+    expect(copied?.text).toBe("[^2]: Second.");
+    const pasted = document.createElement("div");
+    pasted.innerHTML = copied?.html ?? "";
+    expect(pasted.textContent?.trim()).toBe("Second.");
   });
 
   it("copies part of inline code without prose escapes", async () => {
