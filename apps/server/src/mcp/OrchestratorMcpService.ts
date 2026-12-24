@@ -80,7 +80,11 @@ import {
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
-import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import {
+  getProviderOptionCurrentValue,
+  selectableProviderOptionChoices,
+  withLegacyUltracodeEffort,
+} from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -143,6 +147,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
+  callerThread,
   clientModeCeiling,
   type McpInvocationScope,
   type McpThreadInvocationScope,
@@ -167,6 +172,7 @@ import {
   isLiveCallerShell,
   launchCommandId,
   readableDelegatedTaskId,
+  targetRequired,
   threadNotFound,
   validateThreadWaitTimeoutMs,
 } from "./threadAccess.ts";
@@ -460,7 +466,9 @@ function capabilityModelOption(descriptor: ProviderOptionDescriptor): Orchestrat
   return {
     id: descriptor.id,
     values:
-      descriptor.type === "boolean" ? [false, true] : descriptor.options.map((choice) => choice.id),
+      descriptor.type === "boolean"
+        ? [false, true]
+        : selectableProviderOptionChoices(descriptor).map((choice) => choice.id),
     ...(defaultValue === undefined ? {} : { default: defaultValue }),
   };
 }
@@ -723,7 +731,9 @@ function invalidOptionSelections(
       descriptor.type === "select" &&
       !descriptor.options.some((choice) => choice.id === selection.value)
     ) {
-      const choices = descriptor.options.map((choice) => choice.id).join(", ");
+      const choices = selectableProviderOptionChoices(descriptor)
+        .map((choice) => choice.id)
+        .join(", ");
       problems.push(`Option ${selection.id} must be one of: ${choices}.`);
     }
   }
@@ -1762,15 +1772,16 @@ const make = Effect.gen(function* () {
   });
 
   const resolveProjectTarget = (
+    scope: McpInvocationScope,
     parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
     projectId: ProjectId | undefined,
-    missingMessage = "Pass projectId: this MCP client is not running inside a T3 thread.",
+    missing = targetRequired(scope, "projectId"),
   ) =>
     projectId !== undefined
       ? Effect.succeed(projectId)
       : parent !== undefined
         ? Effect.succeed(parent.thread.projectId)
-        : Effect.fail(failure("target_required", missingMessage));
+        : Effect.fail(missing);
 
   const loadTargetThread = Effect.fn("OrchestratorMcpService.loadTargetThread")(function* (
     scope: McpInvocationScope,
@@ -2816,7 +2827,7 @@ const make = Effect.gen(function* () {
   return OrchestratorMcpService.of({
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
-      const projectId = yield* resolveProjectTarget(parent, input.projectId);
+      const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
       const bindToCurrentThread =
@@ -2845,6 +2856,7 @@ const make = Effect.gen(function* () {
               requestKey: input.clientRequestId,
               operation: "schedule-task",
             });
+      const createdFrom = callerThread(scope);
       const upsertInput: ScheduledTaskUpsertInput = {
         title,
         prompt: input.prompt,
@@ -2864,6 +2876,7 @@ const make = Effect.gen(function* () {
         ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
         createdBy: "agent",
         creationSource: "mcp",
+        ...(createdFrom === undefined ? {} : { createdFrom }),
         ...(commandId === undefined ? {} : { commandId }),
       };
       // A replayed key rewrites the task it created, which its user may since have raised or
@@ -3910,6 +3923,7 @@ const make = Effect.gen(function* () {
           threadId: childThreadId,
           stopDelegatedTasks: false,
           reason,
+          stoppedBy: { threadId: scope.thread.threadId },
         };
         yield* threadManagement
           .cancelDelegatedTask({
@@ -3921,6 +3935,7 @@ const make = Effect.gen(function* () {
                 threadId: childThreadId,
                 commandId,
                 reason,
+                stoppedBy: command.stoppedBy,
                 remoteDispatch,
               }),
           })
@@ -4154,6 +4169,7 @@ const make = Effect.gen(function* () {
                   ...(parent.thread.linkOrigin === undefined
                     ? {}
                     : { linkOrigin: parent.thread.linkOrigin }),
+                  launchedFrom: { threadId: scope.thread.threadId },
                   ...(initialMessage === undefined ? {} : { initialMessage }),
                 })
                 .pipe(
@@ -4300,9 +4316,15 @@ const make = Effect.gen(function* () {
       const projectId = input.allProjects
         ? null
         : yield* resolveProjectTarget(
+            scope,
             parent,
             input.projectId,
-            "Pass projectId, or allProjects: true for every project. This MCP client is not running inside a T3 thread.",
+            failure(
+              "target_required",
+              scope.client?.linked === true
+                ? "Pass projectId, or allProjects: true for every project, explicitly for calls to a linked environment."
+                : "Pass projectId, or allProjects: true for every project. This MCP client is not running inside a T3 thread.",
+            ),
           );
       if (!input.allProjects && input.projectId !== undefined) {
         yield* requireProject(input.projectId);
@@ -4703,6 +4725,7 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread, scope.client);
       const key = yield* requestKey(input.clientRequestId);
+      const stoppedBy = callerThread(scope);
       // A peer from before `stop` drops it when decoding, so it interrupts
       // the run instead, as this call did then.
       if (input.stop === true) {
@@ -4729,12 +4752,14 @@ const make = Effect.gen(function* () {
             // Descendants are stopped below, under the same mode limit, not by the orchestrator.
             stopDelegatedTasks: false,
             reason,
+            ...(stoppedBy === undefined ? {} : { stoppedBy }),
           });
           // A retry with the same clientRequestId repeats only the stops that failed.
           yield* threadManagement.stopDelegatedTasks({
             threadId: input.threadId,
             commandId,
             reason,
+            stoppedBy,
           });
           return stopped;
         }).pipe(
@@ -4782,6 +4807,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           reason: agentStopReason(input.reason),
+          ...(stoppedBy === undefined ? {} : { stoppedBy }),
         })
         .pipe(
           Effect.mapError((error) =>

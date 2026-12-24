@@ -611,7 +611,7 @@ export function sidebarCardHeightRem(input: {
 // useSortable memoizes on its `disabled` object, so a fresh one per render
 // re-renders every row and marker on each sidebar update.
 export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
-export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
+const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 
 // Takes the row's props rather than a render function: a closure from the
 // sidebar body is new on every sidebar render, which rebuilt the bag and
@@ -716,7 +716,7 @@ const TOP_STATUS_ICONS = {
   woke: AlarmClockFilledIcon,
 } as const;
 
-export function TopStatusIcon(props: {
+function TopStatusIcon(props: {
   icon: keyof typeof TOP_STATUS_ICONS;
   className?: string | undefined;
 }) {
@@ -728,7 +728,7 @@ export function TopStatusIcon(props: {
 }
 
 /** A thread's status as rows show it: label, icon and color. Null when there is nothing to show. */
-export function resolveThreadStatusPresentation(
+function resolveThreadStatusPresentation(
   gt: ReturnType<typeof useGT>,
   input: {
     readonly status: ThreadListStatus;
@@ -1829,9 +1829,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ),
           },
           titleLine: "middle",
-          // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
-          // it, so the provider icon stays under the title.
-          keepLines: props.layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
+          // The merged line keeps whenever any of the card's lines is kept. Outline rows keep it
+          // when an end item draws, so the provider icon stays under the title.
+          keepLines:
+            props.layout.keepLines.length > 0 ||
+            (variant === "outline" &&
+              [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].some(
+                (token) => endsOutline(token) && nodeFor(token) !== null,
+              ))
+              ? ["bottom"]
+              : [],
           hasContent: (token) => nodeFor(token) !== null,
         }
       : {

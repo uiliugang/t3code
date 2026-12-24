@@ -637,6 +637,10 @@
       "types": "./src/codexMarkdownDirectives.ts",
       "import": "./src/codexMarkdownDirectives.ts"
     },
+    "./codexQuestionBlocks": {
+      "types": "./src/codexQuestionBlocks.ts",
+      "import": "./src/codexQuestionBlocks.ts"
+    },
     "./markdownGithubAlerts": {
       "types": "./src/markdownGithubAlerts.ts",
       "import": "./src/markdownGithubAlerts.ts"
@@ -819,7 +823,7 @@
     "@t3tools/contracts": "workspace:*",
     "effect": "catalog:",
     "get-east-asian-width": "^1.6.0",
-    "gt-i18n": "12.0.0-samsara.21",
+    "gt-i18n": "12.0.0",
     "hast-util-sanitize": "^5.0.2",
     "mdast-util-directive": "catalog:",
     "mdast-util-to-hast": "^13.2.1",

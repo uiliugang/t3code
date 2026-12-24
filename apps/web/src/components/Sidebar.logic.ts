@@ -515,22 +515,6 @@ function orderKeysWithin(
   return keys;
 }
 
-/**
- * The key writes that move a group to `target`. `members` are the group's threads that hold a
- * place in the section, in order. They take new keys in a row, so the group stays one block.
- */
-export function planSidebarGroupMove(input: {
-  readonly members: readonly string[];
-  readonly target: Pick<SidebarDropTarget, "section" | "bounds">;
-  readonly keysById: ReadonlyMap<string, string | null | undefined>;
-  readonly reorderableKeys: ReadonlySet<string>;
-}): ReadonlyArray<{ readonly id: string; readonly orderKey: string }> | null {
-  const { members, target } = input;
-  if (!target.bounds || members.some((key) => !input.reorderableKeys.has(key))) return null;
-  const keys = orderKeysWithin(target.bounds, input.keysById, members.length, target.section);
-  return keys && keys.map((orderKey, index) => ({ id: members[index]!, orderKey }));
-}
-
 export function planSidebarThreadDrop(input: {
   readonly activeKey: string;
   readonly activeSection: SidebarSection;
@@ -1151,8 +1135,6 @@ export function resolveWindowTitleThreadStatus(
       return null;
   }
 }
-
-export { resolveProjectFolderDot as resolveSidebarFolderDot } from "@t3tools/client-runtime/state/thread-list";
 
 /**
  * Keys the old per-project sidebar saved folder open state under, most

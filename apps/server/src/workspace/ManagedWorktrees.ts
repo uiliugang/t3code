@@ -92,13 +92,52 @@ const Snapshot = Schema.Struct({
   resources: Schema.Array(SavedResource),
 });
 type Snapshot = typeof Snapshot.Type;
-type CleanupThread = OrchestrationV2AppThreadJson;
+// Decode only the thread fields worktree inspection and cleanup actually read so repeated
+// inventory passes do not materialize full OrchestrationV2AppThreadJson records and PR snapshots.
+const CleanupThreadSchema = OrchestrationV2AppThreadJson.mapFields(
+  ({
+    id,
+    projectId,
+    title,
+    branch,
+    worktreePath,
+    deletedAt,
+    settledOverride,
+    workspace,
+    projectWorkspaceRoot,
+  }) => ({
+    id,
+    projectId,
+    title,
+    branch,
+    worktreePath,
+    deletedAt,
+    archivedAt: Schema.NullOr(Schema.String),
+    settledAt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+    pinnedAt: Schema.optional(Schema.NullOr(Schema.String)),
+    settledOverride,
+    workspace,
+    projectWorkspaceRoot,
+    workspaceConfiguration: Schema.optional(
+      Schema.Struct({
+        roots: Schema.Array(Schema.Struct({ sourcePath: Schema.String })),
+      }),
+    ),
+    pullRequests: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          watch: Schema.optional(Schema.Unknown),
+          source: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+  }),
+);
+type CleanupThread = typeof CleanupThreadSchema.Type;
 const snapshotJson = Schema.fromJsonString(Snapshot);
 const decodeSnapshot = Schema.decodeEffect(snapshotJson);
 const SNAPSHOT_GROUP_BATCH_SIZE = 500;
-const decodeThread = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(OrchestrationV2AppThreadJson),
-);
+const decodeThread = Schema.decodeUnknownEffect(Schema.fromJsonString(CleanupThreadSchema));
 const decodeSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
 );
@@ -341,14 +380,23 @@ const make = Effect.gen(function* () {
     const row = rows[0];
     return row === undefined ? undefined : yield* decodeSnapshot(row.payload_json);
   });
-  const readThreads = Effect.fn("ManagedWorktrees.readThreads")(function* (
-    includeProjectThreads = false,
-  ) {
+  const readThreads = Effect.fn("ManagedWorktrees.readThreads")(function* (options?: {
+    readonly includeProjectThreads?: boolean;
+    readonly liveOnly?: boolean;
+  }) {
+    const includeProjectThreads = options?.includeProjectThreads ?? false;
+    const liveOnly = options?.liveOnly ?? false;
     const rows = yield* sql<{
       payload_json: string;
-    }>`SELECT payload_json FROM orchestration_v2_projection_threads ${includeProjectThreads ? sql`` : sql`WHERE json_extract(payload_json, '$.worktreePath') IS NOT NULL OR json_extract(payload_json, '$.workspace') IS NOT NULL`}`.pipe(
-      NodeSqliteClient.readOnly,
-    );
+    }>`SELECT payload_json FROM orchestration_v2_projection_threads ${
+      includeProjectThreads
+        ? liveOnly
+          ? sql`WHERE json_extract(payload_json, '$.deletedAt') IS NULL`
+          : sql``
+        : liveOnly
+          ? sql`WHERE json_extract(payload_json, '$.deletedAt') IS NULL AND (json_extract(payload_json, '$.worktreePath') IS NOT NULL OR json_extract(payload_json, '$.workspace') IS NOT NULL)`
+          : sql`WHERE json_extract(payload_json, '$.worktreePath') IS NOT NULL OR json_extract(payload_json, '$.workspace') IS NOT NULL`
+    }`.pipe(NodeSqliteClient.readOnly);
     return yield* Effect.forEach(rows, (row) => decodeThread(row.payload_json));
   });
   const threadPaths = (thread: CleanupThread) =>
@@ -1137,6 +1185,20 @@ const make = Effect.gen(function* () {
     }
     return false;
   });
+  const worktreeStatusArgs = (options: {
+    readonly includeIgnored: boolean;
+    readonly includeUntracked: boolean;
+  }) => [
+    "status",
+    "--porcelain",
+    "-z",
+    // Git's `--untracked-files=no` silently suppresses `--ignored` output.
+    options.includeUntracked || options.includeIgnored
+      ? "--untracked-files=normal"
+      : "--untracked-files=no",
+    ...(options.includeIgnored ? ["--ignored"] : []),
+    "--ignore-submodules=none",
+  ];
   const INSPECTION_FAILURE_WARNING_COOLDOWN_MS = 30 * 60_000;
   const inspectionFailureWarnings = new Map<
     string,
@@ -1145,9 +1207,15 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("ManagedWorktrees.inspect")(function* (
     group: Group,
     context: Effect.Success<ReturnType<typeof inspectionContext>>,
-    keepWhen?: WorktreeKeepWhen,
-    skipBlockedInspection = false,
+    options?: {
+      readonly keepWhen?: WorktreeKeepWhen | undefined;
+      readonly skipBlockedInspection?: boolean | undefined;
+      readonly reportIgnoredFiles?: boolean | undefined;
+    },
   ) {
+    const keepWhen = options?.keepWhen;
+    const skipBlockedInspection = options?.skipBlockedInspection ?? false;
+    const reportIgnoredFiles = options?.reportIgnoredFiles ?? true;
     const { projectRows, projectPaths, scopes, managedRoots } = context;
     const owner = group.threads.find((thread) => thread.deletedAt === null) ?? group.threads[0]!;
     const project = projectRows.find((item) => item.projectId === owner.projectId);
@@ -1280,14 +1348,10 @@ const make = Effect.gen(function* () {
             const status = yield* git.execute({
               operation: "ManagedWorktrees.inspect",
               cwd: checkout,
-              args: [
-                "status",
-                "--porcelain",
-                "-z",
-                "--untracked-files=normal",
-                "--ignored",
-                "--ignore-submodules=none",
-              ],
+              args: worktreeStatusArgs({
+                includeIgnored: reportIgnoredFiles || keepWhen === "any-local-files",
+                includeUntracked: keepWhen !== "tracked-changes",
+              }),
               appendTruncationMarker: true,
             });
             if (status.stdoutTruncated)
@@ -1491,6 +1555,7 @@ const make = Effect.gen(function* () {
           group.threads.some((thread) => input.threadIds!.has(thread.id))),
     );
     if (filteredGroups.length === 0) return [];
+    const targetPaths = filteredGroups.flatMap((group) => group.paths);
     const context = yield* inspectionContext({
       threads,
       targetGroupIds: new Set(filteredGroups.map((group) => group.id)),
@@ -1499,23 +1564,20 @@ const make = Effect.gen(function* () {
           group.threads.filter((thread) => thread.deletedAt === null).map((thread) => thread.id),
         ),
       ),
-      ...(input.projectIds !== undefined || input.threadIds !== undefined
-        ? { targetPaths: filteredGroups.flatMap((group) => group.paths) }
-        : {}),
+      targetPaths,
       registrationTargets: {
         threads: filteredGroups.flatMap((group) => group.threads),
-        paths: filteredGroups.flatMap((group) => group.paths),
+        paths: targetPaths,
       },
     });
     return yield* Effect.forEach(
       filteredGroups,
       (group) =>
-        inspect(
-          group,
-          context,
-          resolveGroupKeepWhen(group, input.resolveKeepWhen),
-          input.skipBlockedInspection,
-        ).pipe(
+        inspect(group, context, {
+          keepWhen: resolveGroupKeepWhen(group, input.resolveKeepWhen),
+          skipBlockedInspection: input.skipBlockedInspection,
+          reportIgnoredFiles: !input.skipBlockedInspection,
+        }).pipe(
           Effect.map((result) => (result.excluded ? null : result.report)),
           Effect.catch((cause) =>
             Effect.succeed({
@@ -1606,7 +1668,10 @@ const make = Effect.gen(function* () {
                         ? {}
                         : { registrationTargets: current }),
                     });
-                    const checked = yield* inspect(current, checkedContext, options?.keepWhen);
+                    const checked = yield* inspect(current, checkedContext, {
+                      keepWhen: options?.keepWhen,
+                      reportIgnoredFiles: options === undefined && !input.deleteIgnoredFiles,
+                    });
                     if (checked.report.fingerprint !== target.fingerprint)
                       return yield* new ManagedWorktreeError({
                         detail: "The worktree changed since inspection. Refresh and confirm again.",
@@ -1661,14 +1726,12 @@ const make = Effect.gen(function* () {
                       const status = yield* git.execute({
                         operation: "ManagedWorktrees.recheck",
                         cwd: resource.identity.checkoutRoot,
-                        args: [
-                          "status",
-                          "--porcelain",
-                          "-z",
-                          "--untracked-files=normal",
-                          "--ignored",
-                          "--ignore-submodules=none",
-                        ],
+                        args: worktreeStatusArgs({
+                          includeIgnored:
+                            options?.keepWhen === "any-local-files" ||
+                            (options?.keepWhen === undefined && !input.deleteIgnoredFiles),
+                          includeUntracked: options?.keepWhen !== "tracked-changes",
+                        }),
                         appendTruncationMarker: true,
                       });
                       if (
@@ -1939,8 +2002,12 @@ const make = Effect.gen(function* () {
     );
   });
   const residualContext = Effect.fn("ManagedWorktrees.residualContext")(function* () {
-    const context = yield* inspectionContext();
-    const threads = yield* readThreads(true);
+    const threads = yield* readThreads({ includeProjectThreads: true });
+    const context = yield* inspectionContext({
+      threads: threads.filter(
+        (thread) => thread.worktreePath !== null || thread.workspace !== undefined,
+      ),
+    });
     const members = yield* Effect.forEach(threads, (thread) =>
       Effect.gen(function* () {
         const paths = threadPaths(thread);
@@ -2389,9 +2456,10 @@ const make = Effect.gen(function* () {
                   .withLock(
                     commonDirKey,
                     Effect.gen(function* () {
-                      const liveThreads = (yield* readThreads(true)).filter(
-                        (thread) => thread.deletedAt === null,
-                      );
+                      const liveThreads = yield* readThreads({
+                        includeProjectThreads: true,
+                        liveOnly: true,
+                      });
                       const liveBranches = new Set<string>();
                       const projectRootById = new Map(
                         context.projectRows.map((project) => [

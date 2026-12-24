@@ -214,6 +214,7 @@ const routingCredential = Context.Reference<{
 } | null>("t3/PullRequestService/routingCredential", { defaultValue: () => null });
 const credentialNamespace = Symbol("pullRequestCredentialNamespace");
 const checksAskedAt = Symbol("pullRequestChecksAskedAt");
+const refillFailed = Symbol("pullRequestListRefillFailed");
 export const checkoutRoot = Symbol("pullRequestCheckoutRoot");
 export type CheckoutRef = PullRequestRef & { readonly [checkoutRoot]?: string };
 type CredentialRef = CheckoutRef & { readonly [credentialNamespace]?: string };
@@ -516,6 +517,8 @@ interface RepositoryBatch {
   readonly entries: ReadonlyArray<PullRequestListEntry>;
   readonly errors: ReadonlyArray<PullRequestListProjectError>;
   readonly truncated: boolean;
+  readonly thinned?: boolean | undefined;
+  readonly refillFailed?: boolean;
   readonly nextCursor: string | null;
 }
 
@@ -590,10 +593,11 @@ function nextListCursor(
   /** A provider may consume malformed offset-paged rows that never appear in `delivered`. */
   cursorAdvance = delivered.length,
   resumeAfter?: string,
+  thinned = false,
 ): string | null {
   if (fetched.length === 0) {
     // A host that filters rows itself can empty a whole slice and still have a place to resume.
-    if (resumeAfter === undefined) return null;
+    if (resumeAfter === undefined && !thinned) return null;
     const boundary = previous?.updatedBefore ?? "1970-01-01T00:00:00.000Z";
     return listCursorAt(previous, boundary, fetched, cursorAdvance, resumeAfter);
   }
@@ -2745,6 +2749,7 @@ const make = Effect.gen(function* () {
                   .map((item) => toEntry({ project, item, viewer, observedAt })),
                 errors: [],
                 truncated: page.truncated,
+                thinned: page.thinned,
                 nextCursor:
                   page.continues && page.truncated
                     ? nextListCursor(
@@ -2753,6 +2758,7 @@ const make = Effect.gen(function* () {
                         items,
                         page.cursorAdvance,
                         page.resumeAfter,
+                        page.thinned,
                       )
                     : null,
               };
@@ -2790,7 +2796,7 @@ const make = Effect.gen(function* () {
       const fill = (batch: RepositoryBatch, reads: number): Effect.Effect<RepositoryBatch> => {
         const cursor = batch.nextCursor === null ? null : parseListCursor(batch.nextCursor);
         if (
-          input.filters === undefined ||
+          (input.filters === undefined && batch.thinned !== true) ||
           cursor === null ||
           batch.errors.length > 0 ||
           batch.entries.length >= limit ||
@@ -2807,6 +2813,7 @@ const make = Effect.gen(function* () {
                   errors: next.errors.some((error) => error.meituanSignIn !== undefined)
                     ? next.errors
                     : batch.errors,
+                  refillFailed: true,
                 })
               : fill({ ...next, entries: [...batch.entries, ...next.entries] }, reads + 1),
           ),
@@ -2969,6 +2976,7 @@ const make = Effect.gen(function* () {
         nextCursors,
       },
       expiresAt,
+      ...(batches.some((batch) => batch.refillFailed) ? { [refillFailed]: true } : {}),
     };
   });
 
@@ -4866,8 +4874,11 @@ const make = Effect.gen(function* () {
     },
     {
       capacity: LIST_CACHE_CAPACITY,
+      // A failed continuation or refill is retried with the same key, so it must read again.
       timeToLive: (exit) =>
-        Exit.isSuccess(exit) && exit.value.result.errors.length === 0
+        Exit.isSuccess(exit) &&
+        !(refillFailed in exit.value) &&
+        exit.value.result.errors.length === 0
           ? Duration.millis(
               Math.max(
                 0,
@@ -6027,6 +6038,7 @@ const make = Effect.gen(function* () {
           headBranch: confirmed.headBranch,
           url: confirmed.url,
         });
+        if (input.replyWithSummary === true) return confirmed;
       }
     }
     return input.replyWithSummary === true ? summary : undefined;

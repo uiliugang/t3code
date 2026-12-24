@@ -152,6 +152,8 @@ interface RefreshRequest {
   readonly threadId: ThreadId | null;
   readonly refresh: boolean;
   readonly backfill?: boolean;
+  /** Checks only the thread's tracked repositories, not its own branch. */
+  readonly repositoriesOnly?: boolean;
 }
 
 export const make = Effect.gen(function* () {
@@ -302,6 +304,7 @@ export const make = Effect.gen(function* () {
     }
     const threads = snapshotThreads.filter(
       (thread) =>
+        request.repositoriesOnly !== true &&
         thread.archivedAt === null &&
         ((thread.settledOverride !== "settled" && thread.settledAt === null) ||
           request.threadId !== null ||
@@ -574,7 +577,10 @@ export const make = Effect.gen(function* () {
 
   // At most one queued request per thread, so a turn end's events share one lookup.
   // A request after that lookup starts queues another, so later host changes are still read.
-  const queuedThreadRequests = new Map<ThreadId, { threadId: ThreadId; refresh: boolean }>();
+  const queuedThreadRequests = new Map<
+    ThreadId,
+    { threadId: ThreadId; refresh: boolean; repositoriesOnly: boolean }
+  >();
 
   const worker = yield* makeDrainableWorker((request: RefreshRequest) =>
     Effect.suspend(() => {
@@ -593,14 +599,15 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  const enqueueThread = (threadId: ThreadId, refresh: boolean) =>
+  const enqueueThread = (threadId: ThreadId, refresh: boolean, repositoriesOnly = false) =>
     Effect.suspend(() => {
       const queued = queuedThreadRequests.get(threadId);
       if (queued !== undefined) {
         queued.refresh ||= refresh;
+        queued.repositoriesOnly &&= repositoriesOnly;
         return Effect.void;
       }
-      const request = { threadId, refresh };
+      const request = { threadId, refresh, repositoriesOnly };
       queuedThreadRequests.set(threadId, request);
       return worker.enqueue(request);
     });
@@ -621,8 +628,8 @@ export const make = Effect.gen(function* () {
     }
   };
 
-  const processEvent = (event: OrchestrationV2DomainEvent) =>
-    Effect.andThen(notifyLinkedThreads(event), refreshForEvent(event));
+  const processEvent = (event: OrchestrationV2DomainEvent, listeningSince: DateTime.Utc) =>
+    Effect.andThen(notifyLinkedThreads(event), refreshForEvent(event, listeningSince));
 
   const pendingFinalizationWaits = yield* FiberMap.make<ThreadId, void, never>();
 
@@ -635,7 +642,7 @@ export const make = Effect.gen(function* () {
       orchestrator.awaitRunFinalization(runId).pipe(Effect.andThen(enqueueThread(threadId, true))),
     );
 
-  const refreshForEvent = (event: OrchestrationV2DomainEvent) => {
+  const refreshForEvent = (event: OrchestrationV2DomainEvent, listeningSince: DateTime.Utc) => {
     switch (event.type) {
       case "thread.created":
       case "thread.unarchived":
@@ -643,12 +650,16 @@ export const make = Effect.gen(function* () {
         return enqueueThread(event.threadId, false);
       case "thread.unsettled":
         return enqueueThread(event.threadId, true);
-      case "checkpoint.captured": {
-        const runId = event.payload?.runId ?? event.runId;
-        return runId != null
-          ? enqueueAfterFinalization(event.threadId, runId)
-          : enqueueThread(event.threadId, true);
-      }
+      case "checkpoint.captured":
+        // A rollback marks checkpoints stale; a turn's own capture follows its run's lookup.
+        if (event.payload.status === "stale") return enqueueThread(event.threadId, true);
+        break;
+      case "checkpoint-scope.created":
+        // Capture records a tracked repository after the run's own lookup could have read it.
+        if (typeof event.payload.repositoryPath === "string") {
+          return enqueueThread(event.threadId, true, true);
+        }
+        break;
       case "run.updated":
         if (
           event.payload.status === "completed" ||
@@ -656,6 +667,17 @@ export const make = Effect.gen(function* () {
           event.payload.status === "cancelled" ||
           event.payload.status === "interrupted"
         ) {
+          // Capture repeats a settled run's update to add its checkpoint. A run from before this
+          // server listened may settle, or be seen settled, only there. Delegated task updates
+          // carry `delegatedCompletion`; capture omits it.
+          if (
+            event.payload.checkpointId != null &&
+            event.payload.delegatedCompletion === undefined &&
+            event.payload.requestedAt != null &&
+            DateTime.isGreaterThanOrEqualTo(event.payload.requestedAt, listeningSince)
+          ) {
+            return Effect.void;
+          }
           return enqueueAfterFinalization(event.threadId, event.payload.id);
         }
         break;
@@ -666,7 +688,14 @@ export const make = Effect.gen(function* () {
   const start: ThreadPullRequestServiceV2["Service"]["start"] = Effect.fn(
     "ThreadPullRequestServiceV2.start",
   )(function* () {
-    yield* forkParked(Stream.runForEach(orchestrator.streamDomainEvents, processEvent));
+    yield* forkParked(
+      Effect.gen(function* () {
+        const listeningSince = yield* DateTime.now;
+        yield* Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
+          processEvent(event, listeningSince),
+        );
+      }),
+    );
     yield* forkParked(
       Queue.take(linkedThreadReorders).pipe(
         Effect.andThen(pullRequests.notifyLinkedThreadsChanged),

@@ -163,6 +163,11 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
     serverConfig !== undefined &&
     project !== null &&
     isScratchProject(project, serverConfig.scratchWorkspaceRoot);
+  // Until its new worktree exists, `gitCwd` is the project's checkout, whose changes it won't get.
+  const awaitsNewWorktree =
+    props.offersWorkspaceModes &&
+    (props.forceNewWorktree || (props.envMode === "worktree" && props.worktreePath === null));
+  const showChanges = visible.changes && !awaitsNewWorktree;
   const offersGit =
     props.gitCwd !== null && serverConfig !== undefined && project !== null && !scratch;
   const branchToolbarProps = {
@@ -199,7 +204,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
       handle={props.handle}
       contentKey={`${order.join()}:${THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
         .map((item) => item.id)
-        .join()}`}
+        .join()}:${showChanges}`}
       onContextMenu={(event) => {
         // Popups the card opens bubble here through React; they, fields, links, and selected text
         // keep their own menus.
@@ -239,7 +244,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
             offersGit &&
             props.activeProjectName !== undefined &&
             (folderIsRepo || (!tracksFolders && taskFolder === null)) &&
-            (visible.gitActions || (visible.changes && folderIsRepo)),
+            (visible.gitActions || (showChanges && folderIsRepo)),
           // Also for a project that tracks nothing: a thread can change a submodule.
           repositories: offersGit && density !== "essential" && visible.repositories,
         };
@@ -313,7 +318,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
           showSummary && show.git
             ? {
                 showActions: visible.gitActions,
-                showChanges: visible.changes,
+                showChanges,
                 gitCwd: props.gitCwd,
                 name: props.activeProjectName ?? "",
                 workspaceMutationId: props.workspaceMutationId,
@@ -456,7 +461,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
               <GitActionsControl
                 compact={density !== "full"}
                 showActions={visible.gitActions}
-                showChanges={visible.changes}
+                showChanges={showChanges}
                 gitCwd={props.gitCwd}
                 name={props.activeProjectName ?? ""}
                 workspaceMutationId={props.workspaceMutationId}
@@ -483,7 +488,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                   showOpenInPicker={show.openIn}
                   showBranch={visible.branch}
                   showActions={visible.gitActions}
-                  showChanges={visible.changes}
+                  showChanges={showChanges}
                   onOpenChanges={() => {
                     useDiffPanelStore.getState().selectRepository(activeThreadRef, resource.id);
                     props.onOpenChanges?.();

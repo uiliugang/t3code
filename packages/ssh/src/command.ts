@@ -1,4 +1,5 @@
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -73,6 +74,15 @@ export function targetConnectionKey(target: DesktopSshEnvironmentTarget): string
   return `${target.alias}\u0000${target.hostname}\u0000${target.username ?? ""}\u0000${target.port ?? ""}`;
 }
 
+function sshConfigUsesProxy(values: ReadonlyMap<string, string>): boolean {
+  const proxyJump = values.get("proxyjump")?.trim().toLowerCase();
+  const proxyCommand = values.get("proxycommand")?.trim().toLowerCase();
+  return (
+    (proxyJump !== undefined && proxyJump !== "" && proxyJump !== "none") ||
+    (proxyCommand !== undefined && proxyCommand !== "" && proxyCommand !== "none")
+  );
+}
+
 export const remoteStateKey = Effect.fn("ssh/command.remoteStateKey")(function* (
   target: DesktopSshEnvironmentTarget,
 ): Effect.fn.Return<string, never, Digest.Digest> {
@@ -105,24 +115,30 @@ export const buildSshHostSpecEffect = (
 
 export function baseSshArgs(
   target: DesktopSshEnvironmentTarget,
-  input?: Pick<SshAuthOptions, "batchMode" | "passwordDestination">,
+  input?: Pick<SshAuthOptions, "batchMode" | "passwordDestination" | "pinnedHostname">,
 ): string[] {
+  const passwordOnly = input?.passwordDestination !== undefined;
+  const pinnedHostname = input?.passwordDestination ?? input?.pinnedHostname;
+  const carriesPassword =
+    input?.passwordDestination !== undefined || input?.pinnedHostname !== undefined;
   return [
     "-o",
     `BatchMode=${input?.batchMode ?? "no"}`,
-    ...(input?.passwordDestination === undefined
+    "-o",
+    "StrictHostKeyChecking=yes",
+    ...(pinnedHostname === undefined
       ? []
       : [
           "-o",
-          `HostName=${input.passwordDestination}`,
+          `HostName=${pinnedHostname}`,
           "-o",
           "CanonicalizeHostname=no",
-          "-o",
-          "StrictHostKeyChecking=yes",
-          "-o",
-          "PreferredAuthentications=password",
-          "-o",
-          "NumberOfPasswordPrompts=1",
+          // Pinning HostName can activate `Match host <ip>` blocks that route through a proxy;
+          // a command carrying a password must never hand it to a ProxyJump/ProxyCommand child.
+          ...(carriesPassword ? ["-o", "ProxyJump=none", "-o", "ProxyCommand=none"] : []),
+          ...(passwordOnly
+            ? ["-o", "PreferredAuthentications=password", "-o", "NumberOfPasswordPrompts=1"]
+            : []),
           "-o",
           "ControlPath=none",
         ]),
@@ -134,7 +150,7 @@ export function baseSshArgs(
     "RemoteCommand=none",
     "-o",
     "RequestTTY=no",
-    ...(target.port !== null || input?.passwordDestination !== undefined
+    ...(target.port !== null || pinnedHostname !== undefined
       ? ["-p", String(target.port ?? 22)]
       : []),
   ];
@@ -340,6 +356,7 @@ const runSshCommandInScope = Effect.fn("ssh/command.runSshCommand.inScope")(func
       ...(input.passwordDestination === undefined
         ? {}
         : { passwordDestination: input.passwordDestination }),
+      ...(input.pinnedHostname === undefined ? {} : { pinnedHostname: input.pinnedHostname }),
     }),
     // Cold installs need a long command budget; a lost connection must fail sooner (~20s).
     "-o",
@@ -506,43 +523,480 @@ export const runSshCommand = Effect.fn("ssh/command.runSshCommand")(function* (
   );
 });
 
+export interface SshConfigAliasInspection {
+  readonly target: DesktopSshEnvironmentTarget;
+  /** False when `ssh -G` could not resolve the alias, so routing cannot be confirmed. */
+  readonly ok: boolean;
+  readonly error?: string;
+  /** True only when `ssh -G` resolves an active ProxyJump or ProxyCommand. */
+  readonly usesSshConfigProxy: boolean;
+  /** True when `~/.ssh/config` contains a Host block matching this alias. */
+  readonly hasConfiguredEntry: boolean;
+  /** True when applicable Host/Match config (including Include) explicitly sets Port (including Port 22). */
+  readonly portExplicit: boolean;
+  /** True only when config explicitly sets User or the resolved user differs from the local default. */
+  readonly userExplicit: boolean;
+  readonly values: ReadonlyMap<string, string>;
+}
+
+function tokenizeSshConfigPatterns(value: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let index = 0; index < value.length; index += 1) {
+    const char = value[index]!;
+    if (quote !== null) {
+      if (char === quote) quote = null;
+      else current += char;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (/\s/u.test(char)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += char;
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
+function sshHostPatternMatches(pattern: string, candidate: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
+  const regex = new RegExp(`^${escaped.replaceAll("*", ".*").replaceAll("?", ".")}$`, "iu");
+  return regex.test(candidate);
+}
+
+function parseSshHostPatternList(value: string): {
+  readonly positives: readonly string[];
+  readonly negatives: readonly string[];
+} {
+  const patterns = tokenizeSshConfigPatterns(value).flatMap((token) => token.split(","));
+  const positives: string[] = [];
+  const negatives: string[] = [];
+  for (const raw of patterns) {
+    const token = raw.trim();
+    if (token.length === 0) continue;
+    if (token.startsWith("!")) negatives.push(token.slice(1));
+    else positives.push(token);
+  }
+  return { positives, negatives };
+}
+
+function sshHostPatternsMatch(value: string, candidate: string): boolean {
+  const { positives, negatives } = parseSshHostPatternList(value);
+  if (positives.length === 0) return false;
+  return (
+    positives.some((pattern) => sshHostPatternMatches(pattern, candidate)) &&
+    !negatives.some((pattern) => sshHostPatternMatches(pattern, candidate))
+  );
+}
+
+const SSH_MATCH_KEYWORDS = new Set([
+  "all",
+  "canonical",
+  "final",
+  "exec",
+  "host",
+  "localaddress",
+  "localport",
+  "localuser",
+  "originalhost",
+  "tagged",
+  "user",
+]);
+
+function sshMatchBlockApplies(
+  value: string,
+  context: {
+    readonly alias: string;
+    readonly resolvedHostname: string;
+    readonly username: string | null;
+    readonly systemUsername: string | null;
+  },
+): boolean {
+  const tokens = tokenizeSshConfigPatterns(value);
+  if (tokens.length === 0) return false;
+  let applies = true;
+  let index = 0;
+  while (index < tokens.length) {
+    const keyword = tokens[index]!.toLowerCase();
+    index += 1;
+    const values: string[] = [];
+    while (index < tokens.length && !SSH_MATCH_KEYWORDS.has(tokens[index]!.toLowerCase())) {
+      values.push(tokens[index]!);
+      index += 1;
+    }
+    const joined = values.join(" ");
+    switch (keyword) {
+      case "all":
+        continue;
+      case "host":
+        if (!sshHostPatternsMatch(joined, context.resolvedHostname)) applies = false;
+        break;
+      case "originalhost":
+        if (!sshHostPatternsMatch(joined, context.alias)) applies = false;
+        break;
+      case "user":
+        if (context.username === null || !sshHostPatternsMatch(joined, context.username)) {
+          applies = false;
+        }
+        break;
+      case "localuser":
+        if (
+          context.systemUsername === null ||
+          !sshHostPatternsMatch(joined, context.systemUsername)
+        ) {
+          applies = false;
+        }
+        break;
+      case "canonical":
+        if ((values[0] ?? "").toLowerCase() !== "all") applies = false;
+        break;
+      default:
+        // exec/address/tagged/final criteria cannot be evaluated statically; treat as inactive.
+        applies = false;
+        break;
+    }
+  }
+  return applies;
+}
+
+interface SshConfigAnalysisState {
+  hasConfiguredEntry: boolean;
+  portExplicit: boolean;
+  userExplicit: boolean;
+  inBlock: boolean;
+  currentApplies: boolean;
+}
+
+function wildcardSegmentMatches(pattern: string, candidate: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
+  const regex = new RegExp(`^${escaped.replaceAll("*", ".*").replaceAll("?", ".")}$`, "u");
+  return regex.test(candidate);
+}
+
+function expandGlobSegments(
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  pattern: string,
+): Effect.Effect<ReadonlyArray<string>, never, never> {
+  const hasWildcard = (segment: string) => /[*?]/u.test(segment);
+  if (!/[*?]/u.test(pattern)) return Effect.succeed([pattern]);
+  const normalized = pattern.replace(/\\/gu, "/");
+  const absolute = normalized.startsWith("/");
+  const segments = normalized.split("/").filter((segment) => segment.length > 0);
+  const rootPrefix = absolute ? "/" : "";
+  const walk = (
+    prefix: string,
+    index: number,
+  ): Effect.Effect<ReadonlyArray<string>, never, never> => {
+    const segment = segments[index];
+    if (segment === undefined) return Effect.succeed([prefix]);
+    if (!hasWildcard(segment)) {
+      const next = prefix.length === 0 ? segment : path.join(prefix, segment);
+      return walk(next, index + 1);
+    }
+    const directory = prefix.length === 0 ? "." : prefix;
+    return fs.readDirectory(directory).pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+      Effect.flatMap((entries) =>
+        Effect.gen(function* () {
+          const results: string[] = [];
+          for (const entry of entries) {
+            if (!wildcardSegmentMatches(segment, entry)) continue;
+            const next = prefix.length === 0 ? entry : path.join(prefix, entry);
+            results.push(...(yield* walk(next, index + 1)));
+          }
+          return results;
+        }),
+      ),
+    );
+  };
+  return walk(rootPrefix, 0);
+}
+
+const analyzeSshConfigContent = Effect.fn("ssh/command.analyzeSshConfigContent")(function* (input: {
+  readonly content: string;
+  readonly state: SshConfigAnalysisState;
+  readonly alias: string;
+  readonly resolvedHostname: string;
+  readonly username: string | null;
+  readonly systemUsername: string | null;
+  readonly homeDir: string;
+  readonly sshDir: string;
+  readonly visited: Set<string>;
+  readonly depth: number;
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+}): Effect.fn.Return<void, never, never> {
+  for (const rawLine of input.content.split(/\r?\n/u)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
+    const directive = /^([A-Za-z][A-Za-z0-9]*)(?:\s*=\s*|\s+)(.*)$/u.exec(trimmed);
+    if (!directive?.[1]) continue;
+    const key = directive[1].toLowerCase();
+    const value = directive[2]!.trim();
+    if (key === "host") {
+      input.state.inBlock = true;
+      input.state.currentApplies = sshHostPatternsMatch(value, input.alias);
+      if (input.state.currentApplies) input.state.hasConfiguredEntry = true;
+      continue;
+    }
+    if (key === "match") {
+      input.state.inBlock = true;
+      input.state.currentApplies = sshMatchBlockApplies(value, {
+        alias: input.alias,
+        resolvedHostname: input.resolvedHostname,
+        username: input.username,
+        systemUsername: input.systemUsername,
+      });
+      if (input.state.currentApplies) input.state.hasConfiguredEntry = true;
+      continue;
+    }
+    if (key === "include") {
+      if (input.depth >= 8) continue;
+      if (input.state.inBlock && !input.state.currentApplies) continue;
+      const includeTokens = tokenizeSshConfigPatterns(value);
+      for (const rawToken of includeTokens) {
+        let expanded = rawToken;
+        if (expanded === "~") expanded = input.homeDir;
+        else if (expanded.startsWith("~/")) {
+          expanded = input.path.join(input.homeDir, expanded.slice(2));
+        } else if (!input.path.isAbsolute(expanded) && !expanded.startsWith("/")) {
+          expanded = input.path.join(input.sshDir, expanded);
+        }
+        const matches = yield* expandGlobSegments(input.fs, input.path, expanded);
+        for (const match of matches) {
+          if (input.visited.has(match)) continue;
+          input.visited.add(match);
+          const fileContent = yield* input.fs
+            .readFileString(match)
+            .pipe(Effect.orElseSucceed(() => ""));
+          if (fileContent.length === 0) continue;
+          yield* analyzeSshConfigContent({
+            ...input,
+            content: fileContent,
+            depth: input.depth + 1,
+          });
+        }
+      }
+      continue;
+    }
+    const applies = input.state.inBlock ? input.state.currentApplies : true;
+    if (!applies) continue;
+    if (key === "port") input.state.portExplicit = true;
+    else if (key === "user") input.state.userExplicit = true;
+  }
+});
+
+export const inspectSshConfigAlias = Effect.fn("ssh/command.inspectSshConfigAlias")(function* (
+  alias: string,
+  options?: {
+    readonly configRaw?: string;
+    readonly username?: string | null;
+    readonly port?: number | null;
+    readonly homeDir?: string;
+    /** Resolve routing with the same `-o HostName=...` pin the real connection will send. */
+    readonly pinnedHostname?: string;
+  },
+): Effect.fn.Return<
+  SshConfigAliasInspection,
+  never,
+  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+> {
+  const trimmedAlias = alias.trim();
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const systemUsernameRaw = yield* HostProcess.Username;
+  const systemUsername = systemUsernameRaw?.trim() || null;
+  const homeDir = options?.homeDir ?? (yield* HostProcess.HomeDirectory);
+  const sshDir = path.join(homeDir, ".ssh");
+  const readConfigAnalysis = Effect.fn("ssh/command.inspectSshConfigAlias.readConfigAnalysis")(
+    function* (resolvedHostname: string, resolvedUsername: string | null) {
+      if (trimmedAlias.length === 0) {
+        return { hasConfiguredEntry: false, portExplicit: false, userExplicit: false };
+      }
+      const rootContent =
+        options?.configRaw !== undefined
+          ? options.configRaw
+          : yield* fs
+              .readFileString(path.join(sshDir, "config"))
+              .pipe(Effect.orElseSucceed(() => ""));
+      const state: SshConfigAnalysisState = {
+        hasConfiguredEntry: false,
+        portExplicit: false,
+        userExplicit: false,
+        inBlock: false,
+        currentApplies: false,
+      };
+      yield* analyzeSshConfigContent({
+        content: rootContent,
+        state,
+        alias: trimmedAlias,
+        resolvedHostname,
+        username: resolvedUsername,
+        systemUsername,
+        homeDir,
+        sshDir,
+        visited: new Set(),
+        depth: 0,
+        fs,
+        path,
+      });
+      return {
+        hasConfiguredEntry: state.hasConfiguredEntry,
+        portExplicit: state.portExplicit,
+        userExplicit: state.userExplicit,
+      };
+    },
+  );
+
+  if (trimmedAlias.length === 0) {
+    const analysis = yield* readConfigAnalysis(trimmedAlias, options?.username ?? null);
+    return {
+      target: { alias: trimmedAlias, hostname: trimmedAlias, username: null, port: null },
+      ok: false,
+      error: "SSH host alias is required.",
+      usesSshConfigProxy: false,
+      hasConfiguredEntry: analysis.hasConfiguredEntry,
+      portExplicit: analysis.portExplicit,
+      userExplicit: analysis.userExplicit,
+      values: new Map(),
+    };
+  }
+  const commandResult = yield* runSshCommand(
+    {
+      alias: trimmedAlias,
+      hostname: trimmedAlias,
+      username: options?.username ?? null,
+      port: options?.port ?? null,
+    },
+    {
+      // Pin HostName as a plain -o option so `ssh -G` still evaluates Match host routing
+      // instead of getting ProxyJump=none/ProxyCommand=none from the password-carrying auth path.
+      preHostArgs: [
+        "-G",
+        ...(options?.pinnedHostname === undefined
+          ? []
+          : ["-o", `HostName=${options.pinnedHostname}`, "-o", "CanonicalizeHostname=no"]),
+      ],
+    },
+  ).pipe(
+    Effect.map((result) => ({ ok: true as const, result })),
+    Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+  );
+  if (!commandResult.ok) {
+    const analysis = yield* readConfigAnalysis(trimmedAlias, options?.username ?? null);
+    return {
+      target: { alias: trimmedAlias, hostname: trimmedAlias, username: null, port: null },
+      ok: false,
+      error: commandResult.error.message,
+      usesSshConfigProxy: false,
+      hasConfiguredEntry: analysis.hasConfiguredEntry,
+      portExplicit: analysis.portExplicit,
+      userExplicit: analysis.userExplicit,
+      values: new Map(),
+    };
+  }
+  const result = commandResult.result;
+  const values = parseSshConfigOutput(result.stdout);
+  const target = parseSshResolveOutput(trimmedAlias, result.stdout);
+  const usesSshConfigProxy = sshConfigUsesProxy(values);
+  const analysis = yield* readConfigAnalysis(
+    target.hostname.trim() || trimmedAlias,
+    target.username ?? options?.username ?? null,
+  );
+  const portExplicit = analysis.portExplicit || (target.port !== null && target.port !== 22);
+  const userExplicit =
+    analysis.userExplicit || (target.username !== null && target.username !== systemUsername);
+  return {
+    target,
+    ok: true,
+    usesSshConfigProxy,
+    hasConfiguredEntry: analysis.hasConfiguredEntry,
+    portExplicit,
+    userExplicit,
+    values,
+  };
+});
+
+export interface ResolveSshTargetOptions {
+  readonly username?: string | null;
+  readonly port?: number | null;
+}
+
+export const resolveSshTargetWithRouting = Effect.fn("ssh/command.resolveSshTargetWithRouting")(
+  function* (
+    alias: string,
+    options?: ResolveSshTargetOptions,
+  ): Effect.fn.Return<
+    {
+      readonly target: DesktopSshEnvironmentTarget;
+      readonly usesSshConfigProxy: boolean;
+    },
+    SshCommandError | SshInvalidTargetError,
+    ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
+  > {
+    const trimmedAlias = alias.trim();
+    if (trimmedAlias.length === 0) {
+      return yield* new SshInvalidTargetError({ message: "SSH host alias is required." });
+    }
+
+    yield* Effect.logDebug("ssh.target.resolve.start", {
+      alias: trimmedAlias,
+      username: options?.username ?? null,
+      port: options?.port ?? null,
+    });
+    return yield* runSshCommand(
+      {
+        alias: trimmedAlias,
+        hostname: trimmedAlias,
+        username: options?.username ?? null,
+        port: options?.port ?? null,
+      },
+      { preHostArgs: ["-G"] },
+    ).pipe(
+      Effect.map((result) => ({
+        target: parseSshResolveOutput(trimmedAlias, result.stdout),
+        usesSshConfigProxy: sshConfigUsesProxy(parseSshConfigOutput(result.stdout)),
+      })),
+      Effect.tap(({ target }) =>
+        Effect.logDebug("ssh.target.resolve.succeeded", sshTargetLogFields(target)),
+      ),
+      Effect.catch((cause) =>
+        Effect.logDebug("ssh.target.resolve.fallback", { alias: trimmedAlias, cause }).pipe(
+          Effect.as({
+            target: {
+              alias: trimmedAlias,
+              hostname: trimmedAlias,
+              username: options?.username ?? null,
+              port: options?.port ?? null,
+            },
+            usesSshConfigProxy: false,
+          }),
+        ),
+      ),
+    );
+  },
+);
+
 export const resolveSshTarget = Effect.fn("ssh/command.resolveSshTarget")(function* (
   alias: string,
+  options?: ResolveSshTargetOptions,
 ): Effect.fn.Return<
   DesktopSshEnvironmentTarget,
   SshCommandError | SshInvalidTargetError,
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
 > {
-  const trimmedAlias = alias.trim();
-  if (trimmedAlias.length === 0) {
-    return yield* new SshInvalidTargetError({ message: "SSH host alias is required." });
-  }
-
-  yield* Effect.logDebug("ssh.target.resolve.start", { alias: trimmedAlias });
-  return yield* runSshCommand(
-    {
-      alias: trimmedAlias,
-      hostname: trimmedAlias,
-      username: null,
-      port: null,
-    },
-    { preHostArgs: ["-G"] },
-  ).pipe(
-    Effect.map((result) => parseSshResolveOutput(trimmedAlias, result.stdout)),
-    Effect.tap((target) =>
-      Effect.logDebug("ssh.target.resolve.succeeded", sshTargetLogFields(target)),
-    ),
-    Effect.catch((cause) =>
-      Effect.logDebug("ssh.target.resolve.fallback", { alias: trimmedAlias, cause }).pipe(
-        Effect.as({
-          alias: trimmedAlias,
-          hostname: trimmedAlias,
-          username: null,
-          port: null,
-        }),
-      ),
-    ),
-  );
+  const resolved = yield* resolveSshTargetWithRouting(alias, options);
+  return resolved.target;
 });
 
 /** The control path of the user's signed-in ControlMaster for `target`, or null when none is live. */

@@ -7,6 +7,12 @@ const SCP_LIKE_URL = /^(?:[^@/\s]+@)?(\[[^\]@/\s]+\]|[^:/\s[\]]+):(?!\/\/)(.+)$/
 const SSH_URL = /^ssh:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(:\d+)?\/(.+)$/;
 const HTTPS_URL = /^https?:\/\/(?:[^/\s]*@)?(\[[^\]@/\s]+\]|[^@:/\s]+)(:\d+)?\/(.+)$/;
 
+// GitHub.com and GitLab.com serve SSH on port 443 from these hosts, so HTTPS fails there.
+const SSH_ONLY_HOSTS = new Map([
+  ["ssh.github.com", "github.com"],
+  ["altssh.gitlab.com", "gitlab.com"],
+]);
+
 function parseCloneUrl(url: string): {
   protocol: CloneProtocol;
   host: string;
@@ -78,7 +84,10 @@ export function cloneUrlForProtocol(url: string, protocol: CloneProtocol): strin
   if (parsed.customPort || (parsed.scp && parsed.path.startsWith("/"))) return null;
   // SCP treats a raw URL query or fragment as part of the host or repository path.
   if (parsed.protocol === "https" && /[?#]/.test(url)) return null;
-  const host = parsed.host;
+  const host =
+    protocol === "https"
+      ? (SSH_ONLY_HOSTS.get(parsed.host.toLowerCase()) ?? parsed.host)
+      : parsed.host;
   if (/(?:^|\.)(?:dev\.azure\.com|visualstudio\.com|bitbucket\.org)$/iu.test(host)) return null;
   // SCP paths are literal; URI paths use percent escapes.
   try {

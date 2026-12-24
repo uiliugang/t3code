@@ -385,7 +385,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
         />
         <View className="min-w-0 flex-1">
           <Button
-            label={t("Submit answers")}
+            label={count === 1 ? t("Submit answer") : t("Submit answers")}
             fullWidth
             tone={props.answers ? "primary" : "secondary"}
             disabled={!props.canOperateThread || responseDisabled || props.answers === null}

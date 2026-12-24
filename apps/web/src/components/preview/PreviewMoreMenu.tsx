@@ -111,7 +111,7 @@ export function PreviewMoreMenu({
         </MenuItem>
         {actions.openDevTools ? (
           <MenuItem onClick={actions.openDevTools} disabled={disabled}>
-            {t("Open DevTools")}
+            {m(msg("Toggle DevTools"))}
           </MenuItem>
         ) : null}
         {actions.toggleNativePictureInPicture ? (

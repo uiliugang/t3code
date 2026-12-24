@@ -192,6 +192,17 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ),
   discoverSshHosts: () => ipcRenderer.invoke(IpcChannels.DISCOVER_SSH_HOSTS_CHANNEL),
   resolveSshHost: (alias) => ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_HOST_CHANNEL, alias),
+  probeSshTarget: (input) => ipcRenderer.invoke(IpcChannels.PROBE_SSH_TARGET_CHANNEL, input),
+  trustSshHostKey: (input) => ipcRenderer.invoke(IpcChannels.TRUST_SSH_HOST_KEY_CHANNEL, input),
+  installSshPublicKey: (input) =>
+    ipcRenderer.invoke(IpcChannels.INSTALL_SSH_PUBLIC_KEY_CHANNEL, input),
+  listManagedSshConfigHosts: () => ipcRenderer.invoke(IpcChannels.LIST_MANAGED_SSH_HOSTS_CHANNEL),
+  upsertSshConfigHost: (input) =>
+    ipcRenderer.invoke(IpcChannels.UPSERT_SSH_CONFIG_HOST_CHANNEL, input),
+  removeSshConfigHost: (alias) =>
+    ipcRenderer.invoke(IpcChannels.REMOVE_SSH_CONFIG_HOST_CHANNEL, alias),
+  promoteCloudSandboxHost: (input) =>
+    ipcRenderer.invoke(IpcChannels.PROMOTE_CLOUD_SANDBOX_HOST_CHANNEL, input),
   cloudSandboxEnabled: (enabled) =>
     ipcRenderer.invoke(IpcChannels.CLOUD_SANDBOX_ENABLED_CHANNEL, enabled),
   getCloudSandboxConfig: () => ipcRenderer.invoke(IpcChannels.GET_CLOUD_SANDBOX_CONFIG_CHANNEL),
@@ -248,8 +259,38 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.removeListener(IpcChannels.SSH_PASSWORD_PROMPT_SETTLED_CHANNEL, wrappedListener);
     };
   },
-  resolveSshPasswordPrompt: (requestId, password) =>
-    ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_PASSWORD_PROMPT_CHANNEL, { requestId, password }),
+  resolveSshPasswordPrompt: (requestId, password, options) =>
+    ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_PASSWORD_PROMPT_CHANNEL, {
+      requestId,
+      password,
+      ...(options?.installPublicKey === undefined
+        ? {}
+        : { installPublicKey: options.installPublicKey }),
+    }),
+  onSshHostKeyPrompt: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, request: unknown) => {
+      if (typeof request !== "object" || request === null) return;
+      listener(request as Parameters<typeof listener>[0]);
+    };
+
+    ipcRenderer.on(IpcChannels.SSH_HOST_KEY_PROMPT_CHANNEL, wrappedListener);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.SSH_HOST_KEY_PROMPT_CHANNEL, wrappedListener);
+    };
+  },
+  onSshHostKeyPromptSettled: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, requestId: unknown) => {
+      if (typeof requestId !== "string") return;
+      listener(requestId);
+    };
+
+    ipcRenderer.on(IpcChannels.SSH_HOST_KEY_PROMPT_SETTLED_CHANNEL, wrappedListener);
+    return () => {
+      ipcRenderer.removeListener(IpcChannels.SSH_HOST_KEY_PROMPT_SETTLED_CHANNEL, wrappedListener);
+    };
+  },
+  resolveSshHostKeyPrompt: (requestId, accept) =>
+    ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_HOST_KEY_PROMPT_CHANNEL, { requestId, accept }),
   getServerExposureState: () => ipcRenderer.invoke(IpcChannels.GET_SERVER_EXPOSURE_STATE_CHANNEL),
   setServerExposureMode: (mode) =>
     ipcRenderer.invoke(IpcChannels.SET_SERVER_EXPOSURE_MODE_CHANNEL, mode),
@@ -276,6 +317,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   readMedia: (url: string) => ipcRenderer.invoke(IpcChannels.READ_MEDIA_CHANNEL, url),
   writeClipboardPng: (png: Uint8Array) =>
     ipcRenderer.invoke(IpcChannels.WRITE_CLIPBOARD_PNG_CHANNEL, png),
+  copyFile: (input) => ipcRenderer.invoke(IpcChannels.COPY_FILE_CHANNEL, input),
   checkSystemPermission: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.CHECK_SYSTEM_PERMISSION_CHANNEL, pane),
   appleSpeech: {
@@ -443,6 +485,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ipcRenderer.invoke(IpcChannels.PREVIEW_SET_CAPTURE_DRAWN_CHANNEL, { tabId, drawn }),
     openDevTools: (tabId) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_OPEN_DEVTOOLS_CHANNEL, { tabId }),
+    closeDevTools: (tabId) =>
+      ipcRenderer.invoke(IpcChannels.PREVIEW_CLOSE_DEVTOOLS_CHANNEL, { tabId }),
     listBrowserImportSources: () => ipcRenderer.invoke(IpcChannels.PREVIEW_IMPORT_SOURCES_CHANNEL),
     importBrowserCookies: (input) =>
       ipcRenderer.invoke(IpcChannels.PREVIEW_IMPORT_COOKIES_CHANNEL, input),

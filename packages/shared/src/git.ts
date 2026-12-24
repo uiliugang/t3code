@@ -10,7 +10,7 @@ import {
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
-import { foldLatinDiacritics } from "./path.ts";
+import { foldLatinDiacritics, foldSearchText } from "./path.ts";
 
 export const WORKTREE_BRANCH_PREFIX = "t3";
 
@@ -34,17 +34,14 @@ const TEMP_WORKTREE_BRANCH_PATTERN = new RegExp(
 const TEMP_HEX_ONLY_PATTERN = new RegExp(`^${TEMP_WORKTREE_HEX_TOKEN}$`);
 
 export function sanitizeBranchFragment(raw: string): string {
-  const normalized = foldLatinDiacritics(raw)
-    .trim()
-    .toLowerCase()
-    .replace(/['"`]/g, "")
-    .replace(/^[./\s_-]+|[./\s_-]+$/g, "");
+  const normalized = foldLatinDiacritics(raw).trim().toLowerCase().replace(/['"`]/g, "");
 
   const branchFragment = normalized
     .replace(/[^a-z0-9/_-]+/g, "-")
     .replace(/\/+/g, "/")
     .replace(/-+/g, "-")
-    .replace(/^[./_-]+|[./_-]+$/g, "")
+    // Anchoring on the preceding character keeps long inner separator runs linear.
+    .replace(/^[/_-]+|([^/_-])[/_-]+$/g, "$1")
     .slice(0, 64)
     .replace(/[./_-]+$/g, "");
 
@@ -414,11 +411,13 @@ function foldRefSearchText(value: string): string {
 }
 
 // NFD makes composed and decomposed accents equal, but its mark reordering can split a
-// literal match (`café` in `café` + U+0327), so both comparisons count.
+// literal match (`café` in `café` + U+0327), so both comparisons count. `foldSearchText` finds
+// names typed without accents, but alone it would lose partial letters (`하` in `한`, `и` in `й`).
 export function refSearchMatches(name: string, query: string): boolean {
   return (
     foldRefSearchText(name).includes(foldRefSearchText(query)) ||
-    foldRefSearchText(name.normalize("NFD")).includes(foldRefSearchText(query.normalize("NFD")))
+    foldRefSearchText(name.normalize("NFD")).includes(foldRefSearchText(query.normalize("NFD"))) ||
+    foldSearchText(name).includes(foldSearchText(query))
   );
 }
 

@@ -1,9 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import { threadErrorText, visibilityParentKey } from "@t3tools/client-runtime/state/threads";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import {
+  threadErrorText,
+  threadFamilyRead,
+  visibilityParentKey,
+} from "@t3tools/client-runtime/state/threads";
+import type { OrchestrationV2ThreadFamily, ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { T, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
@@ -18,6 +23,7 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
+import { environmentBotRoutingAtom, resolveBotThreadRouteForState } from "../lib/botThreadRoute";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -29,6 +35,14 @@ import {
   type ThreadRouteRenderState,
   type ThreadRouteTarget,
 } from "../threadRoutes";
+
+const preserveNavigationState = <T,>(previous: T) => previous;
+const SETTLED_THREAD_FAMILY_ATOM = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily>>(
+  AsyncResult.success({ snapshotSequence: 0, threads: [] }),
+).pipe(Atom.withLabel("web-thread-route-family:settled"));
+const MOUNTED_THREAD_FAMILY_ATOM = Atom.make(true).pipe(
+  Atom.withLabel("web-thread-route-family:mounted"),
+);
 
 /**
  * Keeps the family of an open thread the shell leaves out (an older settled thread) in the shell
@@ -148,6 +162,43 @@ export function ThreadRouteView({
     unlistedParentKey === null ? null : parseThreadKey(unlistedParentKey),
   );
   const hidingAnywhere = useAnyEnvironmentHiding();
+  const botRouting = useAtomValue(
+    environmentBotRoutingAtom(serverThreadRef?.environmentId ?? null),
+  );
+  const botRouteCandidate =
+    serverThreadRef !== null &&
+    resolveBotThreadRouteForState({ threadRef: serverThreadRef, routing: botRouting }) !== null;
+  // Wait for an authoritative live shell (and family lookup when unlisted) so neither a persisted
+  // pre-bootstrap shell nor a warm resume cache can redirect a newly archived Bot thread to /bot.
+  const needsBotFamilyCheck =
+    botRouteCandidate &&
+    bootstrapComplete &&
+    serverThreadShell === null &&
+    draftThread === null &&
+    unlistedThreadDetail.status !== "deleted";
+  const botFamilyMounted = useAtomValue(
+    needsBotFamilyCheck
+      ? threadFamilies.isMountedAtom(serverThreadRef.environmentId, serverThreadRef.threadId)
+      : MOUNTED_THREAD_FAMILY_ATOM,
+  );
+  const botFamilyStatus = useAtomValue(
+    needsBotFamilyCheck
+      ? threadFamilies.familyAtom(serverThreadRef.environmentId, serverThreadRef.threadId)
+      : SETTLED_THREAD_FAMILY_ATOM,
+    threadFamilyRead,
+  );
+  const botRoute =
+    serverThreadRef !== null && bootstrapComplete && serverThreadShell !== null
+      ? resolveBotThreadRouteForState({
+          threadRef: serverThreadRef,
+          thread: serverThreadShell,
+          routing: botRouting,
+        })
+      : null;
+  const awaitingLiveBotRoute =
+    botRouteCandidate &&
+    (!bootstrapComplete ||
+      (needsBotFamilyCheck && (!botFamilyMounted || botFamilyStatus === "pending")));
   const draftRedirectShell = useQuietThreadShell(draftRedirect ?? null);
   const hiddenByTagFilter = serverThreadRef !== null && hiddenKeys.has(threadKey(serverThreadRef));
   // Cached detail can predate a tag or an archive, so while hiding an off-shell thread opens only
@@ -245,10 +296,22 @@ export function ThreadRouteView({
     }
   } else if (renderState === "unreachable") {
     view = <UnreachableEnvironmentState />;
+  } else if (botRoute !== null) {
+    redirect = (
+      <Navigate
+        to={botRoute.to}
+        search={botRoute.search}
+        hash
+        state={preserveNavigationState}
+        replace
+      />
+    );
   } else if (hiddenByTagFilter) {
     redirect = <Navigate to="/" replace />;
   } else if (loadFailure !== null) {
     view = <ThreadLoadFailedState error={loadFailure} />;
+  } else if (awaitingLiveBotRoute) {
+    // Hold off mounting an unchromed ChatView until live detail confirms whether to redirect.
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;

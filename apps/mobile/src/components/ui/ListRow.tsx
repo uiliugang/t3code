@@ -12,6 +12,7 @@ export function ListRow(
   props: ListRowContentProps &
     Pick<ComponentProps<typeof RowPressable>, "accessibilityActions" | "onAccessibilityAction"> & {
       readonly onPress: () => void;
+      readonly tone?: "default" | "danger";
       readonly plain?: boolean;
       /** Marks the row as the chosen option while it still navigates. */
       readonly selected?: boolean;

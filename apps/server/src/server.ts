@@ -7,7 +7,6 @@ import * as DaxiangApproval from "./communication/DaxiangApprovalService.ts";
 import * as DaxiangApprovalExecutor from "./communication/DaxiangApprovalExecutor.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
-import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import * as Random from "effect/Random";
 import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
@@ -139,6 +138,7 @@ import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
 import * as McpClientOAuth from "./mcp/McpClientOAuth.ts";
+import * as CommandRelay from "./mcp/CommandRelay.ts";
 import * as McpGateway from "./mcp/McpGateway.ts";
 import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpServerIcons from "./mcp/McpServerIcons.ts";
@@ -555,6 +555,10 @@ const layerPullRequestService = PullRequestService.layer.pipe(
   Layer.provide(layerMeituanExternalStatusCache),
 );
 
+const layerPullRequestWatchService = PullRequestWatchService.layer.pipe(
+  Layer.provide(layerPullRequestService),
+);
+
 // Both read the one registry, so a standalone tracker connected in Settings is the same
 // instance the listing reads through.
 const layerIssueService = Layer.merge(IssueService.layer, IssueTrackerConnections.layer).pipe(
@@ -963,6 +967,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(BotWatchReactor.layer),
     Layer.provide(BotService.layer),
     Layer.provide(layerBotWatchdogServices),
+    Layer.provide(layerPullRequestWatchService),
+    Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(IdAllocator.layer),
@@ -976,7 +982,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(BotSweeper.layer),
     Layer.provide(BotService.layer),
     Layer.provide(layerBotWatchdogServices),
-    Layer.provide(PullRequestWatchService.layer),
+    Layer.provide(layerPullRequestWatchService),
     Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerServerEnvironment),
@@ -1411,16 +1417,19 @@ const layerMakeServer = Layer.unwrap(
             const localOrigin = `http://${loopbackUrlHostForAddress(address)}:${address.port}`;
             const endpointRuntime = yield* CloudManagedEndpointRuntime.CloudManagedEndpointRuntime;
             const runManagedTunnelRecovery = yield* makeManagedTunnelRecovery({
-              recover: (config: RelayManagedEndpointRuntimeConfig) =>
+              recover: (config, options) =>
                 cloudLink.recoverManagedTunnel(localOrigin, config, {
                   retryRuntimeFailures: true,
+                  ...options,
                 }),
               isRetryable: (error) =>
                 CloudLink.shouldRetryCloudLink(error) &&
                 error._tag !== "CloudLinkEndpointUnavailableError",
             });
-            const recoverManagedTunnel = (config: RelayManagedEndpointRuntimeConfig) =>
-              runManagedTunnelRecovery(config).pipe(
+            const recoverManagedTunnel = (
+              request: CloudManagedEndpointRuntime.CloudManagedEndpointRecoveryRequest,
+            ) =>
+              runManagedTunnelRecovery(request.config, request).pipe(
                 Effect.tap((recovered) =>
                   recovered ? Effect.logInfo("T3 Connect managed tunnel recovered") : Effect.void,
                 ),
@@ -1697,7 +1706,8 @@ const layerMakeServer = Layer.unwrap(
         Layer.merge(layerTailscaleServe),
         // One gateway for the sessions that route through it and the /mcp/up route that serves them.
         Layer.provideMerge(
-          McpGateway.layer.pipe(
+          CommandRelay.layer.pipe(
+            Layer.provideMerge(McpGateway.layer),
             Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
           ),
         ),

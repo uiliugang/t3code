@@ -79,6 +79,10 @@ export class SshEnvironmentGateway extends Context.Service<
       target: DesktopSshEnvironmentTarget,
       expectedEnvironmentId?: EnvironmentId,
       password?: import("effect/Redacted").Redacted<string>,
+      options?: {
+        readonly expectedHostname?: string;
+        readonly disableCloudSandboxPassword?: boolean;
+      },
     ) => Effect.Effect<ProvisionedSshEnvironment, ConnectionAttemptError>;
     /**
      * Starts or reuses the remote server for a saved connection. Returns

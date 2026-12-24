@@ -3,9 +3,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
@@ -13,7 +15,13 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { parseSshResolveOutput, remoteStateKey, runSshCommand } from "./command.ts";
+import {
+  baseSshArgs,
+  inspectSshConfigAlias,
+  parseSshResolveOutput,
+  remoteStateKey,
+  runSshCommand,
+} from "./command.ts";
 import { SshCommandError } from "./errors.ts";
 
 const isSshCommandError = Schema.is(SshCommandError);
@@ -71,6 +79,29 @@ describe("ssh command", () => {
         else assert.include(failure.stdout ?? "", "final diagnostic");
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+  it.effect("disables configured proxies only on commands that carry a password", () =>
+    Effect.sync(() => {
+      const target = { alias: "devbox", hostname: "192.0.2.10", username: "root", port: 22 };
+      for (const auth of [
+        { passwordDestination: "192.0.2.10" },
+        { pinnedHostname: "192.0.2.10" },
+      ]) {
+        const args = baseSshArgs(target, auth);
+        assert.include(args, "ProxyJump=none");
+        assert.include(args, "ProxyCommand=none");
+      }
+      const proxyTarget = {
+        alias: "proxy-alias",
+        hostname: "proxy-alias",
+        username: "root",
+        port: 22,
+      };
+      const proxyArgs = baseSshArgs(proxyTarget);
+      assert.notInclude(proxyArgs, "ProxyJump=none");
+      assert.notInclude(proxyArgs, "ProxyCommand=none");
+    }),
+  );
+
   it.effect("parses resolved ssh config output into a target", () =>
     Effect.sync(() => {
       assert.deepEqual(
@@ -234,6 +265,55 @@ describe("ssh command", () => {
       );
       assert.match(stdout, /^serveraliveinterval 10\r?$/mu);
       assert.match(stdout, /^serveralivecountmax 2\r?$/mu);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("keeps pinned HostName routing visible to the real ssh -G config evaluation", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homeDir = yield* fs.makeTempDirectoryScoped();
+      const configPath = path.join(homeDir, "config");
+      const configRaw = [
+        "Match host 192.0.2.10",
+        "  ProxyJump bastion",
+        "Host devbox",
+        "  HostName 192.0.2.10",
+        "  User root",
+        "",
+      ].join("\n");
+      yield* fs.writeFileString(configPath, configRaw);
+      const inspectCommands: Array<ReadonlyArray<string>> = [];
+      const nativeSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = ChildProcess.isStandardCommand(command) ? command.args.map(String) : [];
+        inspectCommands.push(args);
+        assert.include(args, "-G");
+        assert.notInclude(args, "ProxyJump=none");
+        assert.notInclude(args, "ProxyCommand=none");
+        // Let the real OpenSSH binary evaluate the temporary config with the inspected arguments.
+        return nativeSpawner.spawn(
+          ChildProcess.make("ssh", ["-F", configPath, ...args], { stdin: "ignore" }),
+        );
+      });
+      const unpinned = yield* inspectSshConfigAlias("devbox", {
+        homeDir,
+        configRaw,
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      assert.isTrue(unpinned.ok);
+      assert.isFalse(unpinned.usesSshConfigProxy);
+
+      const inspection = yield* inspectSshConfigAlias("devbox", {
+        homeDir,
+        configRaw,
+        pinnedHostname: "192.0.2.10",
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      const pinnedCommand = inspectCommands.at(-1) ?? [];
+      assert.include(pinnedCommand, "HostName=192.0.2.10");
+      assert.include(pinnedCommand, "CanonicalizeHostname=no");
+      assert.isTrue(inspection.ok);
+      assert.isTrue(inspection.usesSshConfigProxy);
+      assert.equal(inspection.target.hostname, "192.0.2.10");
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

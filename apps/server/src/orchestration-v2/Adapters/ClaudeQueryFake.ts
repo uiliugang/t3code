@@ -294,6 +294,7 @@ export const ClaudeSdkFrames = {
     readonly summary?: string;
     readonly outputFile?: string;
     readonly ownedBySubagent?: boolean;
+    readonly runId?: string;
     readonly uuid?: string;
     readonly sessionId?: string;
   }): SDKMessage =>
@@ -306,6 +307,7 @@ export const ClaudeSdkFrames = {
       output_file: i.outputFile ?? `/tmp/${i.taskId}.output`,
       summary: i.summary ?? "Task completed",
       owned_by_subagent: i.ownedBySubagent,
+      ...(i.runId === undefined ? {} : { run_id: i.runId }),
       uuid: i.uuid ?? nextFrameUuid(),
       session_id: i.sessionId ?? DEFAULT_SESSION_ID,
     }),

@@ -1,14 +1,27 @@
-import type {
-  DesktopDiscoveredSshHost,
-  DesktopSshEnvironmentBootstrap,
-  DesktopSshEnvironmentTarget,
-  DesktopSshEnvironmentEnsureOptions,
+import {
+  effectiveCloudSandboxUsername,
+  SshOnboardingErrorCode,
+  type DesktopDiscoveredSshHost,
+  type DesktopSshEnvironmentBootstrap,
+  type DesktopSshEnvironmentEnsureOptions,
+  type DesktopSshEnvironmentTarget,
+  type DesktopSshInstallPublicKeyInput,
+  type DesktopSshInstallPublicKeyResult,
+  type DesktopSshManagedConfigHost,
+  type DesktopSshProbeInput,
+  type DesktopSshProbeResult,
+  type DesktopSshPromoteCloudSandboxInput,
+  type DesktopSshTrustHostKeyInput,
+  type DesktopSshUpsertConfigInput,
+  type DesktopSshUpsertConfigResult,
 } from "@t3tools/contracts";
 import { CLI_RELEASE_BASE_URL_ENV } from "@t3tools/shared/cliRelease";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as SshAuth from "@t3tools/ssh/auth";
-import { resolveSshTarget } from "@t3tools/ssh/command";
+import { inspectSshConfigAlias, resolveSshTarget } from "@t3tools/ssh/command";
 import { discoverSshHosts } from "@t3tools/ssh/config";
+import * as SshOnboarding from "@t3tools/ssh/onboarding";
 import {
   SshCommandError,
   SshHostDiscoveryError,
@@ -30,11 +43,14 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
 import serverPackageJson from "../../../server/package.json" with { type: "json" };
 
 import type * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 
+import * as DesktopSshHostKeyPrompts from "./DesktopSshHostKeyPrompts.ts";
 import * as DesktopSshPasswordPrompts from "./DesktopSshPasswordPrompts.ts";
 import * as DesktopCloudSandbox from "./DesktopCloudSandbox.ts";
 
@@ -67,6 +83,28 @@ export class DesktopSshEnvironment extends Context.Service<
     readonly resolveHost: (
       alias: string,
     ) => Effect.Effect<DesktopSshEnvironmentTarget, SshCommandError | SshInvalidTargetError>;
+    readonly probeTarget: (
+      input: DesktopSshProbeInput,
+    ) => Effect.Effect<DesktopSshProbeResult, SshCommandError | SshInvalidTargetError>;
+    readonly trustHostKey: (
+      input: DesktopSshTrustHostKeyInput,
+    ) => Effect.Effect<void, SshCommandError | SshInvalidTargetError>;
+    readonly installPublicKey: (
+      input: DesktopSshInstallPublicKeyInput,
+    ) => Effect.Effect<DesktopSshInstallPublicKeyResult, SshCommandError | SshInvalidTargetError>;
+    readonly listManagedConfigHosts: () => Effect.Effect<
+      readonly DesktopSshManagedConfigHost[],
+      SshCommandError
+    >;
+    readonly upsertConfigHost: (
+      input: DesktopSshUpsertConfigInput,
+    ) => Effect.Effect<DesktopSshUpsertConfigResult, SshCommandError | SshInvalidTargetError>;
+    readonly removeConfigHost: (
+      alias: string,
+    ) => Effect.Effect<void, SshCommandError | SshInvalidTargetError>;
+    readonly promoteCloudSandboxHost: (
+      input: DesktopSshPromoteCloudSandboxInput,
+    ) => Effect.Effect<DesktopSshInstallPublicKeyResult, SshCommandError | SshInvalidTargetError>;
     readonly ensureEnvironment: (
       target: DesktopSshEnvironmentTarget,
       options?: DesktopSshEnvironmentEnsureOptions &
@@ -129,6 +167,59 @@ function discoverDesktopSshHostsEffect(input?: { readonly homeDir?: string }) {
   return discoverSshHosts(input ?? {});
 }
 
+export interface ResolvedSshConnectionPassword {
+  readonly value: Redacted.Redacted<string>;
+  readonly source: "manual" | "cloud-sandbox";
+}
+
+/** Case-insensitive check that an SSH alias still resolves to the host the user verified. */
+export function sshResolvedHostnameMatches(
+  expectedHostname: string | undefined,
+  resolvedHostname: string,
+): boolean {
+  const normalized = expectedHostname?.trim().toLowerCase();
+  return (
+    normalized === undefined ||
+    normalized.length === 0 ||
+    resolvedHostname.trim().toLowerCase() === normalized
+  );
+}
+
+/**
+ * Chooses the password to send to an SSH target after checking the resolved hostname. A mismatch
+ * fails closed before either a manual or stored Cloud Sandbox password is released, and disabling
+ * the sandbox password keeps stored credentials off the connection entirely.
+ */
+export const resolveSshConnectionPassword = Effect.fn("desktop.ssh.resolveConnectionPassword")(
+  function* (input: {
+    readonly target: DesktopSshEnvironmentTarget;
+    readonly expectedHostname?: string;
+    readonly password?: Redacted.Redacted<string>;
+    readonly disableCloudSandboxPassword?: boolean;
+    readonly resolved: DesktopSshEnvironmentTarget;
+    readonly sandboxPasswordFor: (
+      target: DesktopSshEnvironmentTarget,
+    ) => Effect.Effect<Redacted.Redacted<string> | undefined, never>;
+  }): Effect.fn.Return<ResolvedSshConnectionPassword | undefined, SshPasswordPromptError> {
+    if (!sshResolvedHostnameMatches(input.expectedHostname, input.resolved.hostname)) {
+      return yield* new SshPasswordPromptError({
+        message: `[${SshOnboardingErrorCode.targetHostnameDrift}] Refusing to send an SSH password to ${input.resolved.hostname}: the verified host was ${input.expectedHostname ?? ""}.`,
+      });
+    }
+    if (input.password !== undefined) {
+      return { value: input.password, source: "manual" as const };
+    }
+    if (input.disableCloudSandboxPassword === true) return undefined;
+    return yield* input
+      .sandboxPasswordFor(input.resolved)
+      .pipe(
+        Effect.map((value) =>
+          value === undefined ? undefined : { value, source: "cloud-sandbox" as const },
+        ),
+      );
+  },
+);
+
 const isSshPasswordPromptError = Schema.is(SshPasswordPromptError);
 
 export function isDesktopSshPasswordPromptCancellation(
@@ -186,9 +277,24 @@ const makePasswordPrompt = (
 export const make = Effect.gen(function* () {
   const manager = yield* SshTunnel.SshEnvironmentManager;
   const prompts = yield* DesktopSshPasswordPrompts.DesktopSshPasswordPrompts;
+  const hostKeyPromptsOption = yield* Effect.serviceOption(
+    DesktopSshHostKeyPrompts.DesktopSshHostKeyPrompts,
+  );
   const sandbox = yield* DesktopCloudSandbox.DesktopCloudSandbox;
   const runtimeContext = yield* Effect.context<DesktopSshEnvironmentRuntimeServices>();
   const passwordPrompt = SshAuth.SshPasswordPrompt.of(makePasswordPrompt(prompts));
+  const hostKeyPrompt = SshAuth.SshHostKeyPrompt.of(
+    Option.match(hostKeyPromptsOption, {
+      onNone: () => ({
+        isAvailable: false,
+        confirm: () => Effect.succeed(false),
+      }),
+      onSome: (service) => ({
+        isAvailable: true,
+        confirm: (target) => service.confirm(target),
+      }),
+    }),
+  );
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
   const runSync = Effect.runSyncWith(yield* Effect.context<never>());
   yield* powerMonitor.onSimpleEvent("resume", () => {
@@ -202,27 +308,206 @@ export const make = Effect.gen(function* () {
     resolveHost: Effect.fn("desktop.ssh.resolveHost")(function* (alias) {
       return yield* resolveSshTarget(alias.trim());
     }, Effect.provide(runtimeContext)),
+    probeTarget: Effect.fn("desktop.ssh.probeTarget")(function* (input) {
+      return yield* SshOnboarding.probeSshTarget(input);
+    }, Effect.provide(runtimeContext)),
+    trustHostKey: Effect.fn("desktop.ssh.trustHostKey")(function* (input) {
+      return yield* SshOnboarding.trustSshHostKey(input);
+    }, Effect.provide(runtimeContext)),
+    installPublicKey: Effect.fn("desktop.ssh.installPublicKey")(function* (input) {
+      return yield* SshOnboarding.installSshPublicKey(input);
+    }, Effect.provide(runtimeContext)),
+    listManagedConfigHosts: Effect.fn("desktop.ssh.listManagedConfigHosts")(function* () {
+      return yield* SshOnboarding.listManagedSshConfigHosts();
+    }, Effect.provide(runtimeContext)),
+    upsertConfigHost: Effect.fn("desktop.ssh.upsertConfigHost")(function* (input) {
+      return yield* SshOnboarding.upsertSshConfigHost(input);
+    }, Effect.provide(runtimeContext)),
+    removeConfigHost: Effect.fn("desktop.ssh.removeConfigHost")(function* (alias) {
+      return yield* SshOnboarding.removeSshConfigHost(alias);
+    }, Effect.provide(runtimeContext)),
+    promoteCloudSandboxHost: Effect.fn("desktop.ssh.promoteCloudSandboxHost")(function* (input) {
+      const systemUsername = yield* HostProcess.Username;
+      const username =
+        input.username?.trim() ||
+        effectiveCloudSandboxUsername(input.target) ||
+        systemUsername?.trim() ||
+        null;
+      if (!username) {
+        return yield* new SshInvalidTargetError({
+          message: "Specify an SSH username before upgrading this host to key-based login.",
+        });
+      }
+      const password = yield* sandbox
+        .passwordFor({
+          alias: input.target.alias ?? input.target.hostname,
+          hostname: input.target.hostname,
+          port: input.target.port,
+          username,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new SshCommandError({
+                command: ["cloud-sandbox"],
+                exitCode: null,
+                stderr: "",
+                message: cause.message,
+                cause,
+              }),
+          ),
+        );
+      if (password === undefined) {
+        return yield* new SshInvalidTargetError({
+          message: "Saved Cloud Sandbox password is not available for this host.",
+        });
+      }
+      const connectionAlias = input.target.alias ?? input.target.hostname;
+      const installed = yield* SshOnboarding.installSshPublicKey({
+        host: input.target.hostname,
+        port: input.target.port,
+        username,
+        password,
+        writeSshConfig: input.writeSshConfig ?? true,
+        alias: input.alias ?? connectionAlias,
+        connectionAlias,
+      });
+      if (
+        installed.verifiedBatchMode &&
+        installed.configWarningCode === undefined &&
+        input.removeStoredPassword !== false
+      ) {
+        yield* sandbox.clear(input.target).pipe(Effect.ignore);
+      }
+      return installed;
+    }, Effect.provide(runtimeContext)),
     ensureEnvironment: Effect.fn("desktop.ssh.ensureEnvironment")(
       function* (target, ensureOptions) {
-        const { password, ...options } = ensureOptions ?? {};
-        return yield* manager.ensureEnvironment(target, {
-          ...options,
-          // A typed password is the user asking for a fresh attempt even while the host is in
-          // its unreachable backoff. Resolving the sandbox callback never bypasses the breaker.
-          ...(password === undefined ? {} : { bypassUnreachableBackoff: true }),
-          passwordForTarget: (resolved) =>
-            password === undefined
-              ? sandbox.passwordFor(resolved).pipe(
-                  Effect.map((value) =>
-                    value === undefined ? undefined : { value, source: "cloud-sandbox" as const },
-                  ),
-                  Effect.orElseSucceed(() => undefined),
-                )
-              : Effect.succeed({ value: password, source: "manual" as const }),
+        const { password, expectedHostname, disableCloudSandboxPassword, ...options } =
+          ensureOptions ?? {};
+        const expectedHostnameMismatch = (resolvedHostname: string) =>
+          new SshInvalidTargetError({
+            message: `[${SshOnboardingErrorCode.targetHostnameDrift}] SSH target ${target.alias || target.hostname} resolved to ${resolvedHostname}, but ${expectedHostname ?? ""} was verified. Re-probe and try again.`,
+          });
+        const connectionAlias = target.alias.trim() || target.hostname.trim();
+        const pendingInstallRef = yield* Ref.make<{
+          readonly password: Redacted.Redacted<string>;
+          readonly hostname: string;
+          readonly port: number | null;
+          readonly username: string | null;
+          readonly connectionAlias: string;
+        } | null>(null);
+        const sessionPasswordPrompt = SshAuth.SshPasswordPrompt.of({
+          isAvailable: true,
+          request: Effect.fn("SshAuth.SshPasswordPrompt.request")(function* (request) {
+            const resolution = yield* prompts.requestWithOptions(request).pipe(
+              Effect.tap((resolution) =>
+                Ref.set(
+                  pendingInstallRef,
+                  resolution.installPublicKey &&
+                    request.canInstallPublicKey !== false &&
+                    resolution.password.length > 0
+                    ? {
+                        password: Redacted.make(resolution.password),
+                        hostname: resolution.hostname || request.hostname || target.hostname,
+                        port: resolution.port ?? request.port ?? target.port ?? null,
+                        username:
+                          resolution.username ?? request.username ?? target.username ?? null,
+                        connectionAlias,
+                      }
+                    : null,
+                ),
+              ),
+              Effect.mapError(toSshPasswordPromptError),
+            );
+            return resolution.password;
+          }),
         });
+        const run = Effect.gen(function* () {
+          if (expectedHostname !== undefined && expectedHostname.trim().length > 0) {
+            const resolvedForGuard = yield* resolveSshTarget(target.alias || target.hostname, {
+              username: target.username,
+              port: target.port,
+            });
+            if (!sshResolvedHostnameMatches(expectedHostname, resolvedForGuard.hostname)) {
+              return yield* expectedHostnameMismatch(resolvedForGuard.hostname);
+            }
+          }
+          const bootstrap = yield* manager.ensureEnvironment(target, {
+            ...options,
+            // A typed password is the user asking for a fresh attempt even while the host is in
+            // its unreachable backoff. Resolving the sandbox callback never bypasses the breaker.
+            ...(password === undefined ? {} : { bypassUnreachableBackoff: true }),
+            passwordForTarget: Effect.fn("desktop.ssh.passwordForTarget")(function* (resolved) {
+              return yield* resolveSshConnectionPassword({
+                target,
+                ...(expectedHostname === undefined ? {} : { expectedHostname }),
+                ...(password === undefined ? {} : { password }),
+                ...(disableCloudSandboxPassword === undefined
+                  ? {}
+                  : { disableCloudSandboxPassword }),
+                resolved,
+                sandboxPasswordFor: (resolvedTarget) =>
+                  sandbox.passwordFor(resolvedTarget).pipe(Effect.orElseSucceed(() => undefined)),
+              });
+            }),
+          });
+          const pendingInstall = yield* Ref.getAndSet(pendingInstallRef, null);
+          if (pendingInstall !== null) {
+            const systemUser = yield* HostProcess.Username;
+            const effectiveUser =
+              pendingInstall.username ??
+              bootstrap.target.username ??
+              target.username ??
+              systemUser?.trim() ??
+              null;
+            const effectiveHost = pendingInstall.hostname || bootstrap.target.hostname;
+            const effectivePort = pendingInstall.port ?? bootstrap.target.port ?? target.port ?? 22;
+            const aliasInspection = yield* inspectSshConfigAlias(pendingInstall.connectionAlias, {
+              username: effectiveUser,
+              port: effectivePort,
+            });
+            if (!aliasInspection.ok || aliasInspection.usesSshConfigProxy) {
+              yield* Effect.logWarning("desktop.ssh.postLoginKeyInstall.blocked", {
+                host: effectiveHost,
+                port: effectivePort,
+                connectionAlias: pendingInstall.connectionAlias,
+                ok: aliasInspection.ok,
+                usesSshConfigProxy: aliasInspection.usesSshConfigProxy,
+              });
+            } else if (
+              effectiveUser !== null &&
+              effectiveHost.length > 0 &&
+              sshResolvedHostnameMatches(expectedHostname, effectiveHost)
+            ) {
+              yield* SshOnboarding.installSshPublicKey({
+                host: effectiveHost,
+                port: effectivePort,
+                username: effectiveUser,
+                password: pendingInstall.password,
+                writeSshConfig: false,
+                connectionAlias: pendingInstall.connectionAlias,
+              }).pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("desktop.ssh.postLoginKeyInstall.failed", {
+                    host: effectiveHost,
+                    port: effectivePort,
+                    cause,
+                  }),
+                ),
+                Effect.ignore,
+              );
+            }
+          }
+          return bootstrap;
+        });
+        return yield* run.pipe(
+          Effect.provideService(SshAuth.SshPasswordPrompt, sessionPasswordPrompt),
+          Effect.provideService(SshAuth.SshHostKeyPrompt, hostKeyPrompt),
+          Effect.provide(runtimeContext),
+          Effect.ensuring(Ref.set(pendingInstallRef, null)),
+        );
       },
-      Effect.provideService(SshAuth.SshPasswordPrompt, passwordPrompt),
-      Effect.provide(runtimeContext),
     ),
     finishTunnelClaim: manager.finishTunnelClaim,
     disconnectEnvironment: Effect.fn("desktop.ssh.disconnectEnvironment")(
@@ -230,6 +515,7 @@ export const make = Effect.gen(function* () {
         return yield* manager.disconnectEnvironment(target);
       },
       Effect.provideService(SshAuth.SshPasswordPrompt, passwordPrompt),
+      Effect.provideService(SshAuth.SshHostKeyPrompt, hostKeyPrompt),
       Effect.provide(runtimeContext),
     ),
     closeAllTunnels: manager.closeAllTunnels,

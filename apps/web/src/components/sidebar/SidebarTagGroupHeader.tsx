@@ -16,7 +16,7 @@ import { Button } from "../ui/button";
 
 export const TAG_GROUP_DROP_PREFIX = "tag-group-drop:";
 
-export function tagGroupDroppableId(groupKey: string): string {
+function tagGroupDroppableId(groupKey: string): string {
   return `${TAG_GROUP_DROP_PREFIX}${groupKey}`;
 }
 

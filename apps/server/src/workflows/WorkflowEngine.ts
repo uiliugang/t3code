@@ -31,6 +31,7 @@ import * as Stream from "effect/Stream";
 import { DurableDeferred, WorkflowEngine } from "effect/workflow";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
+  type PullRequestDetail,
   type PullRequestListCursors,
   type WorkflowRunProgress,
   type WorkflowRunsUpdate,
@@ -92,6 +93,7 @@ const STOP_RETRY_EVERY = Duration.seconds(30);
 // A remote peer may need time both to answer its probe and to start an MCP session.
 const STOP_TIMEOUT = Duration.seconds(30);
 const STOP_CONCURRENCY = 4;
+const WATCH_CONCURRENCY = 4;
 const LOOK_EVERY = Duration.minutes(1);
 const LOOK_AT_MOST = 100;
 const DEFAULT_SIGNAL_TTL = Duration.days(7);
@@ -155,6 +157,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       list: plain(trackers.pullRequests.list),
       listPage: plain(trackers.pullRequests.listPage),
       read: plain(trackers.pullRequests.read),
+      ...(trackers.pullRequests.watch === undefined
+        ? {}
+        : { watch: plain(trackers.pullRequests.watch) }),
       comment: plain(trackers.pullRequests.comment),
       act: plain(trackers.pullRequests.act),
     },
@@ -660,6 +665,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   /** End each wait on a pull request that has got where the wait wanted it. */
   const fireWatches = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const due: Array<{
+      readonly wait: WorkflowStore.WaitRow;
+      readonly id: string;
+      readonly watch: PullRequestWatch;
+    }> = [];
     for (const wait of yield* store.watches) {
       const watched = WorkflowStore.jsonValue(wait.watch_json ?? "null");
       // An agent's turn is watched by a fiber of its own, started again here after a reload.
@@ -671,32 +681,68 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const last = lookedAt.get(id);
       if (last !== undefined && now - last < Duration.toMillis(LOOK_EVERY)) continue;
       lookedAt.set(id, now);
-      const watch = watched as unknown as PullRequestWatch;
-      yield* forge.pullRequests.read(watch.pullRequest as PullRequestAddress).pipe(
-        // Each look keeps where the pull request stands on the wait's own step.
-        Effect.provideContext(stepReferences(store, wait.run_id, wait.name)),
-        Effect.flatMap(
-          Effect.fnUntraced(function* (detail) {
-            const standing = standingOf(detail);
-            // How long the host has listed no checks, not how long the wait is open: a push can
-            // clear the list for a moment in the middle of a long wait.
-            if (standing.checks !== "none") noChecksSince.delete(id);
-            else if (!noChecksSince.has(id)) noChecksSince.set(id, now);
-            const without = now - (noChecksSince.get(id) ?? now);
-            if (!isSettled(watch.until, standing, without)) return;
-            const woke = { expired: false, value: standing };
-            if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
-            lookedAt.delete(id);
-            noChecksSince.delete(id);
-            yield* wake(wait, woke);
-          }),
-        ),
-        // The wait's own timeout is what ends a wait on something that cannot be read.
-        Effect.catch((error) =>
-          Effect.logWarning("A workflow could not look at a pull request", { wait: id, error }),
-        ),
-      );
+      due.push({ wait, id, watch: watched as unknown as PullRequestWatch });
     }
+    yield* Effect.forEach(
+      due,
+      Effect.fnUntraced(function* ({ wait, id, watch }) {
+        const settleWithDetail = Effect.fnUntraced(function* (detail: PullRequestDetail) {
+          const standing = standingOf(detail);
+          // How long the host has listed no checks, not how long the wait is open: a push can
+          // clear the list for a moment in the middle of a long wait.
+          if (standing.checks !== "none") noChecksSince.delete(id);
+          else if (!noChecksSince.has(id)) noChecksSince.set(id, now);
+          const without = now - (noChecksSince.get(id) ?? now);
+          if (!isSettled(watch.until, standing, without)) return;
+          const woke = { expired: false, value: standing };
+          if (!(yield* store.waitSignalled(wait.run_id, wait.name, woke))) return;
+          lookedAt.delete(id);
+          noChecksSince.delete(id);
+          yield* wake(wait, woke);
+        });
+        const address = watch.pullRequest as PullRequestAddress;
+        const poll =
+          forge.pullRequests.watch === undefined
+            ? forge.pullRequests.read(address).pipe(Effect.flatMap(settleWithDetail))
+            : forge.pullRequests.watch(address, watch.until).pipe(
+                Effect.flatMap(
+                  Effect.fnUntraced(function* (reading) {
+                    if (reading._tag === "detail") {
+                      yield* settleWithDetail(reading.detail);
+                      return;
+                    }
+                    if (watch.until !== "checks" || reading.checks === null) return;
+                    if (reading.checks !== "none") {
+                      noChecksSince.delete(id);
+                      return;
+                    }
+                    if (!noChecksSince.has(id)) noChecksSince.set(id, now);
+                    const without = now - (noChecksSince.get(id) ?? now);
+                    if (
+                      !isSettled(
+                        watch.until,
+                        { state: "open", checks: reading.checks, mergeability: "unknown", url: "" },
+                        without,
+                      )
+                    ) {
+                      return;
+                    }
+                    // No-checks grace period elapsed: read full detail once to confirm and wake.
+                    yield* settleWithDetail(yield* forge.pullRequests.read(address));
+                  }),
+                ),
+              );
+        yield* poll.pipe(
+          // Each look keeps where the pull request stands on the wait's own step.
+          Effect.provideContext(stepReferences(store, wait.run_id, wait.name)),
+          // The wait's own timeout is what ends a wait on something that cannot be read.
+          Effect.catch((error) =>
+            Effect.logWarning("A workflow could not look at a pull request", { wait: id, error }),
+          ),
+        );
+      }),
+      { concurrency: WATCH_CONCURRENCY, discard: true },
+    );
   }).pipe(Effect.withSpan("Workflows.fireWatches"));
 
   const hooks = yield* Effect.forEach(

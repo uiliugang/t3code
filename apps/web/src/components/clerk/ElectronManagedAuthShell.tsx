@@ -1,11 +1,13 @@
 import { passkeys } from "@clerk/electron/passkeys";
 import { ClerkProvider } from "@clerk/electron/react";
 import { useClerk } from "@clerk/react";
+import { clerkUIScriptUrl } from "@clerk/react/internal";
 import { useEffect, type ReactNode } from "react";
 
 import { ManagedRelayAuthProvider } from "../../cloud/managedAuth";
 import { clerkAppearance } from "./clerkAppearance";
 import { subscribeClerkSafeStorageRecovery } from "./clerkLoadFailure";
+import { preloadClerkScript } from "./preloadClerkScript";
 
 function ElectronSafeStorageClerkRecovery() {
   const clerk = useClerk();
@@ -26,6 +28,7 @@ export default function ElectronManagedAuthShell({
   readonly publishableKey: string;
   readonly children: ReactNode;
 }) {
+  preloadClerkScript(clerkUIScriptUrl({ publishableKey }));
   return (
     <ClerkProvider appearance={clerkAppearance} publishableKey={publishableKey} passkeys={passkeys}>
       <ElectronSafeStorageClerkRecovery />

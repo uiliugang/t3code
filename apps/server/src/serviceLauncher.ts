@@ -521,9 +521,16 @@ async function startOnlineDatabaseBackup(
     if (mode.toLowerCase() !== "wal") throw new Error(`journal_mode is ${mode}, not wal.`);
     snapshot.exec("BEGIN");
     snapshot.prepare("SELECT count(*) FROM sqlite_schema").get();
+    const startedAt = performance.now();
+    process.stderr.write(
+      "[service-launcher] Backing up the database before the update. The server keeps running until the copy finishes.\n",
+    );
     const mainCopy = databaseBackupFile(stagingDir, "");
     await copyWithoutOpening(dbPath, mainCopy);
     await syncFile(mainCopy);
+    process.stderr.write(
+      `[service-launcher] Copied the database in ${((performance.now() - startedAt) / 1000).toFixed(1)}s. Stopping the server to finish the update.\n`,
+    );
   } catch (cause) {
     release();
     return fallBack(cause);

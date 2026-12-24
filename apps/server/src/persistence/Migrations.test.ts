@@ -453,18 +453,18 @@ describe("runMigrations", () => {
   );
 
   it.effect(
-    "drops orchestration_v2_projection_threads_active_group_idx in migration 202 and ignores legacy $.group payloads",
+    "drops orchestration_v2_projection_threads_active_group_idx in migration 207 and ignores legacy $.group payloads",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* runMigrations({ toMigrationInclusive: 200 });
+        yield* runMigrations({ toMigrationInclusive: 206 });
         const before = yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master
           WHERE type = 'index' AND name = 'orchestration_v2_projection_threads_active_group_idx'
         `;
         assert.strictEqual(before.length, 1);
 
-        yield* runMigrations({ toMigrationInclusive: 202 });
+        yield* runMigrations({ toMigrationInclusive: 207 });
         const after = yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master
           WHERE type = 'index' AND name = 'orchestration_v2_projection_threads_active_group_idx'

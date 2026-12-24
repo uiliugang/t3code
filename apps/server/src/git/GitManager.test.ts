@@ -747,6 +747,7 @@ function makeManager(input?: {
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
   gitConfigReads?: string[];
+  providerResolveCalls?: string[];
   defaultBranchRead?: Deferred.Deferred<void>;
   gitCommands?: string[];
   gitSpawnGate?: {
@@ -875,8 +876,9 @@ function makeManager(input?: {
             );
           },
           resolve: ({ cwd }) =>
-            Effect.suspend(() =>
-              input?.failProviderResolutionAfterCreate && created(providerCalls).length > 0
+            Effect.suspend(() => {
+              input?.providerResolveCalls?.push(cwd);
+              return input?.failProviderResolutionAfterCreate && created(providerCalls).length > 0
                 ? Effect.fail(
                     new SourceControlProviderFailure({
                       provider: provider.kind,
@@ -885,8 +887,8 @@ function makeManager(input?: {
                       detail: "Source control settings unavailable after creation.",
                     }),
                   )
-                : Effect.succeed(provider),
-            ),
+                : Effect.succeed(provider);
+            }),
           discover: Effect.succeed([]),
         }),
       ),
@@ -2047,7 +2049,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* runGit(cwd, ["remote", "add", "fork", "git@github.com:fork-owner/repo.git"]);
 
         const allBranches = [...branches, ...localBranches] as const;
+        const providerResolveCalls: string[] = [];
         const { manager } = yield* makeManager({
+          providerResolveCalls,
           providerScenario: {
             prListByHeadSelector: Object.fromEntries(
               allBranches.map((branch, index) => [
@@ -2087,6 +2091,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(spanCount("GitManager.branchPullRequest.branchRemoteConfigs")).toBe(1);
         expect(spanCount("GitManager.readRemoteUrl")).toBe(1);
         expect(spanCount("GitVcsDriver.readConfigValue")).toBe(0);
+        expect(providerResolveCalls).toEqual([]);
 
         // Changing branch.<name>.remote invalidates cached branchRemoteConfigs on freshGitState
         // and invalidateStatus.
@@ -2144,6 +2149,20 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             Effect.withTracer(tracer),
           );
         expect(spanCount("GitManager.branchPullRequest.branchRemoteConfigs")).toBe(4);
+        expect(providerResolveCalls).toEqual([]);
+
+        // Self-hosted/unrecognized origin remotes still fall back to registry resolution.
+        yield* runGit(cwd, [
+          "remote",
+          "set-url",
+          "origin",
+          "https://git.internal.example/owner/repo.git",
+        ]);
+        yield* manager.invalidateStatus(cwd);
+        yield* manager
+          .branchPullRequest({ cwd, branch: "feature/concurrent-local-1" })
+          .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true));
+        expect(providerResolveCalls.length).toBeGreaterThan(0);
       }),
   );
 
@@ -7192,6 +7211,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     { localBranch: "settled-head", expectedHead: "local", isOnPullRequestHead: true },
     { localBranch: "settled-moved", expectedHead: "local", isOnPullRequestHead: false },
     { localBranch: "checkout-race", expectedHead: "pull request", isOnPullRequestHead: true },
+    { localBranch: "deleted-worktree", expectedHead: "pull request", isOnPullRequestHead: true },
   ] as const)(
     "moves an existing PR branch into a new worktree only when nothing is lost ($localBranch)",
     ({ localBranch, expectedHead, isOnPullRequestHead }) =>
@@ -7284,13 +7304,19 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           },
         });
 
-        const preparing = yield* Effect.forkChild(
-          preparePullRequestThread(manager, {
-            cwd: repoDir,
-            reference: "88",
-            mode: "worktree",
-          }),
-        );
+        const prepare = preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: "88",
+          mode: "worktree",
+        });
+        const unmountedPath = NodePath.join(yield* makeTempDir("t3code-git-manager-"), "unmounted");
+        if (localBranch === "deleted-worktree") {
+          const deleted = yield* prepare;
+          NodeFS.rmSync(deleted.worktreePath as string, { recursive: true });
+          yield* runGit(repoDir, ["worktree", "add", "-b", "unmounted", unmountedPath]);
+          NodeFS.renameSync(unmountedPath, `${unmountedPath}-away`);
+        }
+        const preparing = yield* Effect.forkChild(prepare);
         if (localBranch === "checkout-race") {
           yield* Deferred.await(gate.reached);
           const checkout = yield* runGit(repoDir, ["checkout", "feature/pr-existing"], true);
@@ -7308,6 +7334,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           (yield* runGit(result.worktreePath as string, ["rev-parse", "HEAD"])).stdout.trim(),
         ).toBe(head);
         expect(result).toMatchObject({ branch: "feature/pr-existing", isOnPullRequestHead });
+        if (localBranch === "deleted-worktree") {
+          NodeFS.renameSync(`${unmountedPath}-away`, unmountedPath);
+          expect((yield* runGit(unmountedPath, ["branch", "--show-current"])).stdout.trim()).toBe(
+            "unmounted",
+          );
+        }
       }),
   );
 

@@ -1,12 +1,21 @@
 import * as Cause from "effect/Cause";
+import type { Atom } from "effect/reactivity";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { botLaneThreadIdFor, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   childThreadInputs: [] as EnvironmentThreadShell[],
+  shells: new Map<string, EnvironmentThreadShell>(),
+  connectedEnvironmentIdsAtom: null as unknown as Atom.Writable<readonly EnvironmentId[]>,
+  serverConfigsAtom: null as unknown as Atom.Writable<
+    ReadonlyMap<
+      EnvironmentId,
+      { readonly settings: { readonly botEnabled: boolean; readonly botThreadId: ThreadId | null } }
+    >
+  >,
   switchRef: (async () => undefined) as (input: unknown) => Promise<unknown>,
   threadActions: {} as Record<string, unknown>,
 }));
@@ -36,15 +45,57 @@ vi.mock(import("../../hooks/useThreadActions"), async (importOriginal) => ({
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   useChildThreadInputs: (() => state.childThreadInputs) as never,
+  readThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId }) =>
+    state.shells.get(scopedThreadKey(ref)) ?? null) as never,
 }));
 
+vi.mock(import("../../state/presentation"), async (importOriginal) => {
+  const original = await importOriginal();
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  state.connectedEnvironmentIdsAtom = EffectAtom.keepAlive(
+    EffectAtom.make<readonly EnvironmentId[]>([]),
+  );
+  return {
+    ...original,
+    environmentSummaries: {
+      ...original.environmentSummaries,
+      connectedEnvironmentIdsAtom: state.connectedEnvironmentIdsAtom,
+    },
+  };
+});
+
+vi.mock(import("../../state/server"), async (importOriginal) => {
+  const { Atom: EffectAtom } = await import("effect/reactivity");
+  state.serverConfigsAtom = EffectAtom.keepAlive(
+    EffectAtom.make<
+      ReadonlyMap<
+        EnvironmentId,
+        {
+          readonly settings: {
+            readonly botEnabled: boolean;
+            readonly botThreadId: ThreadId | null;
+          };
+        }
+      >
+    >(new Map()),
+  );
+  return {
+    ...(await importOriginal()),
+    environmentServerConfigsAtom: state.serverConfigsAtom as never,
+  };
+});
+
 import { render } from "../../../test/render";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useThreadLifecycle } from "./useThreadLifecycle";
 
 const environmentId = EnvironmentId.make("environment:test");
 
 function setup() {
   state.childThreadInputs = [];
+  state.shells = new Map();
+  appAtomRegistry.set(state.connectedEnvironmentIdsAtom, []);
+  appAtomRegistry.set(state.serverConfigsAtom, new Map());
   state.switchRef = async () => undefined;
   state.threadActions = {};
 }
@@ -108,6 +159,10 @@ function RestoreBranchHarness(props: {
   readonly onShortcuts?: (shortcuts: Shortcuts) => void;
   readonly resetLocalDispatch?: () => void;
   readonly setThreadError?: (threadId: ThreadId | null, error: string | null) => void;
+  readonly openRelatedTarget?: {
+    readonly environmentId?: EnvironmentId;
+    readonly threadId: ThreadId;
+  };
 }) {
   const lifecycle = useThreadLifecycle({
     ...props.thread,
@@ -165,6 +220,19 @@ function RestoreBranchHarness(props: {
       >
         Clear goal
       </button>
+      {props.openRelatedTarget ? (
+        <button
+          type="button"
+          onClick={() =>
+            void lifecycle.onOpenRelatedThreadStable(
+              props.openRelatedTarget!.threadId,
+              props.openRelatedTarget!.environmentId,
+            )
+          }
+        >
+          Open sender thread
+        </button>
+      ) : null}
     </>
   );
 }
@@ -321,5 +389,70 @@ it.each([{ switchThread: false, resets: 1 }])(
       expect(setThreadError).toHaveBeenLastCalledWith(threadA.activeThreadId, "clear failed"),
     );
     expect(resetLocalDispatch).toHaveBeenCalledTimes(resets);
+  },
+);
+
+it.each([
+  {
+    name: "active Bot router thread",
+    threadId: ThreadId.make("bot:router-1"),
+    archivedAt: null,
+    expectedPathname: "/bot",
+    expectedSearch: { env: environmentId },
+  },
+  {
+    name: "active Bot supervision lane thread",
+    threadId: botLaneThreadIdFor(ThreadId.make("thread:supervised")),
+    archivedAt: null,
+    expectedPathname: "/bot",
+    expectedSearch: {
+      env: environmentId,
+      view: "lanes",
+      lane: ThreadId.make("thread:supervised"),
+    },
+  },
+  {
+    name: "archived Bot router thread",
+    threadId: ThreadId.make("bot:router-1"),
+    archivedAt: "2026-12-23T10:00:00Z",
+    expectedPathname: `/${encodeURIComponent(environmentId)}/${encodeURIComponent("bot:router-1")}`,
+    expectedSearch: {},
+  },
+])(
+  "routes $name to its canonical page when opened from a related thread",
+  async ({ threadId, archivedAt, expectedPathname, expectedSearch }) => {
+    setup();
+    const botThreadId = ThreadId.make("bot:router-1");
+    appAtomRegistry.set(state.connectedEnvironmentIdsAtom, [environmentId]);
+    appAtomRegistry.set(
+      state.serverConfigsAtom,
+      new Map([[environmentId, { settings: { botEnabled: true, botThreadId } }]]),
+    );
+    state.shells.set(scopedThreadKey(scopeThreadRef(environmentId, threadId)), {
+      id: threadId,
+      environmentId,
+      title: "Bot",
+      archivedAt,
+      deletedAt: null,
+      lineage: { sideChat: false, parentThreadId: null, relationshipToParent: null },
+    } as EnvironmentThreadShell);
+
+    const current = threadInput("thread:worker", "main");
+    await using screen = await render(
+      <RestoreBranchHarness
+        thread={current}
+        currentRouteThreadKeyRef={{ current: current.routeThreadKey }}
+        refreshGitStatus={() => undefined}
+        focusComposer={() => undefined}
+        openRelatedTarget={{ environmentId, threadId }}
+      />,
+      { router: `/${encodeURIComponent(environmentId)}/thread:worker` },
+    );
+
+    await screen.getByRole("button", { name: "Open sender thread", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe(expectedPathname);
+      expect(screen.router?.state.location.search).toEqual(expectedSearch);
+    });
   },
 );

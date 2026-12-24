@@ -4,7 +4,7 @@ import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas
 import { repositoryGroupingKeyOf, type RepositoryIdentity } from "./environment.ts";
 import { ProjectIconColor } from "./project.ts";
 
-export function normalizeRepositoryPath(value: string): string {
+function normalizeRepositoryPath(value: string): string {
   const trimmed = value.trim();
   const isRoot = trimmed === "/" || trimmed === "\\" || /^[a-zA-Z]:[/\\]$/.test(trimmed);
   let normalized = trimmed;
@@ -36,8 +36,8 @@ export function resolveRepositoryKey(input: {
   return `folder:${input.environmentId}:${normalizeRepositoryPath(input.workspaceRoot)}`;
 }
 
-export const TAG_ID_MAX_LENGTH = 64;
-export const TAG_NAME_MAX_LENGTH = 40;
+const TAG_ID_MAX_LENGTH = 64;
+const TAG_NAME_MAX_LENGTH = 40;
 export const MAX_AUTO_SCRATCH_TAGS = 2;
 
 export const TagId = TrimmedNonEmptyString.check(Schema.isMaxLength(TAG_ID_MAX_LENGTH)).pipe(

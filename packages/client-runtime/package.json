@@ -88,6 +88,26 @@
       "types": "./src/contractLabels.ts",
       "default": "./src/contractLabels.ts"
     },
+    "./argument-rows": {
+      "types": "./src/argumentRows.ts",
+      "default": "./src/argumentRows.ts"
+    },
+    "./environment-matrix": {
+      "types": "./src/environmentMatrix.ts",
+      "default": "./src/environmentMatrix.ts"
+    },
+    "./mcp-server-form": {
+      "types": "./src/mcpServerForm.ts",
+      "default": "./src/mcpServerForm.ts"
+    },
+    "./typed-text": {
+      "types": "./src/typedText.ts",
+      "default": "./src/typedText.ts"
+    },
+    "./tools-matrix": {
+      "types": "./src/toolsMatrix.ts",
+      "default": "./src/toolsMatrix.ts"
+    },
     "./tools-settings": {
       "types": "./src/toolsSettings.ts",
       "default": "./src/toolsSettings.ts"
@@ -179,6 +199,10 @@
     "./side-thread": {
       "types": "./src/sideThread.ts",
       "default": "./src/sideThread.ts"
+    },
+    "./thread-origin": {
+      "types": "./src/threadOrigin.ts",
+      "default": "./src/threadOrigin.ts"
     },
     "./unconfirmed-side-chat-fork": {
       "types": "./src/unconfirmedSideChatFork.ts",
@@ -660,6 +684,10 @@
       "types": "./src/work-log/threadFeed.ts",
       "default": "./src/work-log/threadFeed.ts"
     },
+    "./work-log/run-folds": {
+      "types": "./src/work-log/runFolds.ts",
+      "default": "./src/work-log/runFolds.ts"
+    },
     "./work-log/presentation": {
       "types": "./src/work-log/presentation.ts",
       "default": "./src/work-log/presentation.ts"
@@ -875,6 +903,14 @@
     "./bot-ledger": {
       "types": "./src/botLedger.ts",
       "default": "./src/botLedger.ts"
+    },
+    "./environment-access": {
+      "types": "./src/environmentAccess.ts",
+      "default": "./src/environmentAccess.ts"
+    },
+    "./qr-code-path": {
+      "types": "./src/qrCodePath.ts",
+      "default": "./src/qrCodePath.ts"
     }
   },
   "scripts": {
@@ -896,7 +932,7 @@
     "@zip.js/zip.js": "2.25.0",
     "effect": "catalog:",
     "fflate": "0.8.3",
-    "gt-i18n": "12.0.0-samsara.21",
+    "gt-i18n": "12.0.0",
     "jszip": "3.10.1",
     "three": "0.180.0",
     "unbash": "^5.0.0"

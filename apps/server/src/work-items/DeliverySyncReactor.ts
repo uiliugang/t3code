@@ -252,14 +252,16 @@ export const layer = Layer.effect(
         scope: delivery.issue.repository,
         id: delivery.issue.id,
       };
-      let detail = yield* issues.read({
-        ...target,
-        includeTransitions: false,
-        ...(bypassIssueCache ? { forceRefresh: true } : {}),
-      });
+      const readIssueBasic = () =>
+        issues.read({
+          ...target,
+          includeTransitions: false,
+          ...(bypassIssueCache ? { forceRefresh: true } : {}),
+        });
       if (delivery.reopenRequest) {
         if (delivery.reopenRequest.scopeRevision !== scope.revision)
           return { kind: "skipped" } as const;
+        const detail = yield* readIssueBasic();
         const current = yield* items.get(item.id);
         if (current.version !== item.version) return { kind: "skipped" } as const;
         if (detail.stateCategory === "done")
@@ -289,12 +291,9 @@ export const layer = Layer.effect(
         onWritten?.(item);
         return { kind: "synced" } as const;
       }
-      const sourceThreads = yield* Effect.forEach(item.sources, (source) =>
-        threads.getThreadShell(source.threadId),
-      );
-      const planResults = releaseSkipped
-        ? []
-        : yield* Effect.forEach(
+      const readPlanResults = releaseSkipped
+        ? Effect.succeed([])
+        : Effect.forEach(
             delivery.evidence.planIds,
             (planId) =>
               mcm.read(planId, scope.changedServices, { forceRefresh }).pipe(
@@ -324,16 +323,12 @@ export const layer = Layer.effect(
               ),
             { concurrency: 2 },
           );
-      const releases = releaseSkipped
-        ? delivery.evidence.releases
-        : planResults.flatMap((entry) => entry.releases);
-      const missingPlans = releaseSkipped
-        ? []
-        : planResults.flatMap((entry) => (entry.missing === null ? [] : [entry.missing]));
-      const hadCompleteRelease = delivery.evidence.releases.length > 0;
-      const evidence = {
-        ...delivery.evidence,
-        pullRequests: yield* Effect.forEach(
+      const readPullRequests = Effect.gen(function* () {
+        if (scope.requiredPullRequests.length === 0) return [];
+        const sourceThreads = yield* Effect.forEach(item.sources, (source) =>
+          threads.getThreadShell(source.threadId),
+        );
+        return yield* Effect.forEach(
           scope.requiredPullRequests,
           (url) =>
             resolveRequiredPullRequestMerged(item, sourceThreads, url, forceRefresh).pipe(
@@ -346,7 +341,24 @@ export const layer = Layer.effect(
               })),
             ),
           { concurrency: 2 },
-        ),
+        );
+      });
+      // Issue, MCM plan, and PR state reads are independent on the normal confirmed path.
+      const [initialDetail, planResults, pullRequests] = yield* Effect.all(
+        [readIssueBasic(), readPlanResults, readPullRequests],
+        { concurrency: "unbounded" },
+      );
+      let detail = initialDetail;
+      const releases = releaseSkipped
+        ? delivery.evidence.releases
+        : planResults.flatMap((entry) => entry.releases);
+      const missingPlans = releaseSkipped
+        ? []
+        : planResults.flatMap((entry) => (entry.missing === null ? [] : [entry.missing]));
+      const hadCompleteRelease = delivery.evidence.releases.length > 0;
+      const evidence = {
+        ...delivery.evidence,
+        pullRequests,
         releases,
       };
       if (

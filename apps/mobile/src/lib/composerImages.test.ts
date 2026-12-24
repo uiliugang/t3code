@@ -240,6 +240,7 @@ describe("native pasted image cleanup", () => {
 
     expect(attachments).toHaveLength(1);
     expect(manipulator.manipulate).toHaveBeenCalledTimes(1);
+    expect(manipulator.manipulate).toHaveBeenCalledWith(uri, undefined);
     const context = manipulator.manipulate.mock.results[0]?.value as {
       resize: ReturnType<typeof vi.fn>;
     };

@@ -101,6 +101,10 @@ export class WorkItemService extends Context.Service<
     readonly listActiveFull: (
       limit?: number,
     ) => Effect.Effect<ReadonlyArray<WorkItem>, WorkItemError>;
+    /** Unarchived delivery items only, so plain Todos never crowd the supervision window. */
+    readonly listActiveDeliveries: (
+      limit?: number,
+    ) => Effect.Effect<ReadonlyArray<WorkItem>, WorkItemError>;
     /** Unarchived zero-form Todos, filtered in SQL so delivery items never crowd them out. */
     readonly listTodos: (input: {
       readonly projectId?: ProjectId | undefined;
@@ -304,6 +308,14 @@ const make = Effect.gen(function* () {
     const rows = yield* sql<{
       item_json: string;
     }>`SELECT item_json FROM work_items WHERE json_extract(item_json, '$.archived') = 0 ORDER BY updated_at DESC, id DESC LIMIT ${limit ?? 100}`;
+    return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
+  }, Effect.mapError(persistenceError));
+  const listActiveDeliveries = Effect.fn("WorkItemService.listActiveDeliveries")(function* (
+    limit?: number,
+  ) {
+    const rows = yield* sql<{
+      item_json: string;
+    }>`SELECT item_json FROM work_items WHERE json_extract(item_json, '$.archived') = 0 AND json_extract(item_json, '$.delivery') IS NOT NULL ORDER BY updated_at DESC, id DESC LIMIT ${limit ?? 501}`;
     return yield* Effect.forEach(rows, (row) => decodeItem(row.item_json));
   }, Effect.mapError(persistenceError));
   const listTodos = Effect.fn("WorkItemService.listTodos")(function* (input: {
@@ -1722,6 +1734,7 @@ const make = Effect.gen(function* () {
     associateIssue,
     recordDelivery,
     listActiveFull,
+    listActiveDeliveries,
     listTodos,
     attachTodoThread,
     archiveTodo,

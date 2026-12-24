@@ -1,9 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  createTagAtoms,
-  getTagsForRepositoryKey,
-  type MergedTagRegistry,
-} from "@t3tools/client-runtime/state/tags";
+import { createTagAtoms, type MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import { resolveRepositoryKey, type ProjectIconColor } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 
@@ -17,7 +13,7 @@ export const tagAtoms = createTagAtoms(connectionAtomRuntime, {
   primaryEnvironmentIdAtom,
 });
 
-export const mergedTagRegistryAtom = tagAtoms.makeMergedRegistryAtom(
+const mergedTagRegistryAtom = tagAtoms.makeMergedRegistryAtom(
   environmentSummaries.connectedEnvironmentIdsAtom,
 );
 
@@ -60,8 +56,6 @@ export function resolveProjectRepositoryKey(
     repositoryIdentity: project.repositoryIdentity,
   });
 }
-
-export { getTagsForRepositoryKey };
 
 const TAG_DEFAULT_COLORS: ReadonlyArray<ProjectIconColor> = [
   "blue",

@@ -99,6 +99,7 @@ const makeLayerGuest = () => {
           hostname: "env.t3.test",
           origin: null,
           protocol: "http2",
+          connectedOrConfiguredAt: Effect.succeed(0),
         }),
       }),
     ),

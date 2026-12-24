@@ -66,10 +66,12 @@ export function SidebarUpdateReleaseNotes({
   shell,
   state,
   tooltip,
+  embedded = false,
 }: {
   readonly shell: DesktopUpdateShell | undefined;
   readonly state: DesktopUpdateState;
   readonly tooltip?: ReactNode;
+  readonly embedded?: boolean;
 }) {
   const language = useClientSettings((settings) => settings.uiLanguage);
   const gt = useGT();
@@ -81,16 +83,30 @@ export function SidebarUpdateReleaseNotes({
   )?.releasedAt;
 
   return (
-    <div className="flex max-h-[calc(var(--available-height)-0.5rem)] min-h-0 w-fit max-w-[min(24rem,calc(100vw-2rem))] flex-col text-left text-pretty">
-      <div className="shrink-0 px-1">
-        <div className="text-sm leading-5 font-medium">{getDesktopUpdateCardTitle(state, m)}</div>
-        {version ? (
-          <div className="mt-0.5 text-xs leading-4 text-muted-foreground">
-            {releasedAt ? `${version} · ${formatReleaseAge(releasedAt, language)}` : version}
-          </div>
-        ) : null}
-      </div>
-      <div className="min-h-0 max-h-[min(28rem,calc(100vh-6rem))] overflow-y-auto px-1 pt-3 pb-1">
+    <div
+      className={
+        embedded
+          ? "flex min-h-0 w-full flex-col text-left text-pretty"
+          : "flex max-h-[calc(var(--available-height)-0.5rem)] min-h-0 w-fit max-w-[min(24rem,calc(100vw-2rem))] flex-col text-left text-pretty"
+      }
+    >
+      {embedded ? null : (
+        <div className="shrink-0 px-1">
+          <div className="text-sm leading-5 font-medium">{getDesktopUpdateCardTitle(state, m)}</div>
+          {version ? (
+            <div className="mt-0.5 text-xs leading-4 text-muted-foreground">
+              {releasedAt ? `${version} · ${formatReleaseAge(releasedAt, language)}` : version}
+            </div>
+          ) : null}
+        </div>
+      )}
+      <div
+        className={
+          embedded
+            ? "px-1 pt-2 pb-1"
+            : "min-h-0 max-h-[min(28rem,calc(100vh-6rem))] overflow-y-auto px-1 pt-3 pb-1"
+        }
+      >
         {state.releaseNotes.map((releaseNote, index) => {
           const releaseUrl = getDesktopUpdateReleaseUrl(releaseNote.version);
           const omittedItemCount = Math.max(0, releaseNote.totalItems - releaseNote.items.length);

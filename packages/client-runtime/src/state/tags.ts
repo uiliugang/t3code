@@ -34,7 +34,7 @@ import {
   withEnvironmentRpcPermissions,
 } from "./runtime.ts";
 
-export const EMPTY_TAG_REGISTRY_SNAPSHOT: TagRegistrySnapshot = Object.freeze({
+const EMPTY_TAG_REGISTRY_SNAPSHOT: TagRegistrySnapshot = Object.freeze({
   tags: [],
   repositoryTags: [],
 });
@@ -181,15 +181,15 @@ function generateUuidV4(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export function generateTagId(): TagId {
+function generateTagId(): TagId {
   return TagId.make(generateUuidV4());
 }
 
-export function generateTagCommandId(): CommandId {
+function generateTagCommandId(): CommandId {
   return CommandId.make(generateUuidV4());
 }
 
-export function makeTagMutationTimestamp(nowMs?: number): IsoDateTime {
+function makeTagMutationTimestamp(nowMs?: number): IsoDateTime {
   const dateTime =
     nowMs === undefined
       ? // oxlint-disable-next-line effecttsgo/global-date -- client mutation stamps run outside Effect services.

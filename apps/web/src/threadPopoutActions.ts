@@ -1,16 +1,12 @@
-import { botLaneTargetThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { type M, msg } from "gt-react";
 
 import { toastManager } from "./components/ui/toast";
 
-import { isBotThread } from "./lib/bot";
+import { readLoadedBotThreadState, resolveThreadNavigationRouteNow } from "./lib/botThreadRoute";
 import { useOwnerWindow } from "./lib/ownerWindow";
-import { appAtomRegistry } from "./rpc/atomRegistry";
-import { readThreadShell } from "./state/entities";
-import { environmentServerConfigsAtom } from "./state/server";
 import { closeThreadPopout, openThreadPopout, useThreadPopoutStore } from "./threadPopoutStore";
-import { buildThreadRouteParams } from "./threadRoutes";
 
 /** Opens the thread in its own window. A failure leaves the thread where it is and says so. */
 export function popOutThread(threadRef: ScopedThreadRef, m: M): void {
@@ -31,33 +27,8 @@ export function navigateReturnedThread(
   navigate: ReturnType<typeof useNavigate>,
   threadRef: ScopedThreadRef,
 ): void {
-  const shell = readThreadShell(threadRef);
-  const serverConfigs = appAtomRegistry.get(environmentServerConfigsAtom);
-  const isBot = isBotThread(
-    {
-      environmentId: threadRef.environmentId,
-      id: threadRef.threadId,
-      archivedAt: shell?.archivedAt ?? null,
-    },
-    serverConfigs,
-  );
-  if (isBot) {
-    const laneTargetThreadId = botLaneTargetThreadId(threadRef.threadId);
-    if (laneTargetThreadId !== null) {
-      void navigate({
-        to: "/bot",
-        search: {
-          env: threadRef.environmentId,
-          view: "lanes",
-          lane: laneTargetThreadId,
-        },
-      });
-      return;
-    }
-    void navigate({ to: "/bot", search: { env: threadRef.environmentId } });
-    return;
-  }
-  void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
+  const thread = readLoadedBotThreadState(threadRef);
+  void navigate(resolveThreadNavigationRouteNow(threadRef, thread));
 }
 
 /**
@@ -73,7 +44,8 @@ export function useReturnToMainWindow(): (() => void) | null {
   );
   if (threadRef === undefined) return null;
   return () => {
+    const thread = readLoadedBotThreadState(threadRef);
     closeThreadPopout(threadRef);
-    navigateReturnedThread(navigate, threadRef);
+    void navigate(resolveThreadNavigationRouteNow(threadRef, thread));
   };
 }

@@ -304,17 +304,13 @@ function resolveAntigravityModel(input: {
   readonly model: string | null | undefined;
   readonly defaultModel?: string | undefined;
 }): string | undefined {
-  const modelConfig = input.configOptions.find((option) => option.id === "model");
-  const current = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
   if (input.model && input.model !== ANTIGRAVITY_DEFAULT_MODEL) return input.model;
-  if (!input.defaultModel) return current;
+  if (!input.defaultModel) return undefined;
   const listed = antigravityModelOptions(input.configOptions).map((option) => option.value);
   // A 1.3 ID also sets a thinking level, so the alias selects the family the picker shows.
-  return (
-    (listed.includes(input.defaultModel)
-      ? input.defaultModel
-      : legacyAntigravityFamily(listed, input.defaultModel)) ?? current
-  );
+  return listed.includes(input.defaultModel)
+    ? input.defaultModel
+    : legacyAntigravityFamily(listed, input.defaultModel);
 }
 
 /** Never replace a saved selection with the default returned by a cold resume. */
@@ -322,7 +318,7 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
   function* <E>(input: {
     readonly runtime: Pick<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
-      "getConfigOptions" | "setModel" | "setConfigOption"
+      "getConfigOptions" | "setConfigOption"
     > & {
       readonly configOptionChanges?: AcpSessionRuntime.AcpSessionRuntime["Service"]["configOptionChanges"];
     };
@@ -369,7 +365,7 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       model: input.model,
       defaultModel: input.defaultModel,
     });
-    if (resolved === undefined || (!explicit && resolved === current)) return current;
+    if (resolved === undefined) return current;
     const listed = antigravityModelOptions(configOptions).map((option) => option.value);
     if (listed.length === 0) {
       return yield* Effect.fail(
@@ -381,26 +377,16 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
         ),
       );
     }
-    const legacyFamily = listed.includes(resolved)
-      ? undefined
-      : legacyAntigravityFamily(listed, resolved);
-    if (legacyFamily !== undefined) {
-      yield* input.runtime
-        .setConfigOption("model", resolved, { allowUnlistedValue: true })
-        .pipe(Effect.mapError(input.mapError));
-      return legacyFamily;
-    }
-    if (!listed.includes(resolved)) {
-      return yield* Effect.fail(
-        input.mapError(
-          EffectAcpErrors.AcpRequestError.invalidParams(
-            `Antigravity model '${resolved}' is unavailable for this Google account. Select an available model.`,
-          ),
-        ),
-      );
-    }
-    yield* input.runtime.setModel(resolved).pipe(Effect.mapError(input.mapError));
-    return resolved;
+    const unlisted = !listed.includes(resolved);
+    yield* input.runtime
+      .setConfigOption("model", resolved, {
+        // A live session keeps the list it opened with, so agy decides on models added since.
+        allowUnlistedValue: unlisted,
+        // agy can advertise a current model it has not bound yet, and then fails the first prompt.
+        resendCurrentValue: true,
+      })
+      .pipe(Effect.mapError(input.mapError));
+    return unlisted ? (legacyAntigravityFamily(listed, resolved) ?? resolved) : resolved;
   },
 );
 

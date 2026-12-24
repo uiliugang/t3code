@@ -9,6 +9,7 @@ import { decodeHTML, decodeHTMLAttribute } from "entities";
 import { find, html as htmlSchema, svg as svgSchema } from "property-information";
 import { resolveCodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { resolveCodexFileCitationLink } from "@t3tools/shared/codexFileCitations";
+import { blankCodexQuestionFences } from "@t3tools/shared/codexQuestionBlocks";
 import type { ReferenceAutolink } from "@t3tools/client-runtime/source-control-clients";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { resolveChangeRequestMediaUrl } from "@t3tools/client-runtime/pull-request-references";
@@ -75,6 +76,8 @@ export interface WordsHastOptions {
   readonly escapeHtml: boolean;
   /** `★ Insight ───` blocks render as insight callouts. */
   readonly insights: boolean;
+  /** An agent's reply: a Codex question block that ends it renders without its `:::` lines. */
+  readonly questions?: boolean;
   readonly extensions: MarkdownExtensions;
 }
 
@@ -1557,8 +1560,9 @@ function applyFootnoteMode(hast: Root, mode: NonNullable<MarkdownExtensions["foo
 }
 
 /** ChatMarkdown's sanitized hast for `text`, rendered by Words. */
-export function wordsHast(text: string, options: WordsHastOptions): Root {
+export function wordsHast(markdown: string, options: WordsHastOptions): Root {
   const { extensions } = options;
+  const text = options.questions === true ? blankCodexQuestionFences(markdown) : markdown;
   const mathEnabled = options.math && !extensions.userMessage;
   const renderOptions: RenderOptions = {
     math: mathEnabled,
@@ -1720,7 +1724,7 @@ export function markdownTree(
 
 /** The formulas Words reads in `text`, as source offsets, for editors that keep math as source. */
 export function markdownMathRanges(text: string): Array<{ start: number; end: number }> {
-  if (!/[$\\]|(?:`{3,}|~{3,})[ \t]*math\b/.test(text)) return [];
+  if (!/[$\\]|(?:(?<!`)`{3,}|(?<!~)~{3,})[ \t]*math\b/.test(text)) return [];
   return mathRanges(parse(text, { math: true, texDelimiters: true }));
 }
 

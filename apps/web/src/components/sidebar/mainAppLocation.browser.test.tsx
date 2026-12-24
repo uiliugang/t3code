@@ -101,4 +101,16 @@ describe("main app return location", () => {
     router.history.forward();
     await vi.waitFor(() => expect(router.state.location.pathname).toBe(otherThreadPath));
   });
+
+  it("rolls back mainAppHref when a transient thread route replace-redirects to /bot", async () => {
+    await using screen = await render(<ReturnControls />, { router: THREAD_PATH });
+    const router = screen.router!;
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+
+    await settled(router, router.navigate({ href: "/environment-one/bot:router-1" }));
+    await settled(router, router.navigate({ href: "/bot?env=environment-one", replace: true }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe(THREAD_PATH));
+  });
 });

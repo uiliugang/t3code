@@ -68,8 +68,6 @@ export interface SettingsSearchItem {
   readonly macOnly?: boolean;
   readonly releaseChannelOnly?: boolean;
   readonly secretProvidersOnly?: boolean;
-  /** Shown when Tools is available on a connected environment. */
-  readonly mcpGatewayOnly?: boolean;
   /** Shown only where some environment has the assistant (Bot) on. */
   readonly botOnly?: boolean;
   /** Shown only where some environment has Meituan integration on. */
@@ -83,6 +81,7 @@ export interface SettingsSearchItem {
   readonly managedTunnelOnly?: boolean;
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
+  readonly deleteOldToolCallsOnly?: boolean;
   readonly spotlightExclusionOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
@@ -99,12 +98,12 @@ export interface SettingsSearchAvailability {
   readonly managedTunnelActive?: boolean;
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
+  readonly hasDeleteOldToolCallsEnvironment?: boolean;
   readonly hasSpotlightExclusionEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
-  readonly hasMcpGatewayEnvironment?: boolean;
   readonly hasBotEnvironment?: boolean;
   readonly hasMeituanIntegrationEnvironment?: boolean;
 }
@@ -205,17 +204,16 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
 
 /**
  * Sidebar groups. Bot is always listed so the page can explain and enable the assistant; Secrets
- * shows only when some environment's server enables secret providers, Tools when an environment
- * has MCP servers to manage or the Labs gateway on, and Meituan integration only when enabled.
+ * shows only when some environment's server enables secret providers, and Meituan integration
+ * only when enabled.
  */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
-  hasMcpGatewayEnvironment: boolean,
   _hasBotEnvironment?: boolean,
   hasMeituanIntegrationEnvironment = false,
 ) {
   return NAV_GROUPS_BY_AVAILABILITY[
-    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}${hasMeituanIntegrationEnvironment ? 1 : 0}`
+    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMeituanIntegrationEnvironment ? 1 : 0}`
   ]!;
 }
 
@@ -227,27 +225,21 @@ const navGroupsWithout = (hidden: ReadonlySet<string>) =>
 
 const navGroupsFor = (
   secretProviders: boolean,
-  mcpGateway: boolean,
   meituanIntegration: boolean,
 ): ReturnType<typeof navGroupsWithout> =>
   navGroupsWithout(
     new Set([
       ...(secretProviders ? [] : ["/settings/secrets"]),
-      ...(mcpGateway ? [] : ["/settings/tools"]),
       ...(meituanIntegration ? [] : ["/settings/meituan"]),
     ]),
   );
 
 /** Built once per combination, so the sidebar gets a stable list. */
 const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navGroupsWithout>>> = {
-  "000": navGroupsFor(false, false, false),
-  "001": navGroupsFor(false, false, true),
-  "010": navGroupsFor(false, true, false),
-  "011": navGroupsFor(false, true, true),
-  "100": navGroupsFor(true, false, false),
-  "101": navGroupsFor(true, false, true),
-  "110": navGroupsFor(true, true, false),
-  "111": navGroupsFor(true, true, true),
+  "00": navGroupsFor(false, false),
+  "01": navGroupsFor(false, true),
+  "10": navGroupsFor(true, false),
+  "11": navGroupsFor(true, true),
 };
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -922,22 +914,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "mcp-gateway-beta",
-    title: msg("MCP gateway"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("beta mcp server gateway sign in oauth token claude codex connector proxy")],
-  },
-  {
-    id: "simlock-hosts",
-    title: msg("Simlock device hosts (alpha)"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("beta alpha simlock callstack simulator emulator ios android pool lease gateway"),
-    ],
-  },
-  {
     id: "worktree-fast-checkout",
     title: msg("Fast worktree checkout"),
     to: "/settings/worktrees",
@@ -947,6 +923,14 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg("beta fast worktree checkout clone apfs copy-on-write cache macos speed"),
       "快速 工作树 克隆 缓存",
     ],
+  },
+  {
+    id: "delete-old-tool-calls",
+    title: msg("Delete old tool calls"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    deleteOldToolCallsOnly: true,
+    searchTerms: [msg("beta database size disk storage cleanup retention tool output reasoning")],
   },
   {
     id: "voice-transcription-destination",
@@ -1270,6 +1254,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("named subagent profiles mcp delegate_task custom prompt model")],
   },
   {
+    id: "file-link-open-target",
+    title: msg("Open file links in"),
+    to: "/settings/chat",
+    searchTerms: [msg("click file path chip preview dialog popup modal right panel side panel")],
+  },
+  {
     id: "provider-update-checks",
     title: msg("Provider update checks"),
     to: "/settings/maintenance",
@@ -1582,7 +1572,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("MCP servers"),
     to: "/settings/tools",
     scope: "environment",
-    mcpGatewayOnly: true,
     // One entry: Found in your agents is hidden from connections that can't add servers.
     searchTerms: [
       msg("tools mcp server add edit remove sign in sign out oauth gateway connector token revoke"),
@@ -2253,10 +2242,10 @@ export function filterAvailableSettingsSearchItems(
       (!item.peerLinksOnly || availability.hasPeerLinkHost === true) &&
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
+      (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
       (!item.spotlightExclusionOnly || availability.hasSpotlightExclusionEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
-      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true) &&
       (!item.meituanIntegrationOnly || availability.hasMeituanIntegrationEnvironment === true),
   );
 }

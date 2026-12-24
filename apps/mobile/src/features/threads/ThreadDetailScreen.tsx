@@ -193,6 +193,7 @@ import {
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadStreamHaptics } from "./threadStreamHaptics";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useQuietThreadStructure } from "../../state/use-thread-detail";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScopeDenied } from "../../state/session";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
@@ -1115,6 +1116,18 @@ function ThreadDetailBody(
   } | null>(null);
   const activeUserInputRequestId = props.activePendingUserInput?.requestId ?? null;
   const questionInFlow = Platform.OS === "android" && activeUserInputRequestId !== null;
+  const structure = useQuietThreadStructure(props.selectedThreadDetailRef);
+  // A message on its way is already taking the merged context along.
+  const mergeBackPending =
+    props.queuedMessages.length === 0 &&
+    (structure?.projection.contextTransfers?.some(
+      (transfer) =>
+        transfer.type === "merge_back" &&
+        transfer.status === "pending" &&
+        transfer.targetThreadId === props.selectedThread.id &&
+        transfer.error === null,
+    ) ??
+      false);
   const composerSlotHidden =
     activeUserInputRequestId !== null ||
     props.creationState?.kind === "failed" ||
@@ -1749,6 +1762,7 @@ function ThreadDetailBody(
                         : undefined
                     }
                     pendingHandoff={props.pendingHandoff}
+                    mergeBackPending={mergeBackPending}
                     statusLines={statusLines}
                     footer={
                       props.missingWorkspace !== null && props.missingWorkspace !== undefined ? (

@@ -482,6 +482,7 @@ function fromGitHubApiError(
     case "GitHubApiRequestError":
       return failure(error.message.trim() || "GitHub request failed.", error, "unreachable");
     case "GitHubCliFailedError":
+    case "GitHubCliOutdatedError":
     case "GitHubCliTimeoutError":
     case "GitHubAppSessionError":
       return failure(error.message.trim() || "GitHub request failed.", error);
@@ -719,7 +720,16 @@ export const make = Effect.gen(function* () {
   const readRemotes = (
     cwd: string,
     options?: { readonly routine?: boolean; readonly cache?: boolean },
-  ) => (options?.cache === true ? Cache.get(remoteConfigCache, cwd) : readRemotesRaw(cwd, options));
+  ) =>
+    options?.cache === true
+      ? Cache.get(remoteConfigCache, cwd)
+      : readRemotesRaw(cwd, options).pipe(
+          Effect.tap((result) =>
+            result.cacheable
+              ? Cache.set(remoteConfigCache, cwd, result)
+              : Cache.invalidate(remoteConfigCache, cwd),
+          ),
+        );
 
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
     function* (input: {

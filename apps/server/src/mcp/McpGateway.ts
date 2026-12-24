@@ -1,4 +1,4 @@
-// Labs: agents reach the HTTP MCP servers T3 signed in to through T3's own endpoint,
+// Agents reach the HTTP MCP servers T3 signed in to through T3's own endpoint,
 // /mcp/up/<name>. Provider config holds only that URL and the session's T3 bearer; T3 adds
 // the upstream's token on the last hop (McpGatewayHttp).
 import {
@@ -15,12 +15,13 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
+import { resolveOptionalSelfInvocation } from "../meituan/meituanSsoMcpRegistration.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
-import { StdioRoutes } from "./StdioMcp.ts";
+import { StdioRoutes, type StdioServer } from "./StdioMcp.ts";
 import { agentTools } from "./resolveAgentTools.ts";
 
 export const MCP_GATEWAY_PATH_PREFIX = "/mcp/up/";
@@ -79,7 +80,7 @@ export class McpGateway extends Context.Service<
      * for pointed at the gateway. Off, or for another provider, the tools come back unchanged.
      */
     readonly route: (input: McpGatewayRouteInput) => Effect.Effect<McpProviderSessionTools>;
-    /** Only the Claude adapter registers command servers, once it knows the CLI environment. */
+    /** Command servers join once their adapter knows what environment the agent gives them. */
     readonly stdio: (
       threadId: ThreadId,
       credentialId: string,
@@ -131,6 +132,7 @@ const withoutConfiguredSecret = (server: ResolvedMcpServer): ResolvedMcpServer =
 
 const make = Effect.gen(function* () {
   const oauth = yield* McpClientOAuth.McpClientOAuth;
+  const selfInvocation = yield* resolveOptionalSelfInvocation;
   const bindings = yield* Ref.make(new Map<ThreadId, ThreadBinding>());
   const policyEpoch = yield* Ref.make(yield* Deferred.make<void>());
   const serverEpochs = yield* Ref.make(new Map<string, Deferred.Deferred<void>>());
@@ -279,15 +281,20 @@ const make = Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     for (const [threadId, { stdio }] of yield* Ref.get(bindings)) {
       if (!stdio.size) continue;
-      const thread = settings.mcpGatewayEnabled
-        ? yield* projections.getThreadShell(threadId).pipe(Effect.orElseSucceed(() => undefined))
-        : null;
+      const thread = yield* projections
+        .getThreadShell(threadId)
+        .pipe(Effect.orElseSucceed(() => undefined));
       if (thread === undefined) {
         // Stop current work. Each new request checks the projection again.
         for (const route of stdio.values()) yield* route.reset;
         continue;
       }
-      stdio.closeWhere((command) => !gatewayStillAllows(settings, thread, command));
+      const refused = (command: StdioServer) =>
+        !gatewayStillAllows(settings, thread, command, { selfInvocation });
+      stdio.closeWhere((route) => !route.shared && refused(route));
+      // Claude restarts without a route it lost. Other agents keep theirs, so only the process
+      // stops: requests are refused until the server is switched on again.
+      for (const route of stdio.values()) if (refused(route)) yield* route.reset;
     }
   });
 

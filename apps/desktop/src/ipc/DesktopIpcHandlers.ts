@@ -1,3 +1,4 @@
+import { copyFile, removeStaleCopies } from "./methods/copyFile.ts";
 import { startFileDrag } from "./methods/fileDrag.ts";
 import * as Effect from "effect/Effect";
 
@@ -33,11 +34,19 @@ import {
   fetchSshEnvironmentDescriptor,
   fetchSshSessionState,
   getCloudSandboxConfig,
+  installSshPublicKey,
+  listManagedSshConfigHosts,
+  probeSshTarget,
+  promoteCloudSandboxHost,
+  removeSshConfigHost,
   resetCloudSandboxConfig,
   releaseSshTunnelClaim,
   resolveSshHost,
+  resolveSshHostKeyPrompt,
   resolveSshPasswordPrompt,
   saveCloudSandboxConfig,
+  trustSshHostKey,
+  upsertSshConfigHost,
 } from "./methods/sshEnvironment.ts";
 import {
   checkForUpdate,
@@ -112,6 +121,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(getLocalEnvironmentBearerToken);
 
   yield* ipc.handle(startFileDrag);
+  yield* ipc.handle(copyFile);
+  yield* removeStaleCopies.pipe(Effect.forkScoped);
   yield* ipc.handle(restartAudioService);
   yield* ipc.handle(getClientSettings);
   yield* ipc.handle(setClientSettings);
@@ -121,6 +132,13 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
 
   yield* ipc.handle(discoverSshHosts);
   yield* ipc.handle(resolveSshHost);
+  yield* ipc.handle(probeSshTarget);
+  yield* ipc.handle(trustSshHostKey);
+  yield* ipc.handle(installSshPublicKey);
+  yield* ipc.handle(listManagedSshConfigHosts);
+  yield* ipc.handle(upsertSshConfigHost);
+  yield* ipc.handle(removeSshConfigHost);
+  yield* ipc.handle(promoteCloudSandboxHost);
   yield* ipc.handle(ensureSshEnvironment);
   yield* ipc.handle(cloudSandboxEnabled);
   yield* ipc.handle(getCloudSandboxConfig);
@@ -133,6 +151,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(bootstrapSshBearerSession);
   yield* ipc.handle(fetchSshSessionState);
   yield* ipc.handle(resolveSshPasswordPrompt);
+  yield* ipc.handle(resolveSshHostKeyPrompt);
 
   yield* ipc.handle(getServerExposureState);
   yield* ipc.handle(setServerExposureMode);

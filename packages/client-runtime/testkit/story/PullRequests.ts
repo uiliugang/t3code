@@ -331,6 +331,7 @@ const defaultHostConfig = (traceLabel: string) => {
     listRow: makeListEntry(),
     stack: null as PullRequestStack | null,
     labelCandidates: { candidates: [], truncated: false } as PullRequestLabelCandidateList,
+    comments: [] as PullRequestActivity["comments"],
     reviewerCandidates: { candidates: [], truncated: false } as PullRequestReviewerCandidateList,
     activityReviewers: undefined as ReadonlyArray<PullRequestActor> | undefined,
     filesViewed: { files: [], truncated: false } as PullRequestFilesViewedResult,
@@ -864,8 +865,8 @@ const installHostHandlers = (host: FakeHost, sim: HostSim, trace: StoryTrace) =>
     sim.counts.activity += 1;
     return enc.activity({
       ...(cfg.activityReviewers === undefined ? {} : { reviewers: cfg.activityReviewers }),
-      comments: [],
-      commentCount: 0,
+      comments: cfg.comments,
+      commentCount: cfg.comments.length,
       commentsTruncated: false,
       reviewThreads: [],
       commits: [],
@@ -1997,8 +1998,8 @@ export const PullRequests = {
     );
   },
 
-  useFakeTimers(): StoryStep {
-    return doStep("enable fake polling timers", () => useFakePollingTimers());
+  useFakeTimers(options: { readonly withDate?: boolean } = {}): StoryStep {
+    return doStep("enable fake polling timers", () => useFakePollingTimers(options.withDate));
   },
 
   advanceFakeTimers(ms: number): StoryStep {

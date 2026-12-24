@@ -49,6 +49,7 @@ import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { FileReadResult } from "./FileReadResult";
 import { FileSearchResults } from "./FileSearchResults";
 import {
+  CommandOutputNotice,
   CommandOutputPanel,
   useCommandOutputQuery,
   useCommandOutputStreaming,
@@ -155,7 +156,6 @@ function useFetchedTurnItem(
   source: TurnItemSource | undefined,
   skip = false,
 ) {
-  const gt = useGT();
   const wireItem = projectedItem.item;
   const fetches = !skip && turnItemNeedsDetailFetch(wireItem);
   const detail = useTurnItemDetail(
@@ -178,12 +178,8 @@ function useFetchedTurnItem(
       images: turnItemOutputImages(item),
       environmentId,
       pending: item === wireItem && detail.isPending,
-      error:
-        item !== wireItem
-          ? null
-          : detail.data?.item === null
-            ? gt`Output is no longer available.`
-            : detail.error,
+      unavailable: item === wireItem && detail.data?.item === null,
+      error: item === wireItem ? detail.error : null,
       empty: fetches && item !== wireItem,
     },
   };
@@ -194,6 +190,7 @@ interface ToolOutputState {
   readonly images: ReturnType<typeof turnItemOutputImages>;
   readonly environmentId: EnvironmentId;
   readonly pending: boolean;
+  readonly unavailable: boolean;
   readonly error: string | null;
   readonly empty: boolean;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
@@ -247,10 +244,13 @@ export function TurnItemDetailStatus(props: {
 
 function ToolOutput(props: ToolOutputState) {
   const t = useUiTranslation();
+  const gt = useGT();
   return props.output ? (
     <StructuredValue value={props.output} highlightJson />
   ) : props.pending ? (
     <div className="text-muted-foreground italic">{t("Loading output…")}</div>
+  ) : props.unavailable ? (
+    <div className="text-muted-foreground italic">{gt`Output is no longer available.`}</div>
   ) : props.error ? (
     <div className="text-destructive">
       {t("Couldn't load output: {error}", { error: props.error })}
@@ -377,6 +377,7 @@ function CommandExecutionCard(
   props: ToolOutputState & {
     readonly command: string;
     readonly exitCode?: number | undefined;
+    readonly savedOutputPath?: string | null | undefined;
     readonly streamsOutput: boolean;
     readonly threadId: OrchestrationV2ProjectedTurnItem["sourceThreadId"];
     readonly itemId: OrchestrationV2ProjectedTurnItem["sourceItemId"];
@@ -409,6 +410,7 @@ function CommandExecutionCard(
     props.streamsOutput ||
     props.images.length > 0 ||
     Boolean(props.output) ||
+    props.savedOutputPath !== undefined ||
     props.pending ||
     Boolean(props.error) ||
     props.empty;
@@ -484,7 +486,12 @@ function CommandExecutionCard(
               queryResult={streamedQuery}
             />
           ) : (
-            <ToolOutput {...props} />
+            <>
+              <ToolOutput {...props} />
+              {props.savedOutputPath !== undefined ? (
+                <CommandOutputNotice path={props.savedOutputPath} />
+              ) : null}
+            </>
           )}
         </div>
       ) : null}
@@ -585,9 +592,11 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     filePaths?.filePath != null && labelNamesFile(props.rowLabel ?? "", filePaths.filePath);
   const fileSearchFailure = item.type === "file_search" ? fileSearchFailureText(item) : null;
   const outputState = fetched.output;
+  const showsOutputStatus =
+    outputState.pending || outputState.unavailable || outputState.error !== null;
   return (
     <div className="space-y-2 text-xs" data-v2-item-inspector={item.type}>
-      {item.type === "reasoning" && (item.text || outputState.pending || outputState.error) ? (
+      {item.type === "reasoning" && (item.text || showsOutputStatus) ? (
         <div className="space-y-1.5">
           {item.text ? (
             <div className="rounded-md border border-border/45 bg-muted/15 p-2 italic text-muted-foreground">
@@ -602,9 +611,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
               />
             </div>
           ) : null}
-          {outputState.pending || outputState.error ? (
-            <ToolOutput {...outputState} output={null} empty={false} />
-          ) : null}
+          {showsOutputStatus ? <ToolOutput {...outputState} output={null} empty={false} /> : null}
         </div>
       ) : null}
 
@@ -612,6 +619,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
         <CommandExecutionCard
           command={item.input}
           exitCode={item.exitCode}
+          savedOutputPath={item.savedOutputPath}
           streamsOutput={streamsOutput}
           threadId={props.projectedItem.sourceThreadId}
           itemId={props.projectedItem.sourceItemId}

@@ -994,18 +994,46 @@ const fakeForge = () => {
   const openPullRequests: Array<PullRequest> = [];
   const asked: Array<Parameters<WorkflowForge["Service"]["issues"]["list"]>[0]> = [];
   const comments: Array<string> = [];
+  let readCalls = 0;
+  let watchCalls = 0;
+  let watchHandler: WorkflowForge["Service"]["pullRequests"]["watch"] = undefined;
   const pullRequest = {
     state: "open",
     mergeability: "mergeable",
     url: "https://github.com/me/app/pull/7",
     checks: [{ name: "test", status: "pending", description: null, url: null }],
   };
+  const readPullRequest: WorkflowForge["Service"]["pullRequests"]["read"] = () =>
+    asTheServerReads(() => {
+      readCalls += 1;
+      return structuredClone(pullRequest);
+    }).pipe(
+      Effect.tap((read) =>
+        noteReference(
+          pullRequestReferenceOf(
+            {
+              projectId: ProjectId.make("project-1"),
+              host: "github.com",
+              repository: "me/app",
+              number: 7,
+            },
+            { url: read.url, state: read.state },
+          ),
+        ),
+      ),
+      Effect.map((read) => read as never),
+    );
   return {
     open,
     openPullRequests,
     asked,
     comments,
     pullRequest,
+    readCalls: () => readCalls,
+    watchCalls: () => watchCalls,
+    setWatch: (handler: WorkflowForge["Service"]["pullRequests"]["watch"]) => {
+      watchHandler = handler;
+    },
     service: WorkflowForge.of({
       ...unavailable,
       pullRequests: {
@@ -1033,23 +1061,16 @@ const fakeForge = () => {
             };
           }),
         // Only what a wait looks at; the rest of a pull request is the host's business.
-        read: () =>
-          asTheServerReads(() => structuredClone(pullRequest)).pipe(
-            Effect.tap((read) =>
-              noteReference(
-                pullRequestReferenceOf(
-                  {
-                    projectId: ProjectId.make("project-1"),
-                    host: "github.com",
-                    repository: "me/app",
-                    number: 7,
-                  },
-                  { url: read.url, state: read.state },
-                ),
-              ),
-            ),
-            Effect.map((read) => read as never),
-          ),
+        read: readPullRequest,
+        watch: (address, until) => {
+          if (watchHandler === undefined) {
+            return readPullRequest(address).pipe(
+              Effect.map((detail) => ({ _tag: "detail" as const, detail })),
+            );
+          }
+          watchCalls += 1;
+          return watchHandler(address, until);
+        },
       },
       issues: {
         ...unavailable.issues,
@@ -2735,6 +2756,56 @@ it.effect("a wait on a pull request ends when its checks have, and says how", ()
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.effect(
+  "fireWatches skips full pullRequests.read while pullRequests.watch reports open/none until the grace window elapses",
+  () =>
+    Effect.gen(function* () {
+      const { boot, forge } = yield* harness();
+      let watchedChecks: "pending" | "none" = "pending";
+      forge.pullRequest.checks = [];
+      forge.setWatch(() =>
+        asTheServerReads(() => ({ _tag: "open" as const, checks: watchedChecks })),
+      );
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const { runId } = yield* workflows.start(
+            "land",
+            { url: forge.pullRequest.url },
+            { idempotencyKey: "pr-7-watch" },
+          );
+          yield* workflows.waitFor(runId, status("waiting"));
+
+          // Pending checks: watch runs, full read is skipped.
+          yield* workflows.sweep;
+          assert.equal(forge.watchCalls(), 1);
+          assert.equal(forge.readCalls(), 0);
+
+          // No checks reported at t=+1m: starts grace window, still skips full read.
+          watchedChecks = "none";
+          yield* TestClock.adjust("1 minute");
+          yield* workflows.sweep;
+          assert.equal(forge.watchCalls(), 2);
+          assert.equal(forge.readCalls(), 0);
+
+          // Still inside the 2-minute no-checks grace window at t=+2m (elapsed=1m): skips full read.
+          yield* TestClock.adjust("1 minute");
+          yield* workflows.sweep;
+          assert.equal(forge.watchCalls(), 3);
+          assert.equal(forge.readCalls(), 0);
+
+          // At t=+3m (elapsed=2m): confirms via full read once and wakes the wait.
+          yield* TestClock.adjust("1 minute");
+          yield* workflows.sweep;
+          const done = yield* workflows.waitFor(runId, status("completed"));
+          assert.equal(done.result, "none");
+          assert.equal(forge.watchCalls(), 4);
+          assert.equal(forge.readCalls(), 1);
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.effect("a daily schedule written another way after a restart keeps its next time and runs", () =>
   Effect.gen(function* () {
     const { boot, database } = yield* harness();
@@ -3567,6 +3638,26 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
             ["first", "failed"],
             ["second", "completed"],
           ],
+        );
+
+        // A usage limit ends a second try the same way: the step fails with it at once.
+        const limited = yield* workflows.start(
+          "fallback",
+          { project: "p1" },
+          { idempotencyKey: "limit" },
+        );
+        yield* agents.started(limited.runId, "first/0");
+        yield* agents.end(limited.runId, "first/0", {
+          ending: "failed",
+          detail: "failed: You've hit your usage limit.",
+          usageLimited: true,
+        });
+        yield* agents.started(limited.runId, "second/0");
+        yield* agents.end(limited.runId, "second/0", { output: { head: "xyz" } });
+        const waited = yield* workflows.waitFor(limited.runId, status("completed", "paused"));
+        assert.equal(
+          waited.result,
+          "xyz after: the agent's turn was cut short: failed: You've hit your usage limit.",
         );
 
         // An agent that cannot be started at all is an answer too.

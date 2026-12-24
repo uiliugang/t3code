@@ -115,6 +115,24 @@ describe("Spec: Provider Switch & Context Handoff", () => {
           const handoff = p.contextHandoffs.at(-1);
           assert.isDefined(handoff);
           assert.notInclude(handoff.summaryText, "TOP_SECRET_EARLIER_CONTEXT");
+          // Delivery events leave the body out; the stored record keeps it.
+          assert.equal(handoff.delivery?.status, "inline");
+          assert.include(handoff.summaryText, "Fresh answer only");
+          assert.isNotEmpty(handoff.history?.messages ?? []);
+          assert.isUndefined(handoff.bodyOmitted);
+        }),
+        Story.events(t1, (events) => {
+          const written = events.flatMap((event) =>
+            event.type === "context-handoff.updated" ? [event.payload] : [],
+          );
+          assert.deepEqual(
+            written.map(({ delivery, history }) => [delivery?.status, history !== undefined]),
+            [
+              [undefined, true],
+              ["pending", false],
+              ["inline", false],
+            ],
+          );
         }),
       );
     },

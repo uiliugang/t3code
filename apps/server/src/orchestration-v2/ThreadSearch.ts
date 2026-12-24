@@ -317,6 +317,9 @@ function sliceWithoutMarks(text: string, start: number, end: number): string {
         hidden.add(closer);
         index = closer;
       }
+    } else if (context[at - 1] === "/" && context[at + 2] === "/") {
+      // A globstar in a path like src/**/a.ts is literal.
+      continue;
     } else if (opener !== undefined && /\S/.test(context[at - 1] ?? " ")) {
       hidden.add(opener).add(index);
       opener = undefined;

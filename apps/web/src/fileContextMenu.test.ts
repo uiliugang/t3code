@@ -31,6 +31,7 @@ vi.mock("./hooks/useUiTranslation", () => ({
   useUiTranslation: () => (message: string) => message,
 }));
 vi.mock("./hooks/useCopyToClipboard", () => ({ writeTextToClipboard: state.copy }));
+vi.mock("./components/files/useFileCopy", () => ({ useFileCopy: () => null }));
 vi.mock("./editorMenuIcons", () => ({ useEditorMenuIcons: () => new Map() }));
 vi.mock("./composerHandleContext", () => ({ useComposerHandleContext: () => null }));
 vi.mock("./state/use-atom-command", () => ({ useAtomCommand: () => state.openInEditor }));

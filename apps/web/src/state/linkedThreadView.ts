@@ -20,10 +20,36 @@ import { connectPairing, reachesEnvironment } from "../connection/onboarding";
 import { openLinkedThreadRead } from "../lib/sideChatPane";
 import type { LinkedThreadSurface } from "../linkedThreadSurface";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { useEnvironment } from "./environments";
+import { useEnvironment, readEnvironment } from "./environments";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { peerLinkEnvironment, useLinkedEnvironments } from "./peerLinks";
 import { useEnvironmentQuery } from "./query";
 import { useAtomCommand } from "./use-atom-command";
+import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+
+/**
+ * How a click opens a thread on `environmentId` from `viaEnvironmentId`: in place when this client
+ * is connected there, else read-only through `viaEnvironmentId`.
+ */
+export function useLinkedThreadOpen(
+  viaEnvironmentId: EnvironmentId,
+  environmentId: EnvironmentId | null,
+): Exclude<LinkedThreadOpen, "unavailable"> {
+  const own = useEnvironment(environmentId);
+  const connected = own?.connection.phase === "connected";
+  const links = useLinkedEnvironments(
+    environmentId === null || connected ? null : viaEnvironmentId,
+    environmentId ?? undefined,
+  );
+  if (environmentId === null) return "direct";
+  const resolved = resolveLinkedThreadOpen({
+    environmentId,
+    viaEnvironmentId,
+    own: own === null ? undefined : { connected },
+    linked: links.has(environmentId),
+  });
+  return resolved === "direct" ? "direct" : "linked";
+}
 
 /**
  * How a click opens a thread `panelRef` says is on a linked environment: in place when this client
@@ -47,19 +73,8 @@ export function useLinkedThreadOpener(
   const navigate = useNavigate();
   const viaEnvironmentId = panelRef.environmentId;
   const own = useEnvironment(thread?.environmentId ?? null);
-  const connected = own?.connection.phase === "connected";
-  const links = useLinkedEnvironments(
-    thread === undefined || connected ? null : viaEnvironmentId,
-    thread?.environmentId,
-  );
+  const mode = useLinkedThreadOpen(viaEnvironmentId, thread?.environmentId ?? null);
   if (thread === undefined) return null;
-  const resolved = resolveLinkedThreadOpen({
-    environmentId: thread.environmentId,
-    viaEnvironmentId,
-    own: own === null ? undefined : { connected },
-    linked: links.has(thread.environmentId),
-  });
-  const mode = resolved === "direct" ? "direct" : "linked";
   return {
     mode,
     open: (intent) => {
@@ -84,6 +99,30 @@ export function useLinkedThreadOpener(
       });
     },
   };
+}
+
+/**
+ * `useLinkedThreadOpen` for a link that never asked whether `viaEnvironmentId` links to the thread's
+ * environment, such as the name of a message's sender: it asks when the link is clicked.
+ */
+export async function readLinkedThreadOpen(
+  viaEnvironmentId: EnvironmentId,
+  environmentId: EnvironmentId,
+): Promise<Exclude<LinkedThreadOpen, "unavailable">> {
+  if (environmentId === viaEnvironmentId) return "direct";
+  const own = readEnvironment(environmentId);
+  if (own === null) return "linked";
+  if (own.connection.phase === "connected") return "direct";
+  peerLinkEnvironment.refreshNamesLacking(appAtomRegistry, viaEnvironmentId, [environmentId]);
+  const names = await executeAtomQuery(
+    appAtomRegistry,
+    peerLinkEnvironment.names({ environmentId: viaEnvironmentId, input: {} }),
+    { label: "linked thread open", reportFailure: false },
+  );
+  return names._tag === "Success" &&
+    names.value.links.some((link) => link.environmentId === environmentId)
+    ? "linked"
+    : "direct";
 }
 
 type TabKey = readonly [

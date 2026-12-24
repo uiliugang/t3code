@@ -6,8 +6,10 @@ import "~/index.css";
 
 import { render } from "../../../test/render";
 
+import { makeThreadOverlayAtom } from "~/components/chat/ChatOverlayHosts";
 import { PortalContainerContext } from "~/components/ui/portal-container";
 import { OwnerWindowContext } from "~/lib/ownerWindow";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 
 // The pool starts its workers before showing any code, which can outlast a cold CI browser.
@@ -216,12 +218,16 @@ describe("ReadOnlySourcePreview", () => {
       return button!;
     });
 
+    const dialog = makeThreadOverlayAtom<true>("test-file-dialog");
+    appAtomRegistry.set(dialog, { threadKey: "environment:thread", value: true });
     await userEvent.click(quoteButton);
     expect(onQuoteSelection).toHaveBeenCalledWith({
       startLine: 2,
       endLine: 4,
       contents: source,
     });
+    // The quote moves the cursor to the message box, so an open dialog would hide what is typed.
+    expect(appAtomRegistry.get(dialog)).toBeNull();
     await vi.waitFor(() =>
       expect(document.querySelector("[data-file-selection-toolbar]")).toBeNull(),
     );

@@ -312,7 +312,7 @@ function threadDotPriority(dot: SidebarGroupDot | null): number {
   }
 }
 
-export function resolveSidebarGroupDot<TThread extends ThreadListRowStatusInput>(
+function resolveSidebarGroupDot<TThread extends ThreadListRowStatusInput>(
   threads: ReadonlyArray<TThread>,
   isUnread?: (thread: TThread) => boolean,
 ): SidebarGroupDot | null {

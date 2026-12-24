@@ -2,15 +2,30 @@ import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { NoiseApproval } from "@t3tools/client-runtime/relay";
-import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
-import { useAtomValue } from "@effect/atom-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { useGT, useMessages } from "gt-react";
 import {
+  matchesCloudSandboxCredential,
   type DesktopCloudSandboxConfig,
   type DesktopDiscoveredSshHost,
   type DesktopSshEnvironmentTarget,
+  type DesktopSshProbeResult,
 } from "@t3tools/contracts";
+import {
+  AlertCircleIcon,
+  ChevronsLeftRightEllipsisIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  TerminalIcon,
+} from "lucide-react";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
+import { T, useGT, useMessages } from "gt-react";
 import {
   RelayConnectionRegistration,
   RelayConnectionTarget,
@@ -47,7 +62,18 @@ import {
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
+import { SshCopyCommandButton } from "./SshCopyCommandButton";
+import { SshHostKeyVerificationPanel } from "./SshHostKeyVerificationPanel";
 import { SshPasswordField } from "./SshPasswordField";
+import {
+  CLOUD_IDE_DEFAULT_PORT,
+  CLOUD_IDE_INIT_SSHD_COMMAND,
+  CLOUD_IDE_TOKEN_LOOKUP_COMMAND,
+  formatSshConfigWarning,
+  formatSshTargetDisplay,
+  translateSshOnboardingError,
+} from "./sshOnboarding.constants";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { environmentCatalog } from "~/connection/catalog";
 import {
@@ -77,6 +103,34 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const SSH_PROTOCOL_NAME = "SSH";
 const EMPTY_DISCOVERED_SSH_HOSTS: ReadonlyArray<DesktopDiscoveredSshHost> = [];
+
+export function resolveEffectiveSshUsername(input: {
+  readonly enteredUsername: string;
+  readonly userEdited: boolean;
+  readonly inlineUsername: string | null;
+  readonly suggestedUsername: string | null;
+  readonly systemUsername: string | null;
+}): string | null {
+  const entered = input.enteredUsername.trim();
+  if (input.userEdited && entered.length > 0) {
+    return entered;
+  }
+  return entered || input.inlineUsername || input.suggestedUsername || input.systemUsername || null;
+}
+
+type SshTargetReadiness =
+  | "idle"
+  | "pending-debounce"
+  | "probing"
+  | "ready"
+  | "needs-host-key"
+  | "revoked"
+  | "unreachable"
+  | "proxy";
+
+function sshProbeInputKey(host: string, port: number | null, username: string | null): string {
+  return `${host}\u0000${port ?? ""}\u0000${username ?? ""}`;
+}
 // known_hosts can list one host on several ports. Its own bracketed form keeps an IPv6
 // host's port separate from the address; no portless known_hosts entry has that form.
 const sshHostSuggestionValue = (target: DesktopDiscoveredSshHost) =>
@@ -142,7 +196,26 @@ export function AddEnvironmentDialog({
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
   const [savedBackendSshUsername, setSavedBackendSshUsername] = useState("");
   const [savedBackendSshPort, setSavedBackendSshPort] = useState("");
+  const [sshUserEdited, setSshUserEdited] = useState(false);
+  const [sshPortEdited, setSshPortEdited] = useState(false);
   const [manualPassword, setManualPassword] = useState<string | null>(null);
+  const [installPublicKey, setInstallPublicKey] = useState(false);
+  const [writeSshConfig, setWriteSshConfig] = useState(false);
+  const [sshConfigAlias, setSshConfigAlias] = useState("");
+  const installPublicKeyEditedRef = useRef(false);
+  const writeSshConfigEditedRef = useRef(false);
+  const probeRequestIdRef = useRef(0);
+  const sessionVersionRef = useRef(0);
+  const activeTrustRequestIdRef = useRef(0);
+  const savedBackendSshHostInputRef = useRef("");
+  const [isProbingSsh, setIsProbingSsh] = useState(false);
+  const [sshProbeNonce, setSshProbeNonce] = useState(0);
+  const [sshProbeResult, setSshProbeResult] = useState<DesktopSshProbeResult | null>(null);
+  const [probeResultInputKey, setProbeResultInputKey] = useState<string | null>(null);
+  const [sshProbeError, setSshProbeError] = useState<string | null>(null);
+  const [hostKeyVerificationCanceled, setHostKeyVerificationCanceled] = useState(false);
+  const [isTrustingHostKey, setIsTrustingHostKey] = useState(false);
+  const [hostKeyTrustError, setHostKeyTrustError] = useState<string | null>(null);
   const [sandboxConfigs, setSandboxConfigs] = useState<readonly DesktopCloudSandboxConfig[]>([]);
   const [resolvedSshHost, setResolvedSshHost] = useState<DesktopSshEnvironmentTarget | null>(null);
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
@@ -150,6 +223,8 @@ export function AddEnvironmentDialog({
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
   const savedBackendSessionRef = useRef(0);
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
+  const canProbeSsh = typeof desktopBridge?.probeSshTarget === "function";
+  const canInstallPublicKey = typeof desktopBridge?.installSshPublicKey === "function";
   const desktopSshHosts = useEnvironmentQuery(
     isSshDiscoveryActive ? desktopSshHostsStateAtom : null,
     useMessages(),
@@ -181,6 +256,16 @@ export function AddEnvironmentDialog({
   }, [desktopBridge, isSshDiscoveryActive]);
   const sshHost = (() => {
     try {
+      return parseManualDesktopSshTarget(
+        { host: savedBackendSshHost, username: "", port: savedBackendSshPort },
+        m,
+      );
+    } catch {
+      return null;
+    }
+  })();
+  const inlineSshHost = (() => {
+    try {
       return parseManualDesktopSshTarget({ host: savedBackendSshHost, username: "", port: "" }, m);
     } catch {
       return null;
@@ -210,15 +295,271 @@ export function AddEnvironmentDialog({
   }, [desktopBridge, isSshDiscoveryActive, hasSandboxConfigs, sshAlias]);
   const detectedPort = savedBackendSshPort
     ? Number(savedBackendSshPort)
-    : (sshHost?.port ?? resolvedSshHost?.port ?? 22);
-  const sandboxMatched =
-    manualPassword === null &&
-    resolvedSshHost !== null &&
-    resolvedSshHost.alias === sshAlias &&
-    sandboxConfigs.some(
-      (config) =>
-        resolvedSshHost.hostname.toLowerCase() === config.hostname && detectedPort === config.port,
-    );
+    : (sshHost?.port ?? sshProbeResult?.port ?? resolvedSshHost?.port ?? 22);
+  const effectiveHostname =
+    sshProbeResult?.host ??
+    (resolvedSshHost?.alias === sshAlias ? resolvedSshHost?.hostname : null) ??
+    sshHost?.hostname ??
+    "";
+  const inlineSshUsername = sshHost?.username ?? null;
+  const effectiveSshUsername = resolveEffectiveSshUsername({
+    enteredUsername: savedBackendSshUsername,
+    userEdited: sshUserEdited,
+    inlineUsername: inlineSshUsername,
+    suggestedUsername: sshProbeResult?.suggestedUsername ?? null,
+    systemUsername: sshProbeResult?.systemUsername ?? null,
+  });
+  const matchedSandboxConfig =
+    effectiveHostname.length > 0
+      ? (sandboxConfigs.find((config) =>
+          matchesCloudSandboxCredential(
+            config,
+            {
+              hostname: effectiveHostname,
+              port: detectedPort,
+              username: effectiveSshUsername,
+            },
+            sshProbeResult?.systemUsername ?? null,
+          ),
+        ) ?? null)
+      : null;
+  const sandboxMatched = manualPassword === null && matchedSandboxConfig !== null;
+
+  const probeHostInput = sshHost?.hostname ?? "";
+  const probeExplicitPort = sshPortEdited
+    ? savedBackendSshPort.trim().length > 0
+      ? /^\d+$/u.test(savedBackendSshPort.trim())
+        ? Number.parseInt(savedBackendSshPort.trim(), 10)
+        : null
+      : (inlineSshHost?.port ?? null)
+    : (inlineSshHost?.port ?? null);
+  const probeExplicitUsername = sshUserEdited
+    ? resolveEffectiveSshUsername({
+        enteredUsername: savedBackendSshUsername,
+        userEdited: true,
+        inlineUsername: inlineSshUsername,
+        suggestedUsername: sshProbeResult?.suggestedUsername ?? null,
+        systemUsername: sshProbeResult?.systemUsername ?? null,
+      })
+    : inlineSshUsername;
+  const needsHostKeyConfirm =
+    sshProbeResult !== null &&
+    (sshProbeResult.hostKeyStatus === "missing" || sshProbeResult.hostKeyStatus === "mismatch");
+  const canConnectUnreachable =
+    sshProbeResult?.kind === "unreachable" && sshProbeResult.usesSshConfigProxy === true;
+  const currentProbeInputKey = `${sshProbeInputKey(
+    probeHostInput,
+    probeExplicitPort,
+    probeExplicitUsername,
+  )}\u0000${sshProbeNonce}`;
+  const sshTargetReadiness: SshTargetReadiness = (() => {
+    if (!canProbeSsh) return savedBackendSshHost.trim().length > 0 ? "ready" : "idle";
+    if (probeHostInput.length === 0) return "idle";
+    if (isProbingSsh) return "probing";
+    if (sshProbeResult === null || probeResultInputKey !== currentProbeInputKey) {
+      return "pending-debounce";
+    }
+    if (sshProbeResult.hostKeyStatus === "revoked") return "revoked";
+    if (sshProbeResult.hostKeyStatus === "missing" || sshProbeResult.hostKeyStatus === "mismatch") {
+      return "needs-host-key";
+    }
+    if (sshProbeResult.kind === "unreachable") {
+      return sshProbeResult.usesSshConfigProxy === true ? "proxy" : "unreachable";
+    }
+    if (sshProbeResult.usesSshConfigProxy === true) return "proxy";
+    return "ready";
+  })();
+  const sshSubmitBlocked =
+    savedBackendMode === "ssh" &&
+    (isAddingSavedBackend ||
+      isProbingSsh ||
+      needsHostKeyConfirm ||
+      (canProbeSsh && sshTargetReadiness !== "ready" && sshTargetReadiness !== "proxy") ||
+      sshTargetReadiness === "revoked" ||
+      (sshTargetReadiness === "pending-debounce" && savedBackendSshHost.trim().length > 0) ||
+      sshTargetReadiness === "unreachable" ||
+      (manualPassword === "" && sshTargetReadiness !== "proxy"));
+  const invalidateSshProbe = () => {
+    sessionVersionRef.current += 1;
+    probeRequestIdRef.current += 1;
+    activeTrustRequestIdRef.current += 1;
+    setIsProbingSsh(false);
+    setHostKeyTrustError(null);
+    setIsTrustingHostKey(false);
+    setHostKeyVerificationCanceled(false);
+  };
+
+  const applySshProbeResult = (
+    result: DesktopSshProbeResult,
+    edited: {
+      readonly userEdited: boolean;
+      readonly portEdited: boolean;
+      readonly inputKey: string;
+    },
+  ) => {
+    setIsProbingSsh(false);
+    setSshProbeResult(result);
+    setProbeResultInputKey(edited.inputKey);
+    setHostKeyVerificationCanceled(false);
+    setSshProbeError(null);
+    if (result.port !== null && !edited.portEdited) {
+      setSavedBackendSshPort(String(result.port));
+    }
+    if (result.kind === "cloud-ide" && !edited.userEdited) {
+      setSavedBackendSshUsername(result.suggestedUsername ?? "root");
+    }
+    if (result.sshConfigAlias) {
+      setSshConfigAlias((prev) => prev || result.sshConfigAlias || "");
+    }
+    if (result.kind === "cloud-ide") {
+      if (!installPublicKeyEditedRef.current) setInstallPublicKey(true);
+      if (!writeSshConfigEditedRef.current) setWriteSshConfig(true);
+    }
+    if (result.hostKeyStatus === "matched") {
+      if (result.pubkeyAuthReady) {
+        setManualPassword((prev) => (prev === "" ? null : prev));
+      } else {
+        const resolvedUser = resolveEffectiveSshUsername({
+          enteredUsername: savedBackendSshUsername,
+          userEdited: edited.userEdited,
+          inlineUsername: inlineSshUsername,
+          suggestedUsername: result.suggestedUsername,
+          systemUsername: result.systemUsername,
+        });
+        const nextEffectiveUser =
+          result.kind === "cloud-ide" ? (resolvedUser ?? "root") : resolvedUser;
+        const hasSandboxMatch = sandboxConfigs.some((config) =>
+          matchesCloudSandboxCredential(
+            config,
+            {
+              hostname: result.host,
+              port: result.port ?? 22,
+              username: nextEffectiveUser,
+            },
+            result.systemUsername ?? null,
+          ),
+        );
+        if (!hasSandboxMatch) {
+          setManualPassword((prev) => prev ?? "");
+        }
+      }
+    }
+  };
+
+  const runSshProbeNow = async (input: {
+    readonly host: string;
+    readonly port: number | null;
+    readonly username: string | null;
+    readonly userEdited: boolean;
+    readonly portEdited: boolean;
+    readonly readinessKey?: string;
+  }) => {
+    const probeFn = desktopBridge?.probeSshTarget;
+    if (!probeFn || !input.host) return;
+    const requestId = probeRequestIdRef.current + 1;
+    probeRequestIdRef.current = requestId;
+    activeTrustRequestIdRef.current += 1;
+    setIsTrustingHostKey(false);
+    setIsProbingSsh(true);
+    setSshProbeError(null);
+    setHostKeyTrustError(null);
+    setHostKeyVerificationCanceled(false);
+    const inputKey =
+      input.readinessKey ??
+      `${sshProbeInputKey(input.host, input.port, input.username)}\u0000${sshProbeNonce}`;
+    try {
+      const result = await probeFn({
+        host: input.host,
+        port: input.port,
+        username: input.username,
+      });
+      if (probeRequestIdRef.current !== requestId) return;
+      applySshProbeResult(result, {
+        userEdited: input.userEdited,
+        portEdited: input.portEdited,
+        inputKey,
+      });
+    } catch (cause) {
+      if (probeRequestIdRef.current !== requestId) return;
+      setIsProbingSsh(false);
+      setSshProbeResult(null);
+      setProbeResultInputKey(null);
+      setSshProbeError(
+        translateSshOnboardingError(
+          cause instanceof Error ? cause.message : gt`Could not probe SSH target.`,
+          gt,
+        ),
+      );
+    }
+  };
+
+  const onDebouncedProbeResult = useEffectEvent(
+    (result: DesktopSshProbeResult, inputKey: string) => {
+      applySshProbeResult(result, {
+        userEdited: sshUserEdited,
+        portEdited: sshPortEdited,
+        inputKey,
+      });
+    },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces desktop SSH handshake probe (8089/22 + known_hosts + key readiness)
+  useEffect(() => {
+    const probeFn = desktopBridge?.probeSshTarget;
+    if (!isSshDiscoveryActive || !probeFn || !probeHostInput) {
+      return;
+    }
+    let current = true;
+    const inputKey = `${sshProbeInputKey(
+      probeHostInput,
+      probeExplicitPort,
+      probeExplicitUsername,
+    )}\u0000${sshProbeNonce}`;
+    const timer = window.setTimeout(() => {
+      const requestId = probeRequestIdRef.current + 1;
+      probeRequestIdRef.current = requestId;
+      activeTrustRequestIdRef.current += 1;
+      setIsTrustingHostKey(false);
+      setIsProbingSsh(true);
+      setSshProbeError(null);
+      setHostKeyTrustError(null);
+      setHostKeyVerificationCanceled(false);
+      void probeFn({
+        host: probeHostInput,
+        port: probeExplicitPort,
+        username: probeExplicitUsername,
+      }).then(
+        (result) => {
+          if (!current || probeRequestIdRef.current !== requestId) return;
+          onDebouncedProbeResult(result, inputKey);
+        },
+        (cause) => {
+          if (!current || probeRequestIdRef.current !== requestId) return;
+          setIsProbingSsh(false);
+          setSshProbeResult(null);
+          setProbeResultInputKey(null);
+          setSshProbeError(
+            translateSshOnboardingError(
+              cause instanceof Error ? cause.message : gt`Could not probe SSH target.`,
+              gt,
+            ),
+          );
+        },
+      );
+    }, 320);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    desktopBridge,
+    gt,
+    isSshDiscoveryActive,
+    probeExplicitPort,
+    probeExplicitUsername,
+    probeHostInput,
+    sshProbeNonce,
+  ]);
   const discoveredSshHosts = desktopSshHosts.data ?? EMPTY_DISCOVERED_SSH_HOSTS;
   const unsavedDiscoveredSshHosts = discoveredSshHosts.filter((target) => {
     const address = formatDesktopSshTarget(target);
@@ -239,6 +580,8 @@ export function AddEnvironmentDialog({
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       savedBackendSessionRef.current += 1;
+      probeRequestIdRef.current += 1;
+      sessionVersionRef.current += 1;
       setSavedBackendMode("remote");
       setSandboxConfigs([]);
       setSavedBackendHost("");
@@ -247,26 +590,58 @@ export function AddEnvironmentDialog({
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
+      setSshUserEdited(false);
+      setSshPortEdited(false);
       setManualPassword(null);
-      setSandboxConfigs([]);
+      setInstallPublicKey(false);
+      setWriteSshConfig(false);
+      installPublicKeyEditedRef.current = false;
+      writeSshConfigEditedRef.current = false;
+      setSshConfigAlias("");
+      setIsProbingSsh(false);
+      setSshProbeResult(null);
+      setProbeResultInputKey(null);
+      setSshProbeError(null);
+      activeTrustRequestIdRef.current += 1;
+      setHostKeyVerificationCanceled(false);
+      setIsTrustingHostKey(false);
+      setHostKeyTrustError(null);
       setResolvedSshHost(null);
+      savedBackendSshHostInputRef.current = "";
     }
     onOpenChange(nextOpen);
   };
-  const connectSavedBackendSshTarget = async (target: DesktopSshEnvironmentTarget) => {
+  const connectSavedBackendSshTarget = async (
+    target: DesktopSshEnvironmentTarget,
+    options?: {
+      readonly skipPassword?: boolean;
+      readonly expectedHostname?: string;
+      readonly disableCloudSandboxPassword?: boolean;
+    },
+  ) => {
     const session = savedBackendSessionRef.current;
     setIsAddingSavedBackend(true);
     onErrorChange(null);
     const expected = routeTarget ?? prefill;
+    const passwordToSend = options?.skipPassword ? null : manualPassword;
     const result = await connectSshEnvironment({
       target,
       label: "",
-      ...(manualPassword ? { password: Redacted.make(manualPassword) } : {}),
+      ...(passwordToSend ? { password: Redacted.make(passwordToSend) } : {}),
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
+      ...(options?.expectedHostname !== undefined
+        ? { expectedHostname: options.expectedHostname }
+        : {}),
+      ...(options?.disableCloudSandboxPassword === true
+        ? { disableCloudSandboxPassword: true }
+        : {}),
     });
     if (result._tag === "Failure") {
       if (session === savedBackendSessionRef.current && !isAtomCommandInterrupted(result)) {
-        const message = formatDesktopSshConnectionError(squashAtomCommandFailure(result), m);
+        const message = translateSshOnboardingError(
+          formatDesktopSshConnectionError(squashAtomCommandFailure(result), m),
+          gt,
+        );
         onErrorChange(
           message.includes("[ssh_cloud_sandbox_password_rejected]")
             ? t(
@@ -299,9 +674,84 @@ export function AddEnvironmentDialog({
     setIsAddingSavedBackend(false);
   };
 
+  const handleTrustHostKey = async () => {
+    const trustFn = desktopBridge?.trustSshHostKey;
+    if (!trustFn || !sshProbeResult || sshProbeResult.port === null || isTrustingHostKey) return;
+    if (sshProbeResult.hostKeyStatus === "revoked") return;
+    const endpoint = { host: sshProbeResult.host, port: sshProbeResult.port };
+    const session = savedBackendSessionRef.current;
+    const sessionVersion = sessionVersionRef.current;
+    const requestId = probeRequestIdRef.current;
+    const trustRequestId = activeTrustRequestIdRef.current + 1;
+    activeTrustRequestIdRef.current = trustRequestId;
+    const isCurrent = () =>
+      activeTrustRequestIdRef.current === trustRequestId &&
+      savedBackendSessionRef.current === session &&
+      sessionVersionRef.current === sessionVersion &&
+      probeRequestIdRef.current === requestId;
+    const scannedFingerprints = sshProbeResult.scannedFingerprints.map(
+      (entry) => entry.fingerprint,
+    );
+    const [firstFingerprint, ...remainingFingerprints] = scannedFingerprints;
+    if (firstFingerprint === undefined) return;
+    const expectedFingerprints: readonly [string, ...string[]] = [
+      firstFingerprint,
+      ...remainingFingerprints,
+    ];
+    const existingFingerprints = sshProbeResult.existingFingerprints.map(
+      (entry) => entry.fingerprint,
+    );
+    const [firstExistingFingerprint, ...remainingExistingFingerprints] = existingFingerprints;
+    setIsTrustingHostKey(true);
+    setHostKeyTrustError(null);
+    try {
+      const expectedExistingFingerprints: readonly [string, ...string[]] | null =
+        firstExistingFingerprint !== undefined
+          ? [firstExistingFingerprint, ...remainingExistingFingerprints]
+          : null;
+      const trustInput =
+        sshProbeResult.hostKeyStatus === "mismatch" && expectedExistingFingerprints !== null
+          ? {
+              host: endpoint.host,
+              port: endpoint.port,
+              replace: true as const,
+              expectedFingerprints,
+              expectedExistingFingerprints,
+            }
+          : {
+              host: endpoint.host,
+              port: endpoint.port,
+              replace: false as const,
+              expectedFingerprints,
+            };
+      await trustFn(trustInput);
+      if (!isCurrent()) return;
+      activeTrustRequestIdRef.current += 1;
+      setIsTrustingHostKey(false);
+      await runSshProbeNow({
+        host: endpoint.host,
+        port: endpoint.port,
+        username: probeExplicitUsername,
+        userEdited: sshUserEdited,
+        portEdited: sshPortEdited,
+        readinessKey: currentProbeInputKey,
+      });
+    } catch (cause) {
+      if (!isCurrent()) return;
+      activeTrustRequestIdRef.current += 1;
+      setIsTrustingHostKey(false);
+      setHostKeyTrustError(
+        translateSshOnboardingError(
+          cause instanceof Error ? cause.message : gt`Could not save the SSH host key.`,
+          gt,
+        ),
+      );
+    }
+  };
+
   const handleAddSavedBackend = async () => {
     if (savedBackendMode === "ssh") {
-      if (isAddingSavedBackend || manualPassword === "") return;
+      if (sshSubmitBlocked) return;
       let target: DesktopSshEnvironmentTarget;
       try {
         target = parseManualDesktopSshTarget(
@@ -316,8 +766,120 @@ export function AddEnvironmentDialog({
         onErrorChange(formatDesktopSshConnectionError(error, m));
         return;
       }
+      const probedReachable = sshProbeResult !== null && sshProbeResult.kind !== "unreachable";
+      const isProxyTarget = sshProbeResult?.usesSshConfigProxy === true;
+      const resolvedHost = probedReachable ? sshProbeResult.host : target.hostname;
+      const resolvedPort = probedReachable
+        ? (sshProbeResult.port ?? target.port ?? 22)
+        : (target.port ?? 22);
+      const effectiveUsername = effectiveSshUsername ?? target.username;
 
-      await connectSavedBackendSshTarget(target);
+      if (
+        probedReachable &&
+        !isProxyTarget &&
+        manualPassword &&
+        installPublicKey &&
+        desktopBridge?.installSshPublicKey
+      ) {
+        const session = savedBackendSessionRef.current;
+        if (!effectiveUsername) {
+          onErrorChange(gt`Enter an SSH username to install your public key.`);
+          return;
+        }
+        setIsAddingSavedBackend(true);
+        onErrorChange(null);
+        let installResult: Awaited<ReturnType<typeof desktopBridge.installSshPublicKey>>;
+        try {
+          installResult = await desktopBridge.installSshPublicKey({
+            host: resolvedHost,
+            port: resolvedPort,
+            username: effectiveUsername,
+            password: manualPassword,
+            writeSshConfig,
+            alias: writeSshConfig ? sshConfigAlias.trim() || target.alias : null,
+            connectionAlias: target.alias,
+          });
+        } catch (cause) {
+          if (session === savedBackendSessionRef.current) {
+            onErrorChange(
+              translateSshOnboardingError(formatDesktopSshConnectionError(cause, m), gt),
+            );
+          }
+          setIsAddingSavedBackend(false);
+          return;
+        }
+        if (session !== savedBackendSessionRef.current) {
+          setIsAddingSavedBackend(false);
+          return;
+        }
+        refreshDesktopSshHosts();
+        const configWarningText = formatSshConfigWarning(
+          gt,
+          installResult.configAlias ?? target.alias,
+          {
+            configWarningCode: installResult.configWarningCode,
+            configWarningDetails: installResult.configWarningDetails,
+            legacyWarning: installResult.configWarning,
+          },
+        );
+        const configShadowed =
+          installResult.configWarningCode !== undefined ||
+          installResult.configWarningDetails !== undefined ||
+          installResult.configWarning !== null;
+        if (configWarningText) {
+          toastManager.add({
+            type: "warning",
+            title: gt`SSH config notice`,
+            description: configWarningText,
+          });
+        }
+        if (configShadowed) {
+          // Never connect through a shadowed alias or send the password to a different endpoint.
+          if (installResult.verifiedBatchMode) {
+            await connectSavedBackendSshTarget(
+              {
+                alias: resolvedHost,
+                hostname: resolvedHost,
+                username: effectiveUsername,
+                port: resolvedPort,
+              },
+              {
+                skipPassword: true,
+                expectedHostname: resolvedHost,
+                disableCloudSandboxPassword: true,
+              },
+            );
+          } else {
+            setIsAddingSavedBackend(false);
+          }
+          return;
+        }
+        const nextTarget: DesktopSshEnvironmentTarget = {
+          alias: installResult.configAlias ?? target.alias,
+          hostname: resolvedHost,
+          username: effectiveUsername,
+          port: resolvedPort,
+        };
+        await connectSavedBackendSshTarget(nextTarget, {
+          skipPassword: installResult.verifiedBatchMode,
+          expectedHostname: resolvedHost,
+          disableCloudSandboxPassword: true,
+        });
+        return;
+      }
+
+      const connectTarget: DesktopSshEnvironmentTarget = probedReachable
+        ? {
+            alias: target.alias,
+            hostname: resolvedHost,
+            username: effectiveUsername,
+            port: resolvedPort,
+          }
+        : target;
+      await connectSavedBackendSshTarget(connectTarget, {
+        ...(probedReachable ? { expectedHostname: sshProbeResult.host } : {}),
+        ...(isProxyTarget ? { skipPassword: true, disableCloudSandboxPassword: true } : {}),
+      });
       return;
     }
 
@@ -439,31 +1001,55 @@ export function AddEnvironmentDialog({
     if (isAddingSavedBackend || !desktopBridge) return;
 
     const session = savedBackendSessionRef.current;
-    setIsAddingSavedBackend(true);
+    invalidateSshProbe();
+    const targetVersion = sessionVersionRef.current;
+    const expectedValue = target.alias;
+    const isStaleTarget = () =>
+      session !== savedBackendSessionRef.current ||
+      sessionVersionRef.current !== targetVersion ||
+      savedBackendSshHostInputRef.current !== expectedValue;
     onErrorChange(null);
+    installPublicKeyEditedRef.current = false;
+    writeSshConfigEditedRef.current = false;
+    setInstallPublicKey(false);
+    setWriteSshConfig(false);
+    setSshConfigAlias("");
+    setManualPassword(null);
+    setSshUserEdited(false);
+    setSshPortEdited(target.port !== null);
+    setSshProbeResult(null);
+    setProbeResultInputKey(null);
+    setSshProbeError(null);
+    savedBackendSshHostInputRef.current = expectedValue;
     setSavedBackendSshHost(target.alias);
-    let resolved: DesktopSshEnvironmentTarget;
-    try {
-      resolved = await desktopBridge.resolveSshHost(target.alias);
-    } catch (error) {
-      if (session === savedBackendSessionRef.current) {
-        onErrorChange(formatDesktopSshConnectionError(error, m));
+    setSavedBackendSshUsername("");
+    setSavedBackendSshPort(target.port === null ? "" : String(target.port));
+    let resolved: DesktopSshEnvironmentTarget | null = null;
+    if (desktopBridge.resolveSshHost) {
+      try {
+        resolved = await desktopBridge.resolveSshHost(target.alias);
+      } catch (error) {
+        if (!isStaleTarget()) {
+          onErrorChange(translateSshOnboardingError(formatDesktopSshConnectionError(error, m), gt));
+        }
+        return;
       }
-      setIsAddingSavedBackend(false);
-      return;
+      if (isStaleTarget()) return;
+      if (target.port !== null) resolved = { ...resolved, port: target.port };
+      if (resolved.username !== null) setSavedBackendSshUsername(resolved.username);
+      if (resolved.port !== null) setSavedBackendSshPort(String(resolved.port));
     }
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
-    if (target.port !== null) resolved = { ...resolved, port: target.port };
-    setSavedBackendSshUsername(resolved.username ?? "");
-    setSavedBackendSshPort(resolved.port === null ? "" : String(resolved.port));
-    if (manualPassword === null) {
-      await connectSavedBackendSshTarget(resolved);
-    } else {
-      setManualPassword("");
-      setIsAddingSavedBackend(false);
+    if (isStaleTarget()) return;
+    // Always go through the probe and its host-key/endpoint checks instead of connecting directly.
+    if (canProbeSsh && desktopBridge.probeSshTarget) {
+      await runSshProbeNow({
+        host: target.alias,
+        port: target.port,
+        username: null,
+        userEdited: false,
+        portEdited: target.port !== null,
+        readinessKey: `${sshProbeInputKey(target.alias, target.port, null)}\u0000${sshProbeNonce}`,
+      });
     }
   };
 
@@ -521,10 +1107,9 @@ export function AddEnvironmentDialog({
     }
     setSavedBackendHost(value);
   };
-  const renderConnectionModeCard = (input: {
+  const renderConnectionModeTab = (input: {
     readonly mode: "remote" | "ssh";
     readonly title: string;
-    readonly description: string;
     readonly icon?: ReactNode;
   }) => {
     const selected = savedBackendMode === input.mode;
@@ -533,36 +1118,25 @@ export function AddEnvironmentDialog({
         type="button"
         aria-pressed={selected}
         className={cn(
-          "group flex min-h-24 items-start gap-3 rounded-lg border p-4 text-left",
+          "flex h-9 items-center justify-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors",
           selected
-            ? "border-primary/50 bg-primary/5 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2 forced-colors:focus-visible:outline-4 forced-colors:focus-visible:-outline-offset-4"
-            : "border-border/60 hover:bg-muted/40",
+            ? "border-border bg-card text-foreground shadow-xs/5 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
+            : "border-transparent text-muted-foreground hover:text-foreground",
         )}
         disabled={isAddingSavedBackend}
         onClick={() => {
-          if (!selected) onErrorChange(null);
+          if (!selected) {
+            onErrorChange(null);
+            invalidateSshProbe();
+            setSshProbeResult(null);
+            setSshProbeError(null);
+          }
           if (input.mode === "remote") setManualPassword(null);
           setSavedBackendMode(input.mode);
         }}
       >
-        {input.icon ? (
-          <span
-            className={cn(
-              "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border",
-              selected
-                ? "border-primary/30 bg-primary/10 text-primary"
-                : "border-border/70 bg-background text-muted-foreground group-hover:text-foreground",
-            )}
-          >
-            {input.icon}
-          </span>
-        ) : null}
-        <span className="min-w-0">
-          <span className="block text-sm font-medium text-foreground">{input.title}</span>
-          <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
-            {input.description}
-          </span>
-        </span>
+        {input.icon}
+        <span>{input.title}</span>
       </button>
     );
   };
@@ -680,198 +1254,553 @@ export function AddEnvironmentDialog({
       </Button>
     </div>
   );
-  const renderSshFields = () => (
-    <div className="space-y-4">
-      <div className="space-y-3">
-        <div className="block">
-          <label
-            htmlFor="saved-backend-ssh-host"
-            className="mb-1.5 block text-xs font-medium text-foreground"
-          >
-            {t("SSH host or alias")}
-          </label>
-          <Autocomplete
-            items={filteredDiscoveredSshHosts}
-            itemToStringValue={sshHostSuggestionValue}
-            mode="none"
-            openOnInputClick
-            open={sshHostSuggestionsOpen}
-            onOpenChange={setSshHostSuggestionsOpen}
-            onItemHighlighted={(target) => {
-              highlightedSshHostRef.current = target;
-            }}
-            value={savedBackendSshHost}
-            onValueChange={(value, eventDetails) => {
-              setSavedBackendSshHost(value);
-              if (manualPassword !== null) setManualPassword("");
-              if (eventDetails.reason !== "item-press") return;
+  const renderSshFields = () => {
+    const isUnreachable = sshProbeResult?.kind === "unreachable";
+    const isRevoked = sshProbeResult?.hostKeyStatus === "revoked";
+    const isProxy = sshProbeResult?.usesSshConfigProxy === true;
+    const isCloudIde =
+      sshProbeResult?.kind === "cloud-ide" || detectedPort === CLOUD_IDE_DEFAULT_PORT;
+    const effectiveDisplayTarget = effectiveHostname
+      ? formatSshTargetDisplay({
+          hostname: effectiveHostname,
+          port: Number.isFinite(detectedPort) ? detectedPort : null,
+          username: effectiveSshUsername,
+        })
+      : null;
 
-              const target = filteredDiscoveredSshHosts.find(
-                (host) => sshHostSuggestionValue(host) === value,
-              );
-              if (target) void handleSelectSshHostSuggestion(target);
-            }}
-          >
-            <AutocompleteInput
-              id="saved-backend-ssh-host"
-              onKeyDown={handleSavedBackendSshHostKeyDown}
-              placeholder={t("Search hosts or type devbox")}
-              disabled={isAddingSavedBackend}
-              spellCheck={false}
-            />
-            {hasSshHostSuggestionContent ? (
-              <AutocompletePopup>
-                {isLoadingDiscoveredSshHosts ? (
-                  <div className="px-3 py-2 text-xs text-muted-foreground">
-                    {t("Loading hosts…")}
-                  </div>
-                ) : filteredDiscoveredSshHosts.length > 0 ? (
-                  <AutocompleteList scrollAreaClassName="max-h-72">
-                    {filteredDiscoveredSshHosts.map((target, index) => {
-                      const address = formatDesktopSshTarget(target);
-                      const shortcutCommand = index < 9 ? threadJumpCommandForIndex(index) : null;
-                      const shortcutLabel = shortcutCommand
-                        ? shortcutLabelForCommand(keybindings, shortcutCommand, navigator.platform)
-                        : null;
-                      return (
-                        <AutocompleteItem
-                          key={`${target.alias}:${target.hostname}:${target.port ?? ""}`}
-                          value={target}
-                          className="h-8 min-h-8 whitespace-nowrap"
-                        >
-                          <span className="min-w-0 truncate text-sm font-medium">
-                            {target.alias}
-                          </span>
-                          {address !== target.alias ? (
-                            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                              {address}
-                            </span>
-                          ) : (
-                            <span className="flex-1" />
-                          )}
-                          {shortcutLabel ? (
-                            <CommandShortcut className="shrink-0">{shortcutLabel}</CommandShortcut>
-                          ) : null}
-                        </AutocompleteItem>
-                      );
-                    })}
-                  </AutocompleteList>
-                ) : (
-                  <AutocompleteEmpty className="break-all">
-                    {t("No hosts match “{query}”.", { query: savedBackendSshHost.trim() })}
-                  </AutocompleteEmpty>
-                )}
-              </AutocompletePopup>
-            ) : null}
-          </Autocomplete>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_7rem]">
-          <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-foreground">
-              {t("Username")}
-            </span>
-            <Input
-              value={savedBackendSshUsername}
-              onChange={(event) => {
-                setSavedBackendSshUsername(event.target.value);
-                if (manualPassword !== null) setManualPassword("");
-              }}
-              onKeyDown={handleSavedBackendSshFieldKeyDown}
-              placeholder="root"
-              disabled={isAddingSavedBackend}
-              spellCheck={false}
-            />
-          </label>
-          <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-foreground">{t("Port")}</span>
-            <Input
-              value={savedBackendSshPort}
-              onChange={(event) => {
-                setSavedBackendSshPort(event.target.value);
-                if (manualPassword !== null) setManualPassword("");
-              }}
-              onKeyDown={handleSavedBackendSshFieldKeyDown}
-              placeholder="22"
-              inputMode="numeric"
-              disabled={isAddingSavedBackend}
-              spellCheck={false}
-            />
-          </label>
-        </div>
-        {sandboxMatched ? (
-          <Alert variant="info">
-            <AlertTitle>{t("Cloud Sandbox matched")}</AlertTitle>
-            <AlertDescription>
-              {t("Connect using the SSH password saved in Meituan integration.")}
-            </AlertDescription>
-            <AlertAction>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={isAddingSavedBackend}
-                onClick={() => {
-                  handleOpenChange(false);
-                  void navigate({
-                    to: "/settings/meituan",
-                    search: { section: undefined },
-                    hash: "cloud-sandbox",
-                  });
-                }}
+    const probeStatus = (() => {
+      if (isProbingSsh) {
+        return {
+          dotClassName: "bg-muted-foreground",
+          text: gt`Probing SSH ports 8089 and 22…`,
+        };
+      }
+      if (sshProbeError) {
+        return {
+          dotClassName: "bg-destructive",
+          text: sshProbeError,
+        };
+      }
+      if (!sshProbeResult) return null;
+      if (sshProbeResult.hostKeyStatus === "revoked") {
+        return {
+          dotClassName: "bg-destructive",
+          text: gt`The SSH host key is marked revoked in ~/.ssh/known_hosts and cannot be trusted.`,
+        };
+      }
+      if (sshProbeResult.kind === "unreachable") {
+        if (sshProbeResult.usesSshConfigProxy === true) {
+          return {
+            dotClassName: "bg-info",
+            text: gt`Uses an SSH config proxy; connecting through the alias.`,
+          };
+        }
+        return {
+          dotClassName: "bg-destructive",
+          text: sshProbeResult.closedOnPort22
+            ? gt`Port 22 closed immediately and port 8089 did not respond.`
+            : gt`No SSH service detected on ports 8089 or 22.`,
+        };
+      }
+      if (sshProbeResult.hostKeyStatus === "mismatch") {
+        if (hostKeyVerificationCanceled) {
+          return {
+            dotClassName: "bg-warning",
+            text: gt`Host key confirmation cancelled. Re-probe to continue.`,
+          };
+        }
+        return {
+          dotClassName: "bg-warning",
+          text: gt`Remote host fingerprint does not match ~/.ssh/known_hosts.`,
+        };
+      }
+      if (sshProbeResult.hostKeyStatus === "missing") {
+        if (hostKeyVerificationCanceled) {
+          return {
+            dotClassName: "bg-info",
+            text: gt`Host key confirmation cancelled. Re-probe to continue.`,
+          };
+        }
+        return {
+          dotClassName: "bg-info",
+          text:
+            sshProbeResult.kind === "cloud-ide"
+              ? gt`Cloud IDE detected (8089) · Verify host key to continue.`
+              : gt`SSH detected on port ${{ port: String(sshProbeResult.port ?? 22) }} · Verify host key to continue.`,
+        };
+      }
+      if (sshProbeResult.usesSshConfigProxy === true) {
+        return {
+          dotClassName: "bg-info",
+          text: gt`Uses an SSH config proxy; connecting through the alias.`,
+        };
+      }
+      if (sshProbeResult.hostKeyStatus === "ca-trusted") {
+        return {
+          dotClassName: "bg-success",
+          text: gt`SSH host is trusted via @cert-authority.`,
+        };
+      }
+      if (sshProbeResult.pubkeyAuthReady) {
+        return {
+          dotClassName: "bg-success",
+          text:
+            sshProbeResult.kind === "cloud-ide"
+              ? gt`Cloud IDE detected (8089) · Passwordless SSH key ready.`
+              : gt`Passwordless SSH key ready.`,
+        };
+      }
+      if (sshProbeResult.kind === "cloud-ide") {
+        return {
+          dotClassName: "bg-success",
+          text: gt`Cloud IDE detected (8089) · Auto-filled root and port.`,
+        };
+      }
+      return {
+        dotClassName: "bg-success",
+        text: gt`SSH detected on port ${{ port: String(sshProbeResult.port ?? 22) }}.`,
+      };
+    })();
+
+    const identityLabel = sshProbeResult?.localIdentity
+      ? sshProbeResult.localIdentity.bits
+        ? `${sshProbeResult.localIdentity.displayPath} · ${sshProbeResult.localIdentity.keyType} ${sshProbeResult.localIdentity.bits}`
+        : `${sshProbeResult.localIdentity.displayPath} · ${sshProbeResult.localIdentity.keyType}`
+      : "~/.ssh/id_ed25519";
+
+    return (
+      <div className="space-y-5">
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="saved-backend-ssh-host"
+                className="block text-xs font-medium text-foreground"
               >
-                {t("Manage configuration")}
-              </Button>
-            </AlertAction>
-          </Alert>
-        ) : null}
-        {manualPassword !== null ? (
-          <SshPasswordField
-            value={manualPassword}
-            onChange={setManualPassword}
-            disabled={isAddingSavedBackend}
-            placeholder={t("Only for this connection")}
-            onKeyDown={handleSavedBackendSshFieldKeyDown}
-            autoFocus
-          />
-        ) : null}
-        {error || discoveredSshHostsError ? (
-          <Alert variant="error">
-            <AlertDescription>{error ?? discoveredSshHostsError}</AlertDescription>
-          </Alert>
-        ) : null}
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={isAddingSavedBackend}
-            onClick={() => {
-              setManualPassword(manualPassword === null ? "" : null);
-              onErrorChange(null);
-            }}
-          >
-            {t(
-              manualPassword === null ? "Enter password manually" : "Use automatic authentication",
-            )}
-          </Button>
-          <Button
-            disabled={isAddingSavedBackend || manualPassword === ""}
-            onClick={() => void handleAddSavedBackend()}
-          >
-            <PlusIcon className="size-3.5" />
-            {t(
-              isAddingSavedBackend
-                ? "Adding…"
-                : manualPassword !== null
-                  ? "Connect with password"
-                  : routeTarget
-                    ? "Add route"
-                    : "Add environment",
-            )}
-          </Button>
+                {t("SSH host or alias")}
+              </label>
+              {canProbeSsh && probeHostInput ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost-muted"
+                  disabled={isAddingSavedBackend || isProbingSsh || isTrustingHostKey}
+                  onClick={() => {
+                    void runSshProbeNow({
+                      host: probeHostInput,
+                      port: probeExplicitPort,
+                      username: probeExplicitUsername,
+                      userEdited: sshUserEdited,
+                      portEdited: sshPortEdited,
+                    });
+                  }}
+                >
+                  <RefreshCwIcon aria-hidden />
+                  <span>{gt`Re-probe`}</span>
+                </Button>
+              ) : null}
+            </div>
+            <Autocomplete
+              items={filteredDiscoveredSshHosts}
+              itemToStringValue={sshHostSuggestionValue}
+              mode="none"
+              openOnInputClick
+              open={sshHostSuggestionsOpen}
+              onOpenChange={setSshHostSuggestionsOpen}
+              onItemHighlighted={(target) => {
+                highlightedSshHostRef.current = target;
+              }}
+              value={savedBackendSshHost}
+              onValueChange={(value, eventDetails) => {
+                savedBackendSshHostInputRef.current = value;
+                if (value.trim() !== savedBackendSshHost.trim()) {
+                  invalidateSshProbe();
+                  installPublicKeyEditedRef.current = false;
+                  writeSshConfigEditedRef.current = false;
+                  setInstallPublicKey(false);
+                  setWriteSshConfig(false);
+                  setSshProbeResult(null);
+                  setProbeResultInputKey(null);
+                  setSshProbeError(null);
+                  setSshConfigAlias("");
+                  setManualPassword(null);
+                  if (!sshUserEdited) setSavedBackendSshUsername("");
+                  if (!sshPortEdited) setSavedBackendSshPort("");
+                }
+                setSavedBackendSshHost(value);
+                if (value.trim().length === 0) {
+                  setSshUserEdited(false);
+                  setSshPortEdited(false);
+                  setSshProbeResult(null);
+                  setProbeResultInputKey(null);
+                  setSshProbeError(null);
+                  setManualPassword(null);
+                  setInstallPublicKey(false);
+                  setWriteSshConfig(false);
+                  setSshConfigAlias("");
+                  installPublicKeyEditedRef.current = false;
+                  writeSshConfigEditedRef.current = false;
+                }
+                if (eventDetails.reason !== "item-press") return;
+
+                const target = filteredDiscoveredSshHosts.find(
+                  (host) => sshHostSuggestionValue(host) === value,
+                );
+                if (target) void handleSelectSshHostSuggestion(target);
+              }}
+            >
+              <AutocompleteInput
+                id="saved-backend-ssh-host"
+                onKeyDown={handleSavedBackendSshHostKeyDown}
+                placeholder={t("Search hosts or type devbox")}
+                disabled={isAddingSavedBackend}
+                spellCheck={false}
+              />
+              {hasSshHostSuggestionContent ? (
+                <AutocompletePopup>
+                  {isLoadingDiscoveredSshHosts ? (
+                    <div className="px-3 py-2 text-xs text-muted-foreground">
+                      {t("Loading hosts…")}
+                    </div>
+                  ) : filteredDiscoveredSshHosts.length > 0 ? (
+                    <AutocompleteList scrollAreaClassName="max-h-72">
+                      {filteredDiscoveredSshHosts.map((target, index) => {
+                        const address = formatDesktopSshTarget(target);
+                        const shortcutCommand = index < 9 ? threadJumpCommandForIndex(index) : null;
+                        const shortcutLabel = shortcutCommand
+                          ? shortcutLabelForCommand(
+                              keybindings,
+                              shortcutCommand,
+                              navigator.platform,
+                            )
+                          : null;
+                        return (
+                          <AutocompleteItem
+                            key={`${target.alias}:${target.hostname}:${target.port ?? ""}`}
+                            value={target}
+                            className="h-8 min-h-8 whitespace-nowrap"
+                          >
+                            <span className="min-w-0 truncate text-sm font-medium">
+                              {target.alias}
+                            </span>
+                            {address !== target.alias ? (
+                              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                                {address}
+                              </span>
+                            ) : (
+                              <span className="flex-1" />
+                            )}
+                            {shortcutLabel ? (
+                              <CommandShortcut className="shrink-0">
+                                {shortcutLabel}
+                              </CommandShortcut>
+                            ) : null}
+                          </AutocompleteItem>
+                        );
+                      })}
+                    </AutocompleteList>
+                  ) : (
+                    <AutocompleteEmpty className="break-all">
+                      {t("No hosts match “{query}”.", { query: savedBackendSshHost.trim() })}
+                    </AutocompleteEmpty>
+                  )}
+                </AutocompletePopup>
+              ) : null}
+            </Autocomplete>
+            {probeStatus ? (
+              <div className="flex items-start gap-2 pt-0.5 text-xs text-muted-foreground">
+                <span
+                  aria-hidden
+                  className={cn("mt-1.5 size-1.75 shrink-0 rounded-full", probeStatus.dotClassName)}
+                />
+                <span>{probeStatus.text}</span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_7rem]">
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-medium text-foreground">
+                {t("Username")}
+              </span>
+              <Input
+                value={savedBackendSshUsername}
+                onChange={(event) => {
+                  invalidateSshProbe();
+                  setSshUserEdited(true);
+                  setSshProbeNonce((nonce) => nonce + 1);
+                  setSavedBackendSshUsername(event.target.value);
+                  setSshProbeResult(null);
+                  setProbeResultInputKey(null);
+                  setSshProbeError(null);
+                  setManualPassword((prev) => (prev === null ? null : ""));
+                }}
+                onKeyDown={handleSavedBackendSshFieldKeyDown}
+                placeholder={sshProbeResult?.systemUsername ?? gt`System user`}
+                disabled={isAddingSavedBackend}
+                spellCheck={false}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-medium text-foreground">{t("Port")}</span>
+              <Input
+                value={savedBackendSshPort}
+                onChange={(event) => {
+                  invalidateSshProbe();
+                  setSshPortEdited(true);
+                  setSshProbeNonce((nonce) => nonce + 1);
+                  setSavedBackendSshPort(event.target.value);
+                  setSshProbeResult(null);
+                  setProbeResultInputKey(null);
+                  setSshProbeError(null);
+                  setManualPassword((prev) => (prev === null ? null : ""));
+                }}
+                onKeyDown={handleSavedBackendSshFieldKeyDown}
+                placeholder="22"
+                inputMode="numeric"
+                disabled={isAddingSavedBackend}
+                spellCheck={false}
+              />
+            </label>
+          </div>
+
+          {isUnreachable ? (
+            <div className="space-y-3 rounded-xl border border-warning/32 bg-warning-surface p-4">
+              <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                <AlertCircleIcon aria-hidden className="size-4 shrink-0 text-warning" />
+                <span>
+                  <T>SSH service is not running on 8089 or 22</T>
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                <T>Run the initialization script in the Cloud IDE terminal, then click Re-probe.</T>
+              </p>
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/80 px-3 py-2">
+                <code className="min-w-0 truncate font-mono text-xs text-foreground">
+                  {CLOUD_IDE_INIT_SSHD_COMMAND}
+                </code>
+                <SshCopyCommandButton command={CLOUD_IDE_INIT_SSHD_COMMAND} label={gt`Copy`} />
+              </div>
+            </div>
+          ) : null}
+
+          {needsHostKeyConfirm &&
+          !hostKeyVerificationCanceled &&
+          sshProbeResult?.knownHostsPattern ? (
+            <SshHostKeyVerificationPanel
+              knownHostsPattern={sshProbeResult.knownHostsPattern}
+              status={sshProbeResult.hostKeyStatus === "mismatch" ? "mismatch" : "missing"}
+              existingFingerprints={sshProbeResult.existingFingerprints}
+              scannedFingerprints={sshProbeResult.scannedFingerprints}
+              pending={isTrustingHostKey}
+              error={hostKeyTrustError}
+              onCancel={() => {
+                setHostKeyVerificationCanceled(true);
+                setHostKeyTrustError(null);
+              }}
+              onConfirm={() => void handleTrustHostKey()}
+            />
+          ) : null}
+
+          {sandboxMatched && !needsHostKeyConfirm && !isUnreachable && !isRevoked && !isProxy ? (
+            <Alert variant="info" size="compact">
+              <AlertTitle>{t("Cloud Sandbox matched")}</AlertTitle>
+              <AlertDescription>
+                {t("Connect using the SSH password saved in Meituan integration.")}
+              </AlertDescription>
+              <AlertAction>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={isAddingSavedBackend}
+                  onClick={() => {
+                    handleOpenChange(false);
+                    void navigate({
+                      to: "/settings/meituan",
+                      search: { section: undefined },
+                      hash: "cloud-sandbox",
+                    });
+                  }}
+                >
+                  {t("Manage configuration")}
+                </Button>
+              </AlertAction>
+            </Alert>
+          ) : null}
+
+          {manualPassword !== null &&
+          !needsHostKeyConfirm &&
+          !isUnreachable &&
+          !isRevoked &&
+          !isProxy ? (
+            <div className="space-y-4">
+              <SshPasswordField
+                value={manualPassword}
+                onChange={setManualPassword}
+                resetKey={`${effectiveHostname}:${detectedPort}:${effectiveSshUsername ?? ""}:${open}`}
+                disabled={isAddingSavedBackend}
+                placeholder={t("Only for this connection")}
+                fieldLabel={
+                  effectiveDisplayTarget
+                    ? gt`One-time password (${{ target: effectiveDisplayTarget }})`
+                    : undefined
+                }
+                headerAction={
+                  isCloudIde ? (
+                    <SshCopyCommandButton
+                      command={CLOUD_IDE_TOKEN_LOOKUP_COMMAND}
+                      label={gt`Copy token command`}
+                    />
+                  ) : undefined
+                }
+                onKeyDown={handleSavedBackendSshFieldKeyDown}
+                autoFocus
+              />
+              {canInstallPublicKey ? (
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-foreground">
+                      <Checkbox
+                        checked={installPublicKey}
+                        disabled={isAddingSavedBackend}
+                        onCheckedChange={(checked) => {
+                          installPublicKeyEditedRef.current = true;
+                          setInstallPublicKey(checked === true);
+                        }}
+                      />
+                      <span>
+                        <T>Install local public key after sign-in (passwordless next time)</T>
+                      </span>
+                    </label>
+                    <span className="font-mono text-xs text-muted-foreground">{identityLabel}</span>
+                  </div>
+                  {installPublicKey ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex cursor-pointer items-center gap-2.5 text-xs font-medium text-foreground">
+                          <Checkbox
+                            checked={writeSshConfig}
+                            disabled={isAddingSavedBackend}
+                            onCheckedChange={(checked) => {
+                              writeSshConfigEditedRef.current = true;
+                              setWriteSshConfig(checked === true);
+                            }}
+                          />
+                          <span>
+                            <T>
+                              Save to <code>~/.ssh/config</code>
+                            </T>
+                          </span>
+                        </label>
+                        <span className="text-xs text-muted-foreground">
+                          <T>Shared with terminal and T3 Code</T>
+                        </span>
+                      </div>
+                      {writeSshConfig ? (
+                        <div className="grid grid-cols-[4rem_minmax(0,1fr)] items-center gap-2 pl-6">
+                          <label
+                            htmlFor="saved-backend-ssh-alias"
+                            className="text-xs font-medium text-foreground"
+                          >
+                            <T>Alias</T>
+                          </label>
+                          <Input
+                            id="saved-backend-ssh-alias"
+                            value={sshConfigAlias}
+                            onChange={(event) => setSshConfigAlias(event.target.value)}
+                            placeholder={gt`Defaults to host`}
+                            disabled={isAddingSavedBackend}
+                            spellCheck={false}
+                          />
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {error || discoveredSshHostsError ? (
+            <Alert variant="error">
+              <AlertDescription>{error ?? discoveredSshHostsError}</AlertDescription>
+            </Alert>
+          ) : null}
+
+          {!needsHostKeyConfirm ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {!isUnreachable && !isRevoked && !isProxy ? (
+                <Button
+                  type="button"
+                  variant="ghost-muted"
+                  disabled={isAddingSavedBackend}
+                  onClick={() => {
+                    setManualPassword(manualPassword === null ? "" : null);
+                    onErrorChange(null);
+                  }}
+                >
+                  {t(
+                    manualPassword === null
+                      ? "Enter password manually"
+                      : "Use automatic authentication",
+                  )}
+                </Button>
+              ) : (
+                <span />
+              )}
+              {isUnreachable ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    disabled={isProbingSsh || isTrustingHostKey}
+                    onClick={() =>
+                      void runSshProbeNow({
+                        host: probeHostInput,
+                        port: probeExplicitPort,
+                        username: probeExplicitUsername,
+                        userEdited: sshUserEdited,
+                        portEdited: sshPortEdited,
+                      })
+                    }
+                  >
+                    <RefreshCwIcon aria-hidden className="size-3.5" />
+                    <span>{gt`Re-probe`}</span>
+                  </Button>
+                  {canConnectUnreachable ? (
+                    <Button
+                      disabled={sshSubmitBlocked}
+                      onClick={() => void handleAddSavedBackend()}
+                    >
+                      <PlusIcon className="size-3.5" />
+                      {isAddingSavedBackend
+                        ? t("Adding...")
+                        : routeTarget
+                          ? t("Add route")
+                          : t("Add environment")}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : (
+                <Button disabled={sshSubmitBlocked} onClick={() => void handleAddSavedBackend()}>
+                  <PlusIcon className="size-3.5" />
+                  {isAddingSavedBackend
+                    ? t("Adding...")
+                    : manualPassword !== null && installPublicKey && canInstallPublicKey
+                      ? gt`Verify and install key`
+                      : manualPassword !== null
+                        ? t("Connect with password")
+                        : routeTarget
+                          ? t("Add route")
+                          : t("Add environment")}
+                </Button>
+              )}
+            </div>
+          ) : null}
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -889,7 +1818,7 @@ export function AddEnvironmentDialog({
         label={t("Add environment")}
         side="top"
       />
-      <DialogPopup className="max-h-[80dvh] sm:max-w-3xl">
+      <DialogPopup className="max-h-[82dvh] sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>
             {routeTarget
@@ -898,34 +1827,36 @@ export function AddEnvironmentDialog({
                 ? gt`Connect to ${{ environment: prefill.label }}`
                 : t("Add Environment")}
           </DialogTitle>
-          <DialogDescription>
-            {routeTarget
-              ? t(
-                  "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
-                )
-              : prefill
-                ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
-                : t("Pair another environment to this client.")}
-          </DialogDescription>
+          {routeTarget || prefill ? (
+            <DialogDescription>
+              {routeTarget
+                ? t(
+                    "Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.",
+                  )
+                : gt`Create a pairing code on ${{ environment: prefill!.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`}
+            </DialogDescription>
+          ) : null}
         </DialogHeader>
         <DialogPanel>
-          <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              {renderConnectionModeCard({
-                mode: "remote",
-                title: t("Remote link"),
-                description: t("Enter a backend host and pairing code."),
-                icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
-              })}
-              {desktopBridge
-                ? renderConnectionModeCard({
-                    mode: "ssh",
-                    title: SSH_PROTOCOL_NAME,
-                    description: gt`Use local SSH config, agent, and tunnels for the backend.`,
-                    icon: <TerminalIcon aria-hidden className="size-4" />,
-                  })
-                : null}
-            </div>
+          <div className="space-y-5">
+            {desktopBridge ? (
+              <div
+                className="grid grid-cols-2 gap-1 rounded-xl border border-border/70 bg-muted/60 p-1"
+                role="group"
+                aria-label={gt`Connection mode`}
+              >
+                {renderConnectionModeTab({
+                  mode: "remote",
+                  title: t("Remote link"),
+                  icon: <ChevronsLeftRightEllipsisIcon aria-hidden className="size-4" />,
+                })}
+                {renderConnectionModeTab({
+                  mode: "ssh",
+                  title: SSH_PROTOCOL_NAME,
+                  icon: <TerminalIcon aria-hidden className="size-4" />,
+                })}
+              </div>
+            ) : null}
             <AnimatedHeight>
               {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
             </AnimatedHeight>

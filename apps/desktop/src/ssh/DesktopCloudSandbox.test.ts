@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -58,7 +59,10 @@ it.effect("stores only encrypted credentials and matches the resolved endpoint e
     yield* restarted.clear(target);
     assert.deepEqual(yield* restarted.get, []);
     assert.isUndefined(yield* restarted.passwordFor(target));
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain")))),
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain"))),
+    Effect.provideService(HostProcess.Username, "root"),
+  ),
 );
 
 it.effect("reads legacy credentials and updates or removes only the selected endpoint", () =>
@@ -136,7 +140,10 @@ it.effect("reads legacy credentials and updates or removes only the selected end
     yield* restarted.clear(second);
     assert.deepEqual(yield* restarted.get, [{ hostname: "other.example.test", port: 22 }]);
     assert.equal(Redacted.value((yield* readLegacy).password), "replacement");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain")))),
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain"))),
+    Effect.provideService(HostProcess.Username, "root"),
+  ),
 );
 
 it.effect("reads the array format and promotes the remaining endpoint after removal", () =>
@@ -161,7 +168,10 @@ it.effect("reads the array format and promotes the remaining endpoint after remo
     assert.deepEqual(yield* restarted.get, [second]);
     const target = { ...second, alias: "two", username: "root" };
     assert.equal(Redacted.value((yield* restarted.passwordFor(target))!), "second");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain")))),
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain"))),
+    Effect.provideService(HostProcess.Username, "root"),
+  ),
 );
 
 it.effect("refuses to write credentials using Electron's plaintext backend", () =>
@@ -194,4 +204,204 @@ it.effect("resets an unreadable credential file so new servers can be saved", ()
       [{ hostname: "new.example.test", port: 22 }],
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain")))),
+);
+
+it.effect("matches stored usernames and scopes legacy port-8089 credentials to root", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+    const encrypted = yield* safeStorage.encryptString(
+      JSON.stringify([{ hostname: "192.0.2.10", port: 8089, password: "legacy-token" }]),
+    );
+    yield* fs.writeFile(path.join(dir, "cloud-sandbox-ssh"), encrypted);
+
+    const sandbox = yield* make(dir, Effect.succeed(true));
+    assert.equal(
+      Redacted.value(
+        (yield* sandbox.passwordFor({
+          alias: "192.0.2.10",
+          hostname: "192.0.2.10",
+          port: 8089,
+          username: "root",
+        }))!,
+      ),
+      "legacy-token",
+    );
+    assert.isUndefined(
+      yield* sandbox.passwordFor({
+        alias: "192.0.2.10",
+        hostname: "192.0.2.10",
+        port: 8089,
+        username: "alice",
+      }),
+    );
+    assert.isUndefined(
+      yield* sandbox.passwordFor({
+        alias: "192.0.2.10",
+        hostname: "192.0.2.10",
+        port: 8089,
+        username: null,
+      }),
+    );
+
+    const saved = yield* sandbox.save({
+      host: "192.0.2.11",
+      port: 8089,
+      username: "root",
+      alias: "dev-workspace",
+      password: Redacted.make("workspace-token"),
+    });
+    assert.deepEqual(saved[1], {
+      hostname: "192.0.2.11",
+      port: 8089,
+      username: "root",
+      alias: "dev-workspace",
+    });
+    assert.equal(
+      Redacted.value(
+        (yield* sandbox.passwordFor({
+          alias: "dev-workspace",
+          hostname: "192.0.2.11",
+          port: 8089,
+          username: "root",
+        }))!,
+      ),
+      "workspace-token",
+    );
+    assert.isUndefined(
+      yield* sandbox.passwordFor({
+        alias: "dev-workspace",
+        hostname: "192.0.2.11",
+        port: 8089,
+        username: "ubuntu",
+      }),
+    );
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain"))),
+    Effect.provideService(HostProcess.Username, "alice"),
+  ),
+);
+
+it.effect("matches legacy port-22 credentials to the system user and explicit users exactly", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
+    const encrypted = yield* safeStorage.encryptString(
+      JSON.stringify([
+        { hostname: "192.0.2.20", port: 22, password: "port22-token" },
+        { hostname: "192.0.2.21", port: 22, username: "root", password: "explicit-token" },
+      ]),
+    );
+    yield* fs.writeFile(path.join(dir, "cloud-sandbox-ssh"), encrypted);
+
+    const sandbox = yield* make(dir, Effect.succeed(true));
+    const legacyTarget = { alias: "legacy", hostname: "192.0.2.20", port: 22 };
+    assert.equal(
+      Redacted.value((yield* sandbox.passwordFor({ ...legacyTarget, username: "alice" }))!),
+      "port22-token",
+    );
+    assert.equal(
+      Redacted.value((yield* sandbox.passwordFor({ ...legacyTarget, username: null }))!),
+      "port22-token",
+    );
+    assert.isUndefined(yield* sandbox.passwordFor({ ...legacyTarget, username: "root" }));
+    assert.isUndefined(yield* sandbox.passwordFor({ ...legacyTarget, username: "bob" }));
+
+    const explicitTarget = { alias: "explicit", hostname: "192.0.2.21", port: 22 };
+    assert.equal(
+      Redacted.value((yield* sandbox.passwordFor({ ...explicitTarget, username: "root" }))!),
+      "explicit-token",
+    );
+    assert.isUndefined(yield* sandbox.passwordFor({ ...explicitTarget, username: null }));
+    assert.isUndefined(yield* sandbox.passwordFor({ ...explicitTarget, username: "alice" }));
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain"))),
+    Effect.provideService(HostProcess.Username, "alice"),
+  ),
+);
+
+it.effect("requires a new password when an edit changes the effective username", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const sandbox = yield* make(dir, Effect.succeed(true));
+    const previous = { hostname: "192.0.2.30", port: 8089, username: "root" };
+    yield* sandbox.save({
+      host: "192.0.2.30",
+      port: 8089,
+      username: "root",
+      password: Redacted.make("root-token"),
+    });
+    const failure = yield* sandbox
+      .save({
+        host: "192.0.2.30",
+        port: 8089,
+        username: "alice",
+        previous,
+      })
+      .pipe(Effect.flip);
+    assert.include(failure.message, "username changed");
+    const saved = yield* sandbox.save({
+      host: "192.0.2.30",
+      port: 8089,
+      username: "alice",
+      previous,
+      password: Redacted.make("alice-token"),
+    });
+    assert.deepEqual(saved, [{ hostname: "192.0.2.30", port: 8089, username: "alice" }]);
+    assert.equal(
+      Redacted.value(
+        (yield* sandbox.passwordFor({
+          alias: "192.0.2.30",
+          hostname: "192.0.2.30",
+          port: 8089,
+          username: "alice",
+        }))!,
+      ),
+      "alice-token",
+    );
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain"))),
+    Effect.provideService(HostProcess.Username, "alice"),
+  ),
+);
+
+it.effect("stores and edits bare IPv6 endpoints with an explicit port", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const sandbox = yield* make(dir, Effect.succeed(true));
+    const saved = yield* sandbox.save({
+      host: "[::1]:8089",
+      port: 8089,
+      username: "alice",
+      password: Redacted.make("ipv6-token"),
+    });
+    assert.deepEqual(saved, [{ hostname: "::1", port: 8089, username: "alice" }]);
+    const previous = { hostname: "::1", port: 8089, username: "alice" };
+    yield* sandbox.save({
+      host: previous.hostname,
+      port: previous.port,
+      username: previous.username,
+      previous,
+    });
+    assert.equal(
+      Redacted.value(
+        (yield* sandbox.passwordFor({
+          alias: "[::1]:8089",
+          hostname: "::1",
+          port: 8089,
+          username: "alice",
+        }))!,
+      ),
+      "ipv6-token",
+    );
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, storage("keychain"))),
+    Effect.provideService(HostProcess.Username, "alice"),
+  ),
 );

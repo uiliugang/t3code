@@ -2995,6 +2995,1130 @@ test ! -e "$PARTIAL"
         }).pipe(Effect.provide(layer), Effect.scoped);
       }),
   );
+  it.effect("never prompts for a password or installs a key for proxy aliases", () =>
+    Effect.gen(function* () {
+      const promptRequests: Array<{
+        readonly hostname?: string;
+        readonly canInstallPublicKey?: boolean;
+      }> = [];
+      const sshCommands: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env: Record<string, string | undefined>;
+      }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          const joined = args.join(" ");
+          if (joined.includes("proxy-alias")) {
+            return Effect.succeed(
+              makeSuccessfulProcess(
+                "hostname 192.0.2.10\nport 22\nuser root\nproxyjump bastion\nproxycommand none\n",
+              ),
+            );
+          }
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              "hostname 192.0.2.10\nport 22\nuser root\nproxyjump none\nproxycommand none\n",
+            ),
+          );
+        }
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        sshCommands.push({ args, env });
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: (request) =>
+              Effect.sync(() => {
+                promptRequests.push({
+                  ...(request.hostname === undefined ? {} : { hostname: request.hostname }),
+                  ...(request.canInstallPublicKey === undefined
+                    ? {}
+                    : { canInstallPublicKey: request.canInstallPublicKey }),
+                });
+                return null;
+              }),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const proxy = yield* Effect.result(
+          manager.ensureEnvironment({
+            alias: "proxy-alias",
+            hostname: "proxy-alias",
+            username: "root",
+            port: 22,
+          }),
+        );
+        assert.isTrue(Result.isFailure(proxy));
+        if (Result.isFailure(proxy)) {
+          assert.instanceOf(proxy.failure, SshPasswordPromptError);
+          assert.include(proxy.failure.message, "t3_ssh_error:proxy_password_unsupported");
+        }
+        assert.lengthOf(promptRequests, 0);
+        assert.isTrue(sshCommands.length >= 1);
+        for (const command of sshCommands) {
+          assert.isUndefined(command.env.T3_SSH_AUTH_SECRET);
+          assert.isUndefined(command.env.SSH_ASKPASS);
+        }
+        const direct = yield* Effect.result(
+          manager.ensureEnvironment({
+            alias: "192.0.2.10",
+            hostname: "192.0.2.10",
+            username: "root",
+            port: 22,
+          }),
+        );
+        assert.isTrue(Result.isFailure(direct));
+        assert.lengthOf(promptRequests, 1);
+        assert.equal(promptRequests[0]?.hostname, "192.0.2.10");
+        assert.isTrue(promptRequests[0]?.canInstallPublicKey);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("pins the verified hostname on prompted password retries", () =>
+    Effect.gen(function* () {
+      const attempts: Array<ReadonlyArray<string>> = [];
+      const promptAttempts: Array<number> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              "hostname 192.0.2.10\nport 22\nuser root\nproxyjump none\nproxycommand none\n",
+            ),
+          );
+        }
+        attempts.push(args);
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(
+            new TextEncoder().encode(
+              attempts.length === 1
+                ? "Permission denied (publickey,password)."
+                : "Permission denied (password).",
+            ),
+          ),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: (request) =>
+              Effect.sync(() => {
+                promptAttempts.push(request.attempt);
+                return request.attempt === 1 ? "secret" : null;
+              }),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const failure = yield* manager
+          .ensureEnvironment({
+            alias: "devbox",
+            hostname: "devbox",
+            username: "root",
+            port: 2022,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(failure, SshPasswordPromptError);
+        assert.deepEqual(promptAttempts, [1, 2]);
+        assert.lengthOf(attempts, 2);
+        assert.includeMembers(
+          [...attempts[1]!],
+          [
+            "HostName=192.0.2.10",
+            "StrictHostKeyChecking=yes",
+            "CanonicalizeHostname=no",
+            "ControlPath=none",
+            "2022",
+          ],
+        );
+        assert.notInclude(attempts[1]!, "PreferredAuthentications=password");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("aborts a password retry when the target resolves to a different host", () =>
+    Effect.gen(function* () {
+      let gCount = 0;
+      const attempts: Array<ReadonlyArray<string>> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          gCount += 1;
+          const hostname = gCount === 3 ? "192.0.2.99" : "192.0.2.10";
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              `hostname ${hostname}\nport 22\nuser root\nproxyjump none\nproxycommand none\n`,
+            ),
+          );
+        }
+        attempts.push(args);
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: () => Effect.succeed("secret"),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const failure = yield* manager
+          .ensureEnvironment({
+            alias: "devbox",
+            hostname: "devbox",
+            username: "root",
+            port: 22,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(failure, SshPasswordPromptError);
+        assert.include(failure.message, "t3_ssh_error:target_hostname_drift");
+        assert.lengthOf(attempts, 1, "the drifted retry must not spawn ssh");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("refuses a stored password when the second resolution drifts", () =>
+    Effect.gen(function* () {
+      let gCount = 0;
+      const attempts: Array<ReadonlyArray<string>> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          gCount += 1;
+          const hostname = gCount === 2 ? "192.0.2.99" : "192.0.2.10";
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              `hostname ${hostname}\nport 22\nuser root\nproxyjump none\nproxycommand none\n`,
+            ),
+          );
+        }
+        attempts.push(args);
+        return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const failure = yield* manager
+          .ensureEnvironment(
+            { alias: "devbox", hostname: "devbox", username: "root", port: 22 },
+            {
+              passwordForTarget: () =>
+                Effect.succeed({
+                  value: Redacted.make("fixture-password"),
+                  source: "cloud-sandbox" as const,
+                }),
+            },
+          )
+          .pipe(Effect.flip);
+        assert.instanceOf(failure, SshPasswordPromptError);
+        assert.include(failure.message, "t3_ssh_error:target_hostname_drift");
+        assert.lengthOf(attempts, 0, "no ssh command may send the password to the drifted host");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("aborts a stored proxy password when the target's hostname drifts", () =>
+    Effect.gen(function* () {
+      let gCount = 0;
+      const attempts: Array<ReadonlyArray<string>> = [];
+      const promptCalls: Array<number> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          gCount += 1;
+          const hostname = gCount === 2 ? "192.0.2.99" : "192.0.2.10";
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              `hostname ${hostname}\nport 22\nuser root\nproxyjump bastion\nproxycommand none\n`,
+            ),
+          );
+        }
+        attempts.push(args);
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: (request) =>
+              Effect.sync(() => {
+                promptCalls.push(request.attempt);
+                return "secret";
+              }),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const failure = yield* manager
+          .ensureEnvironment(
+            { alias: "proxy-alias", hostname: "proxy-alias", username: "root", port: 22 },
+            {
+              passwordForTarget: () =>
+                Effect.succeed({
+                  value: Redacted.make("fixture-password"),
+                  source: "manual" as const,
+                }),
+            },
+          )
+          .pipe(Effect.flip);
+        assert.instanceOf(failure, SshPasswordPromptError);
+        assert.include(failure.message, "t3_ssh_error:target_hostname_drift");
+        assert.lengthOf(attempts, 0, "no ssh command may send the password to the drifted host");
+        assert.lengthOf(promptCalls, 0);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("aborts a password retry when a direct target switches to a proxy route", () =>
+    Effect.gen(function* () {
+      let gCount = 0;
+      const attempts: Array<ReadonlyArray<string>> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          gCount += 1;
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              `hostname 192.0.2.10\nport 22\nuser root\n${gCount === 3 ? "proxyjump bastion" : "proxyjump none"}\nproxycommand none\n`,
+            ),
+          );
+        }
+        attempts.push(args);
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: () => Effect.succeed("secret"),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const failure = yield* manager
+          .ensureEnvironment({
+            alias: "devbox",
+            hostname: "devbox",
+            username: "root",
+            port: 22,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(failure, SshPasswordPromptError);
+        assert.include(failure.message, "t3_ssh_error:target_hostname_drift");
+        assert.lengthOf(attempts, 1, "only the initial batch-mode probe may spawn ssh");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("refuses a stored password for a proxy target without dialing it", () =>
+    Effect.gen(function* () {
+      const commands: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env: Record<string, string | undefined>;
+      }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              "hostname 192.0.2.10\nport 22\nuser root\nproxyjump bastion\nproxycommand none\n",
+            ),
+          );
+        }
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        commands.push({ args, env });
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const failure = yield* manager
+          .ensureEnvironment(
+            { alias: "proxy-alias", hostname: "proxy-alias", username: "root", port: 22 },
+            {
+              passwordForTarget: () =>
+                Effect.succeed({
+                  value: Redacted.make("fixture-password"),
+                  source: "manual" as const,
+                }),
+            },
+          )
+          .pipe(Effect.flip);
+        assert.instanceOf(failure, SshPasswordPromptError);
+        assert.include(failure.message, "t3_ssh_error:proxy_password_unsupported");
+        assert.lengthOf(
+          commands,
+          0,
+          "the proxy target must not receive T3's injected password or askpass helper",
+        );
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("refuses to prompt a proxy target for a password even when the bastion asks", () =>
+    Effect.gen(function* () {
+      const promptCalls: Array<number> = [];
+      const commands: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env: Record<string, string | undefined>;
+      }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              "hostname 192.0.2.10\nport 22\nuser root\nproxyjump bastion\nproxycommand none\n",
+            ),
+          );
+        }
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        commands.push({ args, env });
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: (request) =>
+              Effect.sync(() => {
+                promptCalls.push(request.attempt);
+                return "secret";
+              }),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const failure = yield* manager
+          .ensureEnvironment({
+            alias: "proxy-alias",
+            hostname: "proxy-alias",
+            username: "root",
+            port: 22,
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(failure, SshPasswordPromptError);
+        assert.include(failure.message, "t3_ssh_error:proxy_password_unsupported");
+        assert.lengthOf(promptCalls, 0, "proxy targets must never open the password prompt");
+        assert.isTrue(commands.length >= 1);
+        for (const command of commands) {
+          assert.isUndefined(command.env.T3_SSH_AUTH_SECRET);
+          assert.isUndefined(command.env.SSH_ASKPASS);
+          assert.include(command.args, "BatchMode=yes");
+        }
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("refuses passwords when pinning HostName activates a Match host proxy route", () =>
+    Effect.gen(function* () {
+      const promptCalls: Array<number> = [];
+      const commands: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env: Record<string, string | undefined>;
+      }> = [];
+      const inspectCommands: Array<ReadonlyArray<string>> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          inspectCommands.push(args);
+          // Real OpenSSH lets `-o ProxyJump=none`/`-o ProxyCommand=none` override the matched
+          // route, so an inspect command carrying them must report a direct connection.
+          const proxyDisabled =
+            args.includes("ProxyJump=none") || args.includes("ProxyCommand=none");
+          // Plain `ssh -G devbox` reports the direct route, but the real connection pins
+          // `-o HostName=192.0.2.10`, which activates `Match host 192.0.2.10 -> ProxyJump bastion`.
+          const pinned = args.includes("HostName=192.0.2.10");
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              pinned && !proxyDisabled
+                ? "hostname 192.0.2.10\nport 22\nuser root\nproxyjump bastion\nproxycommand none\n"
+                : "hostname 192.0.2.10\nport 22\nuser root\nproxyjump none\nproxycommand none\n",
+            ),
+          );
+        }
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        commands.push({ args, env });
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: (request) =>
+              Effect.sync(() => {
+                promptCalls.push(request.attempt);
+                return "prompt-secret";
+              }),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      const target = { alias: "devbox", hostname: "devbox", username: "root", port: 22 };
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const prompted = yield* manager.ensureEnvironment(target).pipe(Effect.flip);
+        assert.instanceOf(prompted, SshPasswordPromptError);
+        assert.include(prompted.message, "t3_ssh_error:proxy_password_unsupported");
+        assert.deepEqual(promptCalls, [1]);
+        const pinnedInspectArgs = inspectCommands.filter((args) =>
+          args.includes("HostName=192.0.2.10"),
+        );
+        assert.isAtLeast(
+          pinnedInspectArgs.length,
+          1,
+          "expected an ssh -G routing re-check with the pinned HostName",
+        );
+        for (const args of pinnedInspectArgs) {
+          assert.include(args, "-G");
+          assert.include(args, "CanonicalizeHostname=no");
+          assert.notInclude(args, "ProxyJump=none");
+          assert.notInclude(args, "ProxyCommand=none");
+        }
+        assert.isTrue(commands.length >= 1);
+        for (const command of commands) {
+          assert.isUndefined(command.env.T3_SSH_AUTH_SECRET);
+          assert.isUndefined(command.env.SSH_ASKPASS);
+        }
+        const countAfterPrompted = commands.length;
+        const stored = yield* manager
+          .ensureEnvironment(target, {
+            passwordForTarget: () =>
+              Effect.succeed({
+                value: Redacted.make("fixture-password"),
+                source: "manual" as const,
+              }),
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(stored, SshPasswordPromptError);
+        assert.include(stored.message, "t3_ssh_error:proxy_password_unsupported");
+        assert.lengthOf(
+          commands,
+          countAfterPrompted,
+          "the matched proxy route must never receive T3's injected password or askpass helper",
+        );
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("drops a cached direct password when the route switches to a proxy", () =>
+    Effect.gen(function* () {
+      let proxyRoute = false;
+      let promptCalls = 0;
+      const afterSwitchCommands: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env: Record<string, string | undefined>;
+      }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        if (args.includes("-G")) {
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              `hostname 192.0.2.10\nport 22\nuser root\nproxyjump ${proxyRoute ? "bastion" : "none"}\nproxycommand none\n`,
+            ),
+          );
+        }
+        if (args.includes("-L")) return Effect.succeed(makeRunningProcess(() => undefined));
+        if (proxyRoute) afterSwitchCommands.push({ args, env });
+        if (!proxyRoute && env.T3_SSH_AUTH_SECRET === "prompt-secret") {
+          return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+        }
+        if (proxyRoute && args.at(-2) === "sh" && args.at(-1) === "-s") {
+          return Effect.succeed(makeSuccessfulProcess(""));
+        }
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: () =>
+              Effect.sync(() => {
+                promptCalls += 1;
+                return promptCalls === 1 ? "prompt-secret" : null;
+              }),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      const target = { alias: "devbox", hostname: "devbox", username: "root", port: 22 };
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.ensureEnvironment(target);
+        proxyRoute = true;
+        yield* manager.disconnectEnvironment(target);
+        assert.isTrue(afterSwitchCommands.length >= 1);
+        for (const command of afterSwitchCommands) {
+          assert.isUndefined(command.env.T3_SSH_AUTH_SECRET);
+          assert.isUndefined(command.env.SSH_ASKPASS);
+          assert.include(command.args, "BatchMode=yes");
+        }
+        const reconnect = yield* Effect.result(manager.ensureEnvironment(target));
+        assert.isTrue(Result.isFailure(reconnect));
+        if (Result.isFailure(reconnect)) {
+          assert.instanceOf(reconnect.failure, SshPasswordPromptError);
+          assert.include(reconnect.failure.message, "t3_ssh_error:proxy_password_unsupported");
+        }
+        assert.equal(promptCalls, 1, "the cached direct password must not be prompted again");
+        for (const command of afterSwitchCommands) {
+          assert.isUndefined(command.env.T3_SSH_AUTH_SECRET);
+          assert.isUndefined(command.env.SSH_ASKPASS);
+        }
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("never caches an interactive password rejected by a drift check", () =>
+    Effect.gen(function* () {
+      let gCount = 0;
+      let promptCalls = 0;
+      const attempts: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env: Record<string, string | undefined>;
+      }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          gCount += 1;
+          const hostname = gCount === 3 ? "192.0.2.99" : "192.0.2.10";
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              `hostname ${hostname}\nport 22\nuser root\nproxyjump none\nproxycommand none\n`,
+            ),
+          );
+        }
+        if (args.includes("-L")) return Effect.succeed(makeRunningProcess(() => undefined));
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        attempts.push({ args, env });
+        if (env.T3_SSH_AUTH_SECRET === "drift-secret") {
+          return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+        }
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: () =>
+              Effect.sync(() => {
+                promptCalls += 1;
+                return promptCalls === 1 ? "drift-secret" : null;
+              }),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      const target = { alias: "devbox", hostname: "devbox", username: "root", port: 22 };
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        const first = yield* manager.ensureEnvironment(target).pipe(Effect.flip);
+        assert.instanceOf(first, SshPasswordPromptError);
+        assert.include(first.message, "t3_ssh_error:target_hostname_drift");
+        assert.equal(promptCalls, 1);
+        assert.lengthOf(attempts, 1);
+
+        const second = yield* manager.ensureEnvironment(target).pipe(Effect.flip);
+        assert.instanceOf(second, SshPasswordPromptError);
+        assert.equal(promptCalls, 2, "the next request must prompt again instead of reusing");
+        assert.lengthOf(attempts, 2);
+        for (const attempt of attempts) {
+          assert.isUndefined(attempt.env.T3_SSH_AUTH_SECRET);
+          assert.isUndefined(attempt.env.SSH_ASKPASS);
+        }
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("does not send a cached password after an explicit disconnect on a changed port", () =>
+    Effect.gen(function* () {
+      let configPort = 22;
+      let promptCalls = 0;
+      const afterChangeCommands: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env: Record<string, string | undefined>;
+      }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        if (args.includes("-G")) {
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              `hostname 192.0.2.10\nport ${configPort}\nuser root\nproxyjump none\nproxycommand none\n`,
+            ),
+          );
+        }
+        if (args.includes("-L")) return Effect.succeed(makeRunningProcess(() => undefined));
+        if (configPort !== 22) afterChangeCommands.push({ args, env });
+        if (args.at(-2) === "sh" && args.at(-1) === "-s") {
+          return Effect.succeed(makeSuccessfulProcess(""));
+        }
+        if (env.T3_SSH_AUTH_SECRET === "port-secret") {
+          return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+        }
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: () =>
+              Effect.sync(() => {
+                promptCalls += 1;
+                return promptCalls === 1 ? "port-secret" : null;
+              }),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      const target = { alias: "devbox", hostname: "devbox", username: "root", port: null };
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.ensureEnvironment(target);
+        configPort = 2222;
+        yield* manager.disconnectEnvironment(target);
+        assert.isTrue(afterChangeCommands.length >= 1);
+        for (const command of afterChangeCommands) {
+          assert.isUndefined(command.env.T3_SSH_AUTH_SECRET);
+          assert.isUndefined(command.env.SSH_ASKPASS);
+          assert.include(command.args, "BatchMode=yes");
+          assert.include(command.args, "2222");
+        }
+        assert.equal(promptCalls, 1);
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect(
+    "clears cached passwords across port changes, explicit disconnects, and close-all",
+    () =>
+      Effect.gen(function* () {
+        let configPort = 22;
+        let phase = "initial";
+        const promptCalls: Array<number> = [];
+        const commands: Array<{
+          readonly phase: string;
+          readonly args: ReadonlyArray<string>;
+          readonly env: Record<string, string | undefined>;
+        }> = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          const args = commandArgs(command);
+          const env =
+            command._tag === "StandardCommand"
+              ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+              : {};
+          if (args.includes("-G")) {
+            return Effect.succeed(
+              makeSuccessfulProcess(
+                `hostname 192.0.2.10\nport ${configPort}\nuser root\nproxyjump none\nproxycommand none\n`,
+              ),
+            );
+          }
+          commands.push({ phase, args, env });
+          if (args.includes("-L")) return Effect.succeed(makeRunningProcess(() => undefined));
+          if (args.at(-2) === "sh" && args.at(-1) === "-s") {
+            return Effect.succeed(makeSuccessfulProcess(""));
+          }
+          if (
+            env.T3_SSH_AUTH_SECRET === "port-secret" ||
+            env.T3_SSH_AUTH_SECRET === "restored-secret"
+          ) {
+            return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+          }
+          return Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+            stderr: Stream.make(
+              new TextEncoder().encode("Permission denied (publickey,password)."),
+            ),
+          });
+        });
+        const layer = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Layer.succeed(HttpClient.HttpClient, testHttpClient),
+          Layer.succeed(NetService.NetService, testNetService),
+          Layer.succeed(
+            SshAuth.SshPasswordPrompt,
+            SshAuth.SshPasswordPrompt.of({
+              isAvailable: true,
+              request: (request) =>
+                Effect.sync(() => {
+                  promptCalls.push(request.attempt);
+                  return promptCalls.length === 1 ? "port-secret" : "restored-secret";
+                }),
+            }),
+          ),
+          SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+        );
+        const target = { alias: "devbox", hostname: "devbox", username: "root", port: null };
+        yield* Effect.gen(function* () {
+          const manager = yield* SshTunnel.SshEnvironmentManager;
+          yield* manager.ensureEnvironment(target);
+          assert.deepEqual(promptCalls, [1]);
+
+          configPort = 2222;
+          phase = "disconnect-2222";
+          yield* manager.disconnectEnvironment(target);
+          const disconnectCommands = commands.filter(
+            (command) => command.phase === "disconnect-2222",
+          );
+          assert.isTrue(disconnectCommands.length >= 1);
+          for (const command of disconnectCommands) {
+            assert.isUndefined(command.env.T3_SSH_AUTH_SECRET);
+            assert.isUndefined(command.env.SSH_ASKPASS);
+            assert.include(command.args, "BatchMode=yes");
+            assert.include(command.args, "2222");
+          }
+
+          phase = "close";
+          yield* manager.closeAllTunnels;
+          const closeCommands = commands.filter((command) => command.phase === "close");
+          assert.isTrue(closeCommands.length >= 1);
+          for (const command of closeCommands) {
+            assert.isUndefined(
+              command.env.T3_SSH_AUTH_SECRET,
+              "the old port password must not be sent back to 22 after the port changed",
+            );
+            assert.isUndefined(command.env.SSH_ASKPASS);
+            assert.include(command.args, "BatchMode=yes");
+            assert.include(command.args, "22");
+          }
+
+          configPort = 22;
+          phase = "restore";
+          const restored = yield* manager.ensureEnvironment(target);
+          assert.equal(restored.remotePort, 3773);
+          assert.lengthOf(
+            promptCalls,
+            2,
+            "the cleared cache must force a fresh authentication after the port returns",
+          );
+          assert.isTrue(
+            commands.some(
+              (command) =>
+                command.phase === "restore" && command.env.T3_SSH_AUTH_SECRET === "restored-secret",
+            ),
+            "the restored connection must authenticate with the new password, not the stale one",
+          );
+          assert.isFalse(
+            commands.some(
+              (command) =>
+                command.phase === "restore" && command.env.T3_SSH_AUTH_SECRET === "port-secret",
+            ),
+          );
+        }).pipe(Effect.provide(layer), Effect.scoped);
+      }),
+  );
+
+  it.effect("never sends a cached password when closing a tunnel after its alias moved", () =>
+    Effect.gen(function* () {
+      let resolvedHostname = "192.0.2.10";
+      const stops: Array<{
+        readonly args: ReadonlyArray<string>;
+        readonly env: Record<string, string | undefined>;
+      }> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        if (args.includes("-G")) {
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              `hostname ${resolvedHostname}\nport 22\nuser root\nproxyjump none\nproxycommand none\n`,
+            ),
+          );
+        }
+        const isStop = args.at(-2) === "sh" && args.at(-1) === "-s";
+        if (isStop) {
+          stops.push({ args, env });
+          return Effect.succeed(makeSuccessfulProcess(""));
+        }
+        if (args.includes("-L")) return Effect.succeed(makeRunningProcess(() => undefined));
+        if (env.T3_SSH_AUTH_SECRET === "prompt-secret") {
+          return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+        }
+        return Effect.succeed({
+          ...makeSuccessfulProcess(""),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+          stderr: Stream.make(new TextEncoder().encode("Permission denied (publickey,password).")),
+        });
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: () => Effect.succeed("prompt-secret"),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.ensureEnvironment({
+          alias: "devbox",
+          hostname: "devbox",
+          username: "root",
+          port: 22,
+        });
+        resolvedHostname = "192.0.2.20";
+        yield* manager.closeAllTunnels;
+        assert.lengthOf(stops, 1);
+        const stop = stops[0]!;
+        assert.isUndefined(
+          stop.env.T3_SSH_AUTH_SECRET,
+          "the cached password must not reach the moved alias target",
+        );
+        assert.notInclude(stop.args, "PreferredAuthentications=password");
+        assert.include(stop.args, "BatchMode=yes");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("retries interactive keyboard-interactive codes with a pinned hostname", () =>
+    Effect.gen(function* () {
+      const launchAttempts: Array<ReadonlyArray<string>> = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        const args = commandArgs(command);
+        if (args.includes("-G")) {
+          return Effect.succeed(
+            makeSuccessfulProcess(
+              "hostname 192.0.2.10\nport 22\nuser root\nproxyjump none\nproxycommand none\n",
+            ),
+          );
+        }
+        const env =
+          command._tag === "StandardCommand"
+            ? ((command.options.env ?? {}) as Record<string, string | undefined>)
+            : {};
+        if (args.includes("-L")) return Effect.succeed(makeRunningProcess(() => undefined));
+        launchAttempts.push(args);
+        if (launchAttempts.length === 1) {
+          return Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+            stderr: Stream.make(
+              new TextEncoder().encode("Permission denied (publickey,keyboard-interactive)."),
+            ),
+          });
+        }
+        if (
+          args.includes("PreferredAuthentications=password") ||
+          env.T3_SSH_AUTH_SECRET !== "otp-code"
+        ) {
+          return Effect.succeed({
+            ...makeSuccessfulProcess(""),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(255)),
+            stderr: Stream.make(
+              new TextEncoder().encode("Permission denied (keyboard-interactive)."),
+            ),
+          });
+        }
+        return Effect.succeed(makeSuccessfulProcess('{"remotePort":3773}\n'));
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        Layer.succeed(
+          SshAuth.SshPasswordPrompt,
+          SshAuth.SshPasswordPrompt.of({
+            isAvailable: true,
+            request: () => Effect.succeed("otp-code"),
+          }),
+        ),
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        yield* manager.ensureEnvironment({
+          alias: "devbox",
+          hostname: "devbox",
+          username: "root",
+          port: 22,
+        });
+        assert.lengthOf(launchAttempts, 2);
+        assert.includeMembers(
+          [...launchAttempts[1]!],
+          [
+            "HostName=192.0.2.10",
+            "StrictHostKeyChecking=yes",
+            "CanonicalizeHostname=no",
+            "ControlPath=none",
+          ],
+        );
+        assert.notInclude(launchAttempts[1]!, "PreferredAuthentications=password");
+      }).pipe(Effect.provide(layer), Effect.scoped);
+    }),
+  );
 });
 
 // On Linux kill -0 accepts a thread ID and kill <tid> signals its whole process,
@@ -3545,8 +4669,11 @@ const canBind = (port) =>
           Effect.map((pid) => [...launchedPids, pid]),
           Effect.orElseSucceed(() => [...launchedPids]),
           Effect.map((pids) => {
-            for (const pid of pids) {
-              if (isAlive(pid)) process.kill(pid, "SIGKILL");
+            // The managed PID is usually also in launchedPids, and it can exit between checks.
+            for (const pid of new Set(pids)) {
+              try {
+                process.kill(pid, "SIGKILL");
+              } catch {}
             }
           }),
         ),
