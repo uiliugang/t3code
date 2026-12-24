@@ -211,6 +211,59 @@ const STATUS_UPSTREAM_REFRESH_ENV = Object.freeze({
   SSH_ASKPASS: "",
   SSH_ASKPASS_REQUIRE: "never",
 } satisfies NodeJS.ProcessEnv);
+const FETCH_MISSING_REMOTE_REF_PATTERN = /couldn't find remote ref/iu;
+const FETCH_LS_REMOTE_BATCH_SIZE = 64;
+const FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS = 16_000;
+
+function parseFetchRefspec(
+  refspec: string,
+):
+  | { readonly kind: "negative"; readonly refspec: string }
+  | { readonly kind: "wildcard"; readonly refspec: string }
+  | { readonly kind: "exact"; readonly refspec: string; readonly src: string } {
+  if (refspec.startsWith("^")) return { kind: "negative", refspec };
+  const body = refspec.startsWith("+") ? refspec.slice(1) : refspec;
+  const colon = body.indexOf(":");
+  const src = colon === -1 ? body : body.slice(0, colon);
+  if (src.length === 0 || src.includes("*") || /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(src)) {
+    return { kind: "wildcard", refspec };
+  }
+  return { kind: "exact", refspec, src };
+}
+
+function remoteRefExists(src: string, existingRefs: ReadonlySet<string>): boolean {
+  if (existingRefs.has(src)) return true;
+  if (src === "HEAD" || src.startsWith("refs/")) return false;
+  return (
+    existingRefs.has(`refs/heads/${src}`) ||
+    existingRefs.has(`refs/tags/${src}`) ||
+    existingRefs.has(`refs/${src}`)
+  );
+}
+
+function batchExplicitFetchRefspecs(
+  positive: readonly string[],
+  negative: readonly string[],
+): ReadonlyArray<ReadonlyArray<string>> {
+  if (positive.length === 0) return [];
+  const negativeChars = negative.reduce((sum, item) => sum + item.length + 1, 0);
+  const batches: Array<Array<string>> = [];
+  let current: Array<string> = [];
+  let currentChars = negativeChars;
+  for (const item of positive) {
+    const nextChars = currentChars + item.length + 1;
+    if (current.length > 0 && nextChars > FETCH_EXPLICIT_REFSPEC_BATCH_MAX_CHARS) {
+      batches.push([...current, ...negative]);
+      current = [item];
+      currentChars = negativeChars + item.length + 1;
+    } else {
+      current.push(item);
+      currentChars = nextChars;
+    }
+  }
+  if (current.length > 0) batches.push([...current, ...negative]);
+  return batches;
+}
 const DEFAULT_BASE_BRANCH_CANDIDATES = ["main", "master"] as const;
 const GIT_LIST_BRANCHES_DEFAULT_LIMIT = 100;
 const NON_REPOSITORY_STATUS_DETAILS = Object.freeze<GitVcsDriver.GitStatusDetails>({
@@ -2714,7 +2767,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     const fetchCwd =
       path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
-    const fetchArgs = (mode: "--dry-run" | "--quiet") => [
+    const fetchArgs = (mode: "--dry-run" | "--quiet", refspecs?: readonly string[]) => [
       "--git-dir",
       gitCommonDir,
       "fetch",
@@ -2724,6 +2777,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "--no-write-fetch-head",
       "--",
       remoteName,
+      ...(refspecs ?? []),
     ];
     const objectsPath = path.join(gitCommonDir, "objects");
     const runStatusFetch = (operation: string, args: readonly string[], env: NodeJS.ProcessEnv) =>
@@ -2749,9 +2803,71 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             _tag: "StatusFetchFailure" as const,
             error,
             retryReason: fetchRetryReason(result.stderr),
+            missingRemoteRef: FETCH_MISSING_REMOTE_REF_PATTERN.test(result.stderr),
           });
         }),
       );
+    // Single-branch clones with stale exact `remote.<name>.fetch` entries fail on the first
+    // deleted branch; probe surviving refs without mutating the repository's `.git/config`.
+    const resolveSurvivingFetchRefspecs = Effect.fnUntraced(function* (sshEnv: NodeJS.ProcessEnv) {
+      const configured = yield* executeGitWithStableDiagnostics(
+        "GitVcsDriver.fetchRemoteForStatus.readFetchRefspecs",
+        fetchCwd,
+        ["--git-dir", gitCommonDir, "config", "--get-all", `remote.${remoteName}.fetch`],
+        { allowNonZeroExit: true, timeoutMs: 5_000 },
+      );
+      if (configured.exitCode !== 0 || configured.stdoutTruncated) return null;
+      const refspecs = [
+        ...new Set(
+          configured.stdout
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0),
+        ),
+      ];
+      if (refspecs.length === 0) return null;
+      const parsed = refspecs.map(parseFetchRefspec);
+      const exactSrcs = [
+        ...new Set(parsed.flatMap((entry) => (entry.kind === "exact" ? [entry.src] : []))),
+      ];
+      if (exactSrcs.length === 0) return null;
+      const existingRefs = new Set<string>();
+      for (let index = 0; index < exactSrcs.length; index += FETCH_LS_REMOTE_BATCH_SIZE) {
+        const batch = exactSrcs.slice(index, index + FETCH_LS_REMOTE_BATCH_SIZE);
+        const listed = yield* executeGitWithStableDiagnostics(
+          "GitVcsDriver.fetchRemoteForStatus.listRemoteRefs",
+          fetchCwd,
+          ["--git-dir", gitCommonDir, "ls-remote", "--", remoteName, ...batch],
+          {
+            env: { ...STATUS_UPSTREAM_REFRESH_ENV, ...sshEnv },
+            allowNonZeroExit: true,
+            timeoutMs: Duration.toMillis(STATUS_UPSTREAM_FETCH_TIMEOUT),
+          },
+        );
+        if (listed.exitCode !== 0 || listed.stdoutTruncated) return null;
+        for (const line of listed.stdout.split(/\r?\n/u)) {
+          const tab = line.indexOf("\t");
+          if (tab === -1) continue;
+          const refName = line.slice(tab + 1).trim();
+          if (refName.length > 0) existingRefs.add(refName);
+        }
+      }
+      const surviving = parsed.filter(
+        (entry) => entry.kind !== "exact" || remoteRefExists(entry.src, existingRefs),
+      );
+      if (surviving.length === parsed.length) return null;
+      const positive = surviving.flatMap((entry) =>
+        entry.kind === "negative" ? [] : [entry.refspec],
+      );
+      if (positive.length === 0) return { kind: "empty" as const };
+      const negative = surviving.flatMap((entry) =>
+        entry.kind === "negative" ? [entry.refspec] : [],
+      );
+      return {
+        kind: "refspecs" as const,
+        batches: batchExplicitFetchRefspecs(positive, negative),
+      };
+    });
     // A failed or killed fetch leaves its partial `tmp_pack_*` behind, and nothing tells it apart
     // from another Git process's. So the download goes to a directory only this fetch writes to,
     // named like Git's own quarantine so `git gc` prunes one a crash left. Refs must not point at
@@ -2804,15 +2920,31 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           // Each refs invalidation republishes status and resets idle poll backoff, so a fetch that
           // moved nothing must not cause one.
           const refsMoved = path.join(privateObjects, "refs-moved");
-          yield* runStatusFetch(
-            "GitVcsDriver.fetchRemoteForStatus",
-            ["-c", `core.hooksPath=${hooks}`, ...fetchArgs("--quiet")],
-            fetchEnv(privateObjects, {
-              T3CODE_FETCH_SOURCE_OBJECTS: privateObjects,
-              T3CODE_FETCH_TARGET_OBJECTS: objectsPath,
-              T3CODE_FETCH_REFS_MOVED: refsMoved,
+          const runHookFetch = (refspecs?: readonly string[]) =>
+            runStatusFetch(
+              "GitVcsDriver.fetchRemoteForStatus",
+              ["-c", `core.hooksPath=${hooks}`, ...fetchArgs("--quiet", refspecs)],
+              fetchEnv(privateObjects, {
+                T3CODE_FETCH_SOURCE_OBJECTS: privateObjects,
+                T3CODE_FETCH_TARGET_OBJECTS: objectsPath,
+                T3CODE_FETCH_REFS_MOVED: refsMoved,
+              }),
+            );
+          yield* runHookFetch().pipe(
+            Effect.asVoid,
+            Effect.catchTags({
+              StatusFetchFailure: (failure) =>
+                !failure.missingRemoteRef
+                  ? Effect.fail(failure)
+                  : Effect.gen(function* () {
+                      const fallback = yield* resolveSurvivingFetchRefspecs(sshEnv);
+                      if (fallback === null) return yield* Effect.fail(failure);
+                      if (fallback.kind === "empty") return;
+                      for (const batch of fallback.batches) {
+                        yield* runHookFetch(batch);
+                      }
+                    }),
             }),
-          ).pipe(
             // Keeps what a failed fetch finished downloading, so the next poll need not again.
             Effect.ensuring(
               adoptPrivateObjects(privateObjects, objectsPath).pipe(
@@ -2833,14 +2965,42 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           );
           return sshEnv;
         }
-        const { stderr } = yield* runStatusFetch(
-          "GitVcsDriver.fetchRemoteForStatus.download",
-          fetchArgs("--dry-run"),
-          fetchEnv(privateObjects),
+        const runDryRun = (refspecs?: readonly string[]) =>
+          runStatusFetch(
+            "GitVcsDriver.fetchRemoteForStatus.download",
+            fetchArgs("--dry-run", refspecs),
+            fetchEnv(privateObjects),
+          );
+        const dryRunResult = yield* runDryRun().pipe(
+          Effect.map((result) => ({
+            anyRefsMoved: result.stderr.trim() !== "",
+            batches: [undefined] as ReadonlyArray<ReadonlyArray<string> | undefined>,
+          })),
+          Effect.catchTags({
+            StatusFetchFailure: (failure) =>
+              !failure.missingRemoteRef
+                ? Effect.fail(failure)
+                : Effect.gen(function* () {
+                    const fallback = yield* resolveSurvivingFetchRefspecs(sshEnv);
+                    if (fallback === null) return yield* Effect.fail(failure);
+                    if (fallback.kind === "empty") {
+                      return {
+                        anyRefsMoved: false,
+                        batches: [] as ReadonlyArray<ReadonlyArray<string> | undefined>,
+                      };
+                    }
+                    let anyRefsMoved = false;
+                    for (const batch of fallback.batches) {
+                      const batchDryRun = yield* runDryRun(batch);
+                      if (batchDryRun.stderr.trim() !== "") anyRefsMoved = true;
+                    }
+                    return { anyRefsMoved, batches: fallback.batches };
+                  }),
+          }),
         );
         yield* adoptPrivateObjects(privateObjects, objectsPath);
         // A dry run names each ref it would move on stderr and is silent when none would.
-        if (stderr.trim() === "") return sshEnv;
+        if (!dryRunResult.anyRefsMoved) return sshEnv;
         // This fetch may only move refs to objects the repository now holds. If the remote moved
         // on since the dry run it would download, so it gets an object directory where `pack` is
         // a file and every transfer is a pack: it then fails, moves nothing, and the next poll
@@ -2848,10 +3008,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const sealedObjects = path.join(privateObjects, "sealed");
         yield* fileSystem.makeDirectory(sealedObjects);
         yield* fileSystem.writeFileString(path.join(sealedObjects, "pack"), "");
-        yield* runStatusFetch(
-          "GitVcsDriver.fetchRemoteForStatus",
-          ["-c", "fetch.unpackLimit=1", ...fetchArgs("--quiet")],
-          fetchEnv(sealedObjects),
+        yield* Effect.forEach(dryRunResult.batches, (batch) =>
+          runStatusFetch(
+            "GitVcsDriver.fetchRemoteForStatus",
+            ["-c", "fetch.unpackLimit=1", ...fetchArgs("--quiet", batch)],
+            fetchEnv(sealedObjects),
+          ),
         ).pipe(Effect.ensuring(invalidateRefs));
         return sshEnv;
       }),

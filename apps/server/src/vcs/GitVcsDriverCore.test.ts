@@ -1159,6 +1159,50 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "filters deleted exact fetch refspecs during background status fetch without mutating config",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch } = yield* cloneBehindRemote;
+        const survivingRefspec = `+refs/heads/${initialBranch}:refs/remotes/origin/${initialBranch}`;
+        const deletedRefspec = "+refs/heads/deleted-feature:refs/remotes/origin/deleted-feature";
+        yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", survivingRefspec]);
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", deletedRefspec]);
+
+        const driver = yield* makeGitVcsDriverCore();
+        let waitFailures = 0;
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
+              const end = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                if (Exit.isFailure(exit)) waitFailures++;
+                end(endTime, exit);
+              };
+            }
+            return span;
+          },
+        });
+
+        const status = yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        assert.equal(status.behindCount, 1);
+        assert.equal(waitFailures, 0);
+        assert.deepEqual(
+          (yield* git(cwd, ["config", "--get-all", "remote.origin.fetch"])).split(/\r?\n/u),
+          [survivingRefspec, deletedRefspec],
+        );
+
+        // When every configured exact refspec is deleted on the remote, treat it as a clean no-op.
+        yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", deletedRefspec]);
+        yield* TestClock.adjust("31 seconds");
+        yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        assert.equal(waitFailures, 0);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("resolves a status waiter when Pull claims its queued fetch", () =>
     Effect.scoped(
       Effect.gen(function* () {
