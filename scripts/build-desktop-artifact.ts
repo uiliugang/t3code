@@ -1334,6 +1334,22 @@ const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinari
   }
 });
 
+// The server loads the Cursor SDK with require(), which resolves to dist/cjs. The npm package
+// repeats the same code as ES modules and as a Bun bundle.
+export const pruneCursorSdkBuilds = Effect.fn("pruneCursorSdkBuilds")(function* (stageDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dist = yield* assertStagedPathWithinStageDir(
+    stageDir,
+    path.join(stageDir, "node_modules/@cursor/sdk/dist"),
+    "prune Cursor SDK builds",
+  );
+  if (!(yield* fs.exists(path.join(dist, "cjs/index.js")))) return;
+  for (const build of ["esm", "bundled"]) {
+    yield* fs.remove(path.join(dist, build), { recursive: true, force: true });
+  }
+});
+
 export function createStageWorkspaceConfig(input: {
   readonly platform: typeof BuildPlatform.Type;
   readonly arch: typeof BuildArch.Type;
@@ -3148,6 +3164,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   );
   yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
+  yield* pruneCursorSdkBuilds(stageAppDir);
 
   yield* stageCursorSdkPlatformPackages(
     path.join(stageAppDir, "node_modules"),

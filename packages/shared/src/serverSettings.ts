@@ -604,7 +604,10 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
-/** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
+/**
+ * `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept.
+ * A server saved without a startup choice keeps its stored one, which a policy lock hides from callers.
+ */
 export function setProjectMcpServer(
   settings: ServerSettings,
   projectId: ProjectId,
@@ -613,14 +616,18 @@ export function setProjectMcpServer(
 ): ServerSettings {
   const entry = settings.projectSettingsOverrides[projectId];
   if (server === null && !Object.hasOwn(entry?.mcpServers ?? {}, name)) return settings;
-  const { [name]: _replaced, ...others } = entry?.mcpServers ?? {};
+  const { [name]: replaced, ...others } = entry?.mcpServers ?? {};
+  const kept =
+    server?.transport && server.eager === undefined && replaced?.eager !== undefined
+      ? { ...server, eager: replaced.eager }
+      : server;
   return {
     ...settings,
     projectSettingsOverrides: {
       ...settings.projectSettingsOverrides,
       [projectId]: {
         ...entry,
-        mcpServers: server === null ? others : { ...others, [name]: server },
+        mcpServers: kept === null ? others : { ...others, [name]: kept },
       },
     },
   };
@@ -661,6 +668,7 @@ export function applyServerSettingsPatch(
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
     removeProjectMcpServer,
+    setProjectMcpServer: projectMcpServer,
     rememberCodexMcpToolApproval,
     revokeCodexMcpToolApprovals,
     setAgentMcpServerOff,
@@ -1018,12 +1026,14 @@ export function applyServerSettingsPatch(
     ),
     delegationProfiles: [...delegationProfiles.values()],
   };
-  const nextWithReplacements = removeProjectMcpServer
+  const projectServer =
+    projectMcpServer ?? (removeProjectMcpServer && { ...removeProjectMcpServer, server: null });
+  const nextWithReplacements = projectServer
     ? setProjectMcpServer(
         updated,
-        removeProjectMcpServer.projectId,
-        removeProjectMcpServer.name,
-        null,
+        projectServer.projectId,
+        projectServer.name,
+        projectServer.server,
       )
     : updated;
   if (!selectionPatch) {
