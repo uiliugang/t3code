@@ -6524,40 +6524,49 @@ const make = Effect.gen(function* () {
     );
     // Prune empty unreferenced managed multi-root project/session neutral containers via rmdir.
     yield* Effect.gen(function* () {
-      const [activeProjects, threadSnap, prepRows] = yield* Effect.all([
-        projectStore.listShells(),
-        sharedThreadSnapshot,
-        sql<{ readonly containerPath: string | null }>`
-          SELECT json_extract(payload_json, '$.containerPath') AS "containerPath"
-          FROM workspace_preparations
-          WHERE json_valid(payload_json)
-        `.pipe(
-          NodeSqliteClient.readOnly,
-          Effect.orElseSucceed(() => [] as Array<{ readonly containerPath: string | null }>),
-        ),
+      const projectsDir = path.join(config.stateDir, "workspaces", "projects");
+      const sessionsDir = path.join(config.stateDir, "workspaces", "sessions");
+      const [projectEntries, sessionEntries] = yield* Effect.all([
+        fs.readDirectory(projectsDir).pipe(Effect.orElseSucceed(() => [] as string[])),
+        fs.readDirectory(sessionsDir).pipe(Effect.orElseSucceed(() => [] as string[])),
       ]);
-      const referencedRoots = new Set<string>(
-        activeProjects.map((project) => path.resolve(project.workspaceRoot)),
-      );
-      const referencedContainers = new Set<string>();
-      for (const thread of threadSnap.threads) {
-        if (thread.workspace?.containerPath) {
-          referencedContainers.add(path.resolve(thread.workspace.containerPath));
+      if (projectEntries.length === 0 && sessionEntries.length === 0) return;
+      const referencedRoots = new Set<string>();
+      if (projectEntries.length > 0) {
+        const activeProjects = yield* projectStore.listShells();
+        for (const project of activeProjects) {
+          referencedRoots.add(path.resolve(project.workspaceRoot));
         }
       }
-      for (const row of prepRows) {
-        if (typeof row.containerPath === "string" && row.containerPath.length > 0) {
-          referencedContainers.add(path.resolve(row.containerPath));
+      const referencedContainers = new Set<string>();
+      if (sessionEntries.length > 0) {
+        const [threadSnap, prepRows] = yield* Effect.all([
+          sharedThreadSnapshot,
+          sql<{ readonly containerPath: string | null }>`
+            SELECT json_extract(payload_json, '$.containerPath') AS "containerPath"
+            FROM workspace_preparations
+            WHERE json_valid(payload_json)
+          `.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.orElseSucceed(() => [] as Array<{ readonly containerPath: string | null }>),
+          ),
+        ]);
+        for (const thread of threadSnap.threads) {
+          if (thread.workspace?.containerPath) {
+            referencedContainers.add(path.resolve(thread.workspace.containerPath));
+          }
+        }
+        for (const row of prepRows) {
+          if (typeof row.containerPath === "string" && row.containerPath.length > 0) {
+            referencedContainers.add(path.resolve(row.containerPath));
+          }
         }
       }
       const recentThresholdMs = now - 60_000;
-      for (const [subDir, referenced] of [
-        [path.join(config.stateDir, "workspaces", "projects"), referencedRoots] as const,
-        [path.join(config.stateDir, "workspaces", "sessions"), referencedContainers] as const,
+      for (const [subDir, names, referenced] of [
+        [projectsDir, projectEntries, referencedRoots] as const,
+        [sessionsDir, sessionEntries, referencedContainers] as const,
       ]) {
-        const names = yield* fs
-          .readDirectory(subDir)
-          .pipe(Effect.orElseSucceed(() => [] as string[]));
         for (const name of names) {
           const fullPath = path.resolve(subDir, name);
           if (path.dirname(fullPath) !== path.resolve(subDir)) continue;

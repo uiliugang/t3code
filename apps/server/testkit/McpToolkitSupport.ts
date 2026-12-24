@@ -220,6 +220,7 @@ export const makeMcpTestBaseLayer = (options?: {
     layerAdapters,
     {
       databaseLayer: layerDatabase,
+      serverConfigLayer: layerConfig.pipe(Layer.orDie),
       runEffectWorker: options?.runEffectWorker ?? false,
       ...(options?.managedPolicy !== undefined ? { managedPolicy: options.managedPolicy } : {}),
       continuationRequests: Layer.succeed(
