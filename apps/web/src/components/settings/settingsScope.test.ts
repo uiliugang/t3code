@@ -63,19 +63,43 @@ const groups = [group("t3code", [first, second, third]), group("other", [other])
 
 describe("settings scope resolution", () => {
   it("combines project type and environment filters without treating repository checkouts as groups", () => {
-    const primaryRootId = WorkspaceRootId.make("primary");
+    const firstRootId = WorkspaceRootId.make("first-root");
+    const secondRootId = WorkspaceRootId.make("second-root");
+    const singleRootGroup: SidebarProjectSnapshot = {
+      ...groups[0]!,
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: firstRootId,
+            alias: "first",
+            sourcePath: first.workspaceRoot,
+            description: "",
+            accessIntent: "write",
+            defaultSelected: true,
+          },
+        ],
+      },
+    };
     const configuredGroups: readonly SidebarProjectSnapshot[] = [
-      groups[0]!,
+      singleRootGroup,
       {
         ...groups[1]!,
         workspaceConfig: {
           version: 1,
-          primaryRootId,
           roots: [
             {
-              id: primaryRootId,
+              id: firstRootId,
               alias: "other",
               sourcePath: other.workspaceRoot,
+              description: "",
+              accessIntent: "write",
+              defaultSelected: true,
+            },
+            {
+              id: secondRootId,
+              alias: "other-api",
+              sourcePath: "/repos/other-api",
               description: "",
               accessIntent: "write",
               defaultSelected: true,
