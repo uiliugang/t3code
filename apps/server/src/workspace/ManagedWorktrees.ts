@@ -1555,6 +1555,7 @@ const make = Effect.gen(function* () {
           group.threads.some((thread) => input.threadIds!.has(thread.id))),
     );
     if (filteredGroups.length === 0) return [];
+    const targetPaths = filteredGroups.flatMap((group) => group.paths);
     const context = yield* inspectionContext({
       threads,
       targetGroupIds: new Set(filteredGroups.map((group) => group.id)),
@@ -1563,12 +1564,10 @@ const make = Effect.gen(function* () {
           group.threads.filter((thread) => thread.deletedAt === null).map((thread) => thread.id),
         ),
       ),
-      ...(input.projectIds !== undefined || input.threadIds !== undefined
-        ? { targetPaths: filteredGroups.flatMap((group) => group.paths) }
-        : {}),
+      targetPaths,
       registrationTargets: {
         threads: filteredGroups.flatMap((group) => group.threads),
-        paths: filteredGroups.flatMap((group) => group.paths),
+        paths: targetPaths,
       },
     });
     return yield* Effect.forEach(
