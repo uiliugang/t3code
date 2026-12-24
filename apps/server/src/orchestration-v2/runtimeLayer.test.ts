@@ -9,7 +9,9 @@ import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as SecretResolver from "../secrets/SecretResolver.ts";
 import * as SourceControlBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as ServerSourceControlHost from "../sourceControl/ServerSourceControlHost.ts";
@@ -53,8 +55,10 @@ import {
   RunAttemptId,
   RunId,
   ScheduledTaskId,
+  type ServerProvider,
   SourceControlProviderKind,
   ThreadId,
+  UsageLimitSourceId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -5413,6 +5417,248 @@ it.layer(layerSharedApplicationDataPlaneTest)("workflow agent replies", (it) => 
         ),
       );
     }),
+  );
+
+  it.effect(
+    "refuses workflow agent steps on zero-quota providers while allowing non-zero and unknown quotas",
+    () =>
+      Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projectId = ProjectId.make("workflow-quota-gate");
+        const existingThreadId = ThreadId.make("workflow-quota-continue");
+        const catpawId = ProviderInstanceId.make("claudeAgent_catpaw");
+        const claudeId = ProviderInstanceId.make("claudeAgent");
+        const codexId = ProviderInstanceId.make("codex");
+        const checkedAt = "2026-01-01T00:00:00.000Z";
+        const futureReset = "2099-01-01T00:00:00.000Z";
+        yield* projects.create({
+          commandId: CommandId.make(`${projectId}:create`),
+          projectId,
+          title: "Workflow quota gate",
+          workspaceRoot: "/tmp/workflow-quota-gate",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${existingThreadId}:create`),
+          threadId: existingThreadId,
+          projectId,
+          title: "Continued workflow thread",
+          modelSelection: { instanceId: catpawId, model: "gemini-4-neon" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+
+        const makeProviderList = (
+          codexLimits?: ServerProvider["usageLimits"],
+        ): ReadonlyArray<ServerProvider> => [
+          {
+            instanceId: catpawId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            installed: true,
+            status: "ready",
+            version: null,
+            auth: { status: "authenticated" },
+            checkedAt,
+            models: [],
+            slashCommands: [],
+            skills: [],
+          },
+          {
+            instanceId: claudeId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            installed: true,
+            status: "ready",
+            version: null,
+            auth: { status: "authenticated" },
+            checkedAt,
+            models: [],
+            slashCommands: [],
+            skills: [],
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5-hour",
+                  usedPercent: 30,
+                  resetsAt: futureReset,
+                },
+                {
+                  id: "seven_day_opus",
+                  kind: "weekly",
+                  label: "Opus · Weekly",
+                  usedPercent: 100,
+                  resetsAt: futureReset,
+                },
+              ],
+            },
+          },
+          {
+            instanceId: codexId,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            status: "ready",
+            version: null,
+            auth: { status: "authenticated" },
+            checkedAt,
+            models: [],
+            slashCommands: [],
+            skills: [],
+            ...(codexLimits === undefined ? {} : { usageLimits: codexLimits }),
+          },
+        ];
+        const quotaLayer = Layer.succeed(
+          UsageLimitSources.UsageLimitSources,
+          UsageLimitSources.UsageLimitSources.of({
+            current: Effect.succeed([
+              {
+                id: UsageLimitSourceId.make("meituan-oidc"),
+                kind: "http",
+                label: "Meituan OIDC",
+                checkedAt,
+                accounts: [],
+                quotaAccounts: [
+                  {
+                    id: "catpaw-personal",
+                    label: "CatPaw Console",
+                    providerInstanceId: catpawId,
+                    windows: [
+                      {
+                        id: "catpaw_daily",
+                        kind: "other",
+                        label: "Daily",
+                        usedPercent: 100,
+                        resetsAt: futureReset,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ]),
+            streamChanges: Stream.empty,
+            refresh: Effect.void,
+            refreshSource: () => Effect.void,
+            consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
+          }),
+        );
+        const makeTestLayer = (codexLimits?: ServerProvider["usageLimits"]) =>
+          WorkflowAgentThreads.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                layerWorkflowAgentThreadsDependencies,
+                ProviderRegistryMock.layer(makeProviderList(codexLimits)),
+                quotaLayer,
+                Layer.succeed(WorkflowForge, unavailableForge),
+              ),
+            ),
+          );
+
+        yield* Effect.gen(function* () {
+          const agents = yield* WorkflowAgents;
+          // Explicit 0% HTTP quota refuses to start.
+          const httpError = yield* Effect.flip(
+            agents.start({
+              key: "run-q/http-zero/0",
+              origin: { runId: "run-q", workflow: "patrol", step: "triage" },
+              title: "patrol: triage",
+              prompt: "Investigate.",
+              outputSchema: undefined,
+              model: { instanceId: catpawId, model: "gemini-4-neon" },
+              project: projectId,
+              environment: undefined,
+              thread: undefined,
+            }),
+          );
+          assert.include(httpError.reason, "0%");
+
+          // Explicit 0% native model pool refuses to start.
+          const nativeError = yield* Effect.flip(
+            agents.start({
+              key: "run-q/native-zero/0",
+              origin: { runId: "run-q", workflow: "patrol", step: "triage-fallback" },
+              title: "patrol: triage-fallback",
+              prompt: "Investigate.",
+              outputSchema: undefined,
+              model: { instanceId: claudeId, model: "claude-opus-4-6" },
+              project: projectId,
+              environment: undefined,
+              thread: undefined,
+            }),
+          );
+          assert.include(nativeError.reason, "0%");
+
+          // Continuing an existing thread whose provider is now at 0% refuses to send.
+          const continueError = yield* Effect.flip(
+            agents.start({
+              key: "run-q/continue-zero/0",
+              origin: { runId: "run-q", workflow: "patrol", step: "address-review" },
+              title: "patrol: address-review",
+              prompt: "Fix review findings.",
+              outputSchema: undefined,
+              model: undefined,
+              project: undefined,
+              environment: undefined,
+              thread: existingThreadId,
+            }),
+          );
+          assert.include(continueError.reason, "0%");
+
+          // Non-zero native quota starts normally.
+          const nonZero = yield* agents.start({
+            key: "run-q/nonzero/0",
+            origin: { runId: "run-q", workflow: "patrol", step: "triage-nonzero" },
+            title: "patrol: triage-nonzero",
+            prompt: "Investigate.",
+            outputSchema: undefined,
+            model: { instanceId: codexId, model: "gpt-5.4" },
+            project: projectId,
+            environment: undefined,
+            thread: undefined,
+          });
+          assert.isString(nonZero.threadId);
+        }).pipe(
+          Effect.provide(
+            makeTestLayer({
+              checkedAt,
+              windows: [
+                {
+                  id: "primary",
+                  kind: "session",
+                  label: "Session",
+                  usedPercent: 30,
+                  resetsAt: futureReset,
+                },
+              ],
+            }),
+          ),
+        );
+
+        // Unknown-quota provider starts normally.
+        yield* Effect.gen(function* () {
+          const agents = yield* WorkflowAgents;
+          const unknown = yield* agents.start({
+            key: "run-q/unknown/0",
+            origin: { runId: "run-q", workflow: "patrol", step: "triage-unknown" },
+            title: "patrol: triage-unknown",
+            prompt: "Investigate.",
+            outputSchema: undefined,
+            model: { instanceId: codexId, model: "gpt-5.4" },
+            project: projectId,
+            environment: undefined,
+            thread: undefined,
+          });
+          assert.isString(unknown.threadId);
+        }).pipe(Effect.provide(makeTestLayer()));
+      }),
   );
 });
 

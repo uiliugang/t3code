@@ -19,6 +19,7 @@ import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgro
 import {
   httpQuotaAccountProviderInstanceIds,
   hubRoutes,
+  isHealthyHttpQuotaAccount,
   readHttpQuotaAccountBinding,
   windowLimitsModel,
 } from "@t3tools/shared/usageLimits";
@@ -612,14 +613,6 @@ function zenSyncedBrowserProfiles(
 
 function httpQuotaAccountNeedsAuth(account: HttpQuotaAccount): boolean {
   return account.status === "needs_auth" || account.error?.code === "auth_required";
-}
-
-function isHealthyHttpQuotaAccount(account: HttpQuotaAccount): boolean {
-  return (
-    !account.error &&
-    (account.status === undefined || account.status === "ok") &&
-    account.windows.length > 0
-  );
 }
 
 function encodeTargetCookies(

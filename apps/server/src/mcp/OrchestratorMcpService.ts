@@ -71,6 +71,7 @@ import {
   scheduledTaskThreadMode,
   type ServerProvider,
   type ServerProviderModel,
+  type UsageLimitSourceSnapshots,
   ThreadId,
   isBotLaneThreadId,
   isOrchestrationV2WorkActive,
@@ -89,6 +90,12 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
+import {
+  type ExhaustedProviderQuota,
+  exhaustedHttpProviderQuota,
+  exhaustedProviderQuota,
+  exhaustedQuotaReason,
+} from "@t3tools/shared/usageLimits";
 import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { threadPullRequestUpdatedAtMs } from "@t3tools/shared/threadPullRequests";
@@ -146,6 +153,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import {
   callerThread,
   clientModeCeiling,
@@ -400,11 +408,11 @@ function visibleModels(provider: ServerProvider, preferences: ModelPreferences) 
  */
 function listCapabilityModels(input: {
   readonly provider: ServerProvider;
-  readonly preferences: ModelPreferences;
+  readonly visible: ReadonlyArray<ServerProviderModel>;
   readonly isPinned: (model: ServerProviderModel) => boolean;
   readonly searchTerms: ReadonlyArray<string>;
 }) {
-  const visible = visibleModels(input.provider, input.preferences);
+  const { visible } = input;
   const { instanceId, driver, displayName } = input.provider;
   const providerText = `${instanceId} ${driver} ${displayName ?? ""}`
     .normalize("NFD")
@@ -666,6 +674,10 @@ function availableDelegationProfileTarget(
   orchestrationCapableInstanceIds: ReadonlySet<ServerProvider["instanceId"]>,
   projectId: ProjectId | undefined,
   inherited: ModelSelection | undefined,
+  quota: {
+    readonly usageLimitSources: UsageLimitSourceSnapshots;
+    readonly now: number;
+  },
 ): { readonly provider: ServerProvider; readonly selection: ModelSelection } | undefined {
   const selection = profile.modelSelection ?? inherited;
   if (selection === undefined) return undefined;
@@ -684,6 +696,16 @@ function availableDelegationProfileTarget(
   if (
     !profile.inheritsParentModel &&
     !provider.models.some((model) => model.slug === selection.model)
+  ) {
+    return undefined;
+  }
+  if (
+    exhaustedProviderQuota({
+      provider,
+      model: selection.model,
+      usageLimitSources: quota.usageLimitSources,
+      now: quota.now,
+    }) !== undefined
   ) {
     return undefined;
   }
@@ -1662,6 +1684,12 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const usageLimitSources = Option.getOrUndefined(
+    yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources),
+  );
+  const loadUsageLimitSources: Effect.Effect<UsageLimitSourceSnapshots> = usageLimitSources
+    ? usageLimitSources.current
+    : Effect.succeed([]);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -1992,14 +2020,35 @@ const make = Effect.gen(function* () {
       (input.target?.driverKind === undefined
         ? input.parent.thread.modelSelection.instanceId
         : undefined);
+    const scopedProviders = withWorkspaceModels(input.providers, input.cwd);
     const resolved = resolveTarget({
       ...input,
-      providers: withWorkspaceModels(input.providers, input.cwd),
+      providers: scopedProviders,
     });
     if (instanceId === undefined) return resolved;
     return resolved.pipe(
       Effect.catchIf(
-        (error) => error.code === "provider_unavailable" || error.code === "model_unavailable",
+        (error) => {
+          if (error.code !== "provider_unavailable" && error.code !== "model_unavailable") {
+            return false;
+          }
+          // An external HTTP/hub quota cannot be refreshed by re-probing the local provider CLI.
+          if (error.code === "provider_unavailable" && input.skipQuotaCheck !== true) {
+            const candidate = scopedProviders.find((entry) => entry.instanceId === instanceId);
+            const exhausted = exhaustedProviderQuota({
+              provider: candidate,
+              model:
+                input.target?.model ??
+                (instanceId === input.parent.thread.modelSelection.instanceId
+                  ? input.parent.thread.modelSelection.model
+                  : null),
+              usageLimitSources: input.usageLimitSources,
+              now: input.now,
+            });
+            if (exhausted !== undefined && exhausted.source !== "native") return false;
+          }
+          return true;
+        },
         () =>
           (input.cwd === undefined
             ? providerRegistry.refreshInstance(instanceId)
@@ -2008,7 +2057,16 @@ const make = Effect.gen(function* () {
                 .pipe(Effect.andThen(scanWorkspace(instanceId, input.cwd)))
           ).pipe(
             Effect.flatMap((providers) =>
-              resolveTarget({ ...input, providers: withWorkspaceModels(providers, input.cwd) }),
+              Effect.all([loadUsageLimitSources, DateTime.now]).pipe(
+                Effect.flatMap(([usageLimitSources, now]) =>
+                  resolveTarget({
+                    ...input,
+                    usageLimitSources,
+                    now: DateTime.toEpochMillis(now),
+                    providers: withWorkspaceModels(providers, input.cwd),
+                  }),
+                ),
+              ),
             ),
           ),
       ),
@@ -2021,6 +2079,10 @@ const make = Effect.gen(function* () {
    */
   const instanceDefaultModel = Effect.fn("OrchestratorMcpService.instanceDefaultModel")(function* (
     provider: ServerProvider,
+    quota?: {
+      readonly usageLimitSources: UsageLimitSourceSnapshots;
+      readonly now: number;
+    },
   ) {
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
@@ -2034,8 +2096,20 @@ const make = Effect.gen(function* () {
       provider,
       settings.providerModelPreferences?.[provider.instanceId],
     );
-    return (models.find((model) => starred.has(model.slug)) ?? models[0] ?? provider.models[0])
-      ?.slug;
+    const availableModels =
+      quota === undefined
+        ? models
+        : models.filter(
+            (model) =>
+              exhaustedProviderQuota({
+                provider,
+                model: model.slug,
+                usageLimitSources: quota.usageLimitSources,
+                now: quota.now,
+              }) === undefined,
+          );
+    const pool = availableModels.length > 0 ? availableModels : models;
+    return (pool.find((model) => starred.has(model.slug)) ?? pool[0] ?? provider.models[0])?.slug;
   });
 
   const resolveTarget = Effect.fn("OrchestratorMcpService.resolveTarget")(function* (input: {
@@ -2043,15 +2117,55 @@ const make = Effect.gen(function* () {
     readonly projectId?: ProjectId | undefined;
     readonly target: OrchestratorMcpTarget | undefined;
     readonly providers: ReadonlyArray<ServerProvider>;
+    readonly usageLimitSources: UsageLimitSourceSnapshots;
+    readonly now: number;
     /** Receipt replays bypass current settings because they start no work. Dispatch must reuse the checked command ID. */
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
     readonly skipAgentModeRefusal?: boolean;
+    /** Receipt replays and non-delegated thread creation bypass delegation quota gating. */
+    readonly skipQuotaCheck?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
+    const inheritedSelection = input.parent.thread.modelSelection;
+    const requestedModel = input.target?.model;
     const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+    const resolveModelForCandidate = Effect.fn("resolveModelForCandidate")(function* (
+      candidate: ServerProvider,
+    ) {
+      const antigravityTarget =
+        requestedModel === undefined
+          ? undefined
+          : antigravitySuffixedModel(candidate, requestedModel);
+      if (antigravityTarget !== undefined) {
+        return { model: antigravityTarget.model, antigravityTarget };
+      }
+      if (requestedModel !== undefined) {
+        return { model: requestedModel, antigravityTarget: undefined };
+      }
+      if (candidate.instanceId === inheritedSelection.instanceId) {
+        return { model: inheritedSelection.model, antigravityTarget: undefined };
+      }
+      if (input.skipProjectEnablementFilter === true) {
+        // A retry only replays its accepted command, so it resolves as before preferences.
+        return { model: candidate.models[0]?.slug, antigravityTarget: undefined };
+      }
+      const model = yield* instanceDefaultModel(
+        candidate,
+        input.skipQuotaCheck === true
+          ? undefined
+          : { usageLimitSources: input.usageLimitSources, now: input.now },
+      );
+      return { model, antigravityTarget: undefined };
+    });
     let instanceId = requestedInstanceId;
+    let preResolvedModel:
+      | {
+          readonly model: string | undefined;
+          readonly antigravityTarget: ReturnType<typeof antigravitySuffixedModel>;
+        }
+      | undefined;
 
     if (instanceId === undefined && requestedDriver !== undefined) {
       const candidates = input.providers.filter(
@@ -2069,12 +2183,14 @@ const make = Effect.gen(function* () {
         (candidate) => providerConstraints(candidate, true).length === 0,
       );
       const inheritedCandidate = healthyCandidates.find(
-        (candidate) => candidate.instanceId === input.parent.thread.modelSelection.instanceId,
+        (candidate) => candidate.instanceId === inheritedSelection.instanceId,
       );
       const orderedCandidates = [
         ...(inheritedCandidate === undefined ? [] : [inheritedCandidate]),
         ...healthyCandidates.filter((candidate) => candidate !== inheritedCandidate),
       ];
+      let anyEnabled = false;
+      let anyQuotaAvailable = false;
       for (const candidate of orderedCandidates) {
         const enabledForProject =
           input.skipProjectEnablementFilter === true ||
@@ -2082,21 +2198,37 @@ const make = Effect.gen(function* () {
             projectId: input.projectId ?? input.parent.thread.projectId,
             instanceId: candidate.instanceId,
           }));
-        if (enabledForProject) {
-          instanceId = candidate.instanceId;
-          break;
-        }
+        if (!enabledForProject) continue;
+        anyEnabled = true;
+        const candidateResolved = yield* resolveModelForCandidate(candidate);
+        const hasQuota =
+          input.skipQuotaCheck === true ||
+          exhaustedProviderQuota({
+            provider: candidate,
+            model: candidateResolved.model ?? null,
+            usageLimitSources: input.usageLimitSources,
+            now: input.now,
+          }) === undefined;
+        if (!hasQuota) continue;
+        anyQuotaAvailable = true;
+        instanceId = candidate.instanceId;
+        preResolvedModel = candidateResolved;
+        break;
       }
       if (instanceId === undefined) {
         return yield* failure(
           "provider_unavailable",
           healthyCandidates.length === 0
             ? `No available V2 provider instance for driver ${requestedDriver}.`
-            : `No instance of driver ${requestedDriver} is enabled for this project.`,
+            : !anyEnabled
+              ? `No instance of driver ${requestedDriver} is enabled for this project.`
+              : !anyQuotaAvailable
+                ? `No available V2 provider instance for driver ${requestedDriver}: remaining quota is 0%.`
+                : `No available V2 provider instance for driver ${requestedDriver}.`,
         );
       }
     }
-    instanceId ??= input.parent.thread.modelSelection.instanceId;
+    instanceId ??= inheritedSelection.instanceId;
 
     const provider = input.providers.find((candidate) => candidate.instanceId === instanceId);
     if (provider === undefined) {
@@ -2122,24 +2254,27 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const inheritedSelection = input.parent.thread.modelSelection;
-    const requestedModel = input.target?.model;
-    const antigravityTarget =
-      requestedModel === undefined ? undefined : antigravitySuffixedModel(provider, requestedModel);
-    const model =
-      antigravityTarget?.model ??
-      requestedModel ??
-      (instanceId === inheritedSelection.instanceId
-        ? inheritedSelection.model
-        : input.skipProjectEnablementFilter === true
-          ? // A retry only replays its accepted command, so it resolves as before preferences.
-            provider.models[0]?.slug
-          : yield* instanceDefaultModel(provider));
+    const { model, antigravityTarget } =
+      preResolvedModel ?? (yield* resolveModelForCandidate(provider));
     if (model === undefined) {
       return yield* failure(
         "model_unavailable",
         `Provider ${instanceId} has no model available for inheritance.`,
       );
+    }
+    if (input.skipQuotaCheck !== true) {
+      const exhausted = exhaustedProviderQuota({
+        provider,
+        model,
+        usageLimitSources: input.usageLimitSources,
+        now: input.now,
+      });
+      if (exhausted !== undefined) {
+        return yield* failure(
+          "provider_unavailable",
+          `Provider ${instanceId} (model ${model}) cannot run a child task: ${exhaustedQuotaReason(exhausted)}`,
+        );
+      }
     }
     const optionCatalogModel =
       requestedModel === undefined
@@ -3317,6 +3452,8 @@ const make = Effect.gen(function* () {
         toScan.length > 0 ? yield* loadProviders : machineProviders,
         cwd,
       );
+      const quotaSources = yield* loadUsageLimitSources;
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
       const inherited = parent?.thread.modelSelection;
       const inheritedDescriptors = providers
         .find((provider) => provider.instanceId === inherited?.instanceId)
@@ -3343,6 +3480,7 @@ const make = Effect.gen(function* () {
               orchestrationCapableInstanceIds,
               parent?.thread.projectId,
               inherited,
+              { usageLimitSources: quotaSources, now },
             );
             if (resolved === undefined) return [];
             const slug = delegationProfileSlug(profile);
@@ -3379,10 +3517,53 @@ const make = Effect.gen(function* () {
         ),
         providers: providers.map((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
-          const constraints = providerConstraints(
+          const baseConstraints = providerConstraints(
             enabledForCaller(provider) ? provider : { ...provider, enabled: false },
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
+          const preferences = settings.providerModelPreferences?.[provider.instanceId];
+          const allVisible = visibleModels(provider, preferences);
+          let effectiveQuota: ExhaustedProviderQuota | undefined = exhaustedHttpProviderQuota({
+            provider,
+            now,
+            usageLimitSources: quotaSources,
+          });
+          let visibleForListing: ReadonlyArray<ServerProviderModel> = allVisible;
+          if (effectiveQuota === undefined) {
+            if (allVisible.length === 0) {
+              effectiveQuota = exhaustedProviderQuota({
+                provider,
+                model: null,
+                usageLimitSources: quotaSources,
+                now,
+              });
+            } else {
+              const available: ServerProviderModel[] = [];
+              let firstExhausted: ExhaustedProviderQuota | undefined;
+              for (const model of allVisible) {
+                const exhausted = exhaustedProviderQuota({
+                  provider,
+                  model: model.slug,
+                  usageLimitSources: quotaSources,
+                  now,
+                });
+                if (exhausted === undefined) {
+                  available.push(model);
+                } else {
+                  firstExhausted ??= exhausted;
+                }
+              }
+              if (available.length === 0) {
+                effectiveQuota = firstExhausted;
+              } else {
+                visibleForListing = available;
+              }
+            }
+          }
+          const constraints =
+            effectiveQuota === undefined
+              ? baseConstraints
+              : [...baseConstraints, exhaustedQuotaReason(effectiveQuota)];
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3391,7 +3572,7 @@ const make = Effect.gen(function* () {
             );
           const { listed, omitted } = listCapabilityModels({
             provider,
-            preferences: settings.providerModelPreferences?.[provider.instanceId],
+            visible: visibleForListing,
             searchTerms,
             isPinned: (model) =>
               model.isCustom ||
@@ -3482,6 +3663,8 @@ const make = Effect.gen(function* () {
         );
       }
       const providers = yield* loadProviders;
+      const quotaSources = yield* loadUsageLimitSources;
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
       const key = yield* requestKey(input.clientRequestId);
       const commandId = stableCommandId({
         scope,
@@ -3516,6 +3699,7 @@ const make = Effect.gen(function* () {
                   orchestrationCapableInstanceIds,
                   targetProjectId,
                   parent.thread.modelSelection,
+                  { usageLimitSources: quotaSources, now },
                 ) !== undefined,
             );
             return yield* failure(
@@ -3602,17 +3786,21 @@ const make = Effect.gen(function* () {
           }
         }
       }
+      const targetCwd =
+        targetProject !== undefined
+          ? targetProject.workspaceRoot
+          : yield* parentWorkspaceCwd(parent);
       const target = yield* resolveTargetRechecking({
         parent,
         projectId: targetProjectId,
         target: input.target,
         providers,
-        cwd:
-          targetProject !== undefined
-            ? targetProject.workspaceRoot
-            : yield* parentWorkspaceCwd(parent),
+        usageLimitSources: quotaSources,
+        now,
+        cwd: targetCwd,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        skipQuotaCheck: isRetryOfAcceptedDelegation,
       });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
@@ -3765,6 +3953,28 @@ const make = Effect.gen(function* () {
           baseRef: branchAtBase ? branch : base.commitSha,
           startFromOrigin: false,
         };
+      }
+      if (!isRetryOfAcceptedDelegation) {
+        const [latestProviders, latestSources, latestNow] = yield* Effect.all([
+          loadProviders,
+          loadUsageLimitSources,
+          DateTime.now,
+        ]);
+        const latestProvider = withWorkspaceModels(latestProviders, targetCwd).find(
+          (entry) => entry.instanceId === target.modelSelection.instanceId,
+        );
+        const exhausted = exhaustedProviderQuota({
+          provider: latestProvider,
+          model: target.modelSelection.model,
+          usageLimitSources: latestSources,
+          now: DateTime.toEpochMillis(latestNow),
+        });
+        if (exhausted !== undefined) {
+          return yield* failure(
+            "provider_unavailable",
+            `Provider ${target.modelSelection.instanceId} (model ${target.modelSelection.model}) cannot run a child task: ${exhaustedQuotaReason(exhausted)}`,
+          );
+        }
       }
       const parentNodeId = parentRun.rootNodeId;
       // The command commits the child's preparing run, which only this call
@@ -4115,9 +4325,12 @@ const make = Effect.gen(function* () {
                         providerInstanceId: committedThread.modelSelection.instanceId,
                       },
                 providers,
+                usageLimitSources: [],
+                now: 0,
                 cwd,
                 skipProjectEnablementFilter: isRetryOfAcceptedCreation,
                 skipAgentModeRefusal: isRetryOfAcceptedCreation,
+                skipQuotaCheck: true,
               });
               const runtimeMode = yield* resolveRuntimeMode(
                 parent.thread.runtimeMode,
@@ -4586,6 +4799,58 @@ const make = Effect.gen(function* () {
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
+      const commandId = stableCommandId({
+        scope,
+        requestKey: key,
+        operation: "thread-send",
+      });
+      const isWorkflowContinuation =
+        target.thread.workflowRun != null ||
+        (scope.client?.linked === true && input.clientRequestId?.startsWith("workflow:") === true);
+      const isSubagentThread =
+        target.thread.lineage.relationshipToParent === "subagent" ||
+        target.thread.delegatedFrom != null;
+      if (isSubagentThread || isWorkflowContinuation) {
+        const startsNewTurn = input.freshContext === true || input.outputSchema !== undefined;
+        const effectiveMode =
+          startsNewTurn && (mode === "steer" || mode === "restart") ? "queue" : mode;
+        const isReplay = yield* threadManagement.hasReceipt(commandId);
+        if (!isReplay) {
+          const isPureSteer =
+            !startsNewTurn &&
+            (effectiveMode === "steer" ||
+              (effectiveMode === "auto" &&
+                ThreadManagementService.latestSteerableRun(
+                  yield* loadThreadRecords(target.thread.id, ["runs", "providerTurns"], {
+                    runStatuses: ["running"],
+                    runningProviderTurnsOnly: true,
+                  }),
+                ) !== undefined));
+          if (!isPureSteer) {
+            const [providers, quotaSources, now] = yield* Effect.all([
+              loadProviders,
+              loadUsageLimitSources,
+              DateTime.now,
+            ]);
+            const selection = target.thread.modelSelection;
+            const provider = providers.find((entry) => entry.instanceId === selection.instanceId);
+            const exhausted = exhaustedProviderQuota({
+              provider,
+              model: selection.model,
+              usageLimitSources: quotaSources,
+              now: DateTime.toEpochMillis(now),
+            });
+            if (exhausted !== undefined) {
+              return yield* failure(
+                "provider_unavailable",
+                `Provider ${selection.instanceId} (model ${selection.model}) cannot continue this ${
+                  isWorkflowContinuation ? "workflow thread" : "delegated thread"
+                }: ${exhaustedQuotaReason(exhausted)}`,
+              );
+            }
+          }
+        }
+      }
       const messageId = stableOperationMessageId({
         scope,
         requestKey: key,
@@ -4594,11 +4859,7 @@ const make = Effect.gen(function* () {
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
+          commandId,
           threadId: input.threadId,
           ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
           // A linked environment's agent has no thread here; the link names it.
