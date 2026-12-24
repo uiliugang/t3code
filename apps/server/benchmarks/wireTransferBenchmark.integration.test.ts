@@ -151,7 +151,9 @@ const CLIENT_SHELL_OPT_INS = {
   omitOlderSettled: "1",
   compactShell: "1",
   compactIds: "1",
-} satisfies Required<Omit<typeof EnvironmentOrchestrationShellSnapshotQuery.Type, "resumeFrom">>;
+} satisfies Required<
+  Omit<typeof EnvironmentOrchestrationShellSnapshotQuery.Type, "resumeFrom" | "eventLogId">
+>;
 const CLIENT_THREAD_SUBSCRIPTION = {
   requestCompletionMarker: true,
   acceptBoundedSnapshot: true,
@@ -164,7 +166,9 @@ const CLIENT_THREAD_SUBSCRIPTION = {
   acceptTextDeltas: true,
   acceptPrunedOffWindowMessages: true,
   acceptHistoryGap: true,
-} satisfies Required<Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence">>;
+} satisfies Required<
+  Omit<OrchestrationV2SubscribeThreadInput, "threadId" | "afterSequence" | "eventLogId">
+>;
 const CLIENT_SHELL_SUBSCRIPTION = {
   requestCompletionMarker: true,
   omitIdleSubagents: true,
@@ -175,7 +179,7 @@ const CLIENT_SHELL_SUBSCRIPTION = {
 } satisfies Required<
   Omit<
     OrchestrationV2SubscribeShellInput,
-    "afterSequence" | "httpSnapshotFallback" | "knownProjectIdentities"
+    "afterSequence" | "eventLogId" | "httpSnapshotFallback" | "knownProjectIdentities"
   >
 >;
 const CLIENT_SERVER_CONFIG_OPT_INS = {

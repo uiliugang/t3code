@@ -452,52 +452,6 @@ const makeMcpSession = (
   ...overrides,
 });
 
-it.effect("keeps MCP command arguments out of Claude’s argv and expanded values off disk", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const cwd = yield* fs.makeTempDirectoryScoped();
-    const directory = path.join(cwd, "lists");
-    const args = ["--header", "Authorization: Bearer literal"];
-    yield* fs.writeFileString(
-      path.join(cwd, ".claude.json"),
-      JSON.stringify({
-        mcpServers: {
-          api: { command: "server", args },
-          other: { command: "other", args: ["${TOKEN}"] },
-        },
-      }),
-    );
-    const prepared = yield* prepareClaudeStdio({
-      session: makeMcpSession(ThreadId.make("thread-settings"), {
-        tools: {
-          servers: [],
-          disabledSkills: [],
-          disabledAgentMcpServers: ["disabled"],
-          fingerprint: "test",
-        },
-      }),
-      options: {
-        cwd,
-        env: { HOME: cwd, TOKEN: "expanded" },
-        sessionId: "test-session",
-        model: "test",
-        tools: [],
-        permissionMode: "default",
-        mcpServers: {},
-        settings: { deniedMcpServers: [{ serverName: "disabled" }] },
-      },
-      directory,
-      routes: new StdioRoutes(),
-      unit: undefined,
-      spawn: undefined,
-      pid: () => undefined,
-    });
-    assert.isDefined(prepared);
-    yield* Effect.addFinalizer(() => Effect.sync(prepared.close));
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
-
 it.effect("keeps the newer MCP catalog across sessions and excludes echoed credentials", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

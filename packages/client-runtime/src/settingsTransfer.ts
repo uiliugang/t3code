@@ -188,6 +188,7 @@ const applicationServerSettingsTransferPolicy = {
   importVirtualModels: "local",
   secretProviders: "local",
   mcpServers: "local",
+  setProjectMcpServer: "local",
   removeProjectMcpServer: "local",
   disabledSkills: "portable",
   usageHistoryRetentionDays: "local",
