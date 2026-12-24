@@ -4084,6 +4084,555 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
   );
 
+  it.effect(
+    "keeps OpenCode available when only go_* quota is 0%, skips model-pool-exhausted instances on driverKind, rechecks quota before dispatch, and gates subagent/workflow t3_thread_send",
+    () =>
+      Effect.gen(function* () {
+        const openCodeId = ProviderInstanceId.make("opencode");
+        const claudeAId = ProviderInstanceId.make("claudeA");
+        const claudeBId = ProviderInstanceId.make("claudeB");
+        const checkedAt = "2026-01-01T00:00:00.000Z";
+        const futureReset = "2099-01-01T00:00:00.000Z";
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        const sentCalls = yield* Ref.make<number>(0);
+        const quotaRef = yield* Ref.make<UsageLimitSourceSnapshots>([]);
+
+        const claudeAProvider: ServerProvider = {
+          ...providerSnapshot({
+            instanceId: claudeAId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          }),
+          models: [
+            {
+              slug: "claude-opus-4-6",
+              name: "Claude Opus 4.6",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "claude-sonnet-4-6",
+              name: "Claude Sonnet 4.6",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "5-hour",
+                usedPercent: 20,
+                resetsAt: futureReset,
+              },
+              {
+                id: "seven_day_opus",
+                kind: "weekly",
+                label: "Opus · Weekly",
+                usedPercent: 100,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        };
+        const claudeBProvider: ServerProvider = {
+          ...providerSnapshot({
+            instanceId: claudeBId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            model: "claude-opus-4-6",
+          }),
+          models: claudeAProvider.models,
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "5-hour",
+                usedPercent: 10,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        };
+        const openCodeProvider: ServerProvider = {
+          ...providerSnapshot({
+            instanceId: openCodeId,
+            driver: ProviderDriverKind.make("opencode"),
+            model: "opencode-go/big-pickle",
+          }),
+          models: [
+            {
+              slug: "opencode-go/big-pickle",
+              name: "Go Big Pickle",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "anthropic/claude-sonnet-4-6",
+              name: "Claude Sonnet",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "go_weekly",
+                kind: "weekly",
+                label: "Go weekly",
+                usedPercent: 100,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        };
+
+        const claudeParentRun = makeRun({
+          id: parentRunId,
+          threadId: parentThreadId,
+          rootNodeId: parentNodeId,
+          providerInstanceId: claudeAId,
+          modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+        });
+        const claudeParentScope: McpInvocationScope = {
+          ...scope,
+          thread: {
+            ...scope.thread!,
+            providerInstanceId: claudeAId,
+          },
+        };
+        const taskOnB = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          providerInstanceId: claudeBId,
+          childThreadId,
+          prompt: "Check.",
+          model: "claude-opus-4-6",
+          status: "running",
+        });
+        const subagentThreadId = ThreadId.make("thread:subagent-zero");
+        const remoteWorkflowThreadId = ThreadId.make("thread:remote-workflow-zero");
+        const activeSubagentRunId = RunId.make("run:subagent-active");
+        const activeAttemptId = "attempt:subagent-active" as never;
+        let delegated = false;
+        let triggerRaceExhaustion = false;
+        const acceptedSendIds = new Set<string>();
+
+        const makeTestLayer = () =>
+          layerOrchestratorMcp({
+            settings: {
+              providerInstances: {
+                [claudeAId]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+                [claudeBId]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+                [openCodeId]: { driver: ProviderDriverKind.make("opencode"), enabled: true },
+              },
+            },
+            providers: [claudeAProvider, claudeBProvider, openCodeProvider],
+            adapterInstanceIds: [claudeAId, claudeBId, openCodeId],
+            wrapProjects: (real) =>
+              ProjectService.ProjectService.of({
+                ...real,
+                getById: () =>
+                  Effect.succeedSome(
+                    makeProject({ id: projectId, title: "parent", workspaceRoot: "/work/repo" }),
+                  ),
+              }),
+            wrapThreadLaunch: (real) =>
+              ThreadLaunchService.ThreadLaunchService.of({
+                ...real,
+                isNonGitProject: () => Effect.succeed(false),
+              }),
+            wrapGit: (real) =>
+              GitVcsDriver.GitVcsDriver.of({
+                ...real,
+                resolveCommit: () =>
+                  Effect.gen(function* () {
+                    if (triggerRaceExhaustion) {
+                      yield* Ref.set(quotaRef, [
+                        {
+                          id: UsageLimitSourceId.make("race-http"),
+                          kind: "http",
+                          label: "Race Quota",
+                          checkedAt,
+                          accounts: [],
+                          quotaAccounts: [
+                            {
+                              id: "race-b",
+                              label: "Race B",
+                              providerInstanceId: claudeBId,
+                              windows: [
+                                {
+                                  id: "daily",
+                                  kind: "other",
+                                  label: "Daily",
+                                  usedPercent: 100,
+                                  resetsAt: futureReset,
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      ]);
+                    }
+                    return { commitSha: "abc1234" };
+                  }),
+              }),
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                hasReceipt: (commandId) => Effect.succeed(acceptedSendIds.has(commandId)),
+                isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                assertProviderInstanceEnabled: () => Effect.void,
+                getThreadShell: (id) => {
+                  if (id === parentThreadId) {
+                    return Effect.succeed({
+                      ...liveThreadShell(parentThreadId),
+                      projectId,
+                      providerInstanceId: claudeAId,
+                      modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                    });
+                  }
+                  if (id === subagentThreadId) {
+                    return Effect.succeed({
+                      ...liveThreadShell(subagentThreadId),
+                      projectId,
+                      providerInstanceId: claudeAId,
+                      modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                      lineage: {
+                        rootThreadId: parentThreadId,
+                        parentThreadId,
+                        relationshipToParent: "subagent" as const,
+                      },
+                    });
+                  }
+                  if (id === remoteWorkflowThreadId) {
+                    return Effect.succeed({
+                      ...liveThreadShell(remoteWorkflowThreadId),
+                      projectId,
+                      providerInstanceId: claudeAId,
+                      modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                      workflowRun: {
+                        environmentId: EnvironmentId.make("env:caller"),
+                        runId: "run-1",
+                        workflow: "patrol",
+                        step: "triage",
+                      },
+                    });
+                  }
+                  return Effect.succeed(null);
+                },
+                getProjectThreadRecords: ({ threadId }) => {
+                  if (threadId === subagentThreadId) {
+                    return Effect.succeed({
+                      ...idleThreadProjection({
+                        ...liveThreadShell(subagentThreadId),
+                        projectId,
+                        providerInstanceId: claudeAId,
+                        modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                        lineage: {
+                          rootThreadId: parentThreadId,
+                          parentThreadId,
+                          relationshipToParent: "subagent" as const,
+                        },
+                      }),
+                      runs: [
+                        makeRun({
+                          id: activeSubagentRunId,
+                          threadId: subagentThreadId,
+                          providerInstanceId: claudeAId,
+                          modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                          status: "running",
+                          activeAttemptId,
+                        }),
+                      ],
+                      providerTurns: [
+                        {
+                          id: ProviderTurnId.make("pt:subagent-active"),
+                          threadId: subagentThreadId,
+                          runId: activeSubagentRunId,
+                          runAttemptId: activeAttemptId,
+                          providerThreadId: ProviderThreadId.make("p:subagent"),
+                          providerInstanceId: claudeAId,
+                          nativeTurnId: "native:1",
+                          status: "running",
+                          startedAt: EPOCH,
+                          completedAt: null,
+                          updatedAt: EPOCH,
+                        },
+                      ],
+                    } as never);
+                  }
+                  if (threadId === remoteWorkflowThreadId) {
+                    return Effect.succeed(
+                      idleThreadProjection({
+                        ...liveThreadShell(remoteWorkflowThreadId),
+                        projectId,
+                        providerInstanceId: claudeAId,
+                        modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                        workflowRun: {
+                          environmentId: EnvironmentId.make("env:caller"),
+                          runId: "run-1",
+                          workflow: "patrol",
+                          step: "triage",
+                        },
+                      }) as never,
+                    );
+                  }
+                  return Effect.succeed(childProjection as never);
+                },
+                getThreadRecords: (threadId) => {
+                  if (threadId === parentThreadId) {
+                    const base = parentProjection(delegated ? [taskOnB as never] : []);
+                    return Effect.succeed({
+                      ...base,
+                      thread: {
+                        ...base.thread,
+                        providerInstanceId: claudeAId,
+                        modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                      },
+                      runs: [claudeParentRun],
+                    } as never);
+                  }
+                  if (threadId === subagentThreadId) {
+                    return Effect.succeed({
+                      ...idleThreadProjection({
+                        ...liveThreadShell(subagentThreadId),
+                        projectId,
+                        providerInstanceId: claudeAId,
+                        modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                        lineage: {
+                          rootThreadId: parentThreadId,
+                          parentThreadId,
+                          relationshipToParent: "subagent" as const,
+                        },
+                      }),
+                      runs: [
+                        makeRun({
+                          id: activeSubagentRunId,
+                          threadId: subagentThreadId,
+                          providerInstanceId: claudeAId,
+                          modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                          status: "running",
+                          activeAttemptId,
+                        }),
+                      ],
+                      providerTurns: [
+                        {
+                          id: ProviderTurnId.make("pt:subagent-active"),
+                          threadId: subagentThreadId,
+                          runId: activeSubagentRunId,
+                          runAttemptId: activeAttemptId,
+                          providerThreadId: ProviderThreadId.make("p:subagent"),
+                          providerInstanceId: claudeAId,
+                          nativeTurnId: "native:1",
+                          status: "running",
+                          startedAt: EPOCH,
+                          completedAt: null,
+                          updatedAt: EPOCH,
+                        },
+                      ],
+                    } as never);
+                  }
+                  if (threadId === remoteWorkflowThreadId) {
+                    return Effect.succeed(
+                      idleThreadProjection({
+                        ...liveThreadShell(remoteWorkflowThreadId),
+                        projectId,
+                        providerInstanceId: claudeAId,
+                        modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                        workflowRun: {
+                          environmentId: EnvironmentId.make("env:caller"),
+                          runId: "run-1",
+                          workflow: "patrol",
+                          step: "triage",
+                        },
+                      }) as never,
+                    );
+                  }
+                  return Effect.succeed(childProjection as never);
+                },
+                sendToThread: (sendInput) =>
+                  Ref.update(sentCalls, (n) => n + 1).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        acceptedSendIds.add(sendInput.commandId);
+                      }),
+                    ),
+                    Effect.as({
+                      threadId: sendInput.threadId,
+                      message: {
+                        id: sendInput.messageId,
+                        text: sendInput.text,
+                        runId: null,
+                      },
+                      run: makeRun({
+                        id: RunId.make("run:sent-ok"),
+                        threadId: sendInput.threadId,
+                        providerInstanceId: claudeAId,
+                        modelSelection: { instanceId: claudeAId, model: "claude-opus-4-6" },
+                      }),
+                      turnItem: null,
+                      delivery:
+                        sendInput.mode === "steer" || sendInput.mode === "auto"
+                          ? ("steered" as const)
+                          : ("queued" as const),
+                      dispatch: { sequence: 1, storedEvents: [] },
+                    } as never),
+                  ),
+                dispatch: (command) =>
+                  Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        delegated = true;
+                      }),
+                    ),
+                    Effect.as({
+                      sequence: 1,
+                      storedEvents: [subagentUpdatedEvent(1, taskOnB)],
+                    }),
+                  ),
+              }),
+          }).pipe(
+            Layer.provide(
+              Layer.succeed(
+                UsageLimitSources.UsageLimitSources,
+                UsageLimitSources.UsageLimitSources.of({
+                  current: Ref.get(quotaRef),
+                  streamChanges: Stream.empty,
+                  refresh: Effect.void,
+                  refreshSource: () => Effect.void,
+                  consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
+                }),
+              ),
+            ),
+          );
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+          // Finding #5: OpenCode with go_weekly at 100% stays usable for non-go models.
+          const caps = yield* service.capabilities(claudeParentScope);
+          const openCodeCap = caps.providers.find(
+            (entry) => entry.providerInstanceId === openCodeId,
+          );
+          assert.equal(openCodeCap?.canRunChildTask, true);
+          assert.deepEqual(
+            openCodeCap?.models.map((model) => model.id),
+            ["anthropic/claude-sonnet-4-6"],
+          );
+
+          // Finding #6: driverKind skips parent claudeA whose inherited Opus pool is 0% and picks claudeB.
+          const ok = yield* service.delegateTask(claudeParentScope, {
+            task: "Check.",
+            target: { driverKind: ProviderDriverKind.make("claudeAgent") },
+            mode: "async",
+            clientRequestId: "delegate-skip-opus-pool",
+          });
+          assert.equal(ok.status, "running");
+          const commands = yield* Ref.get(dispatched);
+          assert.equal(
+            (commands[0] as { modelSelection: { instanceId: string } }).modelSelection.instanceId,
+            claudeBId,
+          );
+
+          // Finding #10: if quota drops to 0% during worktree prep, pre-dispatch recheck refuses it.
+          triggerRaceExhaustion = true;
+          const raceError = yield* Effect.flip(
+            service.delegateTask(claudeParentScope, {
+              task: "Race worktree.",
+              target: { providerInstanceId: claudeBId, model: "claude-opus-4-6" },
+              isolation: "worktree",
+              mode: "async",
+              clientRequestId: "delegate-race-worktree",
+            }),
+          );
+          assert.equal(raceError.code, "provider_unavailable");
+          assert.include(raceError.message, "0%");
+          assert.equal((yield* Ref.get(dispatched)).length, 1);
+
+          // Finding #1: t3_thread_send refuses queued new turn on subagent or workflow thread at 0%,
+          // while still permitting pure steer on an active run and receipt replay.
+          const subagentQueueErr = yield* Effect.flip(
+            service.sendToThread(claudeParentScope, {
+              threadId: subagentThreadId,
+              message: "Follow-up task",
+              mode: "queue",
+              clientRequestId: "subagent-queue-zero",
+            }),
+          );
+          assert.equal(subagentQueueErr.code, "provider_unavailable");
+          assert.include(subagentQueueErr.message, "0%");
+
+          const linkedWorkflowScope: McpInvocationScope = {
+            ...scope,
+            thread: undefined,
+            client: {
+              sessionId: "link-1",
+              label: "Peer",
+              access: "full-access",
+              linked: true,
+            },
+          };
+          const remoteWorkflowErr = yield* Effect.flip(
+            service.sendToThread(linkedWorkflowScope, {
+              threadId: remoteWorkflowThreadId,
+              message: "Continue workflow step",
+              mode: "queue",
+              clientRequestId: "workflow:step-2",
+            }),
+          );
+          assert.equal(remoteWorkflowErr.code, "provider_unavailable");
+          assert.include(remoteWorkflowErr.message, "0%");
+
+          // Pure steer on an active subagent run (explicit steer or auto resolving to steer) is still allowed.
+          const steered = yield* service.sendToThread(claudeParentScope, {
+            threadId: subagentThreadId,
+            message: "Quick note while running",
+            mode: "steer",
+            clientRequestId: "subagent-steer-ok",
+          });
+          assert.equal(steered.delivery, "steered");
+
+          const autoSteered = yield* service.sendToThread(claudeParentScope, {
+            threadId: subagentThreadId,
+            message: "Auto steer while running",
+            mode: "auto",
+            clientRequestId: "subagent-auto-steer-ok",
+          });
+          assert.equal(autoSteered.delivery, "steered");
+
+          // Auto mode on an idle workflow thread starts a new turn and must be refused at 0%.
+          const idleWorkflowAutoErr = yield* Effect.flip(
+            service.sendToThread(linkedWorkflowScope, {
+              threadId: remoteWorkflowThreadId,
+              message: "Auto new turn on idle workflow",
+              mode: "auto",
+              clientRequestId: "workflow:step-3",
+            }),
+          );
+          assert.equal(idleWorkflowAutoErr.code, "provider_unavailable");
+
+          // Accepted receipt replay bypasses quota check even for mode: "queue".
+          const replayCommandId = `command:mcp:${encodeURIComponent(claudeParentScope.requestNamespace)}:thread-send:subagent-replay-1`;
+          acceptedSendIds.add(replayCommandId);
+          const replayed = yield* service.sendToThread(claudeParentScope, {
+            threadId: subagentThreadId,
+            message: "Already accepted",
+            mode: "queue",
+            clientRequestId: "subagent-replay-1",
+          });
+          assert.equal(replayed.delivery, "queued");
+          assert.equal(yield* Ref.get(sentCalls), 3);
+        }).pipe(Effect.provide(makeTestLayer()));
+      }),
+  );
+
   it.effect.each(["async", "wait"] as const)(
     "prepares a delegated child whose %s caller goes away after its run commits",
     (mode) =>

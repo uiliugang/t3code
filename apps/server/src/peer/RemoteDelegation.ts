@@ -10,6 +10,8 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
   type OrchestratorMcpTaskCancelResult,
+  OrchestratorMcpThreadListInput,
+  OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendInput,
   type OrchestratorMcpThreadSendResult,
@@ -84,6 +86,14 @@ type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
 const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   parameters: OrchestratorMcpCapabilitiesInput,
   success: OrchestratorMcpCapabilitiesResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+});
+
+/** `t3_thread_list` there, used to recover an already-launched remote delegation on replay. */
+const RemoteThreadListTool = Tool.make("t3_thread_list", {
+  parameters: OrchestratorMcpThreadListInput,
+  success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
 });
@@ -242,6 +252,8 @@ const make = Effect.gen(function* () {
       readonly driverKind: ProviderDriverKind;
       readonly providerInstanceId: ProviderInstanceId | undefined;
       readonly inheritedInstanceId: ProviderInstanceId;
+      readonly model: string | undefined;
+      readonly inheritedModel: string;
     },
   ) {
     const { providers } = yield* forwarding.call(scope, RemoteCapabilitiesTool, environmentId, {});
@@ -260,10 +272,50 @@ const make = Effect.gen(function* () {
     const candidates = providers.filter(
       (provider) => provider.driverKind === requested.driverKind && provider.canRunChildTask,
     );
+    let searchableCandidates = candidates;
+    if (
+      requested.model !== undefined &&
+      candidates.length > 1 &&
+      candidates.some(
+        (provider) =>
+          (provider.omittedModels ?? 0) > 0 &&
+          !provider.models.some((entry) => entry.id === requested.model),
+      )
+    ) {
+      const searched = yield* forwarding
+        .call(scope, RemoteCapabilitiesTool, environmentId, { search: requested.model })
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (searched !== undefined) {
+        searchableCandidates = searched.providers.filter(
+          (provider) => provider.driverKind === requested.driverKind && provider.canRunChildTask,
+        );
+      }
+    }
+    const supportsModel = (
+      provider: (typeof searchableCandidates)[number],
+      model: string | undefined,
+    ) => {
+      if (
+        model === undefined ||
+        provider.models.length === 0 ||
+        (provider.omittedModels ?? 0) > 0
+      ) {
+        return true;
+      }
+      return provider.models.some((entry) => entry.id === model);
+    };
+    const effectiveModel = (provider: (typeof searchableCandidates)[number]) =>
+      requested.model ??
+      (provider.providerInstanceId === requested.inheritedInstanceId
+        ? requested.inheritedModel
+        : undefined);
+    const matching = searchableCandidates.filter((provider) =>
+      supportsModel(provider, effectiveModel(provider)),
+    );
+    const pool = matching.length > 0 ? matching : searchableCandidates;
     const chosen =
-      candidates.find(
-        (provider) => provider.providerInstanceId === requested.inheritedInstanceId,
-      ) ?? candidates[0];
+      pool.find((provider) => provider.providerInstanceId === requested.inheritedInstanceId) ??
+      pool[0];
     if (chosen === undefined) {
       return yield* new OrchestratorMcpFailure({
         code: "provider_unavailable",
@@ -300,19 +352,62 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
+      // One key for the launch there and the record here, so a retry finds both.
+      // Both are scoped to the provider session, as every key a caller passes is:
+      // the forwarder scopes the launch's, and the record's names it.
+      const key = input.clientRequestId ?? (yield* random.uuidV4());
+      const remoteLaunchKey = `delegate:${scope.thread.threadId}:${key}`;
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
-      const instanceId =
-        target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
-              driverKind: target.driverKind,
-              providerInstanceId: target.providerInstanceId,
-              inheritedInstanceId: inherited.instanceId,
-            });
+      let replayedRemote:
+        | {
+            readonly projectId: ProjectId;
+            readonly instanceId: ProviderInstanceId;
+            readonly model: string;
+          }
+        | undefined;
+      let instanceId: ProviderInstanceId;
+      if (target.driverKind === undefined) {
+        instanceId = target.providerInstanceId ?? inherited.instanceId;
+      } else {
+        instanceId = yield* resolveRemoteInstance(scope, target.environmentId, {
+          driverKind: target.driverKind,
+          providerInstanceId: target.providerInstanceId,
+          inheritedInstanceId: inherited.instanceId,
+          model: target.model,
+          inheritedModel: inherited.model,
+        }).pipe(
+          Effect.catchIf(
+            (error) => error.code === "provider_unavailable" && input.clientRequestId !== undefined,
+            (error) =>
+              // A retry of an already-launched task must reach remote replay even if quota later hit 0%.
+              forwarding
+                .call(scope, RemoteThreadListTool, target.environmentId, {
+                  allProjects: true,
+                  clientRequestId: remoteLaunchKey,
+                  includeSubagents: true,
+                })
+                .pipe(
+                  Effect.orElseSucceed(() => undefined),
+                  Effect.flatMap((listed) => {
+                    const existing = listed?.threads[0];
+                    if (existing === undefined) return Effect.fail(error);
+                    replayedRemote = {
+                      projectId: existing.projectId,
+                      instanceId: existing.providerInstanceId,
+                      model: existing.model,
+                    };
+                    return Effect.succeed(existing.providerInstanceId);
+                  }),
+                ),
+          ),
+        );
+      }
       const model =
-        target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+        replayedRemote?.model ??
+        target.model ??
+        (instanceId === inherited.instanceId ? inherited.model : undefined);
       if (model === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "target_required",
@@ -353,16 +448,14 @@ const make = Effect.gen(function* () {
         input.interactionMode === undefined || input.interactionMode === "inherit"
           ? undefined
           : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
-      const projectId = yield* resolveRemoteProject(
-        scope,
-        target.environmentId,
-        parent.thread.projectId,
-        target.projectId,
-      );
-      // One key for the launch there and the record here, so a retry finds both.
-      // Both are scoped to the provider session, as every key a caller passes is:
-      // the forwarder scopes the launch's, and the record's names it.
-      const key = input.clientRequestId ?? (yield* random.uuidV4());
+      const projectId =
+        replayedRemote?.projectId ??
+        (yield* resolveRemoteProject(
+          scope,
+          target.environmentId,
+          parent.thread.projectId,
+          target.projectId,
+        ));
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
       const launched = yield* forwarding
@@ -378,7 +471,7 @@ const make = Effect.gen(function* () {
             ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
             : {}),
           message: task,
-          clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
+          clientRequestId: remoteLaunchKey,
           // The thread there shows it is this thread's subagent, with a way back.
           delegatedFrom: {
             environmentId: hereId,

@@ -212,7 +212,7 @@ const make = Effect.gen(function* () {
       const messageId = MessageId.make(id);
       const outputSchema =
         input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
-      const isReplay = yield* threads.hasReceipt(commandId).pipe(Effect.orElseSucceed(() => false));
+      const isReplay = yield* threads.hasReceipt(commandId);
 
       if (input.thread !== undefined) {
         if (input.launch !== undefined) return yield* launchOnContinue;
