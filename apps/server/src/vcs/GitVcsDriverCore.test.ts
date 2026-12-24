@@ -2124,6 +2124,7 @@ it.effect("filters worktree validation with matchPath while keeping full checks 
       yield* fs.writeFileString(path.join(adminDir, "gitdir"), `${path.join(checkout, ".git")}\n`);
 
       const validatedCwds: string[] = [];
+      let commonDirCalls = 0;
       const spawner = ChildProcessSpawner.make((command) => {
         if (!ChildProcess.isStandardCommand(command)) {
           return Effect.die("expected a standard Git command");
@@ -2154,6 +2155,7 @@ it.effect("filters worktree validation with matchPath while keeping full checks 
           );
         }
         if (command.args.includes("--git-common-dir")) {
+          commonDirCalls++;
           return Effect.succeed(makeSuccessfulHandle(`${metadata}\n`));
         }
         return Effect.die("unexpected Git command");
@@ -2161,10 +2163,18 @@ it.effect("filters worktree validation with matchPath while keeping full checks 
       const driver = yield* makeGitVcsDriverCore().pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
+      const unmatched = yield* driver.listWorktreePaths(checkout, {
+        matchPath: () => false,
+      });
+      assert.deepEqual(unmatched, []);
+      assert.equal(commonDirCalls, 0);
+      assert.deepEqual(validatedCwds, []);
+
       const matched = yield* driver.listWorktreePaths(checkout, {
         matchPath: (physical) => physical === checkout || physical === replaced,
       });
       assert.deepEqual(matched, [checkout]);
+      assert.equal(commonDirCalls, 1);
       assert.deepEqual(validatedCwds.toSorted(), [checkout, replaced].toSorted());
     }),
   ).pipe(

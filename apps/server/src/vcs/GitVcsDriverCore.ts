@@ -12331,19 +12331,33 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         : [];
     });
     if (candidates.length === 0) return [];
+    const matchPath = options?.matchPath;
+    const matchedCandidates =
+      matchPath === undefined
+        ? candidates.map((candidate) => ({
+            ...candidate,
+            physical: undefined as string | undefined,
+          }))
+        : (yield* Effect.forEach(
+            candidates,
+            (candidate) =>
+              fileSystem.realPath(candidate.worktree).pipe(
+                Effect.map((physical) => (matchPath(physical) ? { ...candidate, physical } : null)),
+                Effect.orElseSucceed(() => null),
+              ),
+            { concurrency: 8 },
+          )).filter((candidate) => candidate !== null);
+    if (matchedCandidates.length === 0) return [];
     const commonDir = yield* readGitCommonDir(cwd);
     if (commonDir === null) return [];
 
     const valid = yield* Effect.filter(
-      candidates,
-      ({ worktree, main }) =>
+      matchedCandidates,
+      ({ worktree, main, physical: resolvedPhysical }) =>
         Effect.gen(function* () {
           // Locked registrations can outlive their checkouts, and Git can list a separate metadata
           // directory as the main worktree. Probe the current directory before granting access.
-          const physical = yield* fileSystem.realPath(worktree);
-          if (options?.matchPath !== undefined && !options.matchPath(physical)) {
-            return false;
-          }
+          const physical = resolvedPhysical ?? (yield* fileSystem.realPath(worktree));
           const combined = yield* executeGit(
             "GitVcsDriver.validateWorktreePath",
             physical,
