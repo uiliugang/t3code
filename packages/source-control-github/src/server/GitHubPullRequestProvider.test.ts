@@ -9,6 +9,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import { KnownWorkflowRuns, type KnownWorkflowRun } from "./gitHubConditionalChecks.ts";
 import type {
   GitHubPullRequestCore,
   GitHubPullRequestSearchItem,
@@ -365,7 +366,7 @@ describe("gitHubViewerPermissions", () => {
               comments: [],
               commits: [],
             }),
-          listUnfinishedWorkflowRuns: () => Effect.succeed([]),
+          listHeadWorkflowRuns: () => Effect.succeed({ unfinished: [], pullRequestRuns: [] }),
           listWorkflowRunsRequiringApproval: () =>
             Effect.succeed([
               {
@@ -459,21 +460,24 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
         getPullRequestDetail: () =>
           Effect.succeed({ ...openDetail, isCrossRepository: false, checks: sameRepositoryChecks }),
         // Run 201 is represented by its running job; run 202 is queued before any job exists.
-        listUnfinishedWorkflowRuns: () =>
-          Effect.succeed([
-            {
-              pullRequestNumbers: [],
-              id: 201,
-              name: "Lint",
-              url: "https://github.com/acme/web/actions/runs/201",
-            },
-            {
-              pullRequestNumbers: [],
-              id: 202,
-              name: "CI",
-              url: "https://github.com/acme/web/actions/runs/202",
-            },
-          ]),
+        listHeadWorkflowRuns: () =>
+          Effect.succeed({
+            unfinished: [
+              {
+                pullRequestNumbers: [],
+                id: 201,
+                name: "Lint",
+                url: "https://github.com/acme/web/actions/runs/201",
+              },
+              {
+                pullRequestNumbers: [],
+                id: 202,
+                name: "CI",
+                url: "https://github.com/acme/web/actions/runs/202",
+              },
+            ],
+            pullRequestRuns: [],
+          }),
         listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
         getViewerAccess: () =>
           Effect.succeed({
@@ -487,6 +491,74 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
       }),
     ),
   ),
+);
+
+it.effect(
+  "shares complete head workflow runs via KnownWorkflowRuns and falls back when incomplete",
+  () =>
+    Effect.gen(function* () {
+      const observedKnown: Array<{
+        readonly headSha: string;
+        readonly runs: ReadonlyArray<KnownWorkflowRun>;
+      } | null> = [];
+      let pullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null = [
+        {
+          id: 301,
+          status: "completed",
+          conclusion: "action_required",
+          head_branch: "feat/page",
+          pull_requests: [{ number: 7 }],
+        },
+      ];
+      const provider = yield* make.pipe(
+        Effect.provide(
+          mockApi({
+            revalidateChecks: (_input, read) => read,
+            getPullRequestDetail: () => Effect.succeed(openDetail),
+            listHeadWorkflowRuns: () =>
+              Effect.succeed({
+                unfinished: [],
+                pullRequestRuns,
+              }),
+            listWorkflowRunsRequiringApproval: () =>
+              KnownWorkflowRuns.pipe(
+                Effect.tap((known) => Effect.sync(() => void observedKnown.push(known))),
+                Effect.as([]),
+              ),
+          }),
+        ),
+      );
+
+      yield* provider.getChangeRequest({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      pullRequestRuns = null;
+      yield* provider.getChangeRequest({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+
+      expect(observedKnown).toEqual([
+        {
+          headSha: "abc123",
+          runs: [
+            {
+              id: 301,
+              status: "completed",
+              conclusion: "action_required",
+              head_branch: "feat/page",
+              pull_requests: [{ number: 7 }],
+            },
+          ],
+        },
+        null,
+      ]);
+    }),
 );
 
 describe("getViewerPermissions", () => {

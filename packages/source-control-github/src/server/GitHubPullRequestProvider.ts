@@ -26,6 +26,7 @@ import {
   type PullRequestProviderApi,
   type ProviderRepositoryRef,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import { KnownWorkflowRuns, type KnownWorkflowRun } from "./gitHubConditionalChecks.ts";
 import { reviewBody, toMergeability } from "./gitHubPullRequestJson.ts";
 import * as Arr from "effect/Array";
 import type {
@@ -378,69 +379,96 @@ export const make = Effect.gen(function* () {
       cause: error,
     });
 
-  const readChecks = (input: ProviderRepositoryRef & { readonly number: number }) =>
-    cli.getPullRequestDetail(input).pipe(
-      Effect.flatMap((pullRequest) =>
-        (pullRequest.state !== "open"
-          ? Effect.succeed({
-              runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-              unavailable: false,
-            })
-          : pullRequest.headSha == null || pullRequest.headRepositoryOwner == null
-            ? Effect.succeed({
-                runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-                unavailable: true,
-              })
-            : cli
-                .listWorkflowRunsRequiringApproval({
-                  ...input,
-                  headSha: pullRequest.headSha,
-                  headBranch: pullRequest.headBranch,
-                  headRepositoryOwner: pullRequest.headRepositoryOwner,
-                  isCrossRepository: pullRequest.isCrossRepository === true,
-                })
-                .pipe(
-                  Effect.matchEffect({
-                    onFailure: (error) =>
-                      error._tag === "GitHubApiRateLimitError" ||
-                      error._tag === "SourceControlRateLimitPausedError"
-                        ? Effect.fail(error)
-                        : Effect.succeed({
-                            runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-                            unavailable: true,
-                          }),
-                    onSuccess: (runs) => Effect.succeed({ runs, unavailable: false }),
-                  }),
-                )
-        ).pipe(
-          Effect.zip(
-            pullRequest.state !== "open" || pullRequest.headSha == null
-              ? Effect.succeed([] as ReadonlyArray<GitHubWorkflowRunApproval>)
-              : cli.listUnfinishedWorkflowRuns({ ...input, headSha: pullRequest.headSha }).pipe(
-                  Effect.catchIf(
-                    (error) =>
-                      error._tag !== "GitHubApiRateLimitError" &&
-                      error._tag !== "SourceControlRateLimitPausedError",
-                    () => Effect.succeed([] as ReadonlyArray<GitHubWorkflowRunApproval>),
-                  ),
-                ),
-            { concurrent: true },
-          ),
-          Effect.map(([workflowApprovals, unfinishedRuns]) => ({
-            ...pullRequest,
-            author: withAvatar(pullRequest.author, new Map(), input.host),
-            checks: withWorkflowApprovals(
-              withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
-              workflowApprovals.runs,
-              workflowApprovals.unavailable,
-            ),
-            ...(workflowApprovals.unavailable
-              ? {}
-              : { workflowApprovalsRequired: workflowApprovals.runs.length }),
-          })),
-        ),
+  // Shares the enclosing getChangeRequest / getChangeRequestChecks span.
+  const readChecks = Effect.fnUntraced(function* (
+    input: ProviderRepositoryRef & { readonly number: number },
+  ) {
+    const pullRequest = yield* cli.getPullRequestDetail(input);
+    const format = (
+      workflowApprovals: {
+        readonly runs: ReadonlyArray<GitHubWorkflowRunApproval>;
+        readonly unavailable: boolean;
+      },
+      unfinishedRuns: ReadonlyArray<GitHubWorkflowRunApproval>,
+    ) => ({
+      ...pullRequest,
+      author: withAvatar(pullRequest.author, new Map(), input.host),
+      checks: withWorkflowApprovals(
+        withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
+        workflowApprovals.runs,
+        workflowApprovals.unavailable,
+      ),
+      ...(workflowApprovals.unavailable
+        ? {}
+        : { workflowApprovalsRequired: workflowApprovals.runs.length }),
+    });
+    if (pullRequest.state !== "open") {
+      return format({ runs: [], unavailable: false }, []);
+    }
+    const headSha = pullRequest.headSha;
+    if (headSha == null) {
+      return format({ runs: [], unavailable: true }, []);
+    }
+    const readApprovals = (knownPullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null) => {
+      if (pullRequest.headRepositoryOwner == null) {
+        return Effect.succeed({
+          runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
+          unavailable: true,
+        });
+      }
+      const approvalRead = cli.listWorkflowRunsRequiringApproval({
+        ...input,
+        headSha,
+        headBranch: pullRequest.headBranch,
+        headRepositoryOwner: pullRequest.headRepositoryOwner,
+        isCrossRepository: pullRequest.isCrossRepository === true,
+      });
+      return (
+        knownPullRequestRuns === null
+          ? approvalRead
+          : approvalRead.pipe(
+              Effect.provideService(KnownWorkflowRuns, {
+                headSha,
+                runs: knownPullRequestRuns,
+              }),
+            )
+      ).pipe(
+        Effect.matchEffect({
+          onFailure: (error) =>
+            error._tag === "GitHubApiRateLimitError" ||
+            error._tag === "SourceControlRateLimitPausedError"
+              ? Effect.fail(error)
+              : Effect.succeed({
+                  runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
+                  unavailable: true,
+                }),
+          onSuccess: (runs) => Effect.succeed({ runs, unavailable: false }),
+        }),
+      );
+    };
+    const readHeadRuns = cli.listHeadWorkflowRuns({ ...input, headSha }).pipe(
+      Effect.catchIf(
+        (error) =>
+          error._tag !== "GitHubApiRateLimitError" &&
+          error._tag !== "SourceControlRateLimitPausedError",
+        () =>
+          Effect.succeed({
+            unfinished: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
+            pullRequestRuns: null,
+          }),
       ),
     );
+    const existingKnown = yield* KnownWorkflowRuns;
+    if (existingKnown !== null && existingKnown.headSha === headSha) {
+      const [workflowApprovals, headRuns] = yield* Effect.zip(readApprovals(null), readHeadRuns, {
+        concurrent: true,
+      });
+      return format(workflowApprovals, headRuns.unfinished);
+    }
+    const headRuns = yield* readHeadRuns;
+    const workflowApprovals = yield* readApprovals(headRuns.pullRequestRuns);
+    return format(workflowApprovals, headRuns.unfinished);
+  });
 
   const asRepository = (input: {
     readonly host: string;

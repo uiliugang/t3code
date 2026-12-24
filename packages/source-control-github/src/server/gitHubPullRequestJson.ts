@@ -38,6 +38,7 @@ import type {
   PullRequestThreadComment,
 } from "@t3tools/contracts";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
+import type { KnownWorkflowRun } from "./gitHubConditionalChecks.ts";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import {
   dedupeChecks,
@@ -257,6 +258,7 @@ export function toNamedReactions(
 }
 
 const RawWorkflowRunsSchema = Schema.Struct({
+  total_count: Schema.optional(Schema.Int),
   workflow_runs: Schema.Array(
     Schema.Struct({
       id: Schema.Int,
@@ -264,6 +266,9 @@ const RawWorkflowRunsSchema = Schema.Struct({
       name: Schema.optional(Schema.NullOr(Schema.String)),
       html_url: Schema.optional(Schema.NullOr(Schema.String)),
       status: Schema.optional(Schema.NullOr(Schema.String)),
+      conclusion: Schema.optional(Schema.NullOr(Schema.String)),
+      head_branch: Schema.optional(Schema.NullOr(Schema.String)),
+      event: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
 });
@@ -1285,22 +1290,42 @@ const UNFINISHED_WORKFLOW_RUN_STATUSES = new Set([
   "in_progress",
 ]);
 
-/** Workflow runs GitHub has not finished, which may have no check runs on the head yet. */
-export function decodeUnfinishedWorkflowRunsJson(
+const HEAD_WORKFLOW_RUNS_PAGE_SIZE = 100;
+
+export interface GitHubHeadWorkflowRuns {
+  readonly unfinished: ReadonlyArray<GitHubWorkflowRunApproval>;
+  readonly pullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null;
+}
+
+/** Workflow runs on a head commit, keeping complete `pull_request` runs for approval checks. */
+export function decodeHeadWorkflowRunsJson(
   raw: string,
-): Result.Result<ReadonlyArray<GitHubWorkflowRunApproval>, DecodeFailure> {
+): Result.Result<GitHubHeadWorkflowRuns, DecodeFailure> {
   const decoded = decodeWorkflowRuns(raw);
   if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
-  return Result.succeed(
-    decoded.success.workflow_runs
-      .filter((run) => UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? ""))
-      .map((run) => ({
-        pullRequestNumbers: run.pull_requests?.map((pr) => pr.number) ?? [],
-        id: run.id,
-        name: trimmed(run.name) ?? `Workflow run ${run.id}`,
-        url: trimmed(run.html_url),
-      })),
-  );
+  const runs = decoded.success.workflow_runs;
+  const totalCount = decoded.success.total_count;
+  const unfinished = runs
+    .filter((run) => UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? ""))
+    .map((run) => ({
+      pullRequestNumbers: run.pull_requests?.map((pr) => pr.number) ?? [],
+      id: run.id,
+      name: trimmed(run.name) ?? `Workflow run ${run.id}`,
+      url: trimmed(run.html_url),
+    }));
+  const complete =
+    runs.length < HEAD_WORKFLOW_RUNS_PAGE_SIZE &&
+    (totalCount === undefined || (totalCount >= 0 && totalCount <= runs.length)) &&
+    runs.every(
+      (run) =>
+        typeof run.event === "string" &&
+        (run.event !== "pull_request" ||
+          (typeof run.head_branch === "string" && typeof run.status === "string")),
+    );
+  return Result.succeed({
+    unfinished,
+    pullRequestRuns: complete ? runs.filter((run) => run.event === "pull_request") : null,
+  });
 }
 
 export function toPullRequestHeads(result: PullRequestHeads.Result): {
