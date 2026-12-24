@@ -395,6 +395,11 @@
   "b6bcd5a674924f68": "Pull requests",
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Usage",
+  "66d9d64f86af6d49": "Use letters, numbers, and underscores for the name, and don't start with a number.",
+  "39c008a0b477ef12": "This provider already has a variable with that name.",
+  "9f9e7a9a88cb93e1": "This variable has its own field under Setup. Set it there.",
+  "2686d440417a2cd8": "This variable was removed on another device.",
+  "cec3e9be0100d829": "Your organization manages this variable.",
   "a4656c0da1840e7b": [
     "Using ",
     ["names"],
@@ -5980,6 +5985,7 @@
   "3b920b9d4a91546f": "Expired",
   "8cdd7f00d12998d9": "Expires in a moment",
   "6d29eb163aa86dc7": ["Expires in ", ["duration"]],
+  "bf60cc833b8ad1a8": "Used or revoked",
   "33097b99f6ffff3b": "The file is unavailable on this computer.",
   "5e082ee6394012c0": "Unable to drag file",
   "e053282fe38fdc95": "Version mismatch. Try syncing the client and server to the same T3 Code version.",
@@ -8693,6 +8699,12 @@
   ],
   "857a246a038cdef7": "The project did not appear in the desktop app.",
   "004b2b37fbbf025e": ["Managed by ", ["organization"], "."],
+  "1fb72ef67210fc7b": "Enter a name for this account.",
+  "a51bc05af73b61af": [
+    "Enter the ",
+    ["provider"],
+    " config folder this account is signed in with."
+  ],
   "32fc030f2962f0cf": "Connect to this server to check releases.",
   "5a1e853f540c005e": "This server does not support GitHub release lookups. Update it before checking releases.",
   "3950a193377316b0": ["Could not check releases: ", ["reason"]],
@@ -11399,6 +11411,36 @@
   "c9036646186708d6": "Update this environment's T3 Code server to browse issues.",
   "920a5aff23fb3601": "Could not refresh this issue",
   "da538f16f19de0d3": "Loading…",
+  "760cd2da38226a41": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " client"],
+        "other": [["count"], " clients"]
+      }
+    ]
+  ],
+  "a90dd420b1880cc9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " pairing link"],
+        "other": [["count"], " pairing links"]
+      }
+    ]
+  ],
+  "71b051cc106b540c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " scope"],
+        "other": [["count"], " scopes"]
+      }
+    ]
+  ],
   "516def6f5a881e00": "Closes this issue",
   "97881b6cf193fcf7": [
     "opened ",
@@ -13105,6 +13147,12 @@
   "f2c54a3cbb70d886": "Local ACP",
   "4d4bae0235d33bf5": "Could not add provider instance",
   "bdd4f321d5e8a584": "The settings update failed.",
+  "9d724d24906767b7": "Its saved settings, including any custom binary path, will be removed.",
+  "169deb753849aaea": ["Remove the ", ["provider"], " provider instance?"],
+  "589d377cc1945adc": ["Reset the ", ["provider"], " provider to its defaults?"],
+  "64de83dfff7365ff": "Its saved settings, including any custom binary path, will be removed. It will also be turned off.",
+  "9b48dee535176302": ["The selected project has no checkout on ", ["environment"], "."],
+  "80fc2800a419891f": "On in some of this project's checkouts, off in others.",
   "6b2748dff14da0f2": "Provider instance added",
   "2d287723ff1c491a": [["provider"], " instance '", ["instanceId"], "' was added."],
   "41f5ded3b43327ed": "Local ACP command",
@@ -13217,10 +13265,13 @@
   "923433741e1c10a2": "Connected",
   "4c036a30f07c7caf": ["Last connected at ", ["time"]],
   "3590f38baae16865": "Not connected yet.",
+  "a23b92692940232f": "It disconnects now and needs a new pairing link to connect again.",
+  "ba804d5da65a41af": "It disconnects now. If it is another device, it has to be approved here before it can connect again.",
   "c01765f188188dcf": "Failed to create pairing URL.",
   "78664316c3e044ca": "Could not create pairing URL",
   "b9a29a7513949379": "Terminal commands can read or change files within the server account’s permissions.",
   "cd904b1454c70227": "This client can change who can issue pairing credentials.",
+  "d94faa282a751961": "This client can create or revoke access for other devices.",
   "814f90c6276141ed": "Setup",
   "deac3ea8d60804a3": "Disable",
   "61918b75e76d6335": "Balanced",
@@ -13446,11 +13497,16 @@
   "2d911c334e9f2a0d": "Checking Codex.",
   "cbbe7293960a5d6f": ["Using your installed Codex · v", ["version"], "."],
   "8ab39dcbb580141d": ["Managed by T3 Code · v", ["version"], "."],
+  "b9c862d60252ffbd": "Update Codex",
+  "2ce519c30604fc15": "Uses the custom binary path below.",
+  "5c41a133a076f2d5": "T3 Code can't install it here.",
   "ce84e0c74d921247": "Using your installed Codex.",
   "971ac9e4c3a1fbad": "Managed by T3 Code.",
   "76b43259ce12e1d7": "T3 Code downloads and manages Codex for you.",
   "66f98835467ce801": "Finishing sign-in...",
   "222f13f4adfb81ed": ["Continue as ", ["email"], " on OpenAI."],
+  "804b41d2d3ca3b23": "Disconnect T3 Code in ChatGPT's settings too.",
+  "505101204c4bea25": "On OpenAI, sign in with the account you choose here.",
   "ba40572040ee5f0f": "Finish signing in in your browser.",
   "ed66a38561f3551f": "Toggle account email visibility",
   "b7dfcbdfda54b4e4": "Click to reveal email",
@@ -13535,6 +13591,7 @@
   "bcc6fe6a75afe4c6": "Devices on your private network",
   "ceeec3aac269c31b": "Reachable from anywhere",
   "318e47cb88f2b022": "Clients on this machine",
+  "4e8cd5d0917d4178": "this device",
   "b09a0f4fc8e2dfd5": "Failed to update network exposure.",
   "423906ca882e2e7a": "Could not update network access",
   "b676c03278242d7b": "Failed to configure Tailscale HTTPS.",
@@ -13556,6 +13613,10 @@
     ]
   ],
   "8d9150851ebc6c50": "Other paired clients will need a new pairing link before reconnecting.",
+  "8dd67277f2d1cd24": "Approval for new devices is off, so a revoked device signed in to your T3 Connect account can connect again on its own.",
+  "2a2edb6abfed5ac8": "Connect this environment to manage who can access it.",
+  "084c575a3deafc62": "This connection does not have permission to manage access.",
+  "05eafb32f5469017": "Revoked access for all other devices",
   "9c1b99fcc371af0f": "Failed to revoke other clients.",
   "316902c450bb7c62": "Could not revoke other clients",
   "c769ccb88389d452": "Failed to switch the backend on.",
@@ -14895,6 +14956,9 @@
   "932e463812a5ab62": "Agent identifier from the official ACP Registry, for example 'devin'.",
   "99fa02dff9a66a37": "Executable on this environment. For registry agents, this overrides the distribution executable while keeping its arguments and environment.",
   "1bcc50cc8d8214f3": "Optional ACP authentication method ID. By default, the first agent-managed method is selected.",
+  "cea6169a06d7fac8": "Path to the fx binary. All fx instances on this machine share its fx login.",
+  "49c842ce00271970": "Path to the Kiro CLI binary.",
+  "8c50f508a32ef536": "Path to the Muse Code binary on this environment. Sign in with muse login on that host.",
   "fd854b30603e0c51": "Optional regex matched against discovered model names to rewrite them in the UI (model IDs stay unchanged). Supports plain patterns or /pattern/flags.",
   "033f4263f6570ddc": "Replacement text for matches of Model name regex (supports $1, $2 capture groups). Leave empty to strip matched text.",
   "55c5e772a15a272b": "Path to the OpenCode binary.",
@@ -14987,6 +15051,8 @@
   "4a5322248e3eb6a1": "Update required",
   "fb86ececef091faa": ["Update this environment to manage ", ["name"], "."],
   "4737b0dad5c901c7": ["Checking ", ["name"], "."],
+  "f069a45313594bae": ["Installs on ", ["environment"], "."],
+  "661c0c350ffee76c": ["Downloads ", ["size"], " MB to ", ["environment"], "."],
   "194825587b4774fd": ["Downloading ", ["downloaded"], " MB of ", ["total"], " MB."],
   "db6a463e0ab588d4": ["Extracting ", ["name"], "."],
   "0d638292306b307d": "Installed.",
@@ -16645,12 +16711,14 @@
   "c0e943a50a58a9bf": "This provider is installed but disabled for new sessions in T3 Code.",
   "0e32cc7d63961210": "Not found",
   "f07b905ec4f8c3cb": "CLI not detected on PATH.",
+  "08edaeb8f59af541": ["Not authenticated · ", ["method"]],
   "514a62d6f8d8def2": ["Not authenticated · ", ["account"]],
   "70a1cf200c5e035f": "Not authenticated",
   "95ed222ecd6d69b3": "Installed · Sign-in not checked",
   "847d799e8022d258": "The provider is installed, but the server could not fully verify it.",
   "93195db6f63012c0": "Unavailable",
   "0beaafddbbdc15ea": "The provider failed its startup checks.",
+  "bcc224427dcbd12b": ["Authenticated · ", ["method"]],
   "a677f7797865a8dd": ["Authenticated · ", ["account"]],
   "c3d8eeb0eb52e4da": "Available",
   "ae7501d6e36b6604": "Unsupported version",
@@ -17088,7 +17156,6 @@
   "6e3ed65e6d847101": "No available machine, or another action change is saving.",
   "6122526b8479a6bd": "Actions not saved",
   "27eaed50af3b806b": "This connection cannot change environment settings.",
-  "d0e044944aaf0bfb": "This model is unavailable on a selected environment. Select that environment to choose its model separately.",
   "739054dd9e4b7daf": "More sidebar shortcuts",
   "aba2fe3ecdb4e1ed": [
     [
