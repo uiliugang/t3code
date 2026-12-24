@@ -4,6 +4,7 @@ import {
   EnvironmentHttpInternalServerError,
   EnvironmentHttpUnauthorizedError,
   EnvironmentId,
+  managedCapabilityDenial,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -13,6 +14,7 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as TagService from "../tags/TagService.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 
@@ -37,6 +39,7 @@ export const layer = HttpApiBuilder.group(
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
     const issuer = yield* PeerClientPairing.PeerClientPairingIssuer;
     const tagServiceOption = yield* Effect.serviceOption(TagService.TagService);
+    const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     return handlers
       .handle(
         "clientPairing",
@@ -101,9 +104,23 @@ export const layer = HttpApiBuilder.group(
                   }),
             ),
           );
-          if (!caller.peerLink) {
+          const managedPolicy = Option.isSome(serverSettingsOption)
+            ? serverSettingsOption.value.managedPolicy
+            : undefined;
+          const linksDisabled = managedCapabilityDenial(managedPolicy, "linkedEnvironments");
+          if (linksDisabled !== undefined) {
             return yield* new EnvironmentHttpForbiddenError({
-              message: "Only a linked environment's session is accepted here.",
+              message: linksDisabled,
+            });
+          }
+          const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
+          if (
+            !caller.peerLink ||
+            caller.access !== "full-access" ||
+            (maxRuntimeMode !== undefined && maxRuntimeMode !== "full-access")
+          ) {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "Only a full-access linked environment may sync tags here.",
             });
           }
           if (Option.isNone(tagServiceOption)) {

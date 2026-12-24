@@ -175,9 +175,10 @@ export function RepositoryScopePicker({
   const [creatingScratch, setCreatingScratch] = useState(false);
 
   const scratchProject =
-    projects.find((project) => project.isScratch && project.environmentId === targetEnvId) ??
-    projects.find((project) => project.isScratch) ??
-    null;
+    targetEnvId === null
+      ? null
+      : (projects.find((project) => project.isScratch && project.environmentId === targetEnvId) ??
+        null);
 
   const canLazyOpenScratch =
     scratchProject === null &&
@@ -456,7 +457,15 @@ export function RepositoryScopePicker({
             </div>
           </div>
         </DialogPanel>
-        <DialogFooter>
+        <DialogFooter className="flex-wrap items-center">
+          {selectedEntries.length === 0 && !canConfirm && targetEnvId !== null ? (
+            <p
+              data-testid="repository-picker-scratch-unavailable"
+              className="mr-auto text-2xs text-warning"
+            >
+              <T>Scratch threads are unavailable on the selected environment.</T>
+            </p>
+          ) : null}
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
             <T>Cancel</T>
           </Button>

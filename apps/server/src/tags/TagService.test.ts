@@ -302,15 +302,122 @@ describe("TagStore & TagService", () => {
           id: loser.id,
           updatedAt: IsoDateTime.make("2026-12-24T09:00:00.000Z"),
         });
-        // Deleting via loser ID redirects to deleting the live winner while preserving loser's merge tombstone.
+        // Online delete after merge user-deletes BOTH winner and merged alias so old names never resurrect.
         assert.equal(afterDeleteMerged.id, created.id);
         assert.isNotNull(afterDeleteMerged.deletedAt);
         const snapAfterDelete = yield* tags.snapshot;
-        assert.equal(
-          snapAfterDelete.tags.find((t) => t.id === loser.id)?.mergedIntoTagId,
-          created.id,
+        const loserAfterDelete = snapAfterDelete.tags.find((t) => t.id === loser.id);
+        assert.isNotNull(loserAfterDelete?.deletedAt);
+        assert.isNull(loserAfterDelete?.mergedIntoTagId);
+
+        // Neither `create` nor `upsert` can resurrect or overwrite a deleted tag ID.
+        const recreateErr = yield* Effect.flip(
+          tags.create({
+            id: created.id,
+            name: TagName.make("Resurrected"),
+            color: ProjectIconColor.make("blue"),
+            updatedAt: IsoDateTime.make("2026-12-24T10:00:00.000Z"),
+          }),
         );
+        assert.equal(recreateErr.reason, "conflict");
+        const upsertErr = yield* Effect.flip(
+          tags.upsert({
+            id: created.id,
+            name: TagName.make("Resurrected"),
+            updatedAt: IsoDateTime.make("2026-12-24T10:00:00.000Z"),
+          }),
+        );
+        assert.equal(upsertErr.reason, "not_found");
       }).pipe(Effect.provide(makeTagLayer("env-a"))),
+  );
+
+  it.effect(
+    "handles SQLite active tag 2-way name swaps and 3-way name rotations atomically without UNIQUE conflicts",
+    () =>
+      Effect.gen(function* () {
+        const tags = yield* TagService.TagService;
+        const envB = EnvironmentId.make("env-swap-b");
+        const a = yield* tags.create({
+          id: TagId.make("swap-a"),
+          name: TagName.make("Alpha"),
+          color: ProjectIconColor.make("blue"),
+          updatedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+        });
+        const b = yield* tags.create({
+          id: TagId.make("swap-b"),
+          name: TagName.make("Beta"),
+          color: ProjectIconColor.make("emerald"),
+          updatedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+        });
+        const c = yield* tags.create({
+          id: TagId.make("swap-c"),
+          name: TagName.make("Gamma"),
+          color: ProjectIconColor.make("amber"),
+          updatedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+        });
+
+        // 2-way swap: a=Beta, b=Alpha.
+        yield* tags.applyRemoteSync(
+          {
+            tags: [
+              {
+                ...a,
+                name: TagName.make("Beta"),
+                normalizedName: normalizeTagName("Beta"),
+                updatedAt: IsoDateTime.make("2026-12-24T02:00:00.000Z"),
+                updatedByEnvironmentId: envB,
+              },
+              {
+                ...b,
+                name: TagName.make("Alpha"),
+                normalizedName: normalizeTagName("Alpha"),
+                updatedAt: IsoDateTime.make("2026-12-24T02:00:00.000Z"),
+                updatedByEnvironmentId: envB,
+              },
+            ],
+            repositoryTags: [],
+          },
+          envB,
+        );
+        const afterSwap = yield* tags.listActiveTags;
+        assert.equal(afterSwap.find((t) => t.id === a.id)?.name, "Beta");
+        assert.equal(afterSwap.find((t) => t.id === b.id)?.name, "Alpha");
+
+        // 3-way rotation: a->Gamma, b->Beta, c->Alpha.
+        yield* tags.applyRemoteSync(
+          {
+            tags: [
+              {
+                ...a,
+                name: TagName.make("Gamma"),
+                normalizedName: normalizeTagName("Gamma"),
+                updatedAt: IsoDateTime.make("2026-12-24T03:00:00.000Z"),
+                updatedByEnvironmentId: envB,
+              },
+              {
+                ...b,
+                name: TagName.make("Beta"),
+                normalizedName: normalizeTagName("Beta"),
+                updatedAt: IsoDateTime.make("2026-12-24T03:00:00.000Z"),
+                updatedByEnvironmentId: envB,
+              },
+              {
+                ...c,
+                name: TagName.make("Alpha"),
+                normalizedName: normalizeTagName("Alpha"),
+                updatedAt: IsoDateTime.make("2026-12-24T03:00:00.000Z"),
+                updatedByEnvironmentId: envB,
+              },
+            ],
+            repositoryTags: [],
+          },
+          envB,
+        );
+        const afterRotation = yield* tags.listActiveTags;
+        assert.equal(afterRotation.find((t) => t.id === a.id)?.name, "Gamma");
+        assert.equal(afterRotation.find((t) => t.id === b.id)?.name, "Beta");
+        assert.equal(afterRotation.find((t) => t.id === c.id)?.name, "Alpha");
+      }).pipe(Effect.provide(makeTagLayer("env-swap-a"))),
   );
 
   it.effect(
@@ -382,6 +489,10 @@ describe("TagStore & TagService", () => {
             const peerLinksLayer = Layer.succeed(PeerLinks.PeerLinks, {
               resolve: (id: EnvironmentId) =>
                 Effect.succeed({
+                  link: {
+                    environmentId: id,
+                    access: id === EnvironmentId.make("env-readonly") ? "read-only" : "full-access",
+                  },
                   environmentId: id,
                   url: peerMap.get(id)!,
                   token: "tok",
@@ -451,6 +562,17 @@ describe("TagStore & TagService", () => {
           yield* syncA.syncWithPeer(envB);
           assert.equal(httpPosts - postsBeforeRepeat, 1);
           assert.isAbove(postsBeforeRepeat, postsBeforeRelay);
+
+          // Sender-side M1 check: read-only peer link is skipped without sending any HTTP POST.
+          const readOnlyEnv = EnvironmentId.make("env-readonly");
+          const syncReadOnly = yield* TagSync.TagSync.pipe(
+            Effect.provide(
+              makePeerSyncFor(envA, [{ env: readOnlyEnv, url: "https://env-ro.peer" }]),
+            ),
+          );
+          const postsBeforeReadOnly = httpPosts;
+          yield* syncReadOnly.syncWithPeer(readOnlyEnv);
+          assert.equal(httpPosts, postsBeforeReadOnly);
           assert.deepEqual(syncErrors, []);
         }),
       ),

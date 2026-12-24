@@ -849,4 +849,81 @@ describe("Neon review regression guards (mobile)", () => {
     const decoded = decodeQueuedThreadMessage(payload);
     expect(decoded.creation?.initialScratchTagIds).toEqual([tagAId]);
   });
+
+  it("does not short-circuit multi-root creation by path when existing project has different defaultSelected", async () => {
+    const partialDefaultMultiRoot: EnvironmentProject = {
+      ...manualMultiRootCombo,
+      id: ProjectId.make("proj-partial-default"),
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("r1"),
+            alias: "dipper-fe",
+            sourcePath: repoA.workspaceRoot,
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+          {
+            id: WorkspaceRootId.make("r2"),
+            alias: "beidou-api",
+            sourcePath: repoB.workspaceRoot,
+            description: "",
+            defaultSelected: false,
+            accessIntent: "write",
+          },
+        ],
+      },
+    };
+    const serverCreatedProject: EnvironmentProject = {
+      ...partialDefaultMultiRoot,
+      id: ProjectId.make("proj-server-canonical"),
+    };
+    harness.createProject.mockResolvedValue({
+      _tag: "Success",
+      value: { id: serverCreatedProject.id },
+    });
+    harness.waitForProject.mockResolvedValue(serverCreatedProject);
+
+    const onResolved = vi.fn();
+    using screen = render(
+      <RepositoryScopePickerSheet
+        projects={[repoA, repoB, partialDefaultMultiRoot, scratchProject]}
+        tagRegistry={harness.tagRegistry!}
+        environments={[{ environmentId: envA, label: "GM5pro", connected: true }]}
+        initialTagFilter={null}
+        onClose={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    const repoABtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="dipper-fe"]',
+    )!;
+    const repoBBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="beidou-api"]',
+    )!;
+    act(() => repoABtn.click());
+    act(() => repoBBtn.click());
+
+    const confirmBtn = Array.from(screen.container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Continue with 2 repositories"),
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    expect(harness.createProject).toHaveBeenCalledTimes(1);
+    expect(harness.waitForProject).toHaveBeenCalledWith(
+      { environmentId: envA, projectId: serverCreatedProject.id },
+      15_000,
+    );
+    expect(onResolved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "multi-repo",
+        project: serverCreatedProject,
+      }),
+    );
+  });
 });

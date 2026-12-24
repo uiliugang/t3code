@@ -645,6 +645,13 @@ const make = Effect.gen(function* () {
       .getById(projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isNone(project)) return false;
+    const roots = project.value.workspaceConfig?.roots;
+    if (roots !== undefined && roots.length >= 2) {
+      const checks = yield* Effect.forEach(roots, (root) =>
+        checkpointStore.isGitRepository(root.sourcePath).pipe(Effect.orElseSucceed(() => false)),
+      );
+      return !checks.some(Boolean);
+    }
     // Unlike `git.repositoryRoot`, this fails on a repository Git cannot read, which is not "no repository".
     return yield* checkpointStore.isGitRepository(project.value.workspaceRoot).pipe(
       Effect.map((isRepository) => !isRepository),
@@ -2438,6 +2445,17 @@ const make = Effect.gen(function* () {
       const { baseRef, plainProjectBaseRef, ...worktree } = strategy;
       const hasSelectedRepositories = (worktree.repositories?.length ?? 0) > 0;
       if (baseRef !== undefined && hasSelectedRepositories) return { ...worktree, baseRef };
+      // Configured multi-root projects live at an empty neutral workspaceRoot; keep the requested
+      // worktree strategy instead of falling through non-Git task-folder detection to `root`.
+      const project = yield* projects
+        .getById(input.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isSome(project) && (project.value.workspaceConfig?.roots.length ?? 0) >= 2) {
+        return {
+          ...worktree,
+          baseRef: baseRef ?? worktree.sharedBaseRef ?? plainProjectBaseRef ?? "HEAD",
+        };
+      }
       if (yield* isNonGitProject(input.projectId)) {
         if (!hasSelectedRepositories) {
           const taskPlan = yield* taskFolders

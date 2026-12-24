@@ -247,4 +247,28 @@ describe("RepositoryScopePicker", () => {
     });
     void screen;
   });
+
+  it("never falls back to another environment's scratch project when targeting an environment without scratch", async () => {
+    const onConfirm = vi.fn();
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        initialEnvironmentScope={ENV_B}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    // ENV_A has SCRATCH_A, but ENV_B has neither a scratch project nor a scratch root configured.
+    await expect.element(page.getByTestId("repository-picker-scratch-unavailable")).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Start without repository" }))
+      .toBeDisabled();
+    expect(onConfirm).not.toHaveBeenCalled();
+    void screen;
+  });
 });

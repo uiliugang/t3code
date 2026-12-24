@@ -265,6 +265,8 @@ export const layer = Layer.effect(
                 const carryCheckoutByRootId = new Map<string, string>();
                 const launchRoots = [];
                 const baseRefs = new Map<string, string>();
+                let sharedBaseRefCheckedCount = 0;
+                let sharedBaseRefMatchedCount = 0;
                 for (const root of config.roots) {
                   const carryBinding = carryChanges
                     ? (input.carrySourceWorkspace?.bindings.find(
@@ -296,32 +298,46 @@ export const layer = Layer.effect(
                           startFromOrigin: projectSettings?.newWorktreesStartFromOrigin ?? true,
                         })
                       : null;
-                  let baseRef = carryChanges
-                    ? (root.defaultBaseRef ?? "HEAD")
-                    : input.strategy.type === "worktree"
-                      ? (input.strategy.baseRefByRootId?.[root.id] ??
-                        (input.strategy.sharedBaseRef !== undefined &&
-                        root.defaultSelected &&
-                        (yield* git
-                          .execute({
-                            operation: "WorkspaceProvisioner.checkSharedBaseRef",
-                            cwd: root.sourcePath,
-                            args: [
-                              "rev-parse",
-                              "--verify",
-                              "--quiet",
-                              "--end-of-options",
-                              `${input.strategy.sharedBaseRef}^{commit}`,
-                            ],
-                            allowNonZeroExit: true,
-                            routine: true,
-                          })
-                          .pipe(Effect.map((result) => result.exitCode === 0)))
-                          ? input.strategy.sharedBaseRef
-                          : isSingleRoot
-                            ? input.strategy.baseRef
-                            : (root.defaultBaseRef ?? "HEAD")))
-                      : (taskBranch?.branch ?? root.defaultBaseRef ?? "HEAD");
+                  let baseRef: string;
+                  if (carryChanges) {
+                    baseRef = root.defaultBaseRef ?? "HEAD";
+                  } else if (input.strategy.type === "worktree") {
+                    const perRoot = input.strategy.baseRefByRootId?.[root.id];
+                    if (perRoot !== undefined) {
+                      baseRef = perRoot;
+                    } else if (input.strategy.sharedBaseRef !== undefined && root.defaultSelected) {
+                      sharedBaseRefCheckedCount += 1;
+                      const exists = yield* git
+                        .execute({
+                          operation: "WorkspaceProvisioner.checkSharedBaseRef",
+                          cwd: root.sourcePath,
+                          args: [
+                            "rev-parse",
+                            "--verify",
+                            "--quiet",
+                            "--end-of-options",
+                            `${input.strategy.sharedBaseRef}^{commit}`,
+                          ],
+                          allowNonZeroExit: true,
+                          routine: true,
+                        })
+                        .pipe(Effect.map((result) => result.exitCode === 0));
+                      if (exists) {
+                        sharedBaseRefMatchedCount += 1;
+                        baseRef = input.strategy.sharedBaseRef;
+                      } else {
+                        baseRef = isSingleRoot
+                          ? input.strategy.baseRef
+                          : (root.defaultBaseRef ?? "HEAD");
+                      }
+                    } else {
+                      baseRef = isSingleRoot
+                        ? input.strategy.baseRef
+                        : (root.defaultBaseRef ?? "HEAD");
+                    }
+                  } else {
+                    baseRef = taskBranch?.branch ?? root.defaultBaseRef ?? "HEAD";
+                  }
                   let recordedBaseRef = baseRef;
                   if (carryChanges && carryCwd !== null && root.defaultSelected) {
                     const headSha = (yield* git.execute({
@@ -417,6 +433,20 @@ export const layer = Layer.effect(
                   }
                   baseRefs.set(root.id, recordedBaseRef);
                   launchRoots.push({ ...root, defaultBaseRef: baseRef });
+                }
+                if (
+                  !carryChanges &&
+                  !isSingleRoot &&
+                  input.strategy.type === "worktree" &&
+                  input.strategy.sharedBaseRef !== undefined &&
+                  input.strategy.sharedBaseRef !== "HEAD" &&
+                  sharedBaseRefCheckedCount > 0 &&
+                  sharedBaseRefMatchedCount === 0
+                ) {
+                  return yield* new WorkspacePreparationError({
+                    threadId: input.threadId,
+                    detail: `Base ref '${input.strategy.sharedBaseRef}' was not found in any selected repository.`,
+                  });
                 }
                 let resolved = yield* resolver.resolve({ ...config, roots: launchRoots });
                 let existingIsolated = false;

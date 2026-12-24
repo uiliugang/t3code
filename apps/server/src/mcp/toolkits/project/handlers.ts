@@ -460,7 +460,7 @@ const resolveLaunchTargetsToProjectId = Effect.fn("mcp.resolveLaunchTargetsToPro
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const descriptor = yield* environment.getDescriptor;
       const allProjects = yield* listAllActiveProjects();
-      const byRepoKey = new Map<string, ProjectRecord>();
+      const byRepoKey = new Map<string, Array<ProjectRecord>>();
       for (const project of allProjects) {
         if (project.archivedAt !== null) continue;
         if (project.workspaceConfig !== undefined && project.workspaceConfig.roots.length > 1) {
@@ -468,19 +468,40 @@ const resolveLaunchTargetsToProjectId = Effect.fn("mcp.resolveLaunchTargetsToPro
         }
         if (yield* folders.isScratchProject(project.id)) continue;
         const key = yield* resolveSingleRepoKey(project, descriptor.environmentId, resolver);
-        if (!byRepoKey.has(key)) {
-          byRepoKey.set(key, project);
+        const existing = byRepoKey.get(key);
+        if (existing === undefined) {
+          byRepoKey.set(key, [project]);
+        } else {
+          existing.push(project);
         }
       }
       const seenProjects = new Set<ProjectId>();
       for (const key of input.repositoryKeys) {
-        const project = byRepoKey.get(key);
-        if (project === undefined) {
+        const candidates = byRepoKey.get(key) ?? [];
+        const distinctByPath = new Map<string, ProjectRecord>();
+        for (const candidate of candidates) {
+          const normalizedPath = singleRepoSourcePath(candidate).replace(/\/+$/u, "");
+          if (!distinctByPath.has(normalizedPath)) {
+            distinctByPath.set(normalizedPath, candidate);
+          }
+        }
+        const uniqueCandidates = Array.from(distinctByPath.values());
+        if (uniqueCandidates.length === 0) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
             message: `Repository '${key}' was not found as a single-repository project in this environment.`,
           });
         }
+        if (uniqueCandidates.length > 1) {
+          const choices = uniqueCandidates
+            .map((candidate) => `${candidate.id} (${singleRepoSourcePath(candidate)})`)
+            .join(", ");
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Repository '${key}' matches multiple local clones in this environment: ${choices}. Specify the exact clones using \`projectIds\` instead.`,
+          });
+        }
+        const project = uniqueCandidates[0]!;
         if (seenProjects.has(project.id)) continue;
         seenProjects.add(project.id);
         selected.push(project);
@@ -514,18 +535,27 @@ const resolveLaunchTargetsToProjectId = Effect.fn("mcp.resolveLaunchTargetsToPro
     const aliases = uniqueRootAliases(sortedEntries);
     const roots: ReadonlyArray<ProjectWorkspaceRoot> = sortedEntries.map(
       ({ project, sourcePath }, index) => {
-        const defaultBaseRef = project.workspaceConfig?.roots[0]?.defaultBaseRef;
+        const sourceRoot = project.workspaceConfig?.roots[0];
+        const defaultBaseRef = sourceRoot?.defaultBaseRef;
+        const accessIntent = sourceRoot?.accessIntent ?? ("write" as const);
         return {
           id: WorkspaceRootId.make(project.id),
           alias: TrimmedNonEmptyString.make(aliases[index]!),
           sourcePath: TrimmedNonEmptyString.make(sourcePath),
-          description: "",
+          description: sourceRoot?.description ?? "",
           defaultSelected: true,
-          accessIntent: "write" as const,
+          accessIntent,
           ...(defaultBaseRef === undefined ? {} : { defaultBaseRef }),
         };
       },
     );
+    if (roots.some((root) => root.accessIntent === "read_only")) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          "Read-only repository roots cannot be launched together in a multi-repository thread with the current providers.",
+      });
+    }
     const multiRootCommandId = CommandId.make(`${input.commandId}:multi-root-project`);
     const created = yield* projects
       .create({
@@ -669,7 +699,19 @@ const launchesThread = McpToolAccess.startsThreads(
           ),
         };
       } else if (input.workspaceStrategy?.type === "worktree") {
-        if (input.workspaceStrategy.baseRef !== undefined) {
+        const isMultiRootProject =
+          project !== undefined && (project.workspaceConfig?.roots.length ?? 0) >= 2;
+        if (isMultiRootProject) {
+          // Multi-root projects use a neutral workspaceRoot; pass explicit baseRef as sharedBaseRef
+          // and let WorkspaceProvisioner resolve per-root defaults without git-probing the neutral dir.
+          const sharedBaseRef =
+            input.workspaceStrategy.sharedBaseRef ?? input.workspaceStrategy.baseRef;
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef: input.workspaceStrategy.baseRef ?? sharedBaseRef ?? GitRefName.make("HEAD"),
+            ...(sharedBaseRef === undefined ? {} : { sharedBaseRef }),
+          };
+        } else if (input.workspaceStrategy.baseRef !== undefined) {
           workspaceStrategy = {
             ...input.workspaceStrategy,
             baseRef: input.workspaceStrategy.baseRef,

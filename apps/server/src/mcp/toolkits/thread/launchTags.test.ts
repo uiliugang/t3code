@@ -12,6 +12,7 @@ import {
   TagName,
   ThreadId,
   TrimmedNonEmptyString,
+  WorkspaceRootId,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -77,6 +78,8 @@ const makeHarness = (options?: {
       new Map<string, string>([
         [repoAPath, "github.com/uiliugang/alpha"],
         [repoBPath, "github.com/uiliugang/beta"],
+        [repoDupAPath, "github.com/uiliugang/service"],
+        [repoDupBPath, "github.com/uiliugang/service"],
       ]);
 
     const layerResolver = Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
@@ -513,6 +516,66 @@ describe("t3_thread_launch Repo Tag and peerless multi-repo extensions", () => {
           const projection = yield* threads.getThreadProjection(launched.threadId);
           assert.isTrue(projection.thread.scratchTags == null);
           assert.isTrue(Option.isSome(yield* projects.getById(projectA.id)));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "rejects read_only single-repo roots and ambiguous multi-clone repositoryKeys in multi-repo launches",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { projects, projectA, repoDupAPath, repoDupBPath, callLaunch } =
+            yield* makeHarness();
+
+          // A single-repo project marked read_only cannot be promoted to write via projectIds.
+          const readOnlyProj = yield* projects.create({
+            commandId: CommandId.make("seed-ro-proj"),
+            projectId: ProjectId.make("proj-readonly"),
+            title: TrimmedNonEmptyString.make("readonly-repo"),
+            workspaceRoot: repoDupAPath,
+            workspaceConfig: {
+              roots: [
+                {
+                  id: WorkspaceRootId.make("ro-1"),
+                  alias: TrimmedNonEmptyString.make("readonly-repo"),
+                  sourcePath: TrimmedNonEmptyString.make(repoDupAPath),
+                  description: "",
+                  defaultSelected: true,
+                  accessIntent: "read_only",
+                },
+              ],
+            },
+          });
+
+          const roOutcome = yield* callLaunch({
+            environmentId: null,
+            projectIds: [projectA.id, readOnlyProj.id],
+            title: TrimmedNonEmptyString.make("Should fail on read_only"),
+            modelSelection,
+          });
+          assert.isTrue(roOutcome.isFailure);
+          assert.include(JSON.stringify(roOutcome.result), "invalid_request");
+
+          // Two local clones with identical repositoryKey ("github.com/uiliugang/service") must fail ambiguously
+          // (`proj-readonly` already owns `repoDupAPath`, so adding `repoDupBPath` creates two distinct clones).
+          yield* projects.create({
+            commandId: CommandId.make("seed-clone-2"),
+            projectId: ProjectId.make("proj-clone-2"),
+            title: TrimmedNonEmptyString.make("service"),
+            workspaceRoot: repoDupBPath,
+          });
+          const ambiguousOutcome = yield* callLaunch({
+            environmentId: null,
+            repositoryKeys: [
+              TrimmedNonEmptyString.make("github.com/uiliugang/alpha"),
+              TrimmedNonEmptyString.make("github.com/uiliugang/service"),
+            ],
+            title: TrimmedNonEmptyString.make("Should fail ambiguously"),
+            modelSelection,
+          });
+          assert.isTrue(ambiguousOutcome.isFailure);
+          assert.include(JSON.stringify(ambiguousOutcome.result), "projectIds");
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

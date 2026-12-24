@@ -28,6 +28,7 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { isScratchWorkspaceRoot } from "../project/ManagedProjectFolders.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -397,34 +398,38 @@ const make = Effect.gen(function* () {
             readonly workspaceRoot: string;
             readonly workspaceConfig?: { readonly roots: ReadonlyArray<unknown> } | undefined;
           },
-        ): boolean => {
+        ): Effect.Effect<boolean> => {
           if (
             candidateThread.workspace !== undefined &&
             candidateThread.workspace.resources.length > 0
           ) {
-            return false;
+            return Effect.succeed(false);
           }
           if (
             candidateProject.workspaceConfig !== undefined &&
             candidateProject.workspaceConfig.roots.length > 0
           ) {
-            return false;
+            return Effect.succeed(false);
           }
-          if (Option.isNone(serverConfig) || Option.isNone(path)) return false;
-          return (
-            path.value.resolve(candidateProject.workspaceRoot) ===
-            path.value.resolve(serverConfig.value.baseDir, "scratch")
+          if (Option.isNone(serverConfig) || Option.isNone(path)) {
+            return Effect.succeed(false);
+          }
+          return isScratchWorkspaceRoot(
+            candidateProject.workspaceRoot,
+            serverConfig.value.baseDir,
+            path.value,
+            fileSystem,
           );
         };
 
         const shouldClassifyTags =
           input.kind.type === "initial" &&
           Option.isSome(tagService) &&
-          isScratchProject(projection.thread, project.value) &&
           projection.thread.scratchTags?.source !== "manual" &&
           (projection.thread.scratchTags === undefined ||
             projection.thread.scratchTags === null ||
-            projection.thread.scratchTags.tagIds.length === 0);
+            projection.thread.scratchTags.tagIds.length === 0) &&
+          (yield* isScratchProject(projection.thread, project.value));
         const candidateTags = shouldClassifyTags
           ? yield* tagService.value.listActiveTags.pipe(
               Effect.map((tags) => tags.map((tag) => ({ id: tag.id, name: tag.name }))),

@@ -5,6 +5,7 @@ import {
   EnvironmentId,
   type AuthMcpClientAccess,
   type ExecutionEnvironmentDescriptor,
+  type ManagedPolicySummary,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -73,10 +74,11 @@ export const layerEnvironmentAuth = (
     PlatformError.PlatformError,
     FileSystem.FileSystem | Path.Path
   > = ServerConfig.layerTest(process.cwd(), { prefix }),
+  managedPolicy?: ManagedPolicySummary,
 ) =>
   EnvironmentAuth.layer.pipe(
     Layer.provide(ManagedPolicy.layerTest()),
-    Layer.provideMerge(ServerSettings.layerTest()),
+    Layer.provideMerge(ServerSettings.layerTest({}, managedPolicy)),
     Layer.provide(Sqlite.layerMemory),
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provideMerge(
@@ -108,6 +110,7 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
     PlatformError.PlatformError,
     FileSystem.FileSystem | Path.Path
   >,
+  managedPolicy?: ManagedPolicySummary,
 ) =>
   Effect.gen(function* () {
     const descriptor = yield* Ref.make(initial);
@@ -121,7 +124,12 @@ export const servePeer = <E, R, E2 = never, R2 = never>(
       getDescriptor: Ref.get(descriptor),
     });
     const authContext = yield* Layer.build(
-      layerEnvironmentAuth("t3-peer-link-peer-", initial.environmentId, serverConfig),
+      layerEnvironmentAuth(
+        "t3-peer-link-peer-",
+        initial.environmentId,
+        serverConfig,
+        managedPolicy,
+      ),
     );
     const layerRecordBearers = HttpRouter.middleware(
       (httpEffect) =>

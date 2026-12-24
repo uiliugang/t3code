@@ -1,4 +1,3 @@
-import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -211,22 +210,6 @@ const compareDuplicateWinner = (left: TagEntity, right: TagEntity): number => {
 const maxIso = (left: IsoDateTime, right: IsoDateTime): IsoDateTime =>
   left >= right ? left : right;
 
-const nextIsoAfter = (
-  base: IsoDateTime,
-  envId: EnvironmentId,
-  beat: { readonly updatedAt: IsoDateTime; readonly updatedByEnvironmentId: EnvironmentId },
-): IsoDateTime => {
-  if (compareLww({ updatedAt: base, updatedByEnvironmentId: envId }, beat) > 0) {
-    return base;
-  }
-  const parsed = DateTime.make(beat.updatedAt);
-  const next =
-    parsed._tag === "Some"
-      ? DateTime.add(parsed.value, { milliseconds: 1 })
-      : DateTime.makeUnsafe(Date.parse(beat.updatedAt) + 1);
-  return IsoDateTime.make(DateTime.formatIso(next));
-};
-
 const tagsEqual = (left: TagEntity, right: TagEntity): boolean =>
   left.id === right.id &&
   left.name === right.name &&
@@ -249,6 +232,46 @@ const bindingsEqual = (left: RepositoryTagBinding, right: RepositoryTagBinding):
 
 const bindingMapKey = (repositoryKey: string, tagId: TagId): string => `${repositoryKey}\0${tagId}`;
 
+/**
+ * Strip derived duplicate-name auto-merge fields (`mergedIntoTagId !== null`) to recover the raw
+ * LWW tag record. User-initiated deletions (`deletedAt !== null && mergedIntoTagId === null`) are
+ * preserved untouched so merging snapshots in any order is associative, commutative, and idempotent.
+ */
+const toRawTag = (tag: TagEntity): TagEntity =>
+  tag.mergedIntoTagId !== null ? { ...tag, deletedAt: null, mergedIntoTagId: null } : tag;
+
+/**
+ * Resolve the effective active `(repositoryKey, canonicalTagId)` bindings from a snapshot by
+ * folding all raw bindings (including aliases and tombstones) per canonical active tag via LWW.
+ */
+export function resolveActiveRepositoryBindings(snapshot: TagSyncPayload): RepositoryTagBinding[] {
+  const tagsById = new Map<TagId, TagEntity>();
+  for (const tag of snapshot.tags) {
+    tagsById.set(tag.id, tag);
+  }
+  const latestByCanonical = new Map<string, RepositoryTagBinding>();
+  for (const binding of snapshot.repositoryTags) {
+    const canonicalId = resolveCanonicalTagId(binding.tagId, tagsById);
+    if (canonicalId === null) continue;
+    const targetTag = tagsById.get(canonicalId);
+    if (targetTag === undefined || targetTag.deletedAt !== null) continue;
+    const key = bindingMapKey(binding.repositoryKey, canonicalId);
+    const existing = latestByCanonical.get(key);
+    if (existing === undefined || compareLww(binding, existing) > 0) {
+      latestByCanonical.set(key, {
+        ...binding,
+        tagId: canonicalId,
+      });
+    }
+  }
+  return Array.from(latestByCanonical.values())
+    .filter((binding) => binding.deletedAt === null)
+    .sort((left, right) => {
+      const byRepo = compareStrings(left.repositoryKey, right.repositoryKey);
+      return byRepo !== 0 ? byRepo : compareStrings(left.tagId, right.tagId);
+    });
+}
+
 export function mergeTagRegistries(
   local: TagSyncPayload,
   remote: TagSyncPayload,
@@ -257,18 +280,29 @@ export function mergeTagRegistries(
   for (const tag of local.tags) {
     localTagsById.set(tag.id, tag);
   }
-  const mergedTagsById = new Map<TagId, TagEntity>(localTagsById);
 
+  // Step 1 & 2: Pure LWW merge over raw tag records (order-independent semilattice join).
+  const rawTagsById = new Map<TagId, TagEntity>();
+  for (const tag of local.tags) {
+    const raw = toRawTag(tag);
+    const existing = rawTagsById.get(raw.id);
+    if (existing === undefined || compareLww(raw, existing) > 0) {
+      rawTagsById.set(raw.id, raw);
+    }
+  }
   for (const remoteTag of remote.tags) {
-    const existing = mergedTagsById.get(remoteTag.id);
-    if (existing === undefined || compareLww(remoteTag, existing) > 0) {
-      mergedTagsById.set(remoteTag.id, remoteTag);
+    const raw = toRawTag(remoteTag);
+    const existing = rawTagsById.get(raw.id);
+    if (existing === undefined || compareLww(raw, existing) > 0) {
+      rawTagsById.set(raw.id, raw);
     }
   }
 
-  // Merge active duplicates deterministically by (createdAt, id) so all nodes pick one winner.
+  // Step 3: Deterministically derive duplicate-name auto-merges by (createdAt, id) without
+  // mutating raw LWW (updatedAt, updatedByEnvironmentId), keeping all merge orders associative.
+  const mergedTagsById = new Map<TagId, TagEntity>(rawTagsById);
   const activeByNormalizedName = new Map<string, Array<TagEntity>>();
-  for (const tag of mergedTagsById.values()) {
+  for (const tag of rawTagsById.values()) {
     if (tag.deletedAt !== null) continue;
     const key = normalizeTagName(tag.normalizedName || tag.name);
     const group = activeByNormalizedName.get(key);
@@ -286,17 +320,16 @@ export function mergeTagRegistries(
     for (let i = 1; i < group.length; i++) {
       const loser = group[i]!;
       const mergeDeletedAt = maxIso(loser.updatedAt, winner.updatedAt);
-      const mergeUpdatedAt = nextIsoAfter(mergeDeletedAt, winner.updatedByEnvironmentId, loser);
       mergedTagsById.set(loser.id, {
         ...loser,
         deletedAt: mergeDeletedAt,
         mergedIntoTagId: winner.id,
-        updatedAt: mergeUpdatedAt,
-        updatedByEnvironmentId: winner.updatedByEnvironmentId,
       });
     }
   }
 
+  // Step 4: Pure LWW merge on raw repository bindings (never destructively rewritten during merge;
+  // effective bindings are projected deterministically via `resolveActiveRepositoryBindings`).
   const localBindingsByKey = new Map<string, RepositoryTagBinding>();
   for (const binding of local.repositoryTags) {
     localBindingsByKey.set(bindingMapKey(binding.repositoryKey, binding.tagId), binding);
@@ -311,41 +344,6 @@ export function mergeTagRegistries(
     }
   }
 
-  // Rewrite active bindings that reference a merged loser tag onto its canonical winner.
-  const bindingsSnapshot = Array.from(mergedBindingsByKey.values());
-  for (const binding of bindingsSnapshot) {
-    if (binding.deletedAt !== null) continue;
-    const sourceTag = mergedTagsById.get(binding.tagId);
-    if (sourceTag === undefined || sourceTag.mergedIntoTagId === null) continue;
-    const canonicalId = resolveCanonicalTagId(binding.tagId, mergedTagsById);
-    if (canonicalId === binding.tagId) continue;
-
-    if (canonicalId !== null) {
-      const targetKey = bindingMapKey(binding.repositoryKey, canonicalId);
-      const existingTarget = mergedBindingsByKey.get(targetKey);
-      const rewritten: RepositoryTagBinding = {
-        repositoryKey: binding.repositoryKey,
-        tagId: canonicalId,
-        updatedAt: binding.updatedAt,
-        updatedByEnvironmentId: binding.updatedByEnvironmentId,
-        deletedAt: null,
-      };
-      if (existingTarget === undefined || compareLww(rewritten, existingTarget) > 0) {
-        mergedBindingsByKey.set(targetKey, rewritten);
-      }
-    }
-
-    const loserKey = bindingMapKey(binding.repositoryKey, binding.tagId);
-    const tombstoneAt = maxIso(sourceTag.updatedAt, binding.updatedAt);
-    const updatedAt = nextIsoAfter(tombstoneAt, sourceTag.updatedByEnvironmentId, binding);
-    mergedBindingsByKey.set(loserKey, {
-      ...binding,
-      deletedAt: tombstoneAt,
-      updatedAt,
-      updatedByEnvironmentId: sourceTag.updatedByEnvironmentId,
-    });
-  }
-
   const mergedTags = Array.from(mergedTagsById.values()).sort((left, right) => {
     const byOrder = left.sortOrder - right.sortOrder;
     return byOrder !== 0 ? byOrder : compareStrings(left.id, right.id);
@@ -355,9 +353,23 @@ export function mergeTagRegistries(
     return byRepo !== 0 ? byRepo : compareStrings(left.tagId, right.tagId);
   });
 
-  const changedTags = mergedTags.filter((tag) => {
+  const changedTagMap = new Map<TagId, TagEntity>();
+  for (const tag of mergedTags) {
     const previous = localTagsById.get(tag.id);
-    return previous === undefined || !tagsEqual(previous, tag);
+    if (previous === undefined || !tagsEqual(previous, tag)) {
+      changedTagMap.set(tag.id, tag);
+      // Keep delta payloads self-contained: if a merged loser changed, include its winner too.
+      if (tag.mergedIntoTagId !== null) {
+        const winner = mergedTagsById.get(tag.mergedIntoTagId);
+        if (winner !== undefined && !changedTagMap.has(winner.id)) {
+          changedTagMap.set(winner.id, winner);
+        }
+      }
+    }
+  }
+  const changedTags = Array.from(changedTagMap.values()).sort((left, right) => {
+    const byOrder = left.sortOrder - right.sortOrder;
+    return byOrder !== 0 ? byOrder : compareStrings(left.id, right.id);
   });
   const changedBindings = mergedBindings.filter((binding) => {
     const previous = localBindingsByKey.get(bindingMapKey(binding.repositoryKey, binding.tagId));

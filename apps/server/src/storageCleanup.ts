@@ -6469,11 +6469,19 @@ const make = Effect.gen(function* () {
         Effect.logWarning("completed workspace preparation cleanup failed", { cause }),
       ),
     );
-    // Prune empty unreferenced managed multi-root project/session neutral containers (non-recursive).
+    // Prune empty unreferenced managed multi-root project/session neutral containers via rmdir.
     yield* Effect.gen(function* () {
-      const [activeProjects, threadSnap] = yield* Effect.all([
+      const [activeProjects, threadSnap, prepRows] = yield* Effect.all([
         projectStore.listShells(),
         sharedThreadSnapshot,
+        sql<{ readonly containerPath: string | null }>`
+          SELECT json_extract(payload_json, '$.containerPath') AS "containerPath"
+          FROM workspace_preparations
+          WHERE json_valid(payload_json)
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.orElseSucceed(() => [] as Array<{ readonly containerPath: string | null }>),
+        ),
       ]);
       const referencedRoots = new Set<string>(
         activeProjects.map((project) => path.resolve(project.workspaceRoot)),
@@ -6484,6 +6492,12 @@ const make = Effect.gen(function* () {
           referencedContainers.add(path.resolve(thread.workspace.containerPath));
         }
       }
+      for (const row of prepRows) {
+        if (typeof row.containerPath === "string" && row.containerPath.length > 0) {
+          referencedContainers.add(path.resolve(row.containerPath));
+        }
+      }
+      const recentThresholdMs = now - 60_000;
       for (const [subDir, referenced] of [
         [path.join(config.stateDir, "workspaces", "projects"), referencedRoots] as const,
         [path.join(config.stateDir, "workspaces", "sessions"), referencedContainers] as const,
@@ -6493,9 +6507,18 @@ const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed(() => [] as string[]));
         for (const name of names) {
           const fullPath = path.resolve(subDir, name);
+          if (path.dirname(fullPath) !== path.resolve(subDir)) continue;
           if (referenced.has(fullPath)) continue;
-          // Non-recursive remove only succeeds on empty directories, never deleting user data.
-          yield* fs.remove(fullPath).pipe(Effect.ignore);
+          const stat = yield* fs.lstat(fullPath).pipe(Effect.orElseSucceed(() => null));
+          // Only remove empty directories older than the creation grace window; never delete files or symlinks.
+          if (stat === null || stat.type !== "Directory") continue;
+          if (Option.isSome(stat.mtime) && stat.mtime.value.getTime() > recentThresholdMs) continue;
+          yield* Effect.promise(() =>
+            NodeFSP.rmdir(fullPath).then(
+              () => undefined,
+              () => undefined,
+            ),
+          );
         }
       }
     }).pipe(Effect.ignore);

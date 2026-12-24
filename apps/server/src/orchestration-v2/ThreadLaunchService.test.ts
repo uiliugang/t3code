@@ -14,6 +14,8 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  TrimmedNonEmptyString,
+  WorkspaceRootId,
   type ThreadWorkspaceRevision,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -55,6 +57,7 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as WorkspaceProvisioner from "../workspace/WorkspaceProvisioner.ts";
+import * as WorkspaceRepositoryResolver from "../workspace/WorkspaceRepositoryResolver.ts";
 import { workspaceFixture } from "../../testkit/workspaceFixtures.ts";
 import {
   approveLayoutCommands,
@@ -100,6 +103,7 @@ interface LaunchFixtureOptions {
   readonly taskFolders?: Layer.Layer<TaskFolders.TaskFolders>;
   readonly generateBranchName?: TextGeneration.TextGeneration["Service"]["generateBranchName"];
   readonly prepareWorkspace?: WorkspaceProvisioner.WorkspaceProvisioner["Service"]["prepare"];
+  readonly realWorkspaceProvisioner?: boolean;
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
 }
 
@@ -229,7 +233,7 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     Effect.map(ProjectService.ProjectService, (real) =>
       ProjectService.ProjectService.of({
         ...real,
-        getById: (id) => Effect.succeed(id === projectId ? Option.some(project) : Option.none()),
+        getById: (id) => (id === projectId ? Effect.succeedSome(project) : real.getById(id)),
         getByWorkspaceRoot: () => Effect.succeedSome(project),
       }),
     ),
@@ -253,28 +257,53 @@ const makeLaunchFixture = (options: LaunchFixtureOptions) => {
     Layer.provide(Layer.mergeAll(layerGit, layerConfig, layerNode)),
   );
   const layerWorktreeSetup = WorktreeSetupTracker.layer;
+  const layerSetupScripts = Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
+    runForThread: (input) => {
+      setupCalls.push(input);
+      return options.runSetup?.(input) ?? Effect.succeed({ status: "no-script" as const });
+    },
+  });
   const layerExternal = Layer.mergeAll(
     layerWorktreeSetup,
     layerGit,
     layerGitWorkflow,
     layerCheckpointStore,
     layerTerminalManager,
-    ...(options.prepareWorkspace === undefined
-      ? []
-      : [
+    ...(options.prepareWorkspace !== undefined
+      ? [
           Layer.succeed(WorkspaceProvisioner.WorkspaceProvisioner, {
             prepare: options.prepareWorkspace,
           }),
-        ]),
+        ]
+      : options.realWorkspaceProvisioner === true
+        ? [
+            WorkspaceProvisioner.layer.pipe(
+              Layer.provide(
+                WorkspaceRepositoryResolver.layer.pipe(
+                  Layer.provide(Layer.mergeAll(layerGit, layerNode)),
+                ),
+              ),
+              Layer.provide(
+                Layer.mergeAll(
+                  layerGit,
+                  layerDb,
+                  layerConfig,
+                  layerServerSettings,
+                  layerWorktreeSetup,
+                  layerSetupScripts,
+                  layerCheckpointStore,
+                  layerTerminalManager,
+                  layerNode,
+                  NodeCrypto.layer,
+                ),
+              ),
+            ),
+          ]
+        : []),
     ProviderRegistry.layerEmpty,
     ProjectCloneTracker.layer.pipe(Layer.provide(layerSourceControlRepos)),
     layerProjects,
-    Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
-      runForThread: (input) => {
-        setupCalls.push(input);
-        return options.runSetup?.(input) ?? Effect.succeed({ status: "no-script" as const });
-      },
-    }),
+    layerSetupScripts,
     Layer.succeed(
       TextGeneration.TextGeneration,
       TextGeneration.TextGeneration.of({
@@ -1772,4 +1801,79 @@ it.live("a chosen thread or task title names the branch without asking a model",
       assert.equal(yield* delegate("untitled"), "generated-branch-1");
     }).pipe(Effect.provide(makeLaunchFixture({ workspaceRoot: repo }).layer)),
   ),
+);
+
+it.live(
+  "keeps worktree isolation for neutral-root multi-repo projects launched via resolveClientWorkspaceStrategy",
+  () =>
+    withGitRepo("launch-multirepo-a-", ({ repo: repoA }) =>
+      withGitRepo("launch-multirepo-b-", ({ repo: repoB }) =>
+        Effect.gen(function* () {
+          const projects = yield* ProjectService.ProjectService;
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const fs = yield* FileSystem.FileSystem;
+
+          const multiProject = yield* projects.create({
+            commandId: CommandId.make("command:create-multi-worktree"),
+            projectId: ProjectId.make("project:multi-worktree"),
+            title: TrimmedNonEmptyString.make("repo-a + repo-b"),
+            workspaceRoot: repoA,
+            workspaceConfig: {
+              roots: [
+                {
+                  id: WorkspaceRootId.make("root-a"),
+                  alias: TrimmedNonEmptyString.make("repo-a"),
+                  sourcePath: TrimmedNonEmptyString.make(repoA),
+                  description: "",
+                  defaultSelected: true,
+                  accessIntent: "write",
+                },
+                {
+                  id: WorkspaceRootId.make("root-b"),
+                  alias: TrimmedNonEmptyString.make("repo-b"),
+                  sourcePath: TrimmedNonEmptyString.make(repoB),
+                  description: "",
+                  defaultSelected: true,
+                  accessIntent: "write",
+                },
+              ],
+            },
+          });
+          // Neutral directory is empty and not a Git repo.
+          assert.deepEqual(yield* fs.readDirectory(multiProject.workspaceRoot), []);
+          assert.isFalse(yield* launches.isNonGitProject(multiProject.id));
+
+          // WebSocket client launch requests a worktree without a single baseRef.
+          const resolvedStrategy = yield* launches.resolveClientWorkspaceStrategy({
+            projectId: multiProject.id,
+            workspaceStrategy: { type: "worktree" },
+          });
+          assert.equal(resolvedStrategy.type, "worktree");
+
+          const launched = yield* launches.launch({
+            ...launchInput({
+              command: "command:launch-multi-worktree",
+              thread: "thread:launch-multi-worktree",
+              message: "Update both repositories in isolated worktrees",
+              workspace: resolvedStrategy,
+            }),
+            projectId: multiProject.id,
+          });
+          const settled = yield* preparationSettled(launched.threadId);
+          const bindings = settled.thread.workspace?.bindings ?? [];
+          assert.equal(bindings.length, 2);
+          const realRepoA = yield* fs.realPath(repoA);
+          const realRepoB = yield* fs.realPath(repoB);
+          for (const binding of bindings) {
+            const realExec = yield* fs.realPath(binding.executionPath);
+            assert.notEqual(realExec, realRepoA);
+            assert.notEqual(realExec, realRepoB);
+          }
+        }).pipe(
+          Effect.provide(
+            makeLaunchFixture({ workspaceRoot: repoA, realWorkspaceProvisioner: true }).layer,
+          ),
+        ),
+      ),
+    ),
 );

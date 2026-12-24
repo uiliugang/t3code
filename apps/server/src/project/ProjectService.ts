@@ -1,5 +1,6 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous SHA-256 keeps managed project directory names safe and collision-free.
+// oxlint-disable effecttsgo/node-builtin-import -- synchronous SHA-256 keeps managed project directory names safe, and NodeFSP.rmdir removes only empty managed directories.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
 import {
   AuthSettingsWriteScope,
   CommandId,
@@ -74,6 +75,8 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 export interface ProjectCreateInput extends ProjectCreatePayload {
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
+  /** Set `false` for explicit/imported named multi-root projects so they never reuse another project. */
+  readonly reuseMatchingMultiRoot?: boolean | undefined;
 }
 
 export interface ProjectUpdateInput extends ProjectUpdatePayload {
@@ -858,6 +861,8 @@ export const make = Effect.gen(function* () {
         if (
           row.deletedAt !== null ||
           row.archivedAt !== null ||
+          row.hasCustomTitle === true ||
+          row.scripts.length > 0 ||
           !isMultiRootConfig(row.workspaceConfig)
         ) {
           continue;
@@ -881,8 +886,13 @@ export const make = Effect.gen(function* () {
           ? undefined
           : yield* normalizeWorkspaceConfig(input.projectId, input.workspaceConfig);
       const multiRoot = isMultiRootConfig(workspaceConfig);
+      const allowMultiRootReuse =
+        multiRoot &&
+        input.reuseMatchingMultiRoot !== false &&
+        (input.scripts === undefined || input.scripts.length === 0) &&
+        input.defaultModelSelection === undefined;
       const runCreate = Effect.gen(function* () {
-        if (workspaceConfig !== undefined && multiRoot) {
+        if (workspaceConfig !== undefined && allowMultiRootReuse) {
           const existing = yield* findMatchingMultiRootProject(workspaceConfig);
           if (existing !== undefined) return yield* hydrate(existing);
         }
@@ -1298,10 +1308,20 @@ export const make = Effect.gen(function* () {
       yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
-        // Best-effort removal of empty managed neutral project directory (non-recursive so user files stay safe).
+        // Best-effort removal of empty managed neutral project directory (rmdir only removes empty dirs).
         const baseDir = multiRootProjectsBaseDir();
         if (path.dirname(existing.value.workspaceRoot) === baseDir) {
-          yield* fileSystem.remove(existing.value.workspaceRoot).pipe(Effect.ignore);
+          const stat = yield* fileSystem
+            .lstat(existing.value.workspaceRoot)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (stat?.type === "Directory") {
+            yield* Effect.promise(() =>
+              NodeFSP.rmdir(existing.value.workspaceRoot).then(
+                () => undefined,
+                () => undefined,
+              ),
+            );
+          }
         }
       }
       yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);

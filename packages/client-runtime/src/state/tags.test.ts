@@ -403,4 +403,93 @@ describe("createTagFanoutWriter", () => {
         ]);
       }),
   );
+
+  it.effect(
+    "deletes same-name duplicate aliases across non-peered hosts and backfills cross-host scratch tags",
+    () =>
+      Effect.gen(function* () {
+        const tagWin = makeTag({
+          id: "tag-star-win",
+          name: "北斗",
+          createdAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+          updatedByEnvironmentId: envLocal,
+        });
+        const tagLose = makeTag({
+          id: "tag-star-lose",
+          name: "北斗",
+          createdAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+          updatedByEnvironmentId: envRemoteA,
+        });
+        const tagOnlyLocal = makeTag({
+          id: "tag-only-local",
+          name: "仅本地",
+          createdAt: IsoDateTime.make("2026-12-24T00:03:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-24T00:03:00.000Z"),
+          updatedByEnvironmentId: envLocal,
+        });
+        const snapLocal: TagRegistrySnapshot = { tags: [tagWin, tagOnlyLocal], repositoryTags: [] };
+        const snapRemote: TagRegistrySnapshot = { tags: [tagLose], repositoryTags: [] };
+        const merged = deriveMergedTagRegistry([snapLocal, snapRemote]);
+
+        const deletedOnEnv: Array<{ env: EnvironmentId; id: TagId }> = [];
+        const createdOnEnv: Array<{ env: EnvironmentId; id: TagId | undefined }> = [];
+        const scratchDispatches: Array<{ env: EnvironmentId; tagIds: ReadonlyArray<TagId> }> = [];
+        const remoteDeleted = yield* Deferred.make<void>();
+
+        const transport: TagFanoutTransport<TagError> = {
+          create: (env, payload) =>
+            Effect.sync(() => {
+              createdOnEnv.push({ env, id: payload.id });
+              return makeTag({
+                id: payload.id ?? "generated",
+                name: payload.name,
+                ...(payload.updatedAt === undefined ? {} : { updatedAt: payload.updatedAt }),
+              });
+            }),
+          update: () => Effect.succeed(tagWin),
+          delete: (env, payload) =>
+            Effect.suspend(() => {
+              deletedOnEnv.push({ env, id: payload.id });
+              if (env === envRemoteA) {
+                return Deferred.succeed(remoteDeleted, undefined).pipe(Effect.as(tagLose));
+              }
+              return Effect.succeed(tagWin);
+            }),
+          setRepositoryTags: () => Effect.succeed({ tags: [], repositoryTags: [] }),
+          reorder: () => Effect.succeed({ tags: [], repositoryTags: [] }),
+          setScratchThreadTags: (input) =>
+            Effect.sync(() => {
+              scratchDispatches.push({ env: input.environmentId, tagIds: input.tagIds });
+            }),
+        };
+
+        const writer = createTagFanoutWriter({
+          transport,
+          getConnectedEnvironmentIds: () => [envLocal, envRemoteA],
+          getPrimaryEnvironmentId: () => envLocal,
+          getMergedRegistry: () => merged,
+          getEnvironmentSnapshot: (env) => (env === envLocal ? snapLocal : snapRemote),
+          now: () => IsoDateTime.make("2026-12-24T05:00:00.000Z"),
+        });
+
+        // Deleting canonical tagWin deletes tagWin on envLocal AND same-name alias tagLose on envRemoteA.
+        yield* writer.deleteTag({ id: tagWin.id });
+        yield* Deferred.await(remoteDeleted);
+        assert.deepEqual(deletedOnEnv, [
+          { env: envLocal, id: tagWin.id },
+          { env: envRemoteA, id: tagLose.id },
+        ]);
+
+        // Tagging a scratch thread on envRemoteA with tagOnlyLocal backfills tagOnlyLocal onto envRemoteA first.
+        yield* writer.setScratchThreadTags({
+          environmentId: envRemoteA,
+          threadId: ThreadId.make("thread-scratch-remote"),
+          tagIds: [tagOnlyLocal.id],
+        });
+        assert.deepEqual(createdOnEnv, [{ env: envRemoteA, id: tagOnlyLocal.id }]);
+        assert.deepEqual(scratchDispatches, [{ env: envRemoteA, tagIds: [tagOnlyLocal.id] }]);
+      }),
+  );
 });

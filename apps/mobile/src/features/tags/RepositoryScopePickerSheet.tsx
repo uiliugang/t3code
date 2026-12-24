@@ -99,24 +99,6 @@ export function resolvePickerTargetEnvironmentId(input: {
   return Array.from(intersection)[0] ?? null;
 }
 
-export function findExistingMultiRootProject(
-  projects: ReadonlyArray<EnvironmentProject>,
-  environmentId: EnvironmentId,
-  sourcePaths: ReadonlyArray<string>,
-): EnvironmentProject | null {
-  const expected = sourcePaths.map((p) => normalizeProjectPathForComparison(p)).sort();
-  for (const project of projects) {
-    if (project.environmentId !== environmentId || project.archivedAt != null) continue;
-    const roots = project.workspaceConfig?.roots;
-    if (roots === undefined || roots.length !== expected.length) continue;
-    const actual = roots.map((root) => normalizeProjectPathForComparison(root.sourcePath)).sort();
-    if (actual.every((value, index) => value === expected[index])) {
-      return project;
-    }
-  }
-  return null;
-}
-
 export function RepositoryScopePickerSheet(props: {
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly tagRegistry: MergedTagRegistry;
@@ -269,23 +251,6 @@ export function RepositoryScopePickerSheet(props: {
       if (memberProjects.length !== selectedEntries.length) {
         setError(gt`Selected repositories do not share a compatible environment.`);
         setSubmitting(false);
-        return;
-      }
-
-      const existing = findExistingMultiRootProject(
-        props.projects,
-        targetEnvironmentId,
-        memberProjects.map((project) => project.workspaceRoot),
-      );
-      if (existing) {
-        setSubmitting(false);
-        props.onResolved({
-          kind: "multi-repo",
-          environmentId: targetEnvironmentId,
-          project: existing,
-          initialScratchTagIds: null,
-        });
-        props.onClose();
         return;
       }
 

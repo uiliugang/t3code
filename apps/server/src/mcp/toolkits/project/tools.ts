@@ -161,6 +161,8 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("worktree"),
     baseRef: Schema.optional(GitRefName),
+    sharedBaseRef: Schema.optional(GitRefName),
+    baseRefByRootId: Schema.optional(Schema.Record(TrimmedNonEmptyString, GitRefName)),
     branch: Schema.optional(GitRefName),
     startFromOrigin: Schema.optional(Schema.Boolean),
     repositories: Schema.optional(

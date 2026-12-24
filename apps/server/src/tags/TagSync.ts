@@ -6,12 +6,14 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -24,8 +26,22 @@ const PeerTagSyncApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.peerLink)
   .annotateMerge(EnvironmentHttpApi.annotations);
 
+const PEER_TAG_SYNC_TIMEOUT = Duration.seconds(15);
+const PEER_TAG_SYNC_RETRY_DELAYS = [
+  Duration.seconds(3),
+  Duration.seconds(10),
+  Duration.seconds(30),
+] as const;
+
 const hasChanges = (payload: TagSyncPayload): boolean =>
   payload.tags.length > 0 || payload.repositoryTags.length > 0;
+
+const isAuthorizationRejection = (cause: Cause.Cause<unknown>): boolean => {
+  const err = Cause.squash(cause);
+  if (!Predicate.isObject(err)) return false;
+  const tag = (err as { readonly _tag?: unknown })._tag;
+  return tag === "EnvironmentHttpForbiddenError" || tag === "EnvironmentHttpUnauthorizedError";
+};
 
 export class TagSync extends Context.Service<
   TagSync,
@@ -48,16 +64,23 @@ const make = Effect.gen(function* () {
   const peerLinks = yield* PeerLinks.PeerLinks;
   const httpClient = yield* PeerLinks.peerHttpClient;
 
-  const syncWithPeerInternal = Effect.fn("TagSync.syncWithPeer")(function* (
+  const syncWithPeerOutcome = Effect.fn("TagSync.syncWithPeerOutcome")(function* (
     peerEnvironmentId: EnvironmentId,
     payload: TagSyncPayload | undefined,
     allowFollowUp: boolean,
-  ) {
-    yield* Effect.gen(function* () {
+  ): Effect.fn.Return<"synced" | "skipped" | "rejected" | "failed"> {
+    if (peerLinks.disabled !== undefined) {
+      return "skipped";
+    }
+    return yield* Effect.gen(function* () {
       const [resolved, self] = yield* Effect.all([
         peerLinks.resolve(peerEnvironmentId),
         environment.getDescriptor,
       ]);
+      // Fenced / read-only links cannot mutate a peer's tags; skip outbound write sync.
+      if (resolved.link !== undefined && resolved.link.access !== "full-access") {
+        return "skipped" as const;
+      }
       const outbound = payload ?? (yield* tagService.snapshot);
       const authHeaders = {
         ...PeerLinks.peerAuthHeaders(resolved),
@@ -70,10 +93,12 @@ const make = Effect.gen(function* () {
         ),
       }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
 
-      const response = yield* client.peerLink.tagsSync({
-        headers: {},
-        payload: outbound,
-      });
+      const response = yield* client.peerLink
+        .tagsSync({
+          headers: {},
+          payload: outbound,
+        })
+        .pipe(Effect.timeout(PEER_TAG_SYNC_TIMEOUT));
       yield* peerLinks.recordOutcome(peerEnvironmentId, { error: null }).pipe(Effect.ignore);
       const localAfter = hasChanges(response.snapshot)
         ? (yield* tagService.applyRemoteSync(response.snapshot, peerEnvironmentId)).snapshot
@@ -82,56 +107,127 @@ const make = Effect.gen(function* () {
         // Push back any local offline entries or freshly produced merge tombstones the peer still lacks.
         const peerMissing = mergeTagRegistries(response.snapshot, localAfter).changed;
         if (hasChanges(peerMissing)) {
-          yield* client.peerLink.tagsSync({
-            headers: {},
-            payload: peerMissing,
-          });
+          yield* client.peerLink
+            .tagsSync({
+              headers: {},
+              payload: peerMissing,
+            })
+            .pipe(Effect.timeout(PEER_TAG_SYNC_TIMEOUT));
         }
       }
+      return "synced" as const;
     }).pipe(
-      Effect.catchCause((cause) =>
-        peerLinks
+      Effect.catchCause((cause) => {
+        if (isAuthorizationRejection(cause)) {
+          return Effect.logDebug("Peer tag sync refused by authorization/policy", {
+            peerEnvironmentId,
+            cause,
+          }).pipe(Effect.as("rejected" as const));
+        }
+        return peerLinks
           .recordOutcome(peerEnvironmentId, { error: Cause.pretty(cause).slice(0, 240) })
           .pipe(
             Effect.ignore,
             Effect.andThen(Effect.logDebug("Peer tag sync failed", { peerEnvironmentId, cause })),
-          ),
-      ),
+            Effect.as("failed" as const),
+          );
+      }),
     );
   });
 
   const syncWithPeer: TagSync["Service"]["syncWithPeer"] = (peerEnvironmentId, payload) =>
-    syncWithPeerInternal(peerEnvironmentId, payload, true);
+    syncWithPeerOutcome(peerEnvironmentId, payload, true).pipe(Effect.asVoid);
 
   const gossip: TagSync["Service"]["gossip"] = Effect.fn("TagSync.gossip")(
     function* (changed, excludeEnvironmentId) {
-      if (!hasChanges(changed)) return;
+      if (!hasChanges(changed) || peerLinks.disabled !== undefined) return;
       const peers = yield* peerLinks.names.pipe(Effect.orElseSucceed(() => []));
       const targets = peers.filter((peer) => peer.environmentId !== excludeEnvironmentId);
       if (targets.length === 0) return;
       yield* Effect.forEach(targets, (peer) => syncWithPeer(peer.environmentId, changed), {
-        concurrency: "unbounded",
+        concurrency: 4,
         discard: true,
       });
     },
   );
 
   const start: TagSync["Service"]["start"] = Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const inFlightPeers = new Set<EnvironmentId>();
+    const dirtyPeers = new Set<EnvironmentId>();
+    const retryAttemptByPeer = new Map<EnvironmentId, number>();
+
+    const schedulePeerSync = Effect.fn("TagSync.schedulePeerSync")(function* (
+      peerEnvironmentId: EnvironmentId,
+      resetRetries: boolean,
+    ) {
+      if (peerLinks.disabled !== undefined) return;
+      if (resetRetries) {
+        retryAttemptByPeer.delete(peerEnvironmentId);
+      }
+      if (inFlightPeers.has(peerEnvironmentId)) {
+        dirtyPeers.add(peerEnvironmentId);
+        return;
+      }
+      inFlightPeers.add(peerEnvironmentId);
+      yield* Effect.gen(function* () {
+        try {
+          while (true) {
+            dirtyPeers.delete(peerEnvironmentId);
+            const outcome = yield* syncWithPeerOutcome(peerEnvironmentId, undefined, true);
+            if (outcome === "synced" || outcome === "skipped" || outcome === "rejected") {
+              retryAttemptByPeer.delete(peerEnvironmentId);
+              if (!dirtyPeers.has(peerEnvironmentId)) break;
+              continue;
+            }
+            const attempt = retryAttemptByPeer.get(peerEnvironmentId) ?? 0;
+            const delay = PEER_TAG_SYNC_RETRY_DELAYS[attempt];
+            if (delay === undefined) {
+              retryAttemptByPeer.delete(peerEnvironmentId);
+              break;
+            }
+            retryAttemptByPeer.set(peerEnvironmentId, attempt + 1);
+            yield* Effect.sleep(delay);
+          }
+        } finally {
+          inFlightPeers.delete(peerEnvironmentId);
+        }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("Peer tag sync worker stopped", { peerEnvironmentId, cause }),
+        ),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
+    });
+
+    const scheduleGossip = Effect.fn("TagSync.scheduleGossip")(function* (
+      changed: TagSyncPayload,
+      excludeEnvironmentId?: EnvironmentId,
+    ) {
+      if (!hasChanges(changed) || peerLinks.disabled !== undefined) return;
+      const peers = yield* peerLinks.names.pipe(Effect.orElseSucceed(() => []));
+      for (const peer of peers) {
+        if (peer.environmentId === excludeEnvironmentId) continue;
+        yield* schedulePeerSync(peer.environmentId, true);
+      }
+    });
+
     yield* tagService.syncChanges.pipe(
-      Stream.runForEach((event) => gossip(event.changed, event.sourcePeerEnvironmentId)),
+      Stream.runForEach((event) => scheduleGossip(event.changed, event.sourcePeerEnvironmentId)),
       Effect.catchCause((cause) => Effect.logDebug("Tag sync gossip stream stopped", { cause })),
       Effect.forkScoped,
     );
     if (peerLinks.linkEvents !== undefined) {
       yield* peerLinks.linkEvents.pipe(
-        Stream.runForEach((peerEnvironmentId) => syncWithPeer(peerEnvironmentId)),
+        Stream.runForEach((peerEnvironmentId) => schedulePeerSync(peerEnvironmentId, true)),
         Effect.catchCause((cause) => Effect.logDebug("Tag sync link stream stopped", { cause })),
         Effect.forkScoped,
       );
     }
     yield* peerLinks.names.pipe(
       Effect.flatMap((peers) =>
-        Effect.forEach(peers, (peer) => syncWithPeer(peer.environmentId), {
+        Effect.forEach(peers, (peer) => schedulePeerSync(peer.environmentId, true), {
           concurrency: "unbounded",
           discard: true,
         }),

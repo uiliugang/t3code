@@ -165,54 +165,65 @@ const make = Effect.gen(function* () {
       if (batch.tags.length === 0 && batch.repositoryTags.length === 0) {
         return;
       }
-      // Write tombstones before active rows so the active normalized_name unique index never
-      // rejects a valid merge/swap inside the same batch.
-      const orderedTags = [
-        ...batch.tags.filter((tag) => tag.deletedAt !== null),
-        ...batch.tags.filter((tag) => tag.deletedAt === null),
-      ];
+      // Write tombstones first, then temporarily park active rows being updated so legal active
+      // name swaps/rotations (e.g. a=X,b=Y -> a=Y,b=X) never collide on the active UNIQUE index.
+      const tombstones = batch.tags.filter((tag) => tag.deletedAt !== null);
+      const activeTags = batch.tags.filter((tag) => tag.deletedAt === null);
+      const upsertTag = (tag: TagEntity) => sql`
+        INSERT INTO tags (
+          tag_id,
+          name,
+          normalized_name,
+          color,
+          sort_order,
+          pinned_at,
+          created_at,
+          updated_at,
+          updated_by_environment_id,
+          deleted_at,
+          merged_into_tag_id
+        ) VALUES (
+          ${tag.id},
+          ${tag.name},
+          ${tag.normalizedName},
+          ${tag.color},
+          ${tag.sortOrder},
+          ${tag.pinnedAt},
+          ${tag.createdAt},
+          ${tag.updatedAt},
+          ${tag.updatedByEnvironmentId},
+          ${tag.deletedAt},
+          ${tag.mergedIntoTagId}
+        )
+        ON CONFLICT (tag_id) DO UPDATE SET
+          name = excluded.name,
+          normalized_name = excluded.normalized_name,
+          color = excluded.color,
+          sort_order = excluded.sort_order,
+          pinned_at = excluded.pinned_at,
+          created_at = excluded.created_at,
+          updated_at = excluded.updated_at,
+          updated_by_environment_id = excluded.updated_by_environment_id,
+          deleted_at = excluded.deleted_at,
+          merged_into_tag_id = excluded.merged_into_tag_id
+      `;
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            for (const tag of orderedTags) {
-              yield* sql`
-                INSERT INTO tags (
-                  tag_id,
-                  name,
-                  normalized_name,
-                  color,
-                  sort_order,
-                  pinned_at,
-                  created_at,
-                  updated_at,
-                  updated_by_environment_id,
-                  deleted_at,
-                  merged_into_tag_id
-                ) VALUES (
-                  ${tag.id},
-                  ${tag.name},
-                  ${tag.normalizedName},
-                  ${tag.color},
-                  ${tag.sortOrder},
-                  ${tag.pinnedAt},
-                  ${tag.createdAt},
-                  ${tag.updatedAt},
-                  ${tag.updatedByEnvironmentId},
-                  ${tag.deletedAt},
-                  ${tag.mergedIntoTagId}
-                )
-                ON CONFLICT (tag_id) DO UPDATE SET
-                  name = excluded.name,
-                  normalized_name = excluded.normalized_name,
-                  color = excluded.color,
-                  sort_order = excluded.sort_order,
-                  pinned_at = excluded.pinned_at,
-                  created_at = excluded.created_at,
-                  updated_at = excluded.updated_at,
-                  updated_by_environment_id = excluded.updated_by_environment_id,
-                  deleted_at = excluded.deleted_at,
-                  merged_into_tag_id = excluded.merged_into_tag_id
-              `;
+            for (const tag of tombstones) {
+              yield* upsertTag(tag);
+            }
+            if (activeTags.length >= 2) {
+              for (const tag of activeTags) {
+                yield* sql`
+                  UPDATE tags
+                  SET normalized_name = ${`__t3_swap__:${tag.id}`}
+                  WHERE tag_id = ${tag.id} AND deleted_at IS NULL
+                `;
+              }
+            }
+            for (const tag of activeTags) {
+              yield* upsertTag(tag);
             }
             for (const binding of batch.repositoryTags) {
               yield* sql`

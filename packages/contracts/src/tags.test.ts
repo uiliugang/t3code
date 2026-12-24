@@ -5,6 +5,7 @@ import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas
 import {
   mergeTagRegistries,
   normalizeTagName,
+  resolveActiveRepositoryBindings,
   resolveCanonicalTagIds,
   resolveRepositoryKey,
   ScratchThreadTagAssignment,
@@ -199,7 +200,7 @@ describe("tag contracts", () => {
     expect(loserOnA?.deletedAt).not.toBeNull();
     expect(loserOnA?.mergedIntoTagId).toBe(tagA.id);
     expect(
-      nodeAMerged.merged.repositoryTags.find(
+      resolveActiveRepositoryBindings(nodeAMerged.merged).find(
         (b) => b.repositoryKey === repoKey && b.tagId === tagA.id && b.deletedAt === null,
       ),
     ).toBeDefined();
@@ -287,17 +288,10 @@ describe("tag contracts", () => {
 
     // Newer unbind on winner must NOT be resurrected by older loser binding regardless of merge order.
     for (const merged of [ab_c, bc_a, ba_c]) {
-      const target = merged.repositoryTags.find(
-        (b) => b.repositoryKey === repoKey && b.tagId === winner.id,
-      );
-      expect(target?.deletedAt).toBe(unboundWinner.deletedAt);
-      const old = merged.repositoryTags.find(
-        (b) => b.repositoryKey === repoKey && b.tagId === loser.id,
-      );
-      expect(old?.deletedAt).not.toBeNull();
+      expect(resolveActiveRepositoryBindings(merged)).toEqual([]);
     }
 
-    // When winner is actively deleted, merging loser's active binding must tombstone loser's binding too.
+    // When winner is actively deleted, merging loser's active binding must not stay active after delete.
     const deletedWinner = makeTag({
       id: "tag-win",
       name: "北斗",
@@ -307,20 +301,101 @@ describe("tag contracts", () => {
       deletedAt: IsoDateTime.make("2026-12-24T00:06:00.000Z"),
       mergedIntoTagId: null,
     });
-    const mergedLoser = makeTag({
+    const deletedLoser = makeTag({
       id: "tag-lose",
       name: "北斗",
       createdAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
-      updatedAt: IsoDateTime.make("2026-12-24T00:04:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T00:06:00.000Z"),
       updatedByEnvironmentId: envA,
-      deletedAt: IsoDateTime.make("2026-12-24T00:04:00.000Z"),
-      mergedIntoTagId: winner.id,
+      deletedAt: IsoDateTime.make("2026-12-24T00:06:00.000Z"),
+      mergedIntoTagId: null,
     });
     const afterDelete = mergeTagRegistries(
-      { tags: [deletedWinner, mergedLoser], repositoryTags: [] },
+      { tags: [deletedWinner, deletedLoser], repositoryTags: [] },
       { tags: [loser], repositoryTags: [boundLoser] },
     ).merged;
-    expect(afterDelete.repositoryTags.every((b) => b.deletedAt !== null)).toBe(true);
+    expect(resolveActiveRepositoryBindings(afterDelete)).toEqual([]);
+  });
+
+  it("is strictly associative across all 6 permutations of 3 non-empty snapshots with offline rename, delete, and bindings", () => {
+    const repoKey = TrimmedNonEmptyString.make("github.com/uiliugang/beidou");
+    const snapA: TagSyncPayload = {
+      tags: [
+        makeTag({
+          id: "tag-a",
+          name: "X",
+          createdAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+          updatedByEnvironmentId: envA,
+        }),
+      ],
+      repositoryTags: [],
+    };
+    const snapB: TagSyncPayload = {
+      tags: [
+        makeTag({
+          id: "tag-b",
+          name: "X",
+          createdAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+          updatedByEnvironmentId: envB,
+        }),
+      ],
+      repositoryTags: [
+        {
+          repositoryKey: repoKey,
+          tagId: TagId.make("tag-b"),
+          updatedAt: IsoDateTime.make("2026-12-24T00:02:30.000Z"),
+          updatedByEnvironmentId: envB,
+          deletedAt: null,
+        },
+      ],
+    };
+    const snapC: TagSyncPayload = {
+      tags: [
+        makeTag({
+          id: "tag-a",
+          name: "Y",
+          createdAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-24T00:03:00.000Z"),
+          updatedByEnvironmentId: envC,
+        }),
+      ],
+      repositoryTags: [],
+    };
+
+    const perms: Array<[TagSyncPayload, TagSyncPayload, TagSyncPayload]> = [
+      [snapA, snapB, snapC],
+      [snapA, snapC, snapB],
+      [snapB, snapA, snapC],
+      [snapB, snapC, snapA],
+      [snapC, snapA, snapB],
+      [snapC, snapB, snapA],
+    ];
+    const results = perms.map(
+      ([first, second, third]) =>
+        mergeTagRegistries(mergeTagRegistries(first, second).merged, third).merged,
+    );
+    const baseline = results[0]!;
+    for (const current of results.slice(1)) {
+      expect(current).toEqual(baseline);
+      expect(resolveActiveRepositoryBindings(current)).toEqual(
+        resolveActiveRepositoryBindings(baseline),
+      );
+      expect(
+        resolveCanonicalTagIds(
+          [TagId.make("tag-a"), TagId.make("tag-b")],
+          new Map(current.tags.map((t) => [t.id, t])),
+        ),
+      ).toEqual([TagId.make("tag-a"), TagId.make("tag-b")]);
+    }
+    // Both Y (tag-a) and X (tag-b) remain active and repoKey remains bound to tag-b (X).
+    expect(
+      baseline.tags.filter((t) => t.deletedAt === null).map((t) => `${t.id}:${t.name}`),
+    ).toEqual(["tag-a:Y", "tag-b:X"]);
+    expect(resolveActiveRepositoryBindings(baseline).map((b) => b.tagId)).toEqual([
+      TagId.make("tag-b"),
+    ]);
   });
 
   it("derives consistent repository keys via resolveRepositoryKey across git identity and folder fallback", () => {

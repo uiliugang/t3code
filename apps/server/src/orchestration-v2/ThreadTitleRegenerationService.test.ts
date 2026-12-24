@@ -1373,6 +1373,21 @@ describe("ThreadTitleRegenerationService", () => {
           const afterClear = yield* threads.getThreadProjection(scratch2);
           assert.equal(afterClear.thread.scratchTags?.source, "manual");
           assert.deepEqual(afterClear.thread.scratchTags?.tagIds, []);
+
+          // Orchestrator rejects manual scratch tag writes with unknown or deleted tagIds.
+          const invalidManual = yield* Effect.flip(
+            threads.dispatch({
+              type: "thread.setScratchTags",
+              commandId: CommandId.make("cmd:scratch-invalid-tag"),
+              threadId: scratch2,
+              tagIds: [TagId.make("tag:does-not-exist")],
+              source: "manual",
+            }),
+          );
+          assert.include(
+            String((invalidManual as { cause?: unknown }).cause),
+            "InvalidScratchTagId",
+          );
         }).pipe(Effect.provide(layer));
       }),
   );

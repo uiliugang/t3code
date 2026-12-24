@@ -499,6 +499,7 @@ const make = Effect.gen(function* () {
               projectId: state.projectId,
               title: definition.name,
               workspaceRoot: primary.sourcePath,
+              reuseMatchingMultiRoot: false,
               ...(grouped ? { workspaceConfig: { roots } } : {}),
             }));
           if (project.id !== state.projectId)

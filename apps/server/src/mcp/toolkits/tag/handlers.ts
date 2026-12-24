@@ -1,6 +1,7 @@
 import {
   CommandId,
   OrchestratorMcpFailure,
+  resolveActiveRepositoryBindings,
   resolveCanonicalTagId,
   resolveRepositoryKey,
   TrimmedNonEmptyString,
@@ -140,8 +141,8 @@ export const layer = McpToolAccess.toLayer(TagToolkit, {
         const snapshot = yield* tags
           .setRepositoryTags({ repositoryKey: resolvedKey, tagIds })
           .pipe(Effect.mapError(mapTagError));
-        const activeIds = snapshot.repositoryTags
-          .filter((binding) => binding.repositoryKey === resolvedKey && binding.deletedAt === null)
+        const activeIds = resolveActiveRepositoryBindings(snapshot)
+          .filter((binding) => binding.repositoryKey === resolvedKey)
           .map((binding) => binding.tagId);
         return { repositoryKey: resolvedKey, tagIds: activeIds };
       }),

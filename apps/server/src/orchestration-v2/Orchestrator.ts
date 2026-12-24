@@ -17,7 +17,9 @@ import {
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
+  resolveCanonicalTagId,
   standaloneIssueWorkspace,
+  type TagId,
   threadIssueKeysEqual,
   threadRequiresMultipleRoots,
 } from "@t3tools/contracts";
@@ -267,6 +269,8 @@ import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerConfig from "../config.ts";
+import { isScratchWorkspaceRoot } from "../project/ManagedProjectFolders.ts";
+import * as TagService from "../tags/TagService.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -1982,6 +1986,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const backgroundCompactions = yield* Effect.serviceOption(BackgroundCompactions);
   const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const tagService = yield* Effect.serviceOption(TagService.TagService);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
@@ -5913,6 +5918,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    let canonicalScratchTagIds: ReadonlyArray<TagId> | undefined;
     if (command.type === "thread.setScratchTags") {
       if (thread.workspace !== undefined && thread.workspace.resources.length > 0) {
         return yield* new OrchestratorCommandRejectedError({
@@ -5929,8 +5935,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (project.value.workspaceConfig === undefined ||
           project.value.workspaceConfig.roots.length === 0) &&
         Option.isSome(serverConfig) &&
-        path.resolve(project.value.workspaceRoot) ===
-          path.resolve(serverConfig.value.baseDir, "scratch");
+        (yield* isScratchWorkspaceRoot(
+          project.value.workspaceRoot,
+          serverConfig.value.baseDir,
+          path,
+          fileSystem,
+        ));
       if (!isScratch) {
         return yield* new OrchestratorCommandRejectedError({
           commandId: command.commandId,
@@ -5942,6 +5952,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (command.source === "auto" && thread.scratchTags?.source === "manual") {
         return;
+      }
+      if (Option.isSome(tagService) && command.tagIds.length > 0) {
+        const tagSnap = yield* tagService.value.snapshot.pipe(mapDispatchError(command));
+        const tagsById = new Map(tagSnap.tags.map((tag) => [tag.id, tag]));
+        const resolved: Array<TagId> = [];
+        const seen = new Set<TagId>();
+        for (const requestedId of command.tagIds) {
+          const canonical = resolveCanonicalTagId(requestedId, tagsById);
+          const target = canonical === null ? undefined : tagsById.get(canonical);
+          if (target === undefined || target.deletedAt !== null) {
+            if (command.source === "manual") {
+              return yield* new OrchestratorCommandRejectedError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: new Error(
+                  `InvalidScratchTagId: Tag '${requestedId}' does not exist or has been deleted.`,
+                ),
+              });
+            }
+            continue;
+          }
+          if (!seen.has(target.id)) {
+            seen.add(target.id);
+            resolved.push(target.id);
+          }
+        }
+        canonicalScratchTagIds = resolved;
       }
     }
     const updatedThread: OrchestrationV2AppThread = (() => {
@@ -6088,7 +6125,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (command.source === "auto" && thread.scratchTags?.source === "manual") {
             return thread;
           }
-          const dedupedTagIds = Array.from(new Set(command.tagIds));
+          const dedupedTagIds = Array.from(new Set(canonicalScratchTagIds ?? command.tagIds));
           return {
             ...thread,
             scratchTags:

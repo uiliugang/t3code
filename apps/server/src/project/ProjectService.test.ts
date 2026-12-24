@@ -2279,5 +2279,26 @@ it.effect(
       assert.notEqual(diffSelection.id, first.id);
       assert.equal(path.dirname(diffSelection.workspaceRoot), managedBase);
       assert.isFalse(diffSelection.workspaceRoot.includes(".."));
+
+      // Explicit / imported named multi-root project (`reuseMatchingMultiRoot: false`) must NOT reuse or overwrite `first`.
+      const importedDistinct = yield* service.create({
+        commandId: CommandId.make("cmd:neutral:imported"),
+        projectId: ProjectId.make("project:neutral-imported"),
+        title: "Imported Release Combo",
+        workspaceRoot: "/work/neutral-web",
+        reuseMatchingMultiRoot: false,
+        workspaceConfig: { roots: [webRoot, apiRoot] },
+      });
+      assert.notEqual(importedDistinct.id, first.id);
+
+      // Deleting a multi-root project removes its empty managed directory via rmdir.
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(importedDistinct.workspaceRoot, { recursive: true });
+      assert.isTrue(yield* fs.exists(importedDistinct.workspaceRoot));
+      yield* service.delete({
+        commandId: CommandId.make("cmd:neutral:delete-imported"),
+        projectId: importedDistinct.id,
+      });
+      assert.isFalse(yield* fs.exists(importedDistinct.workspaceRoot));
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );

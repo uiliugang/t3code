@@ -1130,6 +1130,22 @@ it.live(
           yield* fs.readFileString(path.join(apiBinding!.executionPath, "file.txt")),
           "shared-1",
         );
+
+        // Explicit sharedBaseRef missing from all selected roots must fail instead of silently falling back to HEAD.
+        const missingRefErr = yield* Effect.flip(
+          provisioner.prepare({
+            threadId: ThreadId.make("missing-shared-ref"),
+            projectId: ProjectId.make("missing-shared-ref"),
+            config: { version: 1, roots },
+            strategy: {
+              type: "worktree",
+              baseRef: "nonexistent-branch-xyz",
+              sharedBaseRef: "nonexistent-branch-xyz",
+              startFromOrigin: false,
+            },
+          }),
+        );
+        assert.include(missingRefErr.detail, "nonexistent-branch-xyz");
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
