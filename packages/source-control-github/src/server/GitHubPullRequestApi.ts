@@ -1978,7 +1978,7 @@ export const make = Effect.gen(function* () {
       readonly headBranch: string;
     }) {
       const known = yield* KnownWorkflowRuns;
-      if (known !== null && known.headSha === input.headSha) {
+      if (known !== null && known.headSha === input.headSha && known.runs !== null) {
         return known.runs.flatMap((run) =>
           // Maintainer-gated runs can report completed/action_required.
           (run.conclusion === "action_required" || run.status === "action_required") &&

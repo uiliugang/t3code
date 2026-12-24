@@ -300,7 +300,12 @@ describe("gitHubViewerPermissions", () => {
       if (readChecks === undefined) return yield* Effect.die("checks read missing");
       expect(
         yield* readChecks({ cwd: "/w", repository: "acme/web", host: "github.com", number: 7 }),
-      ).toEqual({ state: detail.state, checks: detail.checks, workflowApprovalsRequired: 1 });
+      ).toEqual({
+        state: detail.state,
+        checks: detail.checks,
+        workflowApprovalsRequired: 1,
+        detail,
+      });
       expect(detail.workflowApprovalsRequired).toBe(1);
       expect(detail.checks).toEqual([
         {
@@ -499,7 +504,7 @@ it.effect(
     Effect.gen(function* () {
       const observedKnown: Array<{
         readonly headSha: string;
-        readonly runs: ReadonlyArray<KnownWorkflowRun>;
+        readonly runs: ReadonlyArray<KnownWorkflowRun> | null;
       } | null> = [];
       let pullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null = [
         {
@@ -558,6 +563,78 @@ it.effect(
         },
         null,
       ]);
+    }),
+);
+
+it.effect(
+  "skips listHeadWorkflowRuns when KnownWorkflowRuns already supplies unfinished runs for the head",
+  () =>
+    Effect.gen(function* () {
+      let headRunsCalls = 0;
+      const provider = yield* make.pipe(
+        Effect.provide(
+          mockApi({
+            revalidateChecks: (_input, read) =>
+              read.pipe(
+                Effect.provideService(KnownWorkflowRuns, {
+                  headSha: "abc123",
+                  runs: [],
+                  unfinished: [
+                    {
+                      pullRequestNumbers: [],
+                      id: 401,
+                      name: "Queued Build",
+                      url: "https://github.com/acme/web/actions/runs/401",
+                    },
+                  ],
+                }),
+              ),
+            getPullRequestDetail: () => Effect.succeed(openDetail),
+            listHeadWorkflowRuns: () =>
+              Effect.sync(() => {
+                headRunsCalls += 1;
+                return { unfinished: [], pullRequestRuns: [] };
+              }),
+            listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+          }),
+        ),
+      );
+
+      const checks = yield* provider.getChangeRequestChecks!({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+
+      expect(headRunsCalls).toBe(0);
+      expect(checks.checks).toContainEqual({
+        name: "Queued Build",
+        status: "pending",
+        description: "This workflow run has not finished.",
+        url: "https://github.com/acme/web/actions/runs/401",
+      });
+      expect(checks.detail).toBeDefined();
+
+      const cachedProvider = yield* make.pipe(
+        Effect.provide(
+          mockApi({
+            revalidateChecks: () =>
+              Effect.succeed({
+                state: "open" as const,
+                checks: [],
+                workflowApprovalsRequired: 0,
+              }),
+          }),
+        ),
+      );
+      const cachedChecks = yield* cachedProvider.getChangeRequestChecks!({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      expect(cachedChecks.detail).toBeUndefined();
     }),
 );
 

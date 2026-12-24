@@ -4653,6 +4653,82 @@ it.effect("takes the checks of a detail read that runs, unless it fails or is to
   }),
 );
 
+it.effect(
+  "reuses a fresh detail returned by checks on the next detail read, respecting TTL, invalidation, and newer summaries",
+  () =>
+    Effect.gen(function* () {
+      let detailReads = 0;
+      const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
+      const check = { name: "CI", status: "success" as const, description: null, url: null };
+      const freshDetail = {
+        ...hostedChangeRequest("From checks"),
+        checks: [check],
+        updatedAt: "2026-07-02T00:00:00Z",
+      };
+      const service = yield* makeService({
+        projects: [
+          project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            getChangeRequest: () =>
+              Effect.sync(() => {
+                detailReads += 1;
+                return hostedChangeRequest(`Host detail #${detailReads}`);
+              }),
+            getChangeRequestChecks: () =>
+              Effect.succeed({
+                state: "open" as const,
+                checks: [check],
+                detail: freshDetail,
+              }),
+            getChangeRequestSummary: () =>
+              Effect.succeed({
+                ...hostedChangeRequest("Merged summary"),
+                state: "merged" as const,
+                updatedAt: "2026-07-02T00:00:05Z",
+                mergedAt: "2026-07-02T00:00:05Z",
+              }),
+          }),
+        ],
+      });
+
+      yield* TestClock.setTime(1_000);
+      const checked = yield* service.checks(reference);
+      expect(checked).toEqual({ state: "open", checks: [check], observedAt: 1_000 });
+
+      // Immediate detail read reuses the fresh detail captured by checks without hitting getChangeRequest.
+      const reused = yield* service.detail({ ...reference, allowStale: false });
+      expect(reused.body).toBe("From checks");
+      expect(reused.observedAt).toBe(1_000);
+      expect(detailReads).toBe(0);
+
+      // Invalidation drops the reused detail so the next detail read fetches from the host.
+      yield* service.invalidate({ reference });
+      yield* service.checks(reference);
+      yield* service.invalidate({ reference });
+      const afterInvalidate = yield* service.detail({ ...reference, allowStale: false });
+      expect(afterInvalidate.body).toBe("Host detail #1");
+      expect(detailReads).toBe(1);
+
+      // An expired checks-captured detail (> 15s) is not reused.
+      yield* service.invalidate({ reference });
+      yield* service.checks(reference);
+      yield* TestClock.adjust("16 seconds");
+      const afterExpiry = yield* service.detail({ ...reference, allowStale: false });
+      expect(afterExpiry.body).toBe("Host detail #2");
+      expect(detailReads).toBe(2);
+
+      // A newer summary (e.g. merged) prevents reusing an older open checks-captured detail.
+      yield* service.invalidate({ reference });
+      yield* service.checks(reference);
+      yield* service.summary({ ...reference, allowStale: false }, { bypassCache: true });
+      const afterMergedSummary = yield* service.detail({ ...reference, allowStale: false });
+      expect(afterMergedSummary.body).toBe("Host detail #3");
+      expect(detailReads).toBe(3);
+    }),
+);
+
 it.effect("keeps a row of a host that ignored the filters if any name of a label group holds", () =>
   Effect.gen(function* () {
     const sized = (number: number, updatedAt: string, ...names: ReadonlyArray<string>) => ({

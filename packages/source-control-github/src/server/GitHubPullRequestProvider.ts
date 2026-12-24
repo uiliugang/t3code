@@ -460,6 +460,10 @@ export const make = Effect.gen(function* () {
     );
     const existingKnown = yield* KnownWorkflowRuns;
     if (existingKnown !== null && existingKnown.headSha === headSha) {
+      if (existingKnown.unfinished !== undefined) {
+        const workflowApprovals = yield* readApprovals(null);
+        return format(workflowApprovals, existingKnown.unfinished);
+      }
       const [workflowApprovals, headRuns] = yield* Effect.zip(readApprovals(null), readHeadRuns, {
         concurrent: true,
       });
@@ -468,6 +472,39 @@ export const make = Effect.gen(function* () {
     const headRuns = yield* readHeadRuns;
     const workflowApprovals = yield* readApprovals(headRuns.pullRequestRuns);
     return format(workflowApprovals, headRuns.unfinished);
+  });
+
+  const toProviderChangeRequestDetail = (
+    input: { readonly host: string },
+    pullRequest: Effect.Success<ReturnType<typeof readChecks>>,
+  ): ProviderChangeRequestDetail => ({
+    ...pullRequest,
+    author: withAvatar(pullRequest.author, new Map<string, string>(), input.host),
+    reviewers: [
+      ...pullRequest.reviewRequestLogins.map((login) => ({
+        login,
+        name: null,
+        avatarUrl: null,
+      })),
+      ...pullRequest.reviewRequestTeams,
+    ],
+    mergeCapabilities: pullRequest.viewerAccess.mergeCapabilities,
+    viewerPermissions: {
+      ...gitHubViewerPermissions({
+        ...pullRequest.viewerAccess,
+        canUpdateBranch: pullRequest.comparison?.viewerCanUpdate === true,
+      }),
+      maintainerEdits: pullRequest.canEditMaintainerEdits,
+    },
+    baseComparison:
+      pullRequest.comparison === null || pullRequest.comparison.behindBy === null
+        ? "unknown"
+        : pullRequest.comparison.behindBy > 0
+          ? "behind"
+          : "up-to-date",
+    ...(pullRequest.comparison?.behindBy == null
+      ? {}
+      : { behindBy: pullRequest.comparison.behindBy }),
   });
 
   const asRepository = (input: {
@@ -606,45 +643,22 @@ export const make = Effect.gen(function* () {
 
     getChangeRequestChecks: (input) =>
       cli.revalidateChecks(input, readChecks(input)).pipe(
-        Effect.map(({ state, checks, workflowApprovalsRequired }) => ({
-          state,
-          checks,
-          ...(workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired }),
+        Effect.map((result) => ({
+          state: result.state,
+          checks: result.checks,
+          ...(result.workflowApprovalsRequired === undefined
+            ? {}
+            : { workflowApprovalsRequired: result.workflowApprovalsRequired }),
+          ...("viewerAccess" in result
+            ? { detail: toProviderChangeRequestDetail(input, result) }
+            : {}),
         })),
         Effect.mapError(fail("getChangeRequestChecks")),
       ),
 
     getChangeRequest: (input) =>
       readChecks(input).pipe(
-        Effect.map((pullRequest): ProviderChangeRequestDetail => ({
-          ...pullRequest,
-          author: withAvatar(pullRequest.author, new Map<string, string>(), input.host),
-          reviewers: [
-            ...pullRequest.reviewRequestLogins.map((login) => ({
-              login,
-              name: null,
-              avatarUrl: null,
-            })),
-            ...pullRequest.reviewRequestTeams,
-          ],
-          mergeCapabilities: pullRequest.viewerAccess.mergeCapabilities,
-          viewerPermissions: {
-            ...gitHubViewerPermissions({
-              ...pullRequest.viewerAccess,
-              canUpdateBranch: pullRequest.comparison?.viewerCanUpdate === true,
-            }),
-            maintainerEdits: pullRequest.canEditMaintainerEdits,
-          },
-          baseComparison:
-            pullRequest.comparison === null || pullRequest.comparison.behindBy === null
-              ? "unknown"
-              : pullRequest.comparison.behindBy > 0
-                ? "behind"
-                : "up-to-date",
-          ...(pullRequest.comparison?.behindBy == null
-            ? {}
-            : { behindBy: pullRequest.comparison.behindBy }),
-        })),
+        Effect.map((pullRequest) => toProviderChangeRequestDetail(input, pullRequest)),
         Effect.mapError(fail("getChangeRequest")),
       ),
 

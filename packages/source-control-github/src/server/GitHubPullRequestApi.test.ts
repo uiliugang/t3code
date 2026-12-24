@@ -649,6 +649,9 @@ const workflowRuns = (ids: ReadonlyArray<number>) => ({
     id,
     name: id === 10 ? "build" : `run ${id}`,
     html_url: `https://example.com/${id}`,
+    event: "pull_request",
+    status: "action_required",
+    head_branch: "feat/page",
     pull_requests: [{ number: id === 12 ? 8 : 7 }],
   })),
 });
@@ -878,7 +881,7 @@ it.effect(
             state: "open" as const,
             checks: [],
             headSha: sha,
-            workflowApprovalsRequired: known?.runs.length ?? 0,
+            workflowApprovalsRequired: known?.runs?.length ?? 0,
           };
         });
 
@@ -2875,12 +2878,12 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const read = Effect.gen(function* () {
         reads++;
         const known = yield* KnownWorkflowRuns;
-        expect(known?.runs.length ?? 0).toBe(runsChanged ? 1 : 0);
+        expect(known?.runs?.length ?? 0).toBe(runsChanged ? 1 : 0);
         return {
           state: "open" as const,
           checks: [],
           headSha: sha,
-          workflowApprovalsRequired: known?.runs.length ?? 0,
+          workflowApprovalsRequired: known?.runs?.length ?? 0,
         };
       });
       yield* revalidate(pullRequestInput, read);
@@ -2894,6 +2897,179 @@ layer("GitHubPullRequestApi.layer", (it) => {
         host: "github.com",
         token: Redacted.make("token"),
         credentialFingerprint: "same-repository-cache",
+      }),
+    ),
+  );
+
+  it.effect(
+    "revalidates cached head endpoints alongside pulls/{n} and recovers cleanly when head SHA moves",
+    () =>
+      Effect.gen(function* () {
+        const firstSha = "a".repeat(40);
+        const secondSha = "b".repeat(40);
+        let currentSha = firstSha;
+        let round = 0;
+        let reads = 0;
+        const warmEndpointStarted = yield* Deferred.make<void>();
+
+        mockedExecute.mockImplementation((call) =>
+          Effect.gen(function* () {
+            if (call.kind !== "rest") return yield* Effect.die("Expected REST");
+            if (call.path.endsWith("/pulls/7")) {
+              if (round === 2) {
+                yield* Deferred.await(warmEndpointStarted);
+                return output("", false, false, {}, 304);
+              }
+              if (call.ifNoneMatch && currentSha === secondSha && round === 4) {
+                return output("", false, false, {}, 304);
+              }
+              return output(
+                encodeJson({
+                  head: { sha: currentSha, repo: { id: 1 } },
+                  base: { repo: { id: 1 } },
+                }),
+                false,
+                false,
+                { etag: `pull-${currentSha}` },
+              );
+            }
+            if (round === 2) {
+              yield* Deferred.succeed(warmEndpointStarted, undefined);
+              return output("", false, false, {}, 304);
+            }
+            if (round === 3 && call.path.includes(firstSha)) {
+              return yield* new GitHubRequestPolicy.GitHubApiNotFoundError({
+                host: "github.com",
+                operation: "revalidateChecks",
+              });
+            }
+            if (call.ifNoneMatch && call.path.includes(currentSha)) {
+              return output("", false, false, {}, 304);
+            }
+            const body = call.path.includes("actions/runs?") ? { workflow_runs: [] } : {};
+            return output(encodeJson(body), false, false, { etag: `ep-${currentSha}` });
+          }),
+        );
+
+        const revalidate = yield* makeChecksRevalidator;
+        const read = Effect.sync(() => {
+          reads++;
+          return {
+            state: "open" as const,
+            checks: [],
+            headSha: currentSha,
+            workflowApprovalsRequired: 0,
+          };
+        });
+
+        round = 1;
+        yield* revalidate(pullRequestInput, read);
+        expect(reads).toBe(1);
+
+        // Round 2 only resolves if check endpoints start while pulls/7 is still in flight.
+        round = 2;
+        yield* revalidate(pullRequestInput, read);
+        expect(reads).toBe(1);
+
+        // Round 3 moves head SHA while the speculative old-SHA check endpoint 404s.
+        round = 3;
+        currentSha = secondSha;
+        yield* revalidate(pullRequestInput, read);
+        expect(reads).toBe(2);
+
+        // Round 4 confirms revalidation stayed enabled and hits 304 on the new head SHA.
+        round = 4;
+        yield* revalidate(pullRequestInput, read);
+        expect(reads).toBe(2);
+      }).pipe(
+        Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+          host: "github.com",
+          token: Redacted.make("token"),
+          credentialFingerprint: "parallel-head-revalidation",
+        }),
+      ),
+  );
+
+  it.effect("revalidates all head workflow runs and separates PR runs from unfinished runs", () =>
+    Effect.gen(function* () {
+      const sha = "c".repeat(40);
+      let observedKnown: Effect.Success<typeof KnownWorkflowRuns> = null;
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind !== "rest") return Effect.die("Expected REST");
+        if (call.path.endsWith("/pulls/7")) {
+          return Effect.succeed(
+            output(
+              encodeJson({ head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }),
+              false,
+              false,
+              {
+                etag: "pull",
+              },
+            ),
+          );
+        }
+        if (call.path.includes("actions/runs?")) {
+          expect(call.path).not.toContain("event=pull_request");
+          return Effect.succeed(
+            output(
+              encodeJson({
+                workflow_runs: [
+                  {
+                    id: 10,
+                    name: "PR CI",
+                    html_url: "https://example.com/10",
+                    event: "pull_request",
+                    status: "completed",
+                    conclusion: "action_required",
+                    head_branch: "feat/page",
+                    pull_requests: [{ number: 7 }],
+                  },
+                  {
+                    id: 11,
+                    name: "Push Build",
+                    html_url: "https://example.com/11",
+                    event: "push",
+                    status: "queued",
+                    head_branch: "feat/page",
+                    pull_requests: [],
+                  },
+                ],
+              }),
+              false,
+              false,
+              { etag: "runs" },
+            ),
+          );
+        }
+        return Effect.succeed(output(encodeJson({}), false, false, { etag: "other" }));
+      });
+
+      const revalidate = yield* makeChecksRevalidator;
+      yield* revalidate(
+        pullRequestInput,
+        Effect.gen(function* () {
+          observedKnown = yield* KnownWorkflowRuns;
+          return { state: "open" as const, checks: [], headSha: sha, workflowApprovalsRequired: 0 };
+        }),
+      );
+
+      expect(observedKnown).toEqual({
+        headSha: sha,
+        runs: [expect.objectContaining({ id: 10, event: "pull_request" })],
+        unfinished: [
+          {
+            pullRequestNumbers: [],
+            id: 11,
+            name: "Push Build",
+            url: "https://example.com/11",
+          },
+        ],
+      });
+    }).pipe(
+      Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+        host: "github.com",
+        token: Redacted.make("token"),
+        credentialFingerprint: "all-head-runs",
       }),
     ),
   );
@@ -2959,7 +3135,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
             state: "open" as const,
             checks: [],
             headSha: sha,
-            workflowApprovalsRequired: known?.runs.length ?? 0,
+            workflowApprovalsRequired: known?.runs?.length ?? 0,
           };
         });
 

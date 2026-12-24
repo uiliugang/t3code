@@ -1297,6 +1297,31 @@ export interface GitHubHeadWorkflowRuns {
   readonly pullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null;
 }
 
+export function toUnfinishedWorkflowRuns(
+  runs: ReadonlyArray<KnownWorkflowRun>,
+): ReadonlyArray<GitHubWorkflowRunApproval> {
+  return runs
+    .filter((run) => UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? ""))
+    .map((run) => ({
+      pullRequestNumbers: run.pull_requests?.map((pr) => pr.number) ?? [],
+      id: run.id,
+      name: trimmed(run.name) ?? `Workflow run ${run.id}`,
+      url: trimmed(run.html_url),
+    }));
+}
+
+export function extractPullRequestWorkflowRuns(
+  runs: ReadonlyArray<KnownWorkflowRun>,
+): ReadonlyArray<KnownWorkflowRun> | null {
+  const complete = runs.every(
+    (run) =>
+      typeof run.event === "string" &&
+      (run.event !== "pull_request" ||
+        (typeof run.head_branch === "string" && typeof run.status === "string")),
+  );
+  return complete ? runs.filter((run) => run.event === "pull_request") : null;
+}
+
 /** Workflow runs on a head commit, keeping complete `pull_request` runs for approval checks. */
 export function decodeHeadWorkflowRunsJson(
   raw: string,
@@ -1305,26 +1330,12 @@ export function decodeHeadWorkflowRunsJson(
   if (!Result.isSuccess(decoded)) return Result.fail(decoded.failure);
   const runs = decoded.success.workflow_runs;
   const totalCount = decoded.success.total_count;
-  const unfinished = runs
-    .filter((run) => UNFINISHED_WORKFLOW_RUN_STATUSES.has(run.status ?? ""))
-    .map((run) => ({
-      pullRequestNumbers: run.pull_requests?.map((pr) => pr.number) ?? [],
-      id: run.id,
-      name: trimmed(run.name) ?? `Workflow run ${run.id}`,
-      url: trimmed(run.html_url),
-    }));
-  const complete =
+  const completePage =
     runs.length < HEAD_WORKFLOW_RUNS_PAGE_SIZE &&
-    (totalCount === undefined || (totalCount >= 0 && totalCount <= runs.length)) &&
-    runs.every(
-      (run) =>
-        typeof run.event === "string" &&
-        (run.event !== "pull_request" ||
-          (typeof run.head_branch === "string" && typeof run.status === "string")),
-    );
+    (totalCount === undefined || (totalCount >= 0 && totalCount <= runs.length));
   return Result.succeed({
-    unfinished,
-    pullRequestRuns: complete ? runs.filter((run) => run.event === "pull_request") : null,
+    unfinished: toUnfinishedWorkflowRuns(runs),
+    pullRequestRuns: completePage ? extractPullRequestWorkflowRuns(runs) : null,
   });
 }
 

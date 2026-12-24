@@ -3223,28 +3223,37 @@ const make = Effect.gen(function* () {
       ) => Effect.Effect<PullRequestDetail["defaultReviewers"], never>)
     | undefined;
 
-  const detailUncached: PullRequestService["Service"]["detail"] = (input) =>
+  const detailUncached = (
+    input: PullRequestRef,
+    prefetched?: {
+      readonly value: ProviderChangeRequestDetail;
+      readonly observedAt: number;
+    },
+  ): Effect.Effect<PullRequestDetail, PullRequestError> =>
     requireProject(input).pipe(
       // This read's answer is held for the detail TTL, so it has to be the host's: a provider's
       // own copy can be nearly as old again, kept warm by the checks reads that share it.
-      Effect.tap(
-        (project) =>
-          project.api.forgetChangeRequestReads?.({
-            repository: project.repository,
-            number: input.number,
-          }) ?? Effect.void,
+      Effect.tap((project) =>
+        prefetched !== undefined
+          ? Effect.void
+          : (project.api.forgetChangeRequestReads?.({
+              repository: project.repository,
+              number: input.number,
+            }) ?? Effect.void),
       ),
       Effect.flatMap((project) =>
         Effect.all(
           [
-            project.api
-              .getChangeRequest({
-                cwd: project.project.workspaceRoot,
-                repository: project.repository,
-                host: project.host,
-                number: input.number,
-              })
-              .pipe(Effect.mapError(toPullRequestError("detail")), observeRead),
+            prefetched !== undefined
+              ? Effect.succeed(prefetched)
+              : project.api
+                  .getChangeRequest({
+                    cwd: project.project.workspaceRoot,
+                    repository: project.repository,
+                    host: project.host,
+                    number: input.number,
+                  })
+                  .pipe(Effect.mapError(toPullRequestError("detail")), observeRead),
             viewerOf(project),
           ],
           { concurrency: 2 },
@@ -4960,6 +4969,44 @@ const make = Effect.gen(function* () {
         ...(workflowApprovalsRequired === undefined ? {} : { workflowApprovalsRequired }),
       };
     });
+  const freshChecksDetails = new Map<
+    string,
+    {
+      readonly value: ProviderChangeRequestDetail;
+      readonly observedAt: number;
+    }
+  >();
+  const recordFreshChecksDetail = (
+    key: string,
+    value: ProviderChangeRequestDetail,
+    observedAt: number,
+  ) => {
+    freshChecksDetails.delete(key);
+    if (freshChecksDetails.size >= DETAIL_CACHE_CAPACITY) {
+      const oldest = freshChecksDetails.keys().next().value;
+      if (oldest !== undefined) freshChecksDetails.delete(oldest);
+    }
+    freshChecksDetails.set(key, { value, observedAt });
+  };
+  const takeFreshChecksDetail = (key: string) => {
+    const held = freshChecksDetails.get(key);
+    if (held === undefined) return undefined;
+    freshChecksDetails.delete(key);
+    if (clock.currentTimeMillisUnsafe() - held.observedAt > Duration.toMillis(CHECKS_CACHE_TTL)) {
+      return undefined;
+    }
+    if (
+      !supersedesReading(lastGoodSummary.peek(key), {
+        state: held.value.state,
+        isDraft: held.value.isDraft,
+        updatedAt: held.value.updatedAt,
+        observedAt: held.observedAt,
+      })
+    ) {
+      return undefined;
+    }
+    return held;
+  };
   const checksCache = yield* Cache.makeWith(
     (key: string) => {
       const input = refOfCacheKey(key);
@@ -4977,11 +5024,19 @@ const make = Effect.gen(function* () {
                 .pipe(
                   Effect.mapError(toPullRequestError("checks")),
                   observeRead,
-                  Effect.map(({ value, observedAt }): HeldChecks => ({
-                    ...value,
-                    checks: value.checks.map(({ nativeId: _, ...check }) => check),
-                    observedAt,
-                  })),
+                  Effect.map(({ value, observedAt }): HeldChecks => {
+                    if (value.detail !== undefined) {
+                      recordFreshChecksDetail(key, value.detail, observedAt);
+                    }
+                    return {
+                      state: value.state,
+                      checks: value.checks.map(({ nativeId: _, ...check }) => check),
+                      observedAt,
+                      ...(value.workflowApprovalsRequired === undefined
+                        ? {}
+                        : { workflowApprovalsRequired: value.workflowApprovalsRequired }),
+                    };
+                  }),
                   (read) => orChecksOfRunningDetail(project.api.kind, key, read),
                 ),
         ),
@@ -5063,7 +5118,7 @@ const make = Effect.gen(function* () {
     (key: string) => {
       const statsKey = statsCacheKey(key);
       const ref = refOfCacheKey(key);
-      return detailUncached(ref).pipe(
+      return detailUncached(ref, takeFreshChecksDetail(key)).pipe(
         Effect.tap(
           Effect.fn("PullRequestService.recordDetailStats")(function* (value: PullRequestDetail) {
             if (
@@ -5719,6 +5774,7 @@ const make = Effect.gen(function* () {
     );
     yield* forgetProviderReads();
     yield* readCache.invalidate(EVERY_READ_SCOPE);
+    freshChecksDetails.clear();
     if (Option.isSome(meituanCache)) {
       yield* meituanCache.value.invalidateNonTerminal(["pr", "pr_branch"]);
     }
@@ -5753,6 +5809,7 @@ const make = Effect.gen(function* () {
     // The epochs below move only this project's repositories, and the pull request a turn
     // edited with the host's CLI can be in any other, also one this project has no remote for.
     yield* Cache.invalidateAll(detailCache);
+    freshChecksDetails.clear();
     const indexFresh = yield* isWorkspaceRepoIndexFresh();
     const affectedProjectIds = new Set<ProjectId>([projectId]);
     const repositories: Array<PullRequestRefreshRepository> = [];
@@ -5886,10 +5943,10 @@ const make = Effect.gen(function* () {
       host: project.host,
       number: input.number,
     };
-    const { checks } = yield* (
+    const checks = yield* (
       project.api.getChangeRequestChecks === undefined
-        ? project.api.getChangeRequest(ref)
-        : project.api.getChangeRequestChecks(ref)
+        ? project.api.getChangeRequest(ref).pipe(Effect.map((value) => value.checks))
+        : project.api.getChangeRequestChecks(ref).pipe(Effect.map((value) => value.checks))
     ).pipe(Effect.mapError(toPullRequestError(operation)));
     const named = input.check?.trim().toLowerCase();
     const matches =
