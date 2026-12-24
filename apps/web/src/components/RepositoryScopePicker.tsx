@@ -202,19 +202,17 @@ export function RepositoryScopePicker({
       if (resolvedScratch === null) {
         if (targetEnvId === null || creatingScratch) return;
         setCreatingScratch(true);
-        try {
-          const opened = await openScratchProject(targetEnvId);
-          if (opened === null) return;
-          onConfirm({
-            projectRef: scopeProjectRef(opened.environmentId, opened.id),
-            selectedProjectIds: null,
-            initialScratchTagIds: intent.initialScratchTagIds,
-          });
-          onOpenChange(false);
-          return;
-        } finally {
+        const opened = await openScratchProject(targetEnvId).finally(() => {
           setCreatingScratch(false);
-        }
+        });
+        if (opened === null) return;
+        onConfirm({
+          projectRef: scopeProjectRef(opened.environmentId, opened.id),
+          selectedProjectIds: null,
+          initialScratchTagIds: intent.initialScratchTagIds,
+        });
+        onOpenChange(false);
+        return;
       }
       onConfirm({
         projectRef: scopeProjectRef(resolvedScratch.environmentId, resolvedScratch.id),

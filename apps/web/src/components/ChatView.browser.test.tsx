@@ -1366,7 +1366,7 @@ it("clicking the open thread's sidebar row again keeps the composer ready to typ
   const betaRow = page.elementLocator(
     await vi.waitFor(() => {
       const row = document.querySelector<HTMLElement>(
-        `[role="button"][data-sidebar-row="${betaKey}"]`,
+        `[data-thread-item="${betaKey}"] [role="button"][data-sidebar-row]`,
       );
       expect(row).not.toBeNull();
       return row!;
@@ -1404,7 +1404,7 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   const betaRow = page.elementLocator(
     await vi.waitFor(() => {
       const row = document.querySelector<HTMLElement>(
-        `[role="button"][data-sidebar-row="${betaKey}"]`,
+        `[data-thread-item="${betaKey}"] [role="button"][data-sidebar-row]`,
       );
       expect(row).not.toBeNull();
       return row!;
@@ -1423,7 +1423,9 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   await userEvent.keyboard("{F2}");
   editor.element().removeEventListener("keydown", recordKey);
   await vi.waitFor(() =>
-    expect(document.querySelector(`[data-sidebar-row="${betaKey}"] input`)).toHaveFocus(),
+    expect(
+      document.querySelector(`[data-thread-item="${betaKey}"] [data-sidebar-row] input`),
+    ).toHaveFocus(),
   );
   // The focused surface (a terminal, when one has focus) must not also receive the F2.
   expect(focusedKeys).toEqual([]);

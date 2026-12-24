@@ -967,11 +967,8 @@ export const make = Effect.gen(function* () {
         ...(existing.value.workspaceConfig?.roots.map((root) => root.sourcePath) ?? []),
       ]);
       const nextIsMultiRoot = isMultiRootConfig(input.workspaceConfig);
-      const prevIsMultiRoot = isMultiRootConfig(existing.value.workspaceConfig);
       const requestedSourcePath = nextIsMultiRoot
-        ? prevIsMultiRoot
-          ? undefined
-          : managedMultiRootWorkspaceRoot(input.projectId)
+        ? input.workspaceRoot
         : (input.workspaceConfig?.roots[0]?.sourcePath ?? input.workspaceRoot);
       if (requestedSourcePath !== undefined && requestedSourcePath !== previousRoot) {
         yield* rejectWindowsWorkspacePath(input.projectId, requestedSourcePath);
@@ -981,20 +978,15 @@ export const make = Effect.gen(function* () {
           ? undefined
           : yield* normalizeWorkspaceConfig(input.projectId, input.workspaceConfig, previousRoots);
       const requestedRoot =
-        workspaceConfig === undefined
+        workspaceConfig === undefined || isMultiRootConfig(workspaceConfig)
           ? input.workspaceRoot
-          : isMultiRootConfig(workspaceConfig)
-            ? prevIsMultiRoot
-              ? undefined
-              : managedMultiRootWorkspaceRoot(input.projectId)
-            : workspaceConfig.roots[0]?.sourcePath;
+          : workspaceConfig.roots[0]?.sourcePath;
       const workspaceRoot =
         requestedRoot === undefined
           ? previousRoot
           : yield* normalizeWorkspaceRoot({
               projectId: input.projectId,
               workspaceRoot: requestedRoot,
-              createIfMissing: isMultiRootConfig(workspaceConfig) && !prevIsMultiRoot,
             });
       if (workspaceRoot !== previousRoot) {
         const shell = yield* threadProjections.getShellSnapshot().pipe(

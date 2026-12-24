@@ -1125,11 +1125,15 @@ describe("ThreadTitleRegenerationService", () => {
         const releaseAi = yield* Deferred.make<void>();
         let callIndex = 0;
 
+        const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+          prefix: "t3-scratch-ai-tagging-",
+        }).pipe(Layer.provide(NodeServices.layer), Layer.orDie);
         const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
           { name: "scratch-ai-tagging" },
           ProviderAdapterRegistry.layerFromAdapters([adapter]),
           {
             databaseLayer: layerDatabase,
+            serverConfigLayer: layerServerConfig,
             runEffectWorker: false,
             textGeneration: {
               generateThreadTitle: () => {
@@ -1154,6 +1158,7 @@ describe("ThreadTitleRegenerationService", () => {
         const createdAt = "2026-12-24T00:00:00.000Z";
         const layer = Layer.mergeAll(
           layerOrchestrator.pipe(Layer.provideMerge(layerTags)),
+          layerServerConfig,
           ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
           EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
           layerDatabase,

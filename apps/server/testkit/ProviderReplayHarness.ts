@@ -200,6 +200,8 @@ export interface ProviderReplayLayerOptions {
     SqlClient.SqlClient,
     MigrationError | PlatformError.PlatformError | SqlError
   >;
+  /** Optional shared ServerConfig layer when a test needs to inspect the harness's baseDir/attachmentsDir. */
+  readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
   /** Runs the effect worker's daemon; tests that leave it off claim work with `runOnce`. */
   readonly runEffectWorker?: boolean;
   readonly recoverOnStartup?: boolean;
@@ -286,10 +288,12 @@ export function layerWithRegistry<Error>(
   >,
   options: ProviderReplayLayerOptions = {},
 ) {
-  const layerServerConfig = Layer.effect(
-    ServerConfig.ServerConfig,
-    makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
-  ).pipe(Layer.provide(NodeServices.layer));
+  const layerServerConfig =
+    options.serverConfigLayer ??
+    Layer.effect(
+      ServerConfig.ServerConfig,
+      makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
+    ).pipe(Layer.provide(NodeServices.layer));
   // A thread without a worktree would otherwise fall back to process.cwd(), so checkpoints
   // would run git against the checkout running the tests and race its other users.
   const layerScenarioWorkspacePolicy = Layer.effect(
@@ -462,7 +466,6 @@ export function layerWithRegistry<Error>(
     Layer.provide(ProviderTurnStartServiceTestkit.layer),
     Layer.provide(layerTerminalManager),
     Layer.provide(layerReplaySupport),
-    Layer.provideMerge(layerServerConfig),
     Layer.provide(options.databaseLayer ?? SqlitePersistence.layerMemory),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
