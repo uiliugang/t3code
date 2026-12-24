@@ -8,6 +8,7 @@ import {
   OrchestrationV2AppThread,
   ProjectId,
   ProviderInstanceId,
+  resolveWorkspaceCwd,
   RuntimeMode,
   ThreadId,
   type WorkspaceCheckoutIdentity,
@@ -533,8 +534,8 @@ export const layerFromProjectStore: Layer.Layer<
             });
           }
           if (
-            workspace.bindings.some((binding) => binding.accessIntent === "read_only") ||
-            !workspace.bindings.some((binding) => binding.rootId === workspace.primaryRootId)
+            workspace.bindings.length === 0 ||
+            workspace.bindings.some((binding) => binding.accessIntent === "read_only")
           ) {
             return yield* new RuntimePolicyResolveError({
               projectId: input.thread.projectId,
@@ -544,9 +545,9 @@ export const layerFromProjectStore: Layer.Layer<
           }
         }
         const cwd =
-          input.thread.workspace?.bindings.find(
-            (binding) => binding.rootId === input.thread.workspace?.primaryRootId,
-          )?.executionPath ??
+          (input.thread.workspace === undefined
+            ? undefined
+            : resolveWorkspaceCwd(input.thread.workspace)) ??
           input.thread.worktreePath ??
           input.thread.projectWorkspaceRoot ??
           (yield* projects.get(input.thread.projectId).pipe(

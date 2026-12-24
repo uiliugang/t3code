@@ -221,12 +221,13 @@ const make = Effect.gen(function* () {
                 accessIntent: "write" as const,
               },
             ];
-            const primaryRootId = project.workspaceConfig?.primaryRootId ?? roots[0]!.id;
             const savedSources = server.issueProjectSources[project.id];
             let repositoryKind = repositoryIssueKind(project.repositoryIdentity);
             const exportedRoots = yield* Effect.forEach(roots, (root) =>
               Effect.gen(function* () {
-                const refresh = root.id === primaryRootId && Boolean(savedSources?.length);
+                const isSingleOrMatchesRoot =
+                  roots.length === 1 || root.sourcePath === project.workspaceRoot;
+                const refresh = isSingleOrMatchesRoot && Boolean(savedSources?.length);
                 const snapshotIdentity =
                   root.sourcePath === project.workspaceRoot ? project.repositoryIdentity : null;
                 const resolved = yield* identities.resolve(root.sourcePath, {
@@ -244,7 +245,9 @@ const make = Effect.gen(function* () {
                     : {}),
                 });
                 const identity = resolved ?? (!refresh ? snapshotIdentity : null);
-                if (root.id === primaryRootId) repositoryKind = repositoryIssueKind(identity);
+                if (isSingleOrMatchesRoot && repositoryKind === undefined) {
+                  repositoryKind = repositoryIssueKind(identity);
+                }
                 const directory = identity?.rootPath
                   ? relativeDirectory(
                       yield* physicalPath(identity.rootPath),
@@ -290,7 +293,6 @@ const make = Effect.gen(function* () {
                 ),
                 workspace: {
                   grouped: project.workspaceConfig !== undefined,
-                  primaryRootId,
                   roots: exportedRoots,
                 },
               },
@@ -454,10 +456,7 @@ const make = Effect.gen(function* () {
             };
           }),
         );
-        const primaryIndex = definition.workspace.roots.findIndex(
-          (root) => root.id === definition.workspace.primaryRootId,
-        );
-        const primary = roots[primaryIndex]!;
+        const primary = roots[0]!;
         const previous = yield* projects.getById(state.projectId);
         let project: Project;
         if (Option.isSome(previous)) {
@@ -471,10 +470,13 @@ const make = Effect.gen(function* () {
                 (candidate.workspaceConfig !== undefined) !== grouped
               )
                 return false;
-              if ((yield* physicalPath(candidate.workspaceRoot)) !== primary.sourcePath)
-                return false;
               const existingRoots = candidate.workspaceConfig?.roots;
-              if (!existingRoots) return roots.length === 1;
+              if (!existingRoots) {
+                return (
+                  roots.length === 1 &&
+                  (yield* physicalPath(candidate.workspaceRoot)) === primary.sourcePath
+                );
+              }
               const resolvedRoots = yield* Effect.forEach(existingRoots, (root) =>
                 physicalPath(root.sourcePath).pipe(
                   Effect.map((sourcePath) => ({ ...root, sourcePath })),
@@ -497,7 +499,7 @@ const make = Effect.gen(function* () {
               projectId: state.projectId,
               title: definition.name,
               workspaceRoot: primary.sourcePath,
-              ...(grouped ? { workspaceConfig: { primaryRootId: primary.id, roots } } : {}),
+              ...(grouped ? { workspaceConfig: { roots } } : {}),
             }));
           if (project.id !== state.projectId)
             yield* update(id, (entry) => ({
@@ -534,7 +536,6 @@ const make = Effect.gen(function* () {
             : {}),
         }));
         const desiredWorkspace = {
-          primaryRootId: desiredRoots[primaryIndex]!.id,
           roots: desiredRoots,
         };
         if (

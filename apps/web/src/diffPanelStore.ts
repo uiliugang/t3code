@@ -2,6 +2,7 @@ import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/sta
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  resolveWorkspaceSummaryBinding,
   trimAsciiWhitespace,
   type ExecutionResourceId,
   type RunId,
@@ -355,24 +356,23 @@ export function selectThreadDiffPanelSelection(
 
 export function resolveThreadWorkspaceRepository(
   workspace:
-    | Pick<ThreadWorkspaceRevision, "bindings" | "primaryRootId" | "resources">
+    | Pick<ThreadWorkspaceRevision, "bindings" | "primaryRootId" | "containerPath" | "resources">
     | null
     | undefined,
   selectedResourceId: ExecutionResourceId | undefined,
 ): WorkspaceExecutionResource | undefined {
   if (!workspace) return undefined;
-  const primaryResourceId = workspace.bindings.find(
-    (binding) => binding.rootId === workspace.primaryRootId,
-  )?.resourceId;
+  const summaryResourceId = resolveWorkspaceSummaryBinding(workspace)?.resourceId;
   return (
     workspace.resources.find((resource) => resource.id === selectedResourceId) ??
-    workspace.resources.find((resource) => resource.id === primaryResourceId)
+    workspace.resources.find((resource) => resource.id === summaryResourceId) ??
+    workspace.resources[0]
   );
 }
 
 export function resolveWorkspaceRepositoryIdForPath(
   workspace:
-    | Pick<ThreadWorkspaceRevision, "bindings" | "primaryRootId" | "resources">
+    | Pick<ThreadWorkspaceRevision, "bindings" | "primaryRootId" | "containerPath" | "resources">
     | null
     | undefined,
   path: string | null | undefined,
@@ -384,8 +384,7 @@ export function resolveWorkspaceRepositoryIdForPath(
       )
     : undefined;
   if (matched) return matched.id;
-  return workspace.bindings.find((binding) => binding.rootId === workspace.primaryRootId)
-    ?.resourceId;
+  return resolveWorkspaceSummaryBinding(workspace)?.resourceId ?? workspace.resources[0]?.id;
 }
 
 function repositoryDiffKey(ref: ScopedThreadRef, resourceId?: ExecutionResourceId): string {

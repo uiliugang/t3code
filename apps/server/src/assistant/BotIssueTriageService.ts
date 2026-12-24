@@ -1399,29 +1399,54 @@ const make = Effect.gen(function* () {
     const startFromOrigin = projectSettings.newWorktreesStartFromOrigin;
     if (projectShell.workspaceConfig !== undefined) {
       const config = projectShell.workspaceConfig;
-      const primaryRoot =
-        config.roots.find((root) => root.id === config.primaryRootId) ?? config.roots[0];
-      const configuredBaseRef = primaryRoot?.defaultBaseRef?.trim();
-      let baseRef = configuredBaseRef;
-      if (baseRef === undefined || baseRef.length === 0) {
-        const resolved =
-          primaryRoot !== undefined && Option.isSome(git)
+      const selectedRoots = config.roots.filter((root) => root.defaultSelected);
+      if (selectedRoots.length === 1) {
+        const singleRoot = selectedRoots[0]!;
+        const configuredBaseRef = singleRoot.defaultBaseRef?.trim();
+        let baseRef = configuredBaseRef;
+        if (baseRef === undefined || baseRef.length === 0) {
+          const resolved = Option.isSome(git)
             ? yield* resolveDefaultWorktreeBaseRef(
                 git.value,
-                primaryRoot.sourcePath,
+                singleRoot.sourcePath,
                 projectSettings,
               )
             : null;
-        baseRef = resolved ?? "HEAD";
+          baseRef = resolved ?? "HEAD";
+        }
+        return {
+          workspaceStrategy: {
+            type: "worktree",
+            baseRef,
+            startFromOrigin,
+          } satisfies ThreadLaunchService.ThreadLaunchWorkspaceStrategy,
+          mainBranchCheck: { cwd: singleRoot.sourcePath, baseRef },
+        };
+      }
+      const baseRefByRootId: Record<string, string> = {};
+      for (const root of selectedRoots) {
+        const configuredBaseRef = root.defaultBaseRef?.trim();
+        if (configuredBaseRef && configuredBaseRef.length > 0) {
+          baseRefByRootId[root.id] = configuredBaseRef;
+        } else if (Option.isSome(git)) {
+          const resolved = yield* resolveDefaultWorktreeBaseRef(
+            git.value,
+            root.sourcePath,
+            projectSettings,
+          );
+          baseRefByRootId[root.id] = resolved ?? "HEAD";
+        } else {
+          baseRefByRootId[root.id] = "HEAD";
+        }
       }
       return {
         workspaceStrategy: {
           type: "worktree",
-          baseRef,
+          baseRef: "HEAD",
+          baseRefByRootId,
           startFromOrigin,
         } satisfies ThreadLaunchService.ThreadLaunchWorkspaceStrategy,
-        mainBranchCheck:
-          primaryRoot === undefined ? null : { cwd: primaryRoot.sourcePath, baseRef },
+        mainBranchCheck: null,
       };
     }
     if (nonGit) {

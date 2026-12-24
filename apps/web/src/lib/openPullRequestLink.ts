@@ -1,7 +1,12 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
-import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
+import {
+  resolveWorkspaceSummaryBinding,
+  type EnvironmentId,
+  type ProjectId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { type MouseEvent } from "react";
@@ -251,10 +256,12 @@ export function useOpenChangeRequestLink(
         if (pathChanged) leftThread = true;
       });
       const workspace = commitThread.workspace;
-      const primaryResourceId = workspace?.bindings.find(
-        (binding) => binding.rootId === workspace.primaryRootId,
-      )?.resourceId;
-      const repository = workspace?.resources.find((resource) => resource.id === primaryResourceId);
+      const summaryResourceId = workspace
+        ? resolveWorkspaceSummaryBinding(workspace)?.resourceId
+        : undefined;
+      const repository =
+        workspace?.resources.find((resource) => resource.id === summaryResourceId) ??
+        workspace?.resources[0];
       const resourceId = repository?.id;
       const selectedRepository =
         useDiffPanelStore.getState().selectedRepositoryByThreadKey[

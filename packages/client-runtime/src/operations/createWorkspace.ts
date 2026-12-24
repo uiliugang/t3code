@@ -31,7 +31,6 @@ export function workspaceCreationError(
   input: {
     title: string;
     roots: readonly ProjectWorkspaceRoot[];
-    primaryRootId: WorkspaceRootId;
   },
   t: UiTranslator = translateUi.bind(null, "en"),
 ): string | null {
@@ -47,8 +46,6 @@ export function workspaceCreationError(
     input.roots.length
   )
     return t("Choose each repository directory only once.");
-  if (!input.roots.some((root) => root.id === input.primaryRootId))
-    return t("Choose a primary repository.");
   return null;
 }
 
@@ -56,7 +53,6 @@ export function workspaceCreateInput(input: {
   projectId: ProjectId;
   title: string;
   roots: readonly ProjectWorkspaceRoot[];
-  primaryRootId: WorkspaceRootId;
 }): CreateProjectInput {
   const error = workspaceCreationError(input);
   if (error) throw new Error(error);
@@ -70,8 +66,8 @@ export function workspaceCreateInput(input: {
   return {
     projectId: input.projectId,
     title: input.title.trim(),
-    workspaceRoot: roots.find((root) => root.id === input.primaryRootId)!.sourcePath,
-    workspaceConfig: { primaryRootId: input.primaryRootId, roots },
+    workspaceRoot: roots[0]!.sourcePath,
+    workspaceConfig: { roots },
     createWorkspaceRootIfMissing: false,
     defaultModelSelection: null,
   };
@@ -115,7 +111,6 @@ function uniqueAlias(baseAlias: string, sourcePath: string, used: Set<string>): 
 
 export interface FlattenedProjectRoots {
   readonly roots: readonly ProjectWorkspaceRoot[];
-  readonly primaryRootId: WorkspaceRootId;
 }
 
 export function buildRootsFromSelectedProjects(
@@ -141,7 +136,6 @@ export function buildRootsFromSelectedProjects(
   const rootIndexByPath = new Map<string, number>();
   const usedAliases = new Set<string>();
   const roots: ProjectWorkspaceRoot[] = [];
-  let primaryRootId: WorkspaceRootId | null = null;
 
   for (const project of selectedProjects) {
     const projectSetupScript = includeSetupScripts
@@ -160,11 +154,6 @@ export function buildRootsFromSelectedProjects(
           ...(projectSetupScript ? { setupScript: projectSetupScript } : {}),
         },
       ] satisfies readonly ProjectWorkspaceRoot[]);
-    const preferredPrimarySourcePath = project.workspaceConfig
-      ? project.workspaceConfig.roots.find(
-          (root) => root.id === project.workspaceConfig?.primaryRootId,
-        )?.sourcePath
-      : project.workspaceRoot;
 
     for (const candidate of sourceRoots) {
       const normalizedPath = normalizeProjectPathForComparison(candidate.sourcePath);
@@ -174,13 +163,6 @@ export function buildRootsFromSelectedProjects(
         const existing = roots[existingIndex]!;
         if (candidate.accessIntent === "read_only") {
           roots[existingIndex] = { ...existing, accessIntent: "read_only" };
-        }
-        if (
-          primaryRootId === null &&
-          preferredPrimarySourcePath &&
-          normalizeProjectPathForComparison(preferredPrimarySourcePath) === normalizedPath
-        ) {
-          primaryRootId = existing.id;
         }
         continue;
       }
@@ -211,21 +193,11 @@ export function buildRootsFromSelectedProjects(
         ...(candidate.defaultBaseRef ? { defaultBaseRef: candidate.defaultBaseRef } : {}),
         ...(setupScript ? { setupScript } : {}),
       });
-      if (
-        primaryRootId === null &&
-        preferredPrimarySourcePath &&
-        normalizeProjectPathForComparison(preferredPrimarySourcePath) === normalizedPath
-      ) {
-        primaryRootId = id;
-      }
     }
   }
 
   if (roots.length === 0) return null;
-  return {
-    roots,
-    primaryRootId: primaryRootId ?? roots[0]!.id,
-  };
+  return { roots };
 }
 
 function deriveAutoGroupTitle(roots: readonly Pick<ProjectWorkspaceRoot, "alias">[]): string {
@@ -248,13 +220,11 @@ function deriveAutoGroupTitle(roots: readonly Pick<ProjectWorkspaceRoot, "alias"
 export function deriveAdhocGroupLogicalKey(
   environmentId: EnvironmentId,
   roots: readonly Pick<ProjectWorkspaceRoot, "sourcePath">[],
-  primarySourcePath: string,
 ): string {
-  const normalizedPrimary = normalizeProjectPathForComparison(primarySourcePath);
   const sortedPaths = roots
     .map((root) => normalizeProjectPathForComparison(root.sourcePath))
     .sort();
-  return `${environmentId}:adhoc-group:${JSON.stringify([normalizedPrimary, sortedPaths])}`;
+  return `${environmentId}:adhoc-group:${JSON.stringify(sortedPaths)}`;
 }
 
 function findMatchingGroupProject<T extends GroupableProject>(
@@ -265,9 +235,6 @@ function findMatchingGroupProject<T extends GroupableProject>(
   const targetRoots = new Map(
     flattened.roots.map((root) => [normalizeProjectPathForComparison(root.sourcePath), root]),
   );
-  const primaryRoot = flattened.roots.find((root) => root.id === flattened.primaryRootId);
-  if (!primaryRoot) return null;
-  const targetPrimaryPath = normalizeProjectPathForComparison(primaryRoot.sourcePath);
 
   for (const project of projects) {
     if (
@@ -282,15 +249,6 @@ function findMatchingGroupProject<T extends GroupableProject>(
       (root) => root.defaultSelected,
     );
     if (projectSelectedRoots.length !== targetRoots.size) continue;
-    const projectPrimary = project.workspaceConfig.roots.find(
-      (root) => root.id === project.workspaceConfig?.primaryRootId,
-    );
-    if (
-      !projectPrimary ||
-      normalizeProjectPathForComparison(projectPrimary.sourcePath) !== targetPrimaryPath
-    ) {
-      continue;
-    }
     const allMatch = projectSelectedRoots.every((root) => {
       const target = targetRoots.get(normalizeProjectPathForComparison(root.sourcePath));
       return (
@@ -374,8 +332,6 @@ export function resolveDraftProjectSelection<T extends GroupableProject>(
       },
     };
   }
-  const primaryRoot =
-    flattened.roots.find((root) => root.id === flattened.primaryRootId) ?? flattened.roots[0]!;
   return {
     kind: "adhoc-group",
     primaryProject,
@@ -386,10 +342,6 @@ export function resolveDraftProjectSelection<T extends GroupableProject>(
     selectedProjectIds: selectedProjects.map((project) => project.id),
     flattened,
     title: deriveAutoGroupTitle(flattened.roots),
-    logicalProjectKey: deriveAdhocGroupLogicalKey(
-      primaryProject.environmentId,
-      flattened.roots,
-      primaryRoot.sourcePath,
-    ),
+    logicalProjectKey: deriveAdhocGroupLogicalKey(primaryProject.environmentId, flattened.roots),
   };
 }

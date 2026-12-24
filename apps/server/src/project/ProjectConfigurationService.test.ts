@@ -714,7 +714,7 @@ describe("ProjectConfigurationService", () => {
                 command: "vp run dev",
                 icon: "play",
                 runOnWorktreeCreate: false,
-                repositoryRootIds: [source.workspace.primaryRootId],
+                repositoryRootIds: [source.workspace.roots[0]!.id],
               },
             ],
           },
@@ -777,7 +777,7 @@ describe("ProjectConfigurationService", () => {
           expect(
             (yield* settings.getSettings).projectSettingsOverrides[imported.id]
               ?.defaultProjectScripts?.[0]?.repositoryRootIds,
-          ).toEqual([imported.workspaceConfig!.primaryRootId]);
+          ).toEqual([imported.workspaceConfig!.roots[0]!.id]);
           expect((yield* settings.getSettings).issueProjectSources).toEqual({
             [keptId]: updatedKeptSources,
             [imported.id]: project.issueSources,

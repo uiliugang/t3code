@@ -69,8 +69,9 @@ it.live("deduplicates one checkout's subdirectories and rejects incompatible acc
     const { resolver, cwd, path } = yield* fixture;
     const primary = root("app", cwd);
     const secondary = root("source", path.join(cwd, "src"));
-    const config = { primaryRootId: primary.id, roots: [primary, secondary] };
+    const config = { roots: [primary, secondary] };
     const workspace = yield* resolver.resolve(config);
+    assert.isFalse("primaryRootId" in workspace);
     assert.lengthOf(workspace.resources, 1);
     assert.lengthOf(workspace.bindings, 2);
     assert.equal(workspace.bindings[1]?.relativeSubpath, "src");
@@ -93,7 +94,10 @@ it.live("deduplicates one checkout's subdirectories and rejects incompatible acc
         .pipe(Effect.flip);
       assert.instanceOf(error, WorkspaceRepositoryResolver.WorkspaceRootConflictError);
     }
-    const invalid = yield* resolver.resolve(config, [secondary.id]).pipe(Effect.flip);
+    const secondaryOnly = yield* resolver.resolve(config, [secondary.id]);
+    assert.lengthOf(secondaryOnly.bindings, 1);
+    assert.equal(secondaryOnly.bindings[0]?.rootId, secondary.id);
+    const invalid = yield* resolver.resolve(config, []).pipe(Effect.flip);
     assert.equal(invalid._tag, "WorkspaceRootConflictError");
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
@@ -108,7 +112,6 @@ it.live("distinguishes clones and worktrees while retaining shared Git store ide
     yield* run(cwd, ["worktree", "add", "--detach", worktree, "HEAD"]);
     const primary = root("original", cwd);
     const workspace = yield* resolver.resolve({
-      primaryRootId: primary.id,
       roots: [primary, root("clone", clone), root("worktree", worktree)],
     });
     assert.equal(new Set(workspace.resources.map((resource) => resource.id)).size, 3);
@@ -157,7 +160,7 @@ it.live("rejects nested independent repositories before preparing worktrees", ()
     ]);
     const primary = root("parent", cwd);
     const error = yield* resolver
-      .resolve({ primaryRootId: primary.id, roots: [primary, root("nested", nested)] })
+      .resolve({ roots: [primary, root("nested", nested)] })
       .pipe(Effect.flip);
     assert.equal(error._tag, "WorkspaceRootConflictError");
     if (error._tag === "WorkspaceRootConflictError")

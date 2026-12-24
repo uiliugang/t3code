@@ -2,6 +2,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
+  resolveWorkspaceSummaryBinding,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -91,19 +92,32 @@ export function planWorkspaceBinding(input: {
       ))
   )
     return reject("stale-revision");
-  const primary = command.workspace.bindings.find(
-    (binding) => binding.rootId === command.workspace.primaryRootId,
-  );
-  const primaryResource = command.workspace.resources.find(
-    (resource) => resource.id === primary?.resourceId,
-  );
-  if (!primary || !primaryResource) return reject("invalid-primary");
+  const summaryBinding = resolveWorkspaceSummaryBinding(command.workspace);
+  const summaryResource = summaryBinding
+    ? command.workspace.resources.find((resource) => resource.id === summaryBinding.resourceId)
+    : undefined;
+  if (command.workspace.bindings.length === 1 && (!summaryBinding || !summaryResource)) {
+    return reject("invalid-primary");
+  }
+  const containerPath = command.workspace.containerPath ?? null;
+  const isSingle = command.workspace.bindings.length === 1;
   return Result.succeed({
     ...thread,
     workspace: command.workspace,
-    projectWorkspaceRoot: primary.sourcePathAtBind,
-    worktreePath: command.workspace.mode === "isolated" ? primaryResource.checkoutRoot : null,
-    branch: primary.launchBranch,
+    projectWorkspaceRoot: isSingle
+      ? summaryBinding!.sourcePathAtBind
+      : (containerPath ?? summaryBinding?.sourcePathAtBind ?? thread.projectWorkspaceRoot),
+    worktreePath: isSingle
+      ? command.workspace.mode === "isolated"
+        ? summaryResource!.checkoutRoot
+        : null
+      : (containerPath ??
+        (command.workspace.mode === "isolated" ? (summaryResource?.checkoutRoot ?? null) : null)),
+    branch: isSingle
+      ? summaryBinding!.launchBranch
+      : containerPath !== null
+        ? null
+        : (summaryBinding?.launchBranch ?? null),
     activeProviderThreadId: null,
     updatedAt: now,
   });

@@ -1,5 +1,5 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { resolveWorkspaceCwd, type EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 
 import { useProjects } from "~/state/entities";
 
@@ -24,9 +24,7 @@ export function useActiveProjectTarget(): ActiveProjectTarget | null {
       )
     : null;
   const cwd =
-    activeThread?.workspace?.bindings.find(
-      (binding) => binding.rootId === activeThread.workspace?.primaryRootId,
-    )?.executionPath ??
+    (activeThread?.workspace ? resolveWorkspaceCwd(activeThread.workspace) : undefined) ??
     thread?.worktreePath ??
     activeThread?.projectWorkspaceRoot ??
     project?.workspaceRoot;

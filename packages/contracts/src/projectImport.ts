@@ -19,7 +19,7 @@ const RelativeRepositoryDirectory = Schema.String.check(
 
 export const ProjectTransferWorkspace = Schema.Struct({
   grouped: Schema.optionalKey(Schema.Boolean),
-  primaryRootId: WorkspaceRootId,
+  primaryRootId: Schema.optional(Schema.NullOr(WorkspaceRootId)),
   roots: Schema.Array(
     Schema.Struct({
       ...Struct.omit(ProjectWorkspaceRoot.fields, ["sourcePath"]),
@@ -33,10 +33,8 @@ export const ProjectTransferWorkspace = Schema.Struct({
       ((workspace.grouped !== false || workspace.roots.length === 1) &&
         new Set(workspace.roots.map((root) => root.id)).size === workspace.roots.length &&
         new Set(workspace.roots.map((root) => root.alias)).size === workspace.roots.length &&
-        workspace.roots.some(
-          (root) => root.id === workspace.primaryRootId && root.defaultSelected,
-        )) ||
-      "Workspace roots must have unique IDs and aliases, and a selected primary root.",
+        workspace.roots.some((root) => root.defaultSelected)) ||
+      "Workspace roots must have unique IDs and aliases, and at least one selected root.",
   ),
 );
 export type ProjectTransferWorkspace = typeof ProjectTransferWorkspace.Type;

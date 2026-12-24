@@ -2315,8 +2315,12 @@ const make = Effect.gen(function* () {
                       const binding = bindingsByResource.get(resource.id);
                       if (binding?.launchBranch != null)
                         candidateBranches.add(binding.launchBranch);
+                      const legacyPrimary =
+                        thread.workspace.containerPath == null &&
+                        thread.workspace.primaryRootId != null &&
+                        binding?.rootId === thread.workspace.primaryRootId;
                       if (
-                        binding?.rootId === thread.workspace.primaryRootId &&
+                        (thread.workspace.bindings.length === 1 || legacyPrimary) &&
                         thread.branch !== null
                       )
                         candidateBranches.add(thread.branch);
@@ -2396,16 +2400,25 @@ const make = Effect.gen(function* () {
                         ]),
                       );
                       for (const thread of liveThreads) {
-                        let matchedPrimaryBinding = false;
+                        let matchedSummaryBinding = false;
                         if (thread.workspace !== undefined) {
                           const resourcesById = new Map(
                             thread.workspace.resources.map((resource) => [resource.id, resource]),
                           );
+                          const isSingle = thread.workspace.bindings.length === 1;
+                          const legacyPrimaryRootId =
+                            thread.workspace.containerPath == null
+                              ? (thread.workspace.primaryRootId ?? null)
+                              : null;
                           for (const binding of thread.workspace.bindings) {
                             const resource = resourcesById.get(binding.resourceId);
                             if (!resource) continue;
-                            if (binding.rootId === thread.workspace.primaryRootId) {
-                              matchedPrimaryBinding = true;
+                            const isSummary =
+                              isSingle ||
+                              (legacyPrimaryRootId !== null &&
+                                binding.rootId === legacyPrimaryRootId);
+                            if (isSummary) {
+                              matchedSummaryBinding = true;
                             }
                             if (
                               (yield* resolveCanonical(resource.identity.commonDir)) !==
@@ -2415,16 +2428,13 @@ const make = Effect.gen(function* () {
                             if (binding.launchBranch !== null) {
                               liveBranches.add(binding.launchBranch);
                             }
-                            if (
-                              binding.rootId === thread.workspace.primaryRootId &&
-                              thread.branch !== null
-                            ) {
+                            if (isSummary && thread.branch !== null) {
                               liveBranches.add(thread.branch);
                             }
                           }
                         }
                         if (
-                          !matchedPrimaryBinding &&
+                          !matchedSummaryBinding &&
                           thread.branch !== null &&
                           candidateBranches.has(thread.branch)
                         ) {

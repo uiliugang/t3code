@@ -97,6 +97,8 @@ export type ThreadLaunchWorkspaceStrategy =
   | {
       readonly type: "worktree";
       readonly baseRef: string;
+      readonly sharedBaseRef?: string | undefined;
+      readonly baseRefByRootId?: Readonly<Record<string, string>> | undefined;
       readonly branch?: string | undefined;
       readonly startFromOrigin?: boolean | undefined;
       readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -925,12 +927,7 @@ const make = Effect.gen(function* () {
                             name,
                           ).pipe(
                             Effect.tap((branch) =>
-                              branch !== null &&
-                              prepared.workspace.bindings.some(
-                                (item) =>
-                                  item.resourceId === resource.id &&
-                                  item.rootId === prepared.workspace.primaryRootId,
-                              )
+                              branch !== null && prepared.workspace.bindings.length === 1
                                 ? setupTracker.update(threadId, (snapshot) => ({
                                     ...snapshot,
                                     branch,

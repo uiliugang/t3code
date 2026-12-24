@@ -160,14 +160,8 @@ export function planProjectCommand(input: {
   if (command.type !== "project.delete" && command.workspaceConfig !== undefined) {
     if (!isWorkspaceConfig(command.workspaceConfig)) {
       return invariant(
-        "Workspace roots must have unique IDs and aliases and a selected primary root.",
+        "Workspace roots must have unique IDs and aliases and at least one selected root.",
       );
-    }
-    const primary = command.workspaceConfig.roots.find(
-      (root) => root.id === command.workspaceConfig?.primaryRootId,
-    );
-    if (primary?.sourcePath !== command.workspaceRoot) {
-      return invariant("The workspace root must match the primary repository directory.");
     }
   }
   const base = {
@@ -234,7 +228,7 @@ export function planProjectCommand(input: {
         command.workspaceRoot !== project.workspaceRoot
       ) {
         return invariant(
-          "Change the primary directory through the workspace repository configuration.",
+          "Change the workspace root through the workspace repository configuration.",
         );
       }
       if (

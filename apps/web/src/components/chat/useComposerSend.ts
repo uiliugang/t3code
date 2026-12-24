@@ -484,7 +484,6 @@ export function useComposerSend(input: ComposerSendInput) {
           projectId,
           title: groupTitle,
           roots: resolved.flattened.roots,
-          primaryRootId: resolved.flattened.primaryRootId,
         }),
       });
       if (createResult._tag === "Failure") {

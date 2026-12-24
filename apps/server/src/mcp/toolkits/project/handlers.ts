@@ -982,9 +982,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       Effect.gen(function* () {
         const workspaceRoot =
           suppliedRoot ??
-          input.workspaceConfig?.roots.find(
-            (root) => root.id === input.workspaceConfig?.primaryRootId,
-          )?.sourcePath;
+          input.workspaceConfig?.roots.find((root) => root.defaultSelected)?.sourcePath;
         const projects = yield* Project.ProjectService;
         if (workspaceRoot === undefined) {
           // Only updates record model defaults; reject defaults that creation would silently drop.

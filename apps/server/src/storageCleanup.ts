@@ -5880,7 +5880,16 @@ const make = Effect.gen(function* () {
                 threadTitle: thread.title,
               });
             }
-            if (binding?.rootId === thread.workspace.primaryRootId && thread.branch !== null) {
+            const isSingle = thread.workspace.bindings.length === 1;
+            const legacyPrimaryRootId =
+              thread.workspace.containerPath == null
+                ? (thread.workspace.primaryRootId ?? null)
+                : null;
+            if (
+              (isSingle ||
+                (legacyPrimaryRootId !== null && binding?.rootId === legacyPrimaryRootId)) &&
+              thread.branch !== null
+            ) {
               addCandidate({
                 commonDir,
                 sourceCwd,
@@ -5962,7 +5971,8 @@ const make = Effect.gen(function* () {
             readonly branch: string | null;
             readonly workspace?:
               | {
-                  readonly primaryRootId: string;
+                  readonly primaryRootId?: string | null | undefined;
+                  readonly containerPath?: string | null | undefined;
                   readonly resources: ReadonlyArray<{
                     readonly id: string;
                     readonly identity: { readonly commonDir: string };
@@ -5976,25 +5986,32 @@ const make = Effect.gen(function* () {
               | undefined;
           }) {
             if (thread.workspace === undefined) return false;
-            let matchedPrimaryBinding = false;
+            let matchedSummaryBinding = false;
+            const isSingle = thread.workspace.bindings.length === 1;
+            const legacyPrimaryRootId =
+              thread.workspace.containerPath == null
+                ? (thread.workspace.primaryRootId ?? null)
+                : null;
             const resourcesById = new Map(
               thread.workspace.resources.map((resource) => [resource.id, resource]),
             );
             for (const binding of thread.workspace.bindings) {
               const resource = resourcesById.get(binding.resourceId);
               if (!resource) continue;
-              if (binding.rootId === thread.workspace.primaryRootId) {
-                matchedPrimaryBinding = true;
+              const isSummary =
+                isSingle ||
+                (legacyPrimaryRootId !== null && binding.rootId === legacyPrimaryRootId);
+              if (isSummary) {
+                matchedSummaryBinding = true;
               }
               const protectLaunch = binding.launchBranch !== null;
-              const protectPrimary =
-                binding.rootId === thread.workspace.primaryRootId && thread.branch !== null;
-              if (!protectLaunch && !protectPrimary) continue;
+              const protectSummary = isSummary && thread.branch !== null;
+              if (!protectLaunch && !protectSummary) continue;
               const commonDir = yield* resolveCommonDir(resource.identity.commonDir);
               if (protectLaunch) protect(commonDir, binding.launchBranch);
-              if (protectPrimary) protect(commonDir, thread.branch);
+              if (protectSummary) protect(commonDir, thread.branch);
             }
-            return matchedPrimaryBinding;
+            return matchedSummaryBinding;
           });
           for (const thread of liveThreads) {
             const matchedPrimary = yield* protectWorkspaceBranches(thread);

@@ -357,7 +357,7 @@ it.live(
         const input = {
           threadId: ThreadId.make("group-test"),
           projectId: ProjectId.make("multi"),
-          config: { version: 1, primaryRootId: roots[0]!.id, roots },
+          config: { version: 1, roots },
           strategy: { type: "worktree" as const, baseRef: "main" },
           generatedBranchName: { branch: generatedBranch, exactName: false },
         };
@@ -968,10 +968,12 @@ it.live.each([
         const { workspace, completion } = yield* provisioner.prepare({
           threadId: ThreadId.make("repository-names"),
           projectId: ProjectId.make("repository-names"),
-          config: { version: 1, primaryRootId: roots[0]!.id, roots },
+          config: { version: 1, roots },
           strategy: { type: "worktree", baseRef: "main", startFromOrigin: false },
         });
         yield* completion;
+        assert.isUndefined(workspace.primaryRootId);
+        assert.isString(workspace.containerPath);
         assert.deepEqual(
           workspace.resources.map((resource) => path.basename(resource.checkoutRoot)),
           expectedNames,
@@ -987,9 +989,147 @@ it.live.each([
           );
         }
         const workspaceDirectory = path.dirname(workspace.resources[0]!.checkoutRoot);
+        assert.equal(workspace.containerPath, workspaceDirectory);
         assert.deepEqual(yield* fs.readDirectory(path.dirname(workspaceDirectory)), [
           path.basename(workspaceDirectory),
         ]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "uses an empty symlink-free container directory for existing multi-repo workspaces and resolves per-root base refs",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const temp = yield* fs.makeTempDirectoryScoped({ prefix: "neutral-container-" });
+      const stateBase = path.join(temp, "state");
+      const repos = [path.join(temp, "web"), path.join(temp, "api")] as const;
+      const roots: Array<{
+        readonly id: WorkspaceRootId;
+        readonly alias: string;
+        readonly sourcePath: string;
+        readonly description: string;
+        readonly accessIntent: "write";
+        readonly defaultSelected: true;
+      }> = [];
+      for (const [index, cwd] of repos.entries()) {
+        yield* fs.makeDirectory(cwd, { recursive: true });
+        yield* fs.writeFileString(path.join(cwd, "file.txt"), `main-${index}`);
+        yield* git.execute({ operation: "test", cwd, args: ["init", "-b", "main"] });
+        yield* git.execute({ operation: "test", cwd, args: ["add", "."] });
+        yield* git.execute({
+          operation: "test",
+          cwd,
+          args: ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-m", "main"],
+        });
+        yield* git.execute({ operation: "test", cwd, args: ["checkout", "-b", "shared-branch"] });
+        yield* fs.writeFileString(path.join(cwd, "file.txt"), `shared-${index}`);
+        yield* git.execute({ operation: "test", cwd, args: ["add", "."] });
+        yield* git.execute({
+          operation: "test",
+          cwd,
+          args: ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-m", "shared"],
+        });
+        if (index === 0) {
+          yield* git.execute({ operation: "test", cwd, args: ["checkout", "-b", "web-only"] });
+          yield* fs.writeFileString(path.join(cwd, "file.txt"), "web-only");
+          yield* git.execute({ operation: "test", cwd, args: ["add", "."] });
+          yield* git.execute({
+            operation: "test",
+            cwd,
+            args: ["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-m", "web-only"],
+          });
+        }
+        yield* git.execute({ operation: "test", cwd, args: ["checkout", "main"] });
+        roots.push({
+          id: WorkspaceRootId.make(index === 0 ? "web" : "api"),
+          alias: index === 0 ? "web" : "api",
+          sourcePath: yield* fs.realPath(cwd),
+          description: "",
+          accessIntent: "write" as const,
+          defaultSelected: true,
+        });
+      }
+      const layer = WorkspaceProvisioner.layer.pipe(
+        Layer.provide(
+          Layer.succeed(
+            ProjectSetupScriptRunner.ProjectSetupScriptRunner,
+            ProjectSetupScriptRunner.ProjectSetupScriptRunner.of({
+              runForThread: () => Effect.succeed({ status: "skipped" as const }),
+              stopForThread: () => Effect.void,
+            } as unknown as ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]),
+          ),
+        ),
+        Layer.provide(
+          Layer.succeed(
+            CheckpointStore.CheckpointStore,
+            CheckpointStore.CheckpointStore.of({
+              captureCheckpoint: () => Effect.succeed(null),
+            } as unknown as CheckpointStore.CheckpointStore["Service"]),
+          ),
+        ),
+        Layer.provide(ServerConfig.layerTest(temp, stateBase)),
+      );
+      yield* Effect.gen(function* () {
+        const provisioner = yield* WorkspaceProvisioner.WorkspaceProvisioner;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        yield* tracker.begin({
+          threadId: ThreadId.make("existing-neutral"),
+          branch: null,
+          baseRef: "HEAD",
+          stages: ["fetch", "checkout"],
+          fiber: null,
+        });
+        const existingResult = yield* provisioner.prepare({
+          threadId: ThreadId.make("existing-neutral"),
+          projectId: ProjectId.make("existing-neutral"),
+          config: { version: 1, roots },
+          strategy: { type: "root" },
+        });
+        yield* existingResult.completion;
+        const containerPath = existingResult.workspace.containerPath;
+        assert.isString(containerPath);
+        assert.isUndefined(existingResult.workspace.primaryRootId);
+        assert.include(
+          containerPath!,
+          path.join("workspaces", "sessions", existingResult.workspace.id),
+        );
+        const entries = yield* fs.readDirectory(containerPath!);
+        assert.deepEqual(entries, []);
+        assert.equal(existingResult.workspace.bindings[0]?.executionPath, roots[0]!.sourcePath);
+        assert.equal(existingResult.workspace.bindings[1]?.executionPath, roots[1]!.sourcePath);
+        const existingSnapshot = yield* tracker.get(ThreadId.make("existing-neutral"));
+        assert.equal(existingSnapshot?.worktreePath, containerPath);
+        assert.isNull(existingSnapshot?.branch);
+
+        const isolatedResult = yield* provisioner.prepare({
+          threadId: ThreadId.make("per-root-base-ref"),
+          projectId: ProjectId.make("per-root-base-ref"),
+          config: { version: 1, roots },
+          strategy: {
+            type: "worktree",
+            baseRef: "main",
+            sharedBaseRef: "shared-branch",
+            baseRefByRootId: { [roots[0]!.id]: "web-only" },
+            startFromOrigin: false,
+          },
+        });
+        yield* isolatedResult.completion;
+        const webBinding = isolatedResult.workspace.bindings.find((b) => b.rootId === roots[0]!.id);
+        const apiBinding = isolatedResult.workspace.bindings.find((b) => b.rootId === roots[1]!.id);
+        assert.equal(webBinding?.launchBaseRef, "web-only");
+        assert.equal(apiBinding?.launchBaseRef, "shared-branch");
+        assert.equal(
+          yield* fs.readFileString(path.join(webBinding!.executionPath, "file.txt")),
+          "web-only",
+        );
+        assert.equal(
+          yield* fs.readFileString(path.join(apiBinding!.executionPath, "file.txt")),
+          "shared-1",
+        );
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );

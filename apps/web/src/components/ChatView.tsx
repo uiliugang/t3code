@@ -1,4 +1,5 @@
 import { PullRequestGlyph } from "./pullRequest/pullRequestIcons";
+import { resolveWorkspaceCwd, resolveWorkspaceSummaryBinding } from "@t3tools/contracts";
 import {
   Bot,
   Globe2,
@@ -2167,14 +2168,14 @@ export default function ChatView(props: ChatViewProps) {
   const pullRequestSourceRepository = boundWorkspace?.resources.find(
     (resource) => resource.checkoutRoot === activeProject?.workspaceRoot,
   );
-  const primaryBinding = boundWorkspace?.bindings.find(
-    (binding) => binding.rootId === boundWorkspace.primaryRootId,
-  );
   const pinnedProjectCwd =
     (isServerThread ? serverThread?.projectWorkspaceRoot : undefined) ??
     activeProject?.workspaceRoot ??
     null;
-  const gitCwd = primaryBinding?.executionPath ?? activeThread?.worktreePath ?? pinnedProjectCwd;
+  const gitCwd =
+    (boundWorkspace ? resolveWorkspaceCwd(boundWorkspace) : undefined) ??
+    activeThread?.worktreePath ??
+    pinnedProjectCwd;
   const timelineSkills = activeProviderStatus
     ? resolveProviderSkillsForCwd(activeProviderStatus, gitCwd)
     : EMPTY_PROVIDER_SKILLS;
@@ -2253,8 +2254,11 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.at(-1)?.completedAt ?? null,
   );
 
+  const summaryBinding = boundWorkspace
+    ? resolveWorkspaceSummaryBinding(boundWorkspace)
+    : undefined;
   const gitStatusCwd =
-    boundWorkspace?.resources.find((resource) => resource.id === primaryBinding?.resourceId)
+    boundWorkspace?.resources.find((resource) => resource.id === summaryBinding?.resourceId)
       ?.checkoutRoot ?? gitCwd;
   const gitStatusAtom =
     gitStatusCwd === null
@@ -2374,7 +2378,10 @@ export default function ChatView(props: ChatViewProps) {
   const activeProjectCwd = pinnedProjectCwd;
   const activeThreadWorktreePath = activeThread?.worktreePath ?? null;
   const activeWorkspaceRoot =
-    primaryBinding?.executionPath ?? activeThreadWorktreePath ?? activeProjectCwd ?? undefined;
+    (boundWorkspace ? resolveWorkspaceCwd(boundWorkspace) : undefined) ??
+    activeThreadWorktreePath ??
+    activeProjectCwd ??
+    undefined;
   const activeTerminalLaunchContext =
     terminalUiLaunchContext?.threadId === activeThreadId ? terminalUiLaunchContext : null;
   const liveIsGitRepo = gitStatusQuery.data?.isRepo;

@@ -1,4 +1,9 @@
-import type { OrchestrationV2ThreadProjection, RunId, WorkItemExecution } from "@t3tools/contracts";
+import {
+  resolveWorkspaceSummaryBinding,
+  type OrchestrationV2ThreadProjection,
+  type RunId,
+  type WorkItemExecution,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 export function workItemCodeEvidence(
@@ -30,9 +35,7 @@ export function workItemCodeEvidence(
         (run.status === "preparing" || run.status === "failed" || run.status === "interrupted") &&
         run.workspacePreparation?.type === "worktree",
     );
-  const binding = scope?.workspace?.bindings.find(
-    (entry) => entry.rootId === scope.workspace?.primaryRootId,
-  );
+  const binding = scope?.workspace ? resolveWorkspaceSummaryBinding(scope.workspace) : undefined;
   const workspacePath = pendingWorktree
     ? null
     : (scope?.cwd ??

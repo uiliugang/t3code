@@ -406,7 +406,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       throw new Error(gt`This connection cannot create a workspace right now.`);
     }
-    const { roots, primaryRootId } = selection.flattened;
+    const { roots } = selection.flattened;
     const rootOptions = roots
       .map((root) =>
         JSON.stringify([
@@ -427,7 +427,6 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         projectId: attempt.projectId,
         title: selection.title,
         roots,
-        primaryRootId,
       }),
       commandId: attempt.commandId,
     };

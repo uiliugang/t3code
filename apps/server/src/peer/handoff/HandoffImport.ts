@@ -163,10 +163,9 @@ const make = Effect.gen(function* () {
     if (applied.projectPath === worktreePath) return result;
     return yield* Effect.gen(function* () {
       const config = input.project.workspaceConfig;
-      const rootId = config?.primaryRootId ?? WorkspaceRootId.make(input.project.id);
+      const rootId = config?.roots[0]?.id ?? WorkspaceRootId.make(input.project.id);
       const root = config?.roots.find((candidate) => candidate.id === rootId);
       const resolved = yield* resolver.resolve({
-        primaryRootId: rootId,
         roots: [
           {
             id: rootId,
@@ -185,7 +184,6 @@ const make = Effect.gen(function* () {
           projectId: input.project.id,
           sourceProjectVersion: config?.version ?? 0,
           previousRevisionId: null,
-          primaryRootId: rootId,
           mode: "isolated" as const,
           resources: resolved.resources.map((resource) => ({
             ...resource,
