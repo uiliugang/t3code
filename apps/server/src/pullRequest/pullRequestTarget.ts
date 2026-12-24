@@ -15,6 +15,7 @@ export interface PullRequestTarget {
   readonly repository?: string | undefined;
   readonly number?: number | undefined;
   readonly host?: string | undefined;
+  readonly target?: ThreadPullRequestKey["target"];
 }
 
 export class PullRequestUrlInvalidError extends Schema.TaggedError<
@@ -133,12 +134,17 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
           host: url.host,
           repository: input.repository,
           number: input.number,
+          ...(input.target === undefined ? {} : { target: input.target }),
         }),
         url: input.url,
       } satisfies ResolvedTarget;
     }
     return {
-      ...normalizeThreadPullRequestKey({ ...parsed, url: input.url }),
+      ...normalizeThreadPullRequestKey({
+        ...parsed,
+        ...(input.target === undefined ? {} : { target: input.target }),
+        url: input.url,
+      }),
       url: input.url,
     } satisfies ResolvedTarget;
   }
@@ -197,7 +203,13 @@ export const resolveTarget = Effect.fn("PullRequestsToolkit.resolveTarget")(func
       : new PullRequestRepositoryInvalidError({});
   }
   return {
-    ...normalizeThreadPullRequestKey({ host, repository, number: input.number, url }),
+    ...normalizeThreadPullRequestKey({
+      host,
+      repository,
+      number: input.number,
+      ...(input.target === undefined ? {} : { target: input.target }),
+      url,
+    }),
     url,
   } satisfies ResolvedTarget;
 });

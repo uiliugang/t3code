@@ -81,6 +81,9 @@ export class PullRequestWatchService extends Context.Service<
       readonly target: PullRequestTarget;
       readonly watching: boolean;
       readonly until?: PullRequestWatchUntil | undefined;
+      readonly skipIfPreviouslyWatched?: boolean | undefined;
+      readonly requireExistingLink?: boolean | undefined;
+      readonly verifyStillEligible?: (() => Effect.Effect<boolean>) | undefined;
     }) => Effect.Effect<
       ResolvedTarget & {
         readonly watching: boolean;
@@ -157,6 +160,9 @@ const make = Effect.gen(function* () {
     readonly target: PullRequestTarget;
     readonly watching: boolean;
     readonly until?: PullRequestWatchUntil | undefined;
+    readonly skipIfPreviouslyWatched?: boolean | undefined;
+    readonly requireExistingLink?: boolean | undefined;
+    readonly verifyStillEligible?: (() => Effect.Effect<boolean>) | undefined;
   }) {
     const { watching } = input;
     const call = ++lastCall;
@@ -223,7 +229,17 @@ const make = Effect.gen(function* () {
     if (watching && thread.lineage.relationshipToParent === "subagent") {
       return yield* new PullRequestWatchFromSubagentError();
     }
+    if (watching && input.requireExistingLink === true && before === undefined) {
+      return { ...target, watching: false, wasWatching: false };
+    }
     const wasWatching = before?.watch !== undefined;
+    if (
+      watching &&
+      input.skipIfPreviouslyWatched === true &&
+      (before?.watch !== undefined || before?.endedWatch !== undefined)
+    ) {
+      return { ...target, watching: before.watch !== undefined, wasWatching };
+    }
     // A watch on an ended PR could only report that it ended, so report it now instead.
     const alreadyEnded = (state: "merged" | "closed") => ({
       ...target,
@@ -257,8 +273,15 @@ const make = Effect.gen(function* () {
           }),
         );
       if (read?.state === "merged" || read?.state === "closed") return alreadyEnded(read.state);
+      if (watching && input.skipIfPreviouslyWatched === true && read?.isDraft === true) {
+        return { ...target, watching: wasWatching, wasWatching };
+      }
       checksPendingAtStart = read === undefined ? undefined : read.checksState === "pending";
       checksStateAtStart = read?.checksState ?? undefined;
+    }
+    if (watching && input.verifyStillEligible !== undefined) {
+      const stillEligible = yield* input.verifyStillEligible();
+      if (!stillEligible) return { ...target, watching: wasWatching, wasWatching };
     }
     if (watching && (stoppedBy.get(callKey) ?? 0) > call) {
       const current = yield* requireThread(thread.id);
@@ -268,12 +291,14 @@ const make = Effect.gen(function* () {
     // was stopped since this call looked, unless by an earlier stop from this service.
     const earlierStop = lastStop.get(callKey);
     const expectedEndedWatch =
-      before?.watch !== undefined &&
-      earlierStop !== undefined &&
-      earlierStop.call < call &&
-      earlierStop.through >= call
-        ? before.watch.startedAt
-        : (before?.endedWatch?.startedAt ?? null);
+      input.skipIfPreviouslyWatched === true
+        ? null
+        : before?.watch !== undefined &&
+            earlierStop !== undefined &&
+            earlierStop.call < call &&
+            earlierStop.through >= call
+          ? before.watch.startedAt
+          : (before?.endedWatch?.startedAt ?? null);
     if (!watching) {
       stopping = callKey;
       lastStop.set(callKey, { call, through: Infinity });
@@ -292,6 +317,10 @@ const make = Effect.gen(function* () {
         ...(watching ? { link: { url: target.url, source: "agent" as const } } : {}),
         ...(watching && input.until !== undefined && { until: input.until }),
         ...(watching && { expectedEndedWatch }),
+        ...(watching && input.skipIfPreviouslyWatched === true
+          ? { skipIfAlreadyWatched: true }
+          : {}),
+        ...(watching && input.requireExistingLink === true ? { requireExistingLink: true } : {}),
         ...(watching && checksPendingAtStart !== undefined
           ? { checksPending: checksPendingAtStart }
           : {}),

@@ -6482,6 +6482,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             command.type === "thread.pull-request.watch" &&
             command.watching &&
+            command.requireExistingLink === true &&
+            current === undefined
+          ) {
+            return thread;
+          }
+          if (
+            command.type === "thread.pull-request.watch" &&
+            command.watching &&
+            command.skipIfAlreadyWatched === true &&
+            ((current !== undefined &&
+              (current.watch !== undefined || current.endedWatch !== undefined)) ||
+              dismissed?.source === "stack-dismissed" ||
+              dismissed?.endedWatch !== undefined)
+          ) {
+            return thread;
+          }
+          if (
+            command.type === "thread.pull-request.watch" &&
+            command.watching &&
             command.expectedEndedWatch !== undefined &&
             current !== undefined &&
             current.watch === undefined &&

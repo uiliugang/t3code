@@ -13,6 +13,7 @@ import {
   SecretProviderId,
   ServerSettings,
   ServerSettingsPatch,
+  ThreadId,
   UsageLimitSourceConfig,
   UsageLimitSourceId,
   type SettingsSecretValue,
@@ -497,6 +498,37 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       );
       assert.deepEqual(revoked.codexMcpToolApprovals, [other]);
     }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect(
+    "serializes concurrent updateBotSupervisionLists add and prune mutations on the real settings file",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        const pruneId = ThreadId.make("thread:real-atomic-prune");
+        const keepId = ThreadId.make("thread:real-atomic-keep");
+        const addedId = ThreadId.make("thread:real-atomic-added");
+        yield* service.updateSettings({ botWatchedThreadIds: [pruneId, keepId] });
+        yield* Effect.all(
+          [
+            service.updateBotSupervisionLists((current) => ({
+              botWatchedThreadIds: current.botWatchedThreadIds.filter((id) => id !== pruneId),
+            })),
+            service.updateBotSupervisionLists((current) => ({
+              botWatchedThreadIds: [...current.botWatchedThreadIds, addedId],
+            })),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const current = yield* service.getSettings;
+        assert.sameMembers([...current.botWatchedThreadIds], [keepId, addedId]);
+        const reloaded = yield* decodeServerSettingsJson(
+          yield* fs.readFileString(config.settingsPath),
+        );
+        assert.sameMembers([...reloaded.botWatchedThreadIds], [keepId, addedId]);
+      }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect(
