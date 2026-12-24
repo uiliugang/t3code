@@ -338,6 +338,92 @@ it.effect("captures workspace baselines concurrently without looking up a new re
 );
 
 it.effect(
+  "still captures required workspace baselines during background preparation or after repeated timeouts",
+  () =>
+    Effect.gen(function* () {
+      const workspace = workspaceFixture();
+      const slowRoot = workspace.resources[0]!.checkoutRoot;
+      const prepareStarted = yield* Deferred.make<void>();
+      const releasePrepare = yield* Deferred.make<void>();
+      const timeout = new VcsProcessTimeoutError({
+        operation: "test.capture",
+        command: "git",
+        cwd: slowRoot,
+        timeoutMs: 30_000,
+      });
+      let failSlowRoot = true;
+      const layerTest = CheckpointService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            checkpointStoreTestLayer({
+              isGitRepository: () => Effect.succeed(true),
+              hasCheckpointRef: () => Effect.succeed(false),
+              captureCheckpoint: ({ cwd, onStagingTimeout }) => {
+                if (cwd === slowRoot && failSlowRoot) {
+                  onStagingTimeout?.(
+                    Deferred.succeed(prepareStarted, undefined).pipe(
+                      Effect.andThen(Deferred.await(releasePrepare)),
+                    ),
+                  );
+                  return Effect.fail(timeout);
+                }
+                return Effect.succeed(null);
+              },
+            }),
+          ),
+        ),
+        Layer.provide(layerNoTrackedFolders),
+        Layer.provideMerge(NodeCrypto.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+        const workspaceScope = yield* checkpoints.prepareRootRunScope({
+          threadId: ThreadId.make("multi-timeout-recovery"),
+          runId: RunId.make("run:multi-timeout-recovery"),
+          rootNodeId: NodeId.make("node:multi-timeout-recovery"),
+          providerThreadId: ProviderThreadId.make("provider:multi-timeout-recovery"),
+          cwd: slowRoot,
+          workspace,
+          createdAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+        });
+
+        // One post-turn staging timeout starts background preparation on slowRoot.
+        const postTurn = yield* checkpoints.capture({
+          scope: workspaceScope,
+          runId: workspaceScope.runId!,
+          nodeId: workspaceScope.nodeId!,
+          ordinalWithinScope: 1,
+          appRunOrdinal: 1,
+          capturedAt: workspaceScope.createdAt,
+        });
+        assert.equal(postTurn.status, "error");
+        yield* Deferred.await(prepareStarted);
+
+        // A second timeout pushes captureTimeouts to 2 before the workspace recovers.
+        const failedBaseline = yield* checkpoints
+          .captureBaseline({ scope: workspaceScope, ordinalWithinScope: 2 })
+          .pipe(Effect.result);
+        assert.equal(failedBaseline._tag, "Failure");
+        if (failedBaseline._tag === "Failure") {
+          assert.strictEqual(failedBaseline.failure.cause, timeout);
+        }
+
+        // Once the workspace is healthy again, required workspace baselines capture instead of
+        // aborting immediately with a synthetic "Missing baseline" error.
+        failSlowRoot = false;
+        const recovered = yield* checkpoints
+          .captureBaseline({ scope: workspaceScope, ordinalWithinScope: 3 })
+          .pipe(Effect.result);
+        assert.equal(recovered._tag, "Success");
+
+        yield* Deferred.succeed(releasePrepare, undefined);
+      }).pipe(Effect.provide(layerTest));
+    }),
+);
+
+it.effect(
   "skips unsupported baseline and turn checkpoints without swallowing capture failures",
   () =>
     Effect.gen(function* () {

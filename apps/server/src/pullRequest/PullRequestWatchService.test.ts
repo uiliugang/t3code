@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  CommandId,
   EventId,
   ProjectId,
   ProviderInstanceId,
@@ -145,6 +146,12 @@ interface HarnessOptions {
   readonly detailRelease?: Deferred.Deferred<void>;
   readonly mergeActionSummary?: ProviderChangeRequestSummary;
   readonly snoozedUntil?: string;
+  readonly summaryGate?:
+    | {
+        readonly started: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+      }
+    | undefined;
 }
 
 const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
@@ -203,24 +210,29 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
           reviewers: { request: false, listCandidates: false },
         },
         getChangeRequestSummary: ({ number, repository }) =>
-          options.readFailure !== undefined
-            ? Effect.fail(options.readFailure)
-            : Effect.succeed({
-                number,
-                title: "Pull request",
-                url: `https://github.com/${repository}/pull/${number}`,
-                state: options.readState ?? "open",
-                isDraft: options.detailIsDraft ?? false,
-                headBranch: "feature",
-                baseBranch: "main",
-                author: { login: "julius", name: null, avatarUrl: null },
-                createdAt: "2026-08-19T00:00:00.000Z",
-                updatedAt: "2026-08-20T00:00:00.000Z",
-                labels: [],
-                ...(options.readChecksState === undefined
-                  ? {}
-                  : { checksState: options.readChecksState }),
-              }),
+          Effect.gen(function* () {
+            if (options.summaryGate !== undefined) {
+              yield* Deferred.succeed(options.summaryGate.started, undefined);
+              yield* Deferred.await(options.summaryGate.release);
+            }
+            if (options.readFailure !== undefined) return yield* options.readFailure;
+            return {
+              number,
+              title: "Pull request",
+              url: `https://github.com/${repository}/pull/${number}`,
+              state: options.readState ?? "open",
+              isDraft: options.detailIsDraft ?? false,
+              headBranch: "feature",
+              baseBranch: "main",
+              author: { login: "julius", name: null, avatarUrl: null },
+              createdAt: "2026-08-19T00:00:00.000Z",
+              updatedAt: "2026-08-20T00:00:00.000Z",
+              labels: [],
+              ...(options.readChecksState === undefined
+                ? {}
+                : { checksState: options.readChecksState }),
+            };
+          }),
         getChangeRequest: ({ number, repository }) =>
           Effect.gen(function* () {
             if (options.detailEntered !== undefined) {
@@ -300,9 +312,24 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   return {
     commands,
     mergeActions,
+    dispatch: (command: OrchestrationCommand) => engine.dispatch(command),
     getThread: () => engine.getThreadShell(THREAD_ID),
-    setWatching: (watching: boolean, target: PullRequestTarget) =>
-      service.setWatching({ threadId: THREAD_ID, target, watching }),
+    setWatching: (
+      watching: boolean,
+      target: PullRequestTarget,
+      options?: {
+        readonly skipIfPreviouslyWatched?: boolean;
+        readonly requireExistingLink?: boolean;
+        readonly until?: "checks" | "merged";
+        readonly verifyStillEligible?: (() => Effect.Effect<boolean>) | undefined;
+      },
+    ) =>
+      service.setWatching({
+        threadId: THREAD_ID,
+        target,
+        watching,
+        ...(options === undefined ? {} : options),
+      }),
     setAutoMergeSettle: (input: Omit<PullRequestAutoMergeSettleInput, "threadId">) =>
       service.setAutoMergeSettle({ threadId: THREAD_ID, ...input }),
   };
@@ -444,6 +471,296 @@ describe("PullRequestWatchService", () => {
         ]);
       }),
     ),
+  );
+
+  it.effect("skipIfPreviouslyWatched never reopens a stopped watch or reads the host again", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const watch = {
+          startedAt: "2026-08-20T00:00:00.000Z",
+          headSha: null,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          remarksThrough: "2026-08-20T00:00:00.000Z",
+          remarkIds: [],
+          conflicting: false,
+          wakes: 0,
+        };
+        const readFailure = new PullRequestProviderError({
+          provider: SourceControlProviderKind.make("github"),
+          operation: "getChangeRequestSummary",
+          reason: "missing-tool",
+          detail: "gh is not installed.",
+        });
+        const harness = yield* makeHarness({
+          readFailure,
+          thread: makeThread([
+            makeLink(1, { headBranch: "stopped", endedWatch: watch }),
+            makeLink(2, { headBranch: "watched", watch }),
+          ]),
+        });
+        expect(
+          yield* harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 1 },
+            { skipIfPreviouslyWatched: true },
+          ),
+        ).toMatchObject({ number: 1, watching: false, wasWatching: false });
+        expect(
+          yield* harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 2 },
+            { skipIfPreviouslyWatched: true },
+          ),
+        ).toMatchObject({ number: 2, watching: true, wasWatching: true });
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect(
+    "skipIfPreviouslyWatched sends expectedEndedWatch null for a fresh conditional watch",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* makeHarness();
+          const result = yield* harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 7 },
+            { skipIfPreviouslyWatched: true },
+          );
+          expect(result).toMatchObject({ number: 7, watching: true, wasWatching: false });
+          const commands = yield* Ref.get(harness.commands);
+          expect(commands).toMatchObject([
+            { type: "thread.pull-request.watch", number: 7, watching: true },
+          ]);
+          expect(
+            commands[0]?.type === "thread.pull-request.watch"
+              ? commands[0].expectedEndedWatch
+              : "missing",
+          ).toBeNull();
+        }),
+      ),
+  );
+
+  it.effect(
+    "skipIfPreviouslyWatched skips dispatching when a concurrent user watch starts during summary",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const gateStarted = yield* Deferred.make<void>();
+          const gateRelease = yield* Deferred.make<void>();
+          const harness = yield* makeHarness({
+            thread: makeThread([makeLink(7, { headBranch: "feature" })]),
+            summaryGate: { started: gateStarted, release: gateRelease },
+          });
+          const fiber = yield* Effect.forkChild(
+            harness.setWatching(
+              true,
+              { repository: "t3tools/t3code", number: 7 },
+              { skipIfPreviouslyWatched: true, until: "merged" },
+            ),
+          );
+          yield* Deferred.await(gateStarted);
+
+          // A user starts a checks-scoped watch while the service is paused on the summary read.
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("user-watch-until-checks"),
+            threadId: THREAD_ID,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 7,
+            watching: true,
+            until: "checks",
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/7",
+              source: "manual",
+            },
+          });
+
+          yield* Deferred.succeed(gateRelease, undefined);
+          const result = yield* Fiber.join(fiber);
+          expect(result).toMatchObject({ number: 7, watching: true });
+
+          const commands = yield* Ref.get(harness.commands);
+          expect(commands).toHaveLength(1);
+          expect(commands[0]).toMatchObject({
+            type: "thread.pull-request.watch",
+            number: 7,
+            watching: true,
+            until: "merged",
+            skipIfAlreadyWatched: true,
+            expectedEndedWatch: null,
+          });
+          const persisted = yield* harness.getThread();
+          const link = persisted?.pullRequests?.find((candidate) => candidate.number === 7);
+          expect(link?.watch).toBeDefined();
+          // `until: "checks"` is the default and omits the field; a merged override would set it.
+          expect(link?.watch?.until).toBeUndefined();
+          expect(link?.watch?.until ?? "checks").toBe("checks");
+        }),
+      ),
+  );
+
+  it.effect("requireExistingLink does not recreate a link unlinked during the summary read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const gateStarted = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const harness = yield* makeHarness({
+          thread: makeThread([makeLink(11, { source: "agent", headBranch: "feature" })]),
+          summaryGate: { started: gateStarted, release: gateRelease },
+        });
+        const fiber = yield* Effect.forkChild(
+          harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 11 },
+            { skipIfPreviouslyWatched: true, requireExistingLink: true, until: "merged" },
+          ),
+        );
+        yield* Deferred.await(gateStarted);
+
+        yield* harness.dispatch({
+          type: "thread.pull-request.unlink",
+          commandId: CommandId.make("user-unlink-during-summary"),
+          threadId: THREAD_ID,
+          host: "github.com",
+          repository: "t3tools/t3code",
+          number: 11,
+        });
+
+        yield* Deferred.succeed(gateRelease, undefined);
+        const result = yield* Fiber.join(fiber);
+        expect(result).toMatchObject({ number: 11, watching: false, wasWatching: false });
+
+        const commands = yield* Ref.get(harness.commands);
+        expect(commands).toMatchObject([
+          {
+            type: "thread.pull-request.watch",
+            number: 11,
+            watching: true,
+            requireExistingLink: true,
+          },
+        ]);
+        const persisted = yield* harness.getThread();
+        expect(persisted?.pullRequests?.some((link) => link.number === 11)).toBe(false);
+      }),
+    ),
+  );
+
+  it.effect("skips an auto-watch when eligibility is revoked during the summary read", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const gateStarted = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const eligible = yield* Ref.make(true);
+        const harness = yield* makeHarness({
+          thread: makeThread([makeLink(13, { source: "agent", headBranch: "feature" })]),
+          summaryGate: { started: gateStarted, release: gateRelease },
+        });
+        const fiber = yield* Effect.forkChild(
+          harness.setWatching(
+            true,
+            { repository: "t3tools/t3code", number: 13 },
+            {
+              skipIfPreviouslyWatched: true,
+              requireExistingLink: true,
+              until: "merged",
+              verifyStillEligible: () => Ref.get(eligible),
+            },
+          ),
+        );
+        yield* Deferred.await(gateStarted);
+        yield* Ref.set(eligible, false);
+        yield* Deferred.succeed(gateRelease, undefined);
+        const result = yield* Fiber.join(fiber);
+        expect(result).toMatchObject({ number: 13, watching: false, wasWatching: false });
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+        const persisted = yield* harness.getThread();
+        const link = persisted?.pullRequests?.find((candidate) => candidate.number === 13);
+        expect(link?.watch).toBeUndefined();
+      }),
+    ),
+  );
+
+  it.effect("skipIfPreviouslyWatched skips dispatching for a remote draft pull request", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ detailIsDraft: true });
+        const skipped = yield* harness.setWatching(
+          true,
+          { repository: "t3tools/t3code", number: 7 },
+          { skipIfPreviouslyWatched: true, until: "merged" },
+        );
+        expect(skipped).toMatchObject({ number: 7, watching: false, wasWatching: false });
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+        const persisted = yield* harness.getThread();
+        expect(persisted?.pullRequests?.some((link) => link.number === 7)).toBe(false);
+
+        const explicit = yield* harness.setWatching(true, {
+          repository: "t3tools/t3code",
+          number: 7,
+        });
+        expect(explicit).toMatchObject({ number: 7, watching: true });
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          {
+            type: "thread.pull-request.watch",
+            number: 7,
+            watching: true,
+          },
+        ]);
+      }),
+    ),
+  );
+
+  it.effect(
+    "skipIfAlreadyWatched refuses to rebuild a stack-dismissed link while explicit watch re-watches",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* makeHarness({
+            thread: makeThread([makeLink(12, { source: "stack-dismissed" })]),
+          });
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("skip-dismissed-link"),
+            threadId: THREAD_ID,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 12,
+            watching: true,
+            skipIfAlreadyWatched: true,
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/12",
+              source: "agent",
+            },
+          });
+          const skipped = yield* harness.getThread();
+          const dismissed = skipped?.pullRequests?.find((link) => link.number === 12);
+          expect(dismissed?.source).toBe("stack-dismissed");
+          expect(dismissed?.watch).toBeUndefined();
+
+          yield* harness.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("explicit-rewatch-dismissed-link"),
+            threadId: THREAD_ID,
+            host: "github.com",
+            repository: "t3tools/t3code",
+            number: 12,
+            watching: true,
+            link: {
+              url: "https://github.com/t3tools/t3code/pull/12",
+              source: "agent",
+            },
+          });
+          const rewatching = yield* harness.getThread();
+          const relinked = rewatching?.pullRequests?.find((link) => link.number === 12);
+          expect(relinked?.source).toBe("agent");
+          expect(relinked?.watch).toBeDefined();
+        }),
+      ),
   );
 
   it.effect("refuses a watch from a subagent thread, whose parent owns the pull request", () =>

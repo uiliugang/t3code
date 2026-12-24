@@ -50,6 +50,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as McpHttpServer from "../McpHttpServer.ts";
 import * as McpInvocationContext from "../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../McpToolAccess.testkit.ts";
+import * as BotWatchReactor from "../../assistant/BotWatchReactor.ts";
 import { dispatchFailure } from "../threadAccess.ts";
 import * as AttachmentHandlers from "./attachment/handlers.ts";
 import { McpAttachmentInput } from "./attachment/input.ts";
@@ -583,6 +584,70 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect(
+  "t3_thread_watch watch triggers BotWatchReactor reconcileWatchedThread with mcp_watch",
+  () => {
+    const liveThreadId = ThreadId.make("mcp-watch-reconcile-live");
+    const reconciled: Array<{ readonly threadId: ThreadId; readonly reason?: string }> = [];
+    const reactor = BotWatchReactor.BotWatchReactor.of({
+      start: () => Effect.void,
+      isLeadingMention: () => Effect.succeed(false),
+      routeLeadingMention: () => Effect.succeed(null),
+      reconcileWatchedThread: (threadId, reason) =>
+        Effect.sync(() => {
+          reconciled.push({
+            threadId,
+            ...(reason === undefined ? {} : { reason }),
+          });
+        }),
+    });
+    return Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        botEnabled: true,
+        botWatchedThreadIds: [],
+        botExcludedThreadIds: [],
+      });
+      const server = yield* McpServer.McpServer;
+      const result = yield* server
+        .callTool({
+          name: "t3_thread_watch",
+          arguments: { action: "watch", threadId: liveThreadId },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+
+      expect(result.isError).not.toBe(true);
+      expect(reconciled).toEqual([{ threadId: liveThreadId, reason: "mcp_watch" }]);
+      const updated = yield* settings.getSettings;
+      expect(updated.botWatchedThreadIds).toContain(liveThreadId);
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerThreadToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provideMerge(
+            layerCoreSupport({
+              wrapThreads: () => ({
+                getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+                getProjectThreadRecords: ({ threadId: id }) =>
+                  Effect.succeed(
+                    McpToolAccessTestkit.idleThreadProjection(
+                      McpToolAccessTestkit.liveThreadShell(id),
+                    ),
+                  ),
+                dispatch: () => Effect.succeed({ sequence: 1 } as never),
+              }),
+            }),
+          ),
+          Layer.provideMerge(Layer.succeed(BotWatchReactor.BotWatchReactor, reactor)),
+        ),
+      ),
+    );
+  },
 );
 
 it.effect("rejects an unknown organize target instead of archiving the calling thread", () => {

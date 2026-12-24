@@ -3950,6 +3950,17 @@ export const OrchestrationV2Command = Schema.Union([
      * looked. A stopped link whose last ended watch differs was stopped since, and stays stopped.
      */
     expectedEndedWatch: Schema.optional(Schema.NullOr(IsoDateTime)),
+    /**
+     * With `watching`, skip the command when the link is already actively watched or has an ended
+     * watch, so a concurrent user watch (for example `until: "checks"`) is neither overwritten nor
+     * reopened.
+     */
+    skipIfAlreadyWatched: Schema.optional(Schema.Boolean),
+    /**
+     * With `watching`, skip the command unless the thread still has a visible link to the pull
+     * request, so a concurrent unlink or stack dismissal is never undone by auto-watching.
+     */
+    requireExistingLink: Schema.optional(Schema.Boolean),
     link: Schema.optional(
       Schema.Struct({
         url: TrimmedNonEmptyString,

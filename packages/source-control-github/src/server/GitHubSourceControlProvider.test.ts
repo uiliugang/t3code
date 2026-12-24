@@ -1480,6 +1480,27 @@ it.effect(
       );
       assert.lengthOf(processCalls, 6);
 
+      // Once expired, createsChangeRequestsIn still reads fresh and seeds the short-lived
+      // background cache for the immediately following listChangeRequests.
+      yield* TestClock.adjust("6 seconds");
+      assert.strictEqual(
+        yield* gh.createsChangeRequestsIn!({ cwd: "/repo", context, repository: "acme/web" }),
+        true,
+      );
+      assert.lengthOf(processCalls, 8);
+
+      const afterCreates = yield* gh
+        .listChangeRequests({
+          cwd: "/repo",
+          headSelector: "feat-after-creates",
+          state: "all",
+          context,
+        })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("500 millis");
+      yield* Fiber.join(afterCreates);
+      assert.lengthOf(processCalls, 8);
+
       // After TTL expiry, a background lookup probes git remotes again.
       yield* TestClock.adjust("6 seconds");
       const expired = yield* gh
@@ -1487,7 +1508,7 @@ it.effect(
         .pipe(Effect.forkChild);
       yield* TestClock.adjust("500 millis");
       yield* Fiber.join(expired);
-      assert.lengthOf(processCalls, 8);
+      assert.lengthOf(processCalls, 10);
     }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
   },
 );

@@ -647,7 +647,14 @@ export const layer: Layer.Layer<
               if (copied) return true;
             }
 
-            if (yield* skipBaselineAfterRepeatedTimeouts(input)) return false;
+            // Multi-repo workspace baselines are required to start a turn; skipping here would
+            // abort every turn start until captureTimeouts clears or background preparation ends.
+            if (
+              workspaceBudget === undefined &&
+              (yield* skipBaselineAfterRepeatedTimeouts(input))
+            ) {
+              return false;
+            }
 
             return yield* captureWorkspaceCheckpoint(
               {
