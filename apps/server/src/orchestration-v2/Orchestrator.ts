@@ -240,6 +240,8 @@ import {
   type OlderSettledThreadsListing,
   type ActiveShellIndexEntry,
   type ActiveThreadListEntry,
+  type ActiveThreadPage,
+  type ActiveThreadPageQuery,
   type OlderSettledThreadsQuery,
   type ShellSnapshotOptions,
 } from "./ProjectionStore.ts";
@@ -666,6 +668,9 @@ export interface OrchestratorV2Shape {
     threadId?: ThreadId,
     archived?: boolean,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, OrchestratorV2Error>;
+  readonly listActiveThreadPage: (
+    query: ActiveThreadPageQuery,
+  ) => Effect.Effect<ActiveThreadPage, OrchestratorV2Error>;
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
   ) => Effect.Effect<OlderSettledThreadsListing, OrchestratorV2Error>;
@@ -2831,7 +2836,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The linked task's follower withdraws its wake when the request closes there.
     if (childThreadId === null) return task.remoteChild === undefined;
     const child = yield* projectionStore
-      .getThreadRecords(childThreadId, ["runtimeRequests"])
+      .getThreadRecords(childThreadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
@@ -12380,15 +12385,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
   ) {
     const parentProjection = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["runs", "providerTurns", "attempts", "subagents"])
+      .getThreadRecords(command.parentThreadId, ["runs", "subagents"], {
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+      })
       .pipe(
         Effect.mapError(
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
         ),
       );
-    const parentRun = parentProjection.runs.find(
-      (candidate) => candidate.id === command.parentRunId,
-    );
     // A follow-up to a finished task there binds as one to a child here does.
     const followsUp = parentProjection.subagents.some(
       (task) =>
@@ -12396,11 +12400,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         task.remoteChild?.environmentId === command.remoteChild.environmentId &&
         task.remoteChild.threadId === command.remoteChild.threadId,
     );
+    // Finding the last run scans the parent's history, so only an idle parent's follow-up does it.
+    const parentRuns =
+      followsUp && parentProjection.runs.length === 0
+        ? (yield* projectionStore
+            .getThreadRecords(command.parentThreadId, ["runs"], {
+              runStatuses: [],
+              includeLatestExecutedRun: true,
+            })
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
+              ),
+            )).runs
+        : parentProjection.runs;
+    const parentRun = parentRuns.find((candidate) => candidate.id === command.parentRunId);
     if (
       parentRun === undefined ||
-      (followsUp
-        ? parentRun.id !== followUpOwnerRun(parentProjection.runs)?.id
-        : !isActiveRun(parentRun)) ||
+      (followsUp ? parentRun.id !== followUpOwnerRun(parentRuns)?.id : !isActiveRun(parentRun)) ||
       parentRun.rootNodeId === null
     ) {
       return yield* new OrchestratorDispatchError({
@@ -12416,6 +12434,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Parent run ${command.parentRunId} is stopping.`,
       });
     }
+    const parentRunRecords = yield* projectionStore
+      .getRunProviderRecords(command.parentThreadId, parentRun.id, parentRun.rootNodeId)
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
+        ),
+      );
     const now = yield* DateTime.now;
     const taskNodeId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
     const taskTurnItemId = idAllocator.derive.delegatedTaskTurnItem({
@@ -12495,7 +12520,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runId: parentRun.id,
         nodeId: taskNodeId,
         providerThreadId: parentRun.providerThreadId,
-        providerTurnId: providerTurnForRun(parentProjection, parentRun)?.id ?? null,
+        providerTurnId: providerTurnForRun(parentRunRecords, parentRun)?.id ?? null,
         nativeItemRef: null,
         parentItemId: null,
         ordinal: yield* nextTurnItemOrdinal(parentProjection),
@@ -18852,14 +18877,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
         // Checked under the thread lock: a message sent since the client looked keeps the thread.
         if (command.onlyIfUnused === true) {
-          const usage = yield* projectionStore
-            .getThreadRecords(command.threadId, ["runs", "messages"])
-            .pipe(
-              Effect.mapError(
-                (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-              ),
-            );
-          if (usage.runs.length > 0 || usage.messages.length > 0) {
+          const [runs, messages] = yield* Effect.all([
+            projectionStore.getRunCount(command.threadId),
+            projectionStore.getMessageCount(command.threadId),
+          ]).pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+            ),
+          );
+          if (runs > 0 || messages > 0) {
             return { events: [], effects: [] };
           }
         }
@@ -20886,6 +20912,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(Effect.mapError(shellProjectionError));
       },
     ),
+    listActiveThreadPage: Effect.fn("OrchestratorV2.listActiveThreadPage")(function (query) {
+      return projectionStore
+        .listActiveThreadPage(query)
+        .pipe(Effect.mapError(shellProjectionError));
+    }),
     listOlderSettledThreads: Effect.fn("OrchestratorV2.listOlderSettledThreads")(function (query) {
       return projectionStore
         .listOlderSettledThreads(query)

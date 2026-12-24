@@ -836,6 +836,17 @@ export type ActiveThreadListEntry = Pick<
   | "updatedAt"
 >;
 
+export interface ActiveThreadPageQuery {
+  readonly projectId: ProjectId | null;
+  readonly cursor: number;
+  readonly limit: number;
+}
+
+export interface ActiveThreadPage {
+  readonly threads: ReadonlyArray<{ readonly id: ThreadId }>;
+  readonly total: number;
+}
+
 export interface OlderSettledThreadsQuery {
   readonly before: OrchestrationV2OlderSettledCursor;
   readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
@@ -987,6 +998,9 @@ export interface ProjectionStoreV2Shape {
     threadId?: ThreadId,
     archived?: boolean,
   ) => Effect.Effect<ReadonlyArray<ActiveThreadListEntry>, ProjectionStoreV2Error>;
+  readonly listActiveThreadPage: (
+    query: ActiveThreadPageQuery,
+  ) => Effect.Effect<ActiveThreadPage, ProjectionStoreV2Error>;
   /** Older settled thread ids below a cursor, newest settle first, and per-project counts. */
   readonly listOlderSettledThreads: (
     query: OlderSettledThreadsQuery,
@@ -2025,6 +2039,10 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
 );
 const decodePullRequestThread = Schema.decodeUnknownEffect(
   Schema.fromJsonString(PullRequestThread),
+);
+
+const decodeSubagentThreadIds = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(ThreadId)),
 );
 
 const forkRunIdsJson = Schema.fromJsonString(Schema.Array(RunId));
@@ -14135,16 +14153,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const listActiveSubagentThreadIds = Effect.fn("ProjectionStore.listActiveSubagentThreadIds")(
       function* () {
-        const rows = yield* sql<{ readonly thread_id: string }>`
-        SELECT thread_id
-        FROM orchestration_v2_projection_threads t
-        WHERE deleted_at IS NULL
-          AND archived_at IS NULL
-          AND ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
-        -- This order lets SQLite read the relationship from the active shell index without parsing each payload.
-        ORDER BY updated_at
-      `;
-        return rows.map((row) => ThreadId.make(row.thread_id));
+        // A shell resume can have thousands of children. Send one string from the SQLite
+        // worker and keep the inner scan ordered by the active shell index.
+        const [row] = yield* sql<{ readonly ids: string }>`
+          SELECT json_group_array(thread_id) AS ids FROM (
+            SELECT thread_id
+            FROM orchestration_v2_projection_threads t
+            WHERE deleted_at IS NULL
+              AND archived_at IS NULL
+              AND ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
+            ORDER BY updated_at
+          )
+        `;
+        return yield* decodeSubagentThreadIds(row?.ids ?? "[]");
       },
       Effect.mapError(shellSnapshotReadError),
     );
@@ -14261,6 +14282,52 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
       }));
+    }, Effect.mapError(shellSnapshotReadError));
+
+    const listActiveThreadPage: ProjectionStoreV2Shape["listActiveThreadPage"] = Effect.fn(
+      "ProjectionStore.listActiveThreadPage",
+    )(function* ({ projectId, cursor, limit }) {
+      const projectFilter =
+        projectId === null
+          ? sql``
+          : sql`
+        AND t.project_id = ${projectId}
+        AND t.updated_at BETWEEN
+          (SELECT MIN(updated_at) FROM orchestration_v2_projection_threads WHERE project_id = ${projectId})
+          AND (SELECT MAX(updated_at) FROM orchestration_v2_projection_threads WHERE project_id = ${projectId})`;
+      // Read whole timestamp ties at both page edges. SQLite's binary id order differs
+      // from localeCompare, so only JavaScript can decide which tied ids belong on the page.
+      const rows = yield* sql<{
+        readonly id: ThreadId | null;
+        readonly updated_at: string | null;
+        readonly total: number;
+        readonly skipped: number;
+      }>`
+        WITH active AS NOT MATERIALIZED (
+          SELECT t.thread_id, t.updated_at FROM orchestration_v2_projection_threads t
+            INDEXED BY orchestration_v2_projection_threads_active_shell_idx
+          WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+            AND ${indexedField("$.lineage.sideChat")} IS NOT 1
+            ${projectFilter}
+        ), page AS MATERIALIZED (
+          SELECT updated_at FROM active ORDER BY updated_at DESC LIMIT ${limit} OFFSET ${cursor}
+        ), counts AS (
+          SELECT COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE updated_at > (SELECT MAX(updated_at) FROM page)) AS skipped
+          FROM active
+        ), tied AS MATERIALIZED (
+          SELECT thread_id AS id, updated_at FROM active
+          WHERE updated_at BETWEEN (SELECT MIN(updated_at) FROM page) AND (SELECT MAX(updated_at) FROM page)
+        )
+        SELECT counts.*, tied.* FROM counts LEFT JOIN tied ON TRUE
+      `;
+      const total = rows[0]?.total ?? 0;
+      const start = cursor - (rows[0]?.skipped ?? 0);
+      const threads = rows.flatMap(({ id, updated_at }) =>
+        id === null || updated_at === null ? [] : [{ id, updatedAt: updated_at }],
+      );
+      threads.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id));
+      return { total, threads: threads.slice(start, start + limit) };
     }, Effect.mapError(shellSnapshotReadError));
 
     const listActiveThreads = Effect.fn("ProjectionStore.listActiveThreads")(function* (
@@ -14557,6 +14624,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),
+      listActiveThreadPage: readOnReader(listActiveThreadPage),
       readShellSnapshot: readOnReader(readShellSnapshot),
       listOlderSettledThreads: readOnReader(listOlderSettledThreads),
       getThreadShell: readOnReader(getThreadShell),
