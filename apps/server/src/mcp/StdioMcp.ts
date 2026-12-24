@@ -682,7 +682,10 @@ export const makeSharedStdioRoute = Effect.fn("McpGateway.makeSharedStdioRoute")
 ) {
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const expired = HttpServerResponse.empty({ status: 404 });
-  const clients = new Map<string, { readonly route: StdioRoute; uses: number }>();
+  const clients = new Map<
+    string,
+    { readonly route: StdioRoute; uses: number; watching: boolean }
+  >();
   let disposed = false;
   let newest: string | undefined;
   // Without a saved list the first request starts the server, before its client has a session.
@@ -705,12 +708,24 @@ export const makeSharedStdioRoute = Effect.fn("McpGateway.makeSharedStdioRoute")
     for (let client = clients.get(id); client; client = clients.get(id)) {
       const { route, uses } = client;
       yield* Effect.sleep(CLIENT_CHECK);
+      if (clients.get(id) !== client) return;
       idle = uses !== client.uses || route.busy() || route.listening() ? 0 : idle + 1;
       // Two checks, so a client that is only reconnecting its stream keeps its server.
-      if (idle > 1 && (route.listened() || (idle >= CLIENT_IDLE_CHECKS && newest !== id)))
+      if (idle > 1 && (route.listened() || (idle >= CLIENT_IDLE_CHECKS && newest !== id))) {
         route.rest();
+        client.watching = false;
+        return;
+      }
     }
   });
+  const watch = (
+    id: string,
+    client: { readonly route: StdioRoute; uses: number; watching: boolean },
+  ) => {
+    if (client.watching) return;
+    client.watching = true;
+    runFork(restWhenAbandoned(id));
+  };
   const handle = Effect.fn("McpGateway.sharedStdioRequest")(function* (
     method: string,
     id: string | undefined,
@@ -721,7 +736,10 @@ export const makeSharedStdioRoute = Effect.fn("McpGateway.makeSharedStdioRoute")
       const client = clients.get(id);
       if (!client) return expired;
       client.uses++;
-      if (method !== "DELETE") return yield* client.route.handle(method, id, body);
+      if (method !== "DELETE") {
+        watch(id, client);
+        return yield* client.route.handle(method, id, body);
+      }
       clients.delete(id);
       client.route.close();
       return HttpServerResponse.empty({ status: 204 });
@@ -752,9 +770,10 @@ export const makeSharedStdioRoute = Effect.fn("McpGateway.makeSharedStdioRoute")
       route.close();
       return disposed ? expired : response;
     }
-    clients.set(session, { route, uses: 0 });
+    const client = { route, uses: 0, watching: false };
+    clients.set(session, client);
     newest = session;
-    runFork(restWhenAbandoned(session));
+    watch(session, client);
     return response;
   });
   return {

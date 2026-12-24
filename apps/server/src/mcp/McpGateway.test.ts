@@ -42,6 +42,11 @@ import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { connectStdio, makeStdioRoute } from "./StdioMcp.ts";
 import { spawnNative } from "../process/launchedChild.ts";
+import {
+  MEITUAN_SSO_MCP_SERVER_NAME,
+  resolveBuiltInMeituanMcpServers,
+  resolveOptionalSelfInvocation,
+} from "../meituan/meituanSsoMcpRegistration.ts";
 import { agentTools } from "./resolveAgentTools.ts";
 
 // Live clock throughout: the sign-in's expiry and the handler's refresh check must agree.
@@ -343,7 +348,10 @@ const handlerFor = (
     | EventSink.EventSinkV2
     | IdAllocator.IdAllocatorV2
   >,
-  options: { readonly servers: ReadonlyArray<ResolvedMcpServer> },
+  options: {
+    readonly servers: ReadonlyArray<ResolvedMcpServer>;
+    readonly meituanIntegrationEnabled?: boolean;
+  },
 ) =>
   Effect.acquireRelease(
     Effect.sync(() => {
@@ -351,10 +359,14 @@ const handlerFor = (
       return HttpRouter.toWebHandler(
         McpGatewayHttp.layer.pipe(
           Layer.provide(layerServices),
+          Layer.provide(NodeServices.layer),
           Layer.provide(registry),
           Layer.provide(McpSignInNotices.layer.pipe(Layer.provide(layerServices))),
           Layer.provide(
             ServerSettings.ServerSettingsService.layerTest({
+              ...(options.meituanIntegrationEnabled === undefined
+                ? {}
+                : { meituanIntegrationEnabled: options.meituanIntegrationEnabled }),
               mcpServers: Object.fromEntries(
                 options.servers.map((server) => [
                   server.name,
@@ -1231,4 +1243,63 @@ it.live(
       assert.isTrue((yield* Effect.promise(() => reader.read())).done);
       assert.strictEqual((yield* call(handler, path, { ...auth, body })).status, 404);
     }).pipe(Effect.scoped),
+);
+
+it.live(
+  "allows built-in mt-sso-mcp through gateway HTTP and policy updates when Meituan integration is enabled",
+  () =>
+    Effect.gen(function* () {
+      const { route, services, gateway } = yield* setup;
+      yield* route();
+      const selfInvocation = yield* resolveOptionalSelfInvocation;
+      const enabledSettings = { ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: true };
+      const [builtIn] = resolveBuiltInMeituanMcpServers(enabledSettings, selfInvocation);
+      if (builtIn?.transport.type !== "stdio") return assert.fail("expected built-in stdio server");
+      const routes = yield* gateway.stdio(threadA, "credential-a");
+      assert.isDefined(routes);
+      let resets = 0;
+      const local = yield* makeStdioRoute(
+        { name: MEITUAN_SSO_MCP_SERVER_NAME, transport: builtIn.transport },
+        () => ({
+          closed: false,
+          send: () => {},
+          close: () => {
+            resets += 1;
+          },
+          initialize: async () => ({}),
+          ask: async () => ({ result: { content: [] } }),
+        }),
+        {
+          stateless: true,
+          handshake: { capabilities: { tools: {} } },
+          pages: { '["tools/list",null]': { result: { tools: [] } } },
+        },
+        () => "mt-sso",
+        Effect.void,
+      );
+      routes.set(`~${MEITUAN_SSO_MCP_SERVER_NAME}`, local);
+      yield* Effect.addFinalizer(() => Effect.sync(local.close));
+
+      const path = `/mcp/up/~${MEITUAN_SSO_MCP_SERVER_NAME}`;
+      const discover = { bearer: "session-a", body: rpc("server/discover") };
+      const callTool = { bearer: "session-a", body: rpc("tools/call") };
+      const { handler: enabledHandler } = yield* handlerFor(services, {
+        servers: [],
+        meituanIntegrationEnabled: true,
+      });
+      const { handler: disabledHandler } = yield* handlerFor(services, {
+        servers: [],
+        meituanIntegrationEnabled: false,
+      });
+      assert.strictEqual((yield* call(enabledHandler, path, discover)).status, 200);
+      assert.strictEqual((yield* call(enabledHandler, path, callTool)).status, 200);
+      assert.strictEqual((yield* call(disabledHandler, path, callTool)).status, 404);
+
+      yield* gateway.policyChanged(enabledSettings).pipe(Effect.provide(services));
+      assert.strictEqual(resets, 0);
+      yield* gateway
+        .policyChanged({ ...DEFAULT_SERVER_SETTINGS, meituanIntegrationEnabled: false })
+        .pipe(Effect.provide(services));
+      assert.strictEqual(resets, 1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

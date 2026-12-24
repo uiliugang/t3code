@@ -16,6 +16,7 @@ import {
 } from "effect/http";
 
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
+import { resolveOptionalSelfInvocation } from "../meituan/meituanSsoMcpRegistration.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { requestUrl } from "../requestUrl.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -92,6 +93,7 @@ const makeHandler = Effect.gen(function* () {
   const oauth = yield* McpClientOAuth.McpClientOAuth;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const client = yield* HttpClient.HttpClient;
+  const selfInvocation = yield* resolveOptionalSelfInvocation;
 
   /**
    * Whether current settings still give the thread this server at the routed address. Routes are
@@ -103,6 +105,7 @@ const makeHandler = Effect.gen(function* () {
         yield* settings.getSettings,
         yield* projections.getThreadShell(threadId),
         upstream,
+        { selfInvocation },
       );
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => false)),
