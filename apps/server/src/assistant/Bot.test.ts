@@ -64,6 +64,7 @@ import {
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { McpSchema, McpServer } from "effect/ai";
+import * as ByteSize from "effect/ByteSize";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -72,11 +73,18 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous disk I/O keeps TestClock-driven tests free of libuv callback races.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous disk I/O keeps TestClock-driven tests free of libuv callback races.
+import * as NodePath from "node:path";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
@@ -13575,7 +13583,15 @@ function makeReactorBaseHarness(input: {
       Layer.provide(input.watchdogLayer ?? Layer.empty),
       Layer.provide(input.pullRequestWatchLayer ?? Layer.empty),
       Layer.provide(input.workItemsLayer ?? Layer.empty),
-      Layer.provide(input.fileSystemLayer ?? Layer.empty),
+      Layer.provide(
+        input.fileSystemLayer ??
+          (input.serverConfigBaseDir === undefined
+            ? Layer.empty
+            : Layer.effect(
+                FileSystem.FileSystem,
+                Effect.map(FileSystem.FileSystem, makeSyncDiskFileSystem),
+              ).pipe(Layer.provide(NodeServices.layer))),
+      ),
       Layer.provide(
         input.serverConfigBaseDir === undefined
           ? Layer.empty
@@ -13676,6 +13692,175 @@ function makeRecordedPullRequestWatchLayer(
   );
 }
 
+function toPlatformError(
+  method: string,
+  pathOrDescriptor: string,
+  cause: unknown,
+): PlatformError.PlatformError {
+  const code = (cause as NodeJS.ErrnoException | null | undefined)?.code;
+  const _tag =
+    code === "ENOENT"
+      ? "NotFound"
+      : code === "EEXIST"
+        ? "AlreadyExists"
+        : code === "EACCES" || code === "EPERM"
+          ? "PermissionDenied"
+          : "Unknown";
+  return PlatformError.systemError({
+    _tag,
+    module: "FileSystem",
+    method,
+    pathOrDescriptor,
+    cause,
+  });
+}
+
+function makeFileType(stats: NodeFS.Stats): FileSystem.File.Type {
+  return stats.isFile()
+    ? "File"
+    : stats.isDirectory()
+      ? "Directory"
+      : stats.isSymbolicLink()
+        ? "SymbolicLink"
+        : stats.isBlockDevice()
+          ? "BlockDevice"
+          : stats.isCharacterDevice()
+            ? "CharacterDevice"
+            : stats.isFIFO()
+              ? "FIFO"
+              : stats.isSocket()
+                ? "Socket"
+                : "Unknown";
+}
+
+function makeFileInfo(stats: NodeFS.Stats): FileSystem.File.Info {
+  return {
+    type: makeFileType(stats),
+    mtime: Option.fromNullishOr(stats.mtime),
+    atime: Option.fromNullishOr(stats.atime),
+    birthtime: Option.fromNullishOr(stats.birthtime),
+    dev: BigInt(stats.dev),
+    ino: Option.fromNullishOr(stats.ino === undefined ? undefined : BigInt(stats.ino)),
+    mode: stats.mode,
+    nlink: Option.fromNullishOr(stats.nlink === undefined ? undefined : BigInt(stats.nlink)),
+    uid: Option.fromNullishOr(stats.uid),
+    gid: Option.fromNullishOr(stats.gid),
+    rdev: Option.fromNullishOr(stats.rdev === undefined ? undefined : BigInt(stats.rdev)),
+    size: ByteSize.bytes(stats.size),
+    blksize:
+      stats.blksize === undefined ? Option.none() : Option.some(ByteSize.bytes(stats.blksize)),
+    blocks: Option.fromNullishOr(stats.blocks === undefined ? undefined : BigInt(stats.blocks)),
+  };
+}
+
+function makeSyncDiskFileSystem(fileSystem: FileSystem.FileSystem): FileSystem.FileSystem {
+  return {
+    ...fileSystem,
+    readFileString: (targetPath, encoding) =>
+      Effect.try({
+        try: () => NodeFS.readFileSync(targetPath, (encoding ?? "utf8") as BufferEncoding),
+        catch: (cause) => toPlatformError("readFileString", targetPath, cause),
+      }),
+    writeFileString: (targetPath, data) =>
+      Effect.try({
+        try: () => NodeFS.writeFileSync(targetPath, data, "utf8"),
+        catch: (cause) => toPlatformError("writeFileString", targetPath, cause),
+      }),
+    exists: (targetPath) => Effect.sync(() => NodeFS.existsSync(targetPath)),
+    makeDirectory: (targetPath, options) =>
+      Effect.try({
+        try: () =>
+          NodeFS.mkdirSync(targetPath, {
+            recursive: options?.recursive === true,
+            ...(options?.mode === undefined ? {} : { mode: options.mode }),
+          }),
+        catch: (cause) => toPlatformError("makeDirectory", targetPath, cause),
+      }),
+    makeTempDirectory: (options) =>
+      Effect.try({
+        try: () =>
+          NodeFS.mkdtempSync(
+            NodePath.join(options?.directory ?? NodeOS.tmpdir(), options?.prefix ?? "tmp-"),
+          ),
+        catch: (cause) =>
+          toPlatformError("makeTempDirectory", options?.directory ?? NodeOS.tmpdir(), cause),
+      }),
+    readLink: (targetPath) =>
+      Effect.try({
+        try: () => NodeFS.readlinkSync(targetPath),
+        catch: (cause) => toPlatformError("readLink", targetPath, cause),
+      }),
+    realPath: (targetPath) =>
+      Effect.try({
+        try: () => NodeFS.realpathSync(targetPath),
+        catch: (cause) => toPlatformError("realPath", targetPath, cause),
+      }),
+    stat: (targetPath) =>
+      Effect.try({
+        try: () => makeFileInfo(NodeFS.statSync(targetPath)),
+        catch: (cause) => toPlatformError("stat", targetPath, cause),
+      }),
+    chmod: (targetPath, mode) =>
+      Effect.try({
+        try: () => NodeFS.chmodSync(targetPath, mode),
+        catch: (cause) => toPlatformError("chmod", targetPath, cause),
+      }),
+    rename: (oldPath, newPath) =>
+      Effect.try({
+        try: () => NodeFS.renameSync(oldPath, newPath),
+        catch: (cause) => toPlatformError("rename", oldPath, cause),
+      }),
+    remove: (targetPath, options) =>
+      Effect.try({
+        try: () =>
+          NodeFS.rmSync(targetPath, {
+            recursive: options?.recursive === true,
+            force: options?.force === true,
+          }),
+        catch: (cause) => toPlatformError("remove", targetPath, cause),
+      }),
+    open: (targetPath, options) =>
+      options?.flag === "r"
+        ? Effect.succeed({ sync: Effect.void } as never)
+        : Effect.acquireRelease(
+            Effect.try({
+              try: () => NodeFS.openSync(targetPath, options?.flag ?? "r", options?.mode),
+              catch: (cause) => toPlatformError("open", targetPath, cause),
+            }),
+            (fd) => Effect.sync(() => NodeFS.closeSync(fd)),
+          ).pipe(
+            Effect.map(
+              (fd) =>
+                ({
+                  writeAll: (chunk: Uint8Array) =>
+                    Effect.try({
+                      try: () => {
+                        let offset = 0;
+                        while (offset < chunk.length) {
+                          const written = NodeFS.writeSync(
+                            fd,
+                            chunk,
+                            offset,
+                            chunk.length - offset,
+                          );
+                          if (written <= 0) {
+                            throw new Error("writeAll wrote zero bytes");
+                          }
+                          offset += written;
+                        }
+                      },
+                      catch: (cause) => toPlatformError("writeAll", targetPath, cause),
+                    }),
+                  sync: Effect.try({
+                    try: () => NodeFS.fsyncSync(fd),
+                    catch: (cause) => toPlatformError("sync", targetPath, cause),
+                  }),
+                }) as never,
+            ),
+          ),
+  };
+}
+
 function makeStateWriteTrackingLayer(
   fileSystem: FileSystem.FileSystem,
   stateWritten?: Deferred.Deferred<void>,
@@ -13684,16 +13869,17 @@ function makeStateWriteTrackingLayer(
   return Effect.gen(function* () {
     const writes = yield* Queue.unbounded<string>();
     const dirSyncs = yield* Queue.unbounded<void>();
+    const syncFs = makeSyncDiskFileSystem(fileSystem);
     const layer = Layer.succeed(FileSystem.FileSystem, {
-      ...fileSystem,
+      ...syncFs,
       open: (targetPath, options) =>
         options?.flag === "r"
           ? Effect.succeed({
               sync: Queue.offer(dirSyncs, undefined).pipe(Effect.asVoid),
             } as never)
-          : fileSystem.open(targetPath, options),
+          : syncFs.open(targetPath, options),
       readFileString: (targetPath, options) =>
-        fileSystem
+        syncFs
           .readFileString(targetPath, options)
           .pipe(
             Effect.ensuring(
@@ -13703,7 +13889,7 @@ function makeStateWriteTrackingLayer(
             ),
           ),
       rename: (oldPath, newPath) =>
-        fileSystem
+        syncFs
           .rename(oldPath, newPath)
           .pipe(
             Effect.tap(() =>
