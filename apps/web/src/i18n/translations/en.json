@@ -2802,6 +2802,7 @@
   "2c0262f6931c8c4d": ["T3 Code on ", ["host"], " did not receive this device's sign-in"],
   "96b19540d3b0d48b": "T3 Connect rejected this device's sign-in proof",
   "133b5b6c6db541b9": ["T3 Code on ", ["host"], " rejected this device's sign-in proof"],
+  "1c4e7e2f24933ff0": ["T3 Code on ", ["host"], " returned an error"],
   "99764ff16fb386f2": ["This device does not have permission to access ", ["host"]],
   "51ae508ed80acee6": ["T3 Code on ", ["host"], " did not accept this device"],
   "0bdc021cb93821d7": ["T3 Code on ", ["host"], " did not answer"],
@@ -2843,6 +2844,12 @@
     "Retry. If it keeps failing, check any proxy between this device and ",
     ["host"],
     ", or pair this device again."
+  ],
+  "4f2ace4d4e73132b": ["Retry. If it keeps failing, restart T3 Code on ", ["host"], "."],
+  "559fd34749ff5eb2": [
+    "If that doesn't help, copy the diagnostics and check T3 Code's log on ",
+    ["host"],
+    " for the trace ID."
   ],
   "cfce15ec99663778": [
     "This device's sign-in to ",
@@ -5776,6 +5783,7 @@
   "b5c3bd0f05b3cde3": "The chat isn't ready to accept input right now.",
   "2ecc2a03a970aa21": "Could not open file",
   "b493dfbf4be54572": "Unable to reveal file",
+  "b703a07bf0c84227": "Copy file",
   "1526b2291263031f": "Unable to open link.",
   "0e9bcadb0926d4dd": "Unable to open System Settings.",
   "1fa5fc7da32a345d": "Open VSX returned malformed theme details.",
@@ -9414,6 +9422,13 @@
   "e97a2d246812a23c": "Image unavailable",
   "987f9aa263ef7cfd": "Rewind chat to before this message. Your prompt and attachments return to the composer. “Revert repositories too” also undoes your own edits in this thread’s repository worktrees. Files in the project folder itself stay as they are.",
   "cf29d70fe35f9529": "Revert repositories too",
+  "3c3c80c2618f768d": [
+    "Approval needed from ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "9aea90dd2673afd1": "Resize command output",
   "b25366e1da67a99e": "Draft",
   "0ebf9046d78c81e0": "Attach files or a folder",
@@ -10105,6 +10120,7 @@
   "5eec9a47686ed263": "stopped",
   "db9a5b6f1dab6330": "done",
   "65bbf3b7249632b8": "not started",
+  "ef739f0494c3851b": ["Open thread ", ["title"]],
   "46a1f59b084a6fbe": "Starting",
   "9d5919ee08628e3e": "Running",
   "e5a415ec6e6134ad": "Queued",
@@ -10212,6 +10228,7 @@
   "ff8499f923b0d7d6": "Thread moved from",
   "f58539dda26ef3a3": "Thread moved",
   "bec2ae5558e973aa": "from another machine",
+  "dd551f89d570c20b": "Open original thread",
   "071df873d735b899": "Agent",
   "a15d535be88d2ed9": "The snapshot is too large to copy.",
   "dfcaa7a8efd41b6e": "You",
@@ -10327,6 +10344,18 @@
     }
   ],
   "91aadfc843c600de": "Verify Google account",
+  "0aee0f02b1b40ceb": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "answered by"
+    },
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "a2aaca7ff8310186": "Open chat",
   "2e3883e61e916493": "image",
   "63765670d612e2c0": [
@@ -11091,6 +11120,7 @@
   "6d702d69afd5f47f": "Switch to top-bottom layout",
   "d4f11bddd5433567": "File password",
   "51cbb1c3dc221ce0": "Unlock",
+  "8251def45cd3f5ad": "Open in panel",
   "d3712f31ab236465": "This file is unavailable.",
   "1b701d046029f013": "Unable to open file in browser",
   "83552ddb904ebcb5": "Download saved file",
@@ -11332,6 +11362,8 @@
   "ba30c99f384b47e2": ["'", ["path"], "' does not exist."],
   "889dc706634b035f": "Unable to load folder.",
   "354e20c203638cd8": "Downloading file…",
+  "11ac2059c450348e": "You can paste it when the download finishes.",
+  "21394636104a9b95": "Copying file…",
   "5b1c5de444b1e917": "Could not download file",
   "d498e8e9a32fe62b": "Could not reach the server.",
   "0f6d03b1323bca27": "Something went wrong. Try again.",
@@ -11577,8 +11609,10 @@
   "b8c60be2df7aa20e": "This inline media could not be decoded.",
   "314c87d544d027f4": ["The file could not be fetched (HTTP ", ["status"], ")."],
   "9fa58f15744d91b3": "The file could not be fetched. Check the connection and try again.",
+  "cde589a75b36d8bb": "File copied",
   "e015c4babeb9ea41": "The file could not be fetched. The host may block browser access (CORS), or the connection may be unavailable.",
   "da0bbcbc9e959289": "This link returned a web page instead of media. Open the original URL.",
+  "aed6bdfce1106a08": "The file could not be saved on this computer. Check its free disk space.",
   "7d9ccc7743329c4f": "The browser could not decode this image for copying. Try saving it instead.",
   "c437138069a08cb9": "This image is too large or has no usable dimensions. Try saving it instead.",
   "4f4ef19ac038646d": "Image copying is unavailable in this browser.",
@@ -11896,6 +11930,7 @@
   "5a37f11098c290c8": "System",
   "9a92a9b8966dab05": "Light",
   "fbd974b36e2fc16e": "Dark",
+  "6f3f10b52dee4582": "Toggle DevTools",
   "6a157d50b86caf15": "Resize panel",
   "b1343b62b1b140cc": "This site can’t be reached",
   "931f5dd977eb31b5": [
@@ -13517,7 +13552,6 @@
   "ffd3cdd328e21c9d": "Copy",
   "7c40c7c6662797ee": "Clipboard API is unavailable while copying connection diagnostics.",
   "933e1fd1e99baa07": "Failed to copy connection diagnostics to the clipboard.",
-  "cc02b788b6488cf4": "Turn on Network access to detect Tailscale.",
   "0c2a66276421595f": "Start Tailscale to set up HTTPS access through MagicDNS.",
   "9cbd84a5ede57a8d": "SSH host or alias is required.",
   "f3e39020b6a86231": "SSH port must be between 1 and 65535.",
@@ -15358,6 +15392,14 @@
       "i": 1
     }
   ],
+  "95b576909ec269d0": [
+    "Scheduled by",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "bb8f728be563f991": [
     "Deliveries · ",
     {
@@ -15559,6 +15601,11 @@
   "5330d83faeb09d76": "Reset skills in slash menu to default",
   "37efd4f10442a105": "Reset follow-up behavior to default",
   "3a02a2fef4bc8115": "Activity",
+  "43101688c1b8ad39": "File links",
+  "f1cf825eb937c677": "Where a click on a file in the chat opens it. The dialog leaves the side panel as it is.",
+  "39e88767c80a4321": "Reset where file links open to default",
+  "fef3b2a44c4bbc0f": "Open file links in",
+  "50abca311e4884c6": "Dialog",
   "3b2d9ef9d4799c03": "Opening threads",
   "a4b4399b75cd2179": "Show your last message at the top with the reply below it, instead of jumping to the end.",
   "1b8cfc667adcf52e": "Reset open threads at your last message to default",
@@ -15629,6 +15676,7 @@
   "84f3d2cefc8d2a74": "Ask before deleting a thread and its chat history.",
   "ca169211b232a6c4": "Ask before closing terminals and stopping their running processes.",
   "3fc130f1e8170073": "Hold mode also quits on two quick presses.",
+  "fd95adc37a0f38d4": "Dialog",
   "3c6389b97a0c96f7": "Fill usage limit bars from 0% to 100% used instead of draining the remaining allowance.",
   "b9ebecdb8db71466": "System default follows your browser or OS clock preference.",
   "717fd012104018c8": "Archived",
@@ -16887,6 +16935,7 @@
   "8990a927751b8ad0": "provider subagents tiers roles simple medium complex frontend backend antigravity inherit model",
   "6881278c95313ba2": "native subagent model override codex claude reasoning effort concurrency",
   "a0b2280e7f463dbe": "named subagent profiles mcp delegate_task custom prompt model",
+  "9c14669e3cb7e075": "click file path chip preview dialog popup modal right panel side panel",
   "c2f00fc98236f9a0": "installed cli versions newer available codex claude cursor grok opencode",
   "e53f6cbec5550e10": "resume running active interrupted work restart reboot machine crash desktop update automatically",
   "613eaeb9848690c9": "caffeinate sleep prevent stay awake power laptop lid inhibit",
