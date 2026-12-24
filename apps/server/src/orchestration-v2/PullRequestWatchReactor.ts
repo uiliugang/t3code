@@ -271,7 +271,6 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.passedChecks.join("\n") === right.passedChecks.join("\n") &&
     (left.owedChecks ?? []).join("\n") === (right.owedChecks ?? []).join("\n") &&
     (left.awaitingApproval ?? []).join("\n") === (right.awaitingApproval ?? []).join("\n") &&
-    (left.approvalAnnounced ?? false) === (right.approvalAnnounced ?? false) &&
     left.remarksThrough === right.remarksThrough &&
     left.remarkIds.join("\n") === right.remarkIds.join("\n") &&
     left.reportedPreMergeFailures?.remarkId === right.reportedPreMergeFailures?.remarkId &&
@@ -1057,9 +1056,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
           ? (threadTails.get(group.key)?.fetchedAt ?? now)
           : last.at,
       fingerprint: group.fingerprint,
+      // GitHub's rollup can miss approval changes until the workflow creates jobs.
       inFlight:
         detail.mergeability === "unknown" ||
         detail.checks.some((check) => check.status === "pending") ||
+        detail.checks.some((check) => check.status === "action-required" && !check.placeholder) ||
         targets.some(({ watch }) => watch.autoMerge !== undefined),
       remarksComplete: plan.activity
         ? remarks !== null && !reread
