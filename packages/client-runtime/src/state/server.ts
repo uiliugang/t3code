@@ -27,6 +27,7 @@ import {
   type ServerSelfUpdateResult,
   type SpotlightExclusionStatus,
   type WorkItemSummary,
+  canReclaimDatabase,
   resolveProviderInstanceEnabled,
   shouldRecommendDatabaseCompaction,
   USAGE_CONTRACT_VERSION,
@@ -1950,7 +1951,6 @@ export function createServerEnvironmentAtoms<R, E>(
     Atom.make((get) => {
       const settings = get(settingsValueAtom(environmentId));
       return {
-        enabled: settings?.mcpGatewayEnabled ?? false,
         mcpServers: settings?.mcpServers ?? null,
         secretProviders: settings?.secretProviders ?? null,
         revision: get(mcpGatewayRevision(environmentId)),
@@ -2025,6 +2025,11 @@ export function createServerEnvironmentAtoms<R, E>(
     tag: WS_METHODS.serverGetDatabaseStorage,
     idleTtlMs: 0,
   });
+  const reclaimDatabaseSpace = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:reclaim-database-space",
+    tag: WS_METHODS.serverReclaimDatabaseSpace,
+    concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+  });
   // Keyed by a JSON array of environment ids so one notice can list every machine.
   const databaseCompactionRecommendations = Atom.family((environmentIdsKey: string) => {
     const sources = (JSON.parse(environmentIdsKey) as EnvironmentId[]).map((environmentId) => ({
@@ -2038,7 +2043,16 @@ export function createServerEnvironmentAtoms<R, E>(
           return result._tag === "Success" &&
             result.value !== null &&
             shouldRecommendDatabaseCompaction(result.value)
-            ? [{ environmentId, status: result.value }]
+            ? [
+                {
+                  environmentId,
+                  status: result.value,
+                  /** This client can start the repair. Otherwise the user runs the command. */
+                  reclaimable:
+                    canReclaimDatabase(result.value) &&
+                    get(reclaimDatabaseSpace.permissionAtom(environmentId)),
+                },
+              ]
             : [];
         })
         .sort((left, right) => right.status.reclaimableBytes - left.status.reclaimableBytes),
@@ -2469,11 +2483,7 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     databaseStorage,
     databaseCompactionRecommendations,
-    reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:reclaim-database-space",
-      tag: WS_METHODS.serverReclaimDatabaseSpace,
-      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
-    }),
+    reclaimDatabaseSpace,
     storageCleanupReport: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:storage-cleanup-report",
       tag: WS_METHODS.serverGetStorageCleanupReport,
@@ -2491,7 +2501,7 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.toolsList,
       refreshTrigger: ({ environmentId }) => toolsListInputs(environmentId),
     }),
-    /** The environment's MCP servers, or a project's own, as the Labs gateway sees them. */
+    /** The environment's MCP servers, or a project's own, as the gateway sees them. */
     mcpGatewayServers: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:mcp-gateway-servers",
       tag: WS_METHODS.mcpGatewayServers,

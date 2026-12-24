@@ -141,23 +141,20 @@ describe("searchSettings", () => {
     }
   });
 
-  it("shows the Tools page in nav and search only when an environment has the Labs MCP gateway on", () => {
-    for (const enabled of [false, true]) {
-      const navPaths = settingsNavGroups(false, enabled, false).flatMap((group) => group.paths);
-      const searchPaths = searchSettings(
-        "mcp",
-        filterAvailableSettingsSearchItems({
-          hasCloudPublicConfig: false,
-          hasEnvironment: true,
-          hasProviderSettingsEnvironment: true,
-          canManageLocalBackend: false,
-          hasThreadAutoSettlement: false,
-          hasMcpGatewayEnvironment: enabled,
-        }),
-      ).map((item) => item.to);
-      expect(navPaths.includes("/settings/tools")).toBe(enabled);
-      expect(searchPaths.includes("/settings/tools")).toBe(enabled);
-    }
+  it("always shows the Tools page in nav and search", () => {
+    const navPaths = settingsNavGroups(false, false, false).flatMap((group) => group.paths);
+    const searchPaths = searchSettings(
+      "mcp",
+      filterAvailableSettingsSearchItems({
+        hasCloudPublicConfig: false,
+        hasEnvironment: true,
+        hasProviderSettingsEnvironment: true,
+        canManageLocalBackend: false,
+        hasThreadAutoSettlement: false,
+      }),
+    ).map((item) => item.to);
+    expect(navPaths).toContain("/settings/tools");
+    expect(searchPaths).toContain("/settings/tools");
   });
 
   it("always shows the Bot page in nav and search so it can be enabled", () => {
@@ -483,9 +480,9 @@ describe("searchSettings", () => {
       managedTunnelActive: true,
       hasPeerLinkHost: true,
       hasFastWorktreeCheckoutEnvironment: true,
+      hasDeleteOldToolCallsEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
-      hasMcpGatewayEnvironment: true,
     }).filter((item) => item.to === "/settings/labs");
 
     const blockedInAllScope = labsItems

@@ -2,7 +2,9 @@ import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
+import * as Schema from "effect/Schema";
 import { T, useGT, useMessages } from "gt-react";
+import { TriangleAlertIcon, XIcon } from "lucide-react";
 import {
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
@@ -10,9 +12,11 @@ import {
 
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { requestConfirmDialog } from "~/confirmDialog";
+import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { ScopedSwitch } from "./ScopedSwitch";
@@ -29,15 +33,17 @@ import {
   useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
-import { useOptionalSettingsScope } from "./SettingsScopeContext";
+import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeContext";
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
+
+const LabsWarningAccepted = Schema.Boolean;
 
 /** Features still settling in. */
 export function LabsSettingsPanel() {
   const gt = useGT();
   return (
-    <SettingsPageContainer>
+    <SettingsPageContainer banner={<LabsNotice />}>
       <SettingsSection id="beta" title={gt`Labs`}>
         <ThreadGroupsRow />
         <ThreadGroupTintRow />
@@ -48,11 +54,41 @@ export function LabsSettingsPanel() {
         <BotBetaRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
-        <McpGatewayRow />
-        <SimlockHostsRow />
+        <DeleteOldToolCallsRow />
         <MeituanIntegrationBetaRow />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function LabsNotice() {
+  const gt = useGT();
+  const [dismissed, setDismissed] = useLocalStorage(
+    "labs-warning-accepted",
+    false,
+    LabsWarningAccepted,
+  );
+  if (dismissed) return null;
+  return (
+    <Alert variant="warning" controlAlignment="first-line">
+      <TriangleAlertIcon />
+      <AlertTitle>
+        <T>These are EXPERIMENTAL features.</T>
+      </AlertTitle>
+      <AlertDescription>
+        <T>Things here can break, change and disappear at any point</T>
+      </AlertDescription>
+      <AlertAction>
+        <Button
+          aria-label={gt`Dismiss`}
+          onClick={() => setDismissed(true)}
+          size="icon-xs"
+          variant="ghost-muted"
+        >
+          <XIcon />
+        </Button>
+      </AlertAction>
+    </Alert>
   );
 }
 
@@ -314,65 +350,34 @@ function WorkflowSkippedRunsRow() {
   );
 }
 
-function McpGatewayRow() {
+function DeleteOldToolCallsRow() {
   const searchableSetting = useSearchableSetting();
+  const { scope, connectedEnvironments } = useSettingsScope();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const gt = useGT();
+  if (
+    scope.kind === "project" ||
+    scope.kind === "checkout" ||
+    connectedEnvironments.length === 0 ||
+    connectedEnvironments.some(
+      (environment) =>
+        environment.serverConfig?.environment.capabilities.deleteOldToolCalls !== true,
+    )
+  )
+    return null;
   return (
     <SettingsRow
       serverScoped
-      {...searchableSetting("mcp-gateway-beta")}
-      settingKeys={["mcpGatewayEnabled"]}
-      description={gt`T3 Code handles HTTP MCP sign-in. Sign in again here if you signed in elsewhere. Once T3 Code knows the tools, Claude starts command servers on first use. To start a server every session, use Settings → Tools. Changes apply when the agent restarts.`}
+      {...searchableSetting("delete-old-tool-calls")}
+      settingKeys={["deleteOldToolCalls"]}
+      description={gt`Permanently delete tool calls and reasoning after a subagent is idle for 2 days or another thread for 30 days, and long tool input and output from before a compaction after 2 days. Messages and answers stay. Runs only when the database is over 1 GiB.`}
       control={
         <ScopedSwitch
-          settingKeys={["mcpGatewayEnabled"]}
-          checked={settings.mcpGatewayEnabled}
-          onCheckedChange={(checked) => updateSettings({ mcpGatewayEnabled: Boolean(checked) })}
-          aria-label={gt`MCP gateway`}
-        />
-      }
-    />
-  );
-}
-
-function SimlockHostsRow() {
-  const t = useUiTranslation();
-  const searchableSetting = useSearchableSetting();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  return (
-    <SettingsRow
-      serverScoped
-      {...searchableSetting("simlock-hosts")}
-      settingKeys={["simlockDeviceHostsEnabled"]}
-      description={
-        <>
-          {t("Let the Device panel lease simulators and emulators from your own")}{" "}
-          <a
-            href="https://incubator.callstack.com/simlock/"
-            target="_blank"
-            rel="noreferrer"
-            className="underline underline-offset-2"
-          >
-            Simlock
-          </a>{" "}
-          {t("pool, added in")}{" "}
-          <Link to="/settings/devices" className="underline underline-offset-2">
-            {t("Devices")}
-          </Link>
-          {t(". An alpha that may change or break. T3 Code never installs Simlock.")}
-        </>
-      }
-      control={
-        <ScopedSwitch
-          settingKeys={["simlockDeviceHostsEnabled"]}
-          checked={settings.simlockDeviceHostsEnabled}
-          onCheckedChange={(checked) =>
-            updateSettings({ simlockDeviceHostsEnabled: Boolean(checked) })
-          }
-          aria-label={t("Simlock device hosts")}
+          settingKeys={["deleteOldToolCalls"]}
+          checked={settings.deleteOldToolCalls}
+          onCheckedChange={(checked) => updateSettings({ deleteOldToolCalls: Boolean(checked) })}
+          aria-label={gt`Delete old tool calls`}
         />
       }
     />

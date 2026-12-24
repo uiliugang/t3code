@@ -95,7 +95,6 @@ const mcpFixture = () => {
     ...DEFAULT_SERVER_SETTINGS,
     defaultAutoPull: false,
     disabledSkills: [],
-    mcpGatewayEnabled: false,
     projectSettingsOverrides: {},
     secretProviders: {},
     mcpServers: {
@@ -1065,9 +1064,8 @@ describe("Spec: Server MCP and Tools Selective Invalidation", () => {
         defaultAutoPull: true,
         disabledSkills: ["skill-a"],
       };
-      const gatewayEnabled: ServerSettings = { ...skillToggled, mcpGatewayEnabled: true };
       const v2Settings: ServerSettings = {
-        ...gatewayEnabled,
+        ...skillToggled,
         mcpServers: {
           linear: {
             enabled: true,
@@ -1135,15 +1133,6 @@ describe("Spec: Server MCP and Tools Selective Invalidation", () => {
           [WS_METHODS.mcpServerIcons]: 1,
         }),
 
-        // Toggling mcpGatewayEnabled refetches only mcpGatewayServers.
-        Server.pushSettings(host, gatewayEnabled),
-        Server.expectAtom(host, "mcpGatewayServers"),
-        Server.expectRpc(host, {
-          [WS_METHODS.toolsList]: 2,
-          [WS_METHODS.mcpGatewayServers]: 2,
-          [WS_METHODS.mcpServerIcons]: 1,
-        }),
-
         // Changing an MCP HTTP URL refreshes gateway servers, server icons, and toolsList.
         Server.pushSettings(host, v2Settings),
         Server.expectAtom(host, "mcpGatewayServers"),
@@ -1151,7 +1140,7 @@ describe("Spec: Server MCP and Tools Selective Invalidation", () => {
         Server.expectAtom(host, "toolsList"),
         Server.expectRpc(host, {
           [WS_METHODS.toolsList]: 3,
-          [WS_METHODS.mcpGatewayServers]: 3,
+          [WS_METHODS.mcpGatewayServers]: 2,
           [WS_METHODS.mcpServerIcons]: 2,
         }),
 
@@ -1164,7 +1153,7 @@ describe("Spec: Server MCP and Tools Selective Invalidation", () => {
         Server.expectAtom(host, "mcpServerIcons"),
         Server.expectRpc(host, {
           [WS_METHODS.toolsList]: 3,
-          [WS_METHODS.mcpGatewayServers]: 4,
+          [WS_METHODS.mcpGatewayServers]: 3,
           [WS_METHODS.mcpServerIcons]: 3,
         }),
 
@@ -1173,7 +1162,7 @@ describe("Spec: Server MCP and Tools Selective Invalidation", () => {
         Server.expectAtom(host, "mcpServerIcons"),
         Server.expectRpc(host, {
           [WS_METHODS.toolsList]: 3,
-          [WS_METHODS.mcpGatewayServers]: 5,
+          [WS_METHODS.mcpGatewayServers]: 4,
           [WS_METHODS.mcpServerIcons]: 4,
         }),
 
@@ -1182,7 +1171,7 @@ describe("Spec: Server MCP and Tools Selective Invalidation", () => {
         Server.expectAtom(host, "toolsList"),
         Server.expectRpc(host, {
           [WS_METHODS.toolsList]: 4,
-          [WS_METHODS.mcpGatewayServers]: 5,
+          [WS_METHODS.mcpGatewayServers]: 4,
           [WS_METHODS.mcpServerIcons]: 4,
         }),
       );
@@ -1214,7 +1203,7 @@ describe("Spec: Server MCP and Tools Selective Invalidation", () => {
 
         // Settings changing while unmounted stay quiet until remount, then refetch once.
         Server.unmountAtom(host, "mcpGatewayServers"),
-        Server.pushSettings(host, { ...baseSettings, mcpGatewayEnabled: true }),
+        Server.pushSettings(host, { ...baseSettings, mcpServers: {} }),
         Story.settle(1),
         Server.expectRpc(host, { [WS_METHODS.mcpGatewayServers]: 1 }),
 
