@@ -2075,4 +2075,240 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
       assert.deepEqual(autoAssignCalls, [91]);
     }),
   );
+
+  it.effect.each([
+    "snapshot-merged",
+    "snapshot-closed",
+    "merge-event",
+    "merge-event-url-only",
+  ] as const)(
+    "ends a watched pull request immediately without waiting for the sweep (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make(`runtime-pr-watch-immediate-end-${mode}`);
+        const projectId = ProjectId.make(`pr-watch-immediate-end-${mode}-project`);
+        yield* seedProject({
+          projectId,
+          title: "Watch immediate end",
+          workspaceRoot: `/workspace/watch-immediate-end-${mode}`,
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`pr-watch-immediate-end-${mode}-create`),
+          threadId,
+          projectId,
+          title: "Watch immediate end",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const key = { host: "github.com", repository: "pingdotgg/t3code", number: 92 };
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(`pr-watch-immediate-end-${mode}-start`),
+          threadId,
+          ...key,
+          watching: true,
+          link: { url: "https://github.com/pingdotgg/t3code/pull/92", source: "agent" },
+        });
+
+        let state: PullRequestDetail["state"] = "open";
+        const detailReads = yield* Queue.unbounded<void>();
+        const merges = yield* Queue.unbounded<{
+          readonly projectId: ProjectId;
+          readonly host?: string;
+          readonly repository: string;
+          readonly number: number;
+          readonly mergedAt: string;
+          readonly baseBranch: string;
+          readonly headBranch: string;
+          readonly url: string;
+        }>();
+        const host = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          layerWatchSource({
+            detail: (input) =>
+              (input.number === 92 ? Queue.offer(detailReads, undefined) : Effect.void).pipe(
+                Effect.as({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: input.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  state: input.number === 92 ? state : "open",
+                  checks: [{ name: "ci", status: "success", description: null, url: null }],
+                }),
+              ),
+            watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "" }),
+            subscribeMerges: Effect.succeed(Stream.fromQueue(merges)),
+          }),
+        );
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+        yield* reactor.start();
+        yield* Queue.take(detailReads);
+        // Drain the startup sweep so lastReads holds the steady fingerprint before the merge/close.
+        yield* reactor.sweep;
+
+        const nextState = mode === "snapshot-closed" ? "closed" : "merged";
+        state = nextState;
+        if (mode === "merge-event" || mode === "merge-event-url-only") {
+          yield* Queue.offer(merges, {
+            projectId,
+            ...(mode === "merge-event" ? { host: key.host } : {}),
+            repository: key.repository,
+            number: key.number,
+            mergedAt: "2026-10-02T12:05:00.000Z",
+            baseBranch: "main",
+            headBranch: "feature",
+            url: "https://github.com/pingdotgg/t3code/pull/92",
+          });
+        } else {
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request-link.sync",
+            commandId: CommandId.make(`pr-watch-immediate-end-${mode}-sync`),
+            threadId,
+            ...key,
+            snapshot: {
+              state: nextState,
+              title: "Watched pull request",
+              headBranch: "feature",
+              baseBranch: "main",
+              isDraft: false,
+              updatedAt: "2026-10-02T12:05:00.000Z",
+              syncedAt: "2026-10-02T12:05:01.000Z",
+            },
+            stack: null,
+          });
+        }
+
+        // The clock never moves, so only the immediate reaction can trigger this read.
+        yield* Queue.take(detailReads);
+        // A sweep waits for the in-flight change read to commit its watch update.
+        yield* reactor.sweep;
+        assert.isUndefined(
+          (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch,
+        );
+        const wakes = (yield* orchestrator.getThreadRecords(threadId, [
+          "messages",
+        ])).messages.flatMap((message) => message.notification?.summary ?? []);
+        assert.deepEqual(wakes, [`#92: ${nextState}, stopped watching`]);
+      }),
+  );
+
+  it.effect(
+    "dedupes stale closed snapshot rereads when the host reports the pull request reopened",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("runtime-pr-watch-stale-closed-dedupe");
+        const projectId = ProjectId.make("pr-watch-stale-closed-dedupe-project");
+        yield* seedProject({
+          projectId,
+          title: "Watch stale closed dedupe",
+          workspaceRoot: "/workspace/watch-stale-closed-dedupe",
+          defaultModelSelection: null,
+          createdAt: "2026-10-01T00:00:00.000Z",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("pr-watch-stale-closed-dedupe-create"),
+          threadId,
+          projectId,
+          title: "Watch stale closed dedupe",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const key = { host: "github.com", repository: "pingdotgg/t3code", number: 93 };
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("pr-watch-stale-closed-dedupe-start"),
+          threadId,
+          ...key,
+          watching: true,
+          link: { url: "https://github.com/pingdotgg/t3code/pull/93", source: "agent" },
+        });
+
+        let headSha = "aaaaaaaaaa";
+        let reads = 0;
+        const detailReads = yield* Queue.unbounded<void>();
+        const host = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          layerWatchSource({
+            detail: (input) =>
+              (input.number === 93
+                ? Effect.sync(() => {
+                    reads += 1;
+                  }).pipe(Effect.andThen(Queue.offer(detailReads, undefined)))
+                : Effect.void
+              ).pipe(
+                Effect.as({
+                  ...watchedPullRequestDetail({
+                    projectId,
+                    number: input.number,
+                    at: "2026-10-02T12:00:00.000Z",
+                  }),
+                  state: "open" as const,
+                  headSha,
+                  checks: [{ name: "ci", status: "success", description: null, url: null }],
+                }),
+              ),
+            watchFingerprint: () => Effect.succeed({ status: "steady", remarks: "" }),
+          }),
+        );
+        const reactor = yield* PullRequestWatchReactor.makeFromSource.pipe(Effect.provide(host));
+        yield* reactor.start();
+        yield* Queue.take(detailReads);
+        yield* reactor.sweep;
+
+        // Change headSha so watch-sync emits a follow-up thread.pull-request-link-updated event
+        // carrying the still-closed snapshot; the dedupe guard must not loop.
+        headSha = "bbbbbbbbbb";
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make("pr-watch-stale-closed-dedupe-sync"),
+          threadId,
+          ...key,
+          snapshot: {
+            state: "closed",
+            title: "Watched pull request",
+            headBranch: "feature",
+            baseBranch: "main",
+            isDraft: false,
+            updatedAt: "2026-10-02T12:05:00.000Z",
+            syncedAt: "2026-10-02T12:05:01.000Z",
+          },
+          stack: null,
+        });
+
+        yield* Queue.take(detailReads);
+        yield* reactor.sweep;
+        assert.equal(reads, 2);
+        assert.equal(
+          (yield* orchestrator.getThreadShell(threadId))?.pullRequests?.[0]?.watch?.headSha,
+          "bbbbbbbbbb",
+        );
+
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("pr-watch-stale-closed-dedupe-end"),
+          threadId,
+          ...key,
+          watching: false,
+        });
+      }),
+  );
 });

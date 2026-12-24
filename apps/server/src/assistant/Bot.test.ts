@@ -2894,6 +2894,7 @@ describe("BotSweeper", () => {
         const botThreadId = ThreadId.make("thread:bot");
         const branchThreadId = ThreadId.make("thread:branch-worker");
         const alreadyWatchedThreadId = ThreadId.make("thread:already-watching");
+        const endedWatchThreadId = ThreadId.make("thread:ended-watch");
         const projectId = ProjectId.make("project:app");
 
         const botShell = makeThreadShell({
@@ -2927,6 +2928,35 @@ describe("BotSweeper", () => {
                 failedChecks: [],
                 passed: false,
                 passedChecks: [],
+                remarksThrough: NOW_ISO,
+                remarkIds: [],
+                conflicting: false,
+                wakes: NonNegativeInt.make(0),
+              },
+            },
+          ],
+        });
+        const endedWatchShell = makeThreadShell({
+          id: endedWatchThreadId,
+          projectId,
+          title: "Previously unwatched PR",
+          branch: "feat/unwatched-branch",
+          pullRequests: [
+            {
+              host: TrimmedNonEmptyString.make("github.com"),
+              repository: TrimmedNonEmptyString.make("acme/app"),
+              number: PositiveInt.make(105),
+              url: TrimmedNonEmptyString.make("https://github.com/acme/app/pull/105"),
+              source: "created",
+              linkedAt: NOW_ISO,
+              snapshot: null,
+              stack: null,
+              endedWatch: {
+                startedAt: NOW_ISO,
+                headSha: null,
+                failedChecks: [],
+                passed: true,
+                passedChecks: ["ci"],
                 remarksThrough: NOW_ISO,
                 remarkIds: [],
                 conflicting: false,
@@ -3013,7 +3043,7 @@ describe("BotSweeper", () => {
                 Effect.succeed({
                   schemaVersion: 1,
                   snapshotSequence: 1,
-                  threads: [botShell, branchShell, alreadyWatchedShell],
+                  threads: [botShell, branchShell, alreadyWatchedShell, endedWatchShell],
                   archivedThreads: [],
                 }),
             }),
@@ -3055,6 +3085,12 @@ describe("BotSweeper", () => {
                       headBranch: "wip/draft",
                       isDraft: true,
                       checksState: "failing",
+                    }),
+                    makePr({
+                      number: 105,
+                      title: "Previously unwatched PR",
+                      headBranch: "feat/unwatched-branch",
+                      checksState: "passing",
                     }),
                   ],
                   errors: [],
@@ -3115,6 +3151,7 @@ describe("BotSweeper", () => {
           assert.notInclude(wake.text, "acme/app#101");
           assert.notInclude(wake.text, "acme/app#103");
           assert.notInclude(wake.text, "acme/app#104");
+          assert.notInclude(wake.text, "acme/app#105");
 
           // Subsequent sweeps must not re-attach or re-wake already processed PRs.
           yield* TestClock.adjust("10 minutes");

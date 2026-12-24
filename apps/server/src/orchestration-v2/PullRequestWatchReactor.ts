@@ -21,6 +21,7 @@ import {
   isChangeRequestCloseCommand,
 } from "../sourceControl/sourceControlDefinitions.ts";
 import {
+  canonicalPullRequestKeyFromUrl,
   normalizeThreadPullRequestKey,
   threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
@@ -304,7 +305,10 @@ export class PullRequestWatchSource extends Context.Service<
     Partial<
       Pick<
         PullRequestService.PullRequestService["Service"],
-        "withSharedProjectReads" | "runAction" | "maybeAutoAssignDefaultReviewers"
+        | "withSharedProjectReads"
+        | "runAction"
+        | "maybeAutoAssignDefaultReviewers"
+        | "subscribeMerges"
       >
     >
 >()("t3/orchestration-v2/PullRequestWatchReactor/PullRequestWatchSource") {}
@@ -371,6 +375,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   // A pass reads watches and records new ones, so passes must not overlap.
   const passes = Semaphore.makeUnsafe(1);
   const lastReads = new Map<string, LastRead>();
+  const endedSnapshotReads = new Map<string, string>();
   /**
    * Each thread's merge and close commands, by item, with the pull requests each names. One counts
    * while it runs and, if it succeeded, until the read at its end is done.
@@ -1121,6 +1126,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       );
       if (changed === undefined) {
         const present = new Set(targets.map(lifeKey));
+        for (const key of endedSnapshotReads.keys()) {
+          if (!present.has(key)) endedSnapshotReads.delete(key);
+        }
         yield* Effect.forEach(
           [...lives].filter(([key]) => !present.has(key)),
           ([key, life]) => reportEnd(key, life, "stopped"),
@@ -1230,6 +1238,23 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     );
 
   // A full read, since an unchanged fingerprint or snapshot would otherwise skip the detail.
+  const rereadPullRequest = (pullRequest: string, projectId?: string) =>
+    // After any pass in flight, which could record a read from before the merge.
+    passes
+      .withPermit(
+        Effect.sync(() => {
+          if (projectId !== undefined) {
+            lastReads.delete(`${projectId} ${pullRequest}`);
+            return;
+          }
+          for (const key of lastReads.keys()) {
+            const sep = key.indexOf(" ");
+            if (sep !== -1 && key.slice(sep + 1) === pullRequest) lastReads.delete(key);
+          }
+        }),
+      )
+      .pipe(Effect.andThen(readOnChange(pullRequest)));
+
   const readThreadWatches = (threadId: ThreadId) =>
     projections.getThreadsWithPullRequests(threadId, { watchedOnly: true }).pipe(
       Effect.flatMap((threads) =>
@@ -1239,16 +1264,38 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
               .filter((link) => link.watch !== undefined)
               .map((link) => [thread.projectId, threadPullRequestKeyOf(link)] as const),
           ),
-          ([projectId, pullRequest]) =>
-            // After any pass in flight, which could record a read from before the merge.
-            passes
-              .withPermit(Effect.sync(() => lastReads.delete(`${projectId} ${pullRequest}`)))
-              .pipe(Effect.andThen(readOnChange(pullRequest))),
+          ([projectId, pullRequest]) => rereadPullRequest(pullRequest, projectId),
           { discard: true },
         ),
       ),
       Effect.catchCause(logFailure("pull request watch read after a merge failed", { threadId })),
     );
+
+  const readMerged = (merged: PullRequestService.PullRequestMergeEvent) => {
+    const key =
+      merged.host !== undefined
+        ? normalizeThreadPullRequestKey({ ...merged, host: merged.host })
+        : canonicalPullRequestKeyFromUrl(merged.url);
+    if (key === null) return Effect.void;
+    return projections.getThreadsWithPullRequests(undefined, { watchedOnly: true }).pipe(
+      Effect.flatMap((threads) => {
+        const matched = new Map<string, readonly [string, string]>();
+        for (const thread of threads) {
+          for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+            if (link.watch !== undefined && threadPullRequestKeysEqual(link, key)) {
+              const pullRequest = threadPullRequestKeyOf(link);
+              matched.set(`${thread.projectId} ${pullRequest}`, [thread.projectId, pullRequest]);
+            }
+          }
+        }
+        return Effect.forEach(
+          matched.values(),
+          ([projectId, pullRequest]) => rereadPullRequest(pullRequest, projectId),
+          { discard: true },
+        );
+      }),
+    );
+  };
 
   const start: PullRequestWatchReactor["Service"]["start"] = Effect.fn(
     "PullRequestWatchReactor.start",
@@ -1338,8 +1385,22 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     // A watch's first read is its baseline, so it reads now: CI that finishes before the next
     // sweep would otherwise be taken as old news and never wake the thread. A push or rerun
     // clears a watch's checks answer, and its queued wakes wait for the read that sets it again.
+    // Dedupe terminal snapshot rereads by syncedAt so our own watch-sync events cannot loop.
     yield* forkParked(
       Stream.runForEach(engine.streamDomainEvents, (event) => {
+        if (event.type === "thread.pull-request-link-updated") {
+          const link = event.payload;
+          if (link.source === "stack-dismissed" || link.watch === undefined) return Effect.void;
+          const key = lifeKeyOf(event.threadId, link, link.watch);
+          if (link.snapshot === null || link.snapshot.state === "open") {
+            endedSnapshotReads.delete(key);
+            return Effect.void;
+          }
+          const stamp = `${link.snapshot.state} ${link.snapshot.syncedAt}`;
+          if (endedSnapshotReads.get(key) === stamp) return Effect.void;
+          endedSnapshotReads.set(key, stamp);
+          return rereadPullRequest(threadPullRequestKeyOf(link));
+        }
         if (event.type !== "thread.pull-request-synced") return Effect.void;
         const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
           link.watch === undefined ||
@@ -1351,6 +1412,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         return Effect.forEach(new Set(unread), readOnChange, { discard: true });
       }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
     );
+    if (pullRequests.subscribeMerges !== undefined) {
+      const merges = yield* pullRequests.subscribeMerges;
+      yield* forkParked(
+        Stream.runForEach(merges, readMerged).pipe(
+          Effect.catchCause(logFailure("pull request watch merge stream failed", {})),
+        ),
+      );
+    }
     yield* forkParked(
       sweep.pipe(
         Effect.andThen(follow),
