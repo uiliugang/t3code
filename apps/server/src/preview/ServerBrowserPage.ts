@@ -37,6 +37,9 @@ const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 
 const MAX_EVALUATION_BYTES = 64_000;
 const MAX_VISIBLE_TEXT_LENGTH = 20_000;
+// Keep up to 250 KB of the shaped redacted tree so McpHttpServer can spill the full YAML to disk
+// with every deep ref registered while sending only a compact interactive skeleton inline.
+const MAX_FULL_SNAPSHOT_TREE_LENGTH = 250_000;
 const MAX_SCREENSHOT_WIDTH = 1280;
 // Two attempts must fit in a snapshot's 10-second deadline.
 const SCREENSHOT_TIMEOUT_MS = 3_000;
@@ -125,10 +128,49 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const TARGET_COUNT_MS = 250;
 
 const pageRefs = new WeakMap<Page, { generation: string; refs: Map<string, string> }>();
-// A compact runtime namespace prevents old refs from aliasing after a server restart.
-const refNamespace = NodeCrypto.randomUUID().slice(0, 8);
-let snapshotSequence = 0;
-const nextRefGeneration = () => `${refNamespace}-${(++snapshotSequence).toString(36)}`;
+// Random base36 start reduces low-sequence collisions across server restarts while keeping refs short (e.g. g1ke12).
+let snapshotSequence = NodeCrypto.randomInt(36, 1296);
+const nextRefGeneration = () => (++snapshotSequence).toString(36);
+
+/** Cached per-frame isolated world executionContextId for world "t3-preview". */
+const isolatedWorlds = new WeakMap<CDPSession, Map<string, number>>();
+const pageCdpSessions = new WeakMap<Page, Set<CDPSession>>();
+
+const trackPageCdp = (page: Page, cdp: CDPSession) => {
+  let sessions = pageCdpSessions.get(page);
+  if (!sessions) {
+    sessions = new Set<CDPSession>();
+    pageCdpSessions.set(page, sessions);
+  }
+  sessions.add(cdp);
+};
+
+const clearPageIsolatedWorlds = (page: Page) => {
+  const sessions = pageCdpSessions.get(page);
+  if (!sessions) return;
+  for (const session of sessions) isolatedWorlds.delete(session);
+};
+
+const getIsolatedWorld = async (cdp: CDPSession, frameId: string): Promise<number> => {
+  let byFrame = isolatedWorlds.get(cdp);
+  if (!byFrame) {
+    byFrame = new Map<string, number>();
+    isolatedWorlds.set(cdp, byFrame);
+  }
+  const existing = byFrame.get(frameId);
+  if (existing !== undefined) return existing;
+  const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
+    frameId,
+    worldName: "t3-preview",
+  });
+  byFrame.set(frameId, executionContextId);
+  return executionContextId;
+};
+
+const invalidateIsolatedWorld = (cdp: CDPSession, frameId?: string) => {
+  if (frameId === undefined) isolatedWorlds.delete(cdp);
+  else isolatedWorlds.get(cdp)?.delete(frameId);
+};
 
 /** A takeover revokes previously issued refs even when the document stays unchanged. */
 export const invalidateRefs = (page: Page) => {
@@ -146,10 +188,14 @@ const refsFor = (page: Page) => {
     pageRefs.set(page, state);
     page.on("framenavigated", (frame) => {
       invalidateRefs(page);
+      clearPageIsolatedWorlds(page);
       // A new main-frame document is a different page, not a diff of the previous one.
       if (frame === page.mainFrame()) snapshotStates.get(page)?.resetTree();
     });
-    page.on("framedetached", () => invalidateRefs(page));
+    page.on("framedetached", () => {
+      invalidateRefs(page);
+      clearPageIsolatedWorlds(page);
+    });
   }
   return state;
 };
@@ -186,6 +232,8 @@ export type PointerReporter = (
   phase: "move" | "click",
 ) => Promise<void>;
 const noPointer: PointerReporter = async () => {};
+/** Sentinel passed when no viewer, recording, or visible desktop surface consumes pointer events. */
+export const skipPointer: PointerReporter = async () => {};
 
 // Locator.scrollIntoViewIfNeeded resolves its node once and fails when the page replaces it; the
 // input actions after it re-resolve, so the scroll does too, within the same timeout.
@@ -217,6 +265,15 @@ const targetPoint = async (
   const viewport = page.viewportSize();
   return { x: (viewport?.width ?? 0) / 2, y: (viewport?.height ?? 0) / 2 };
 };
+
+const SNAPSHOT_META_SCRIPT = `(() => {
+  return {
+    url: location.href,
+    title: document.title,
+    loading: document.readyState !== "complete",
+    visibleText: "",
+  };
+})()`;
 
 const SNAPSHOT_SCRIPT = `(() => {
   return {
@@ -282,13 +339,23 @@ const FRAME_ANSWER_MS = 1_000;
 // Include password and CSS-masked text in open shadow roots, normalized like accessible text.
 const DOTTED_SCRIPT = `(() => {
   const values = [];
+  const NON_TEXT = new Set(["checkbox", "radio", "button", "submit", "reset", "image", "file", "range", "color"]);
   const visit = (root) => {
     for (const element of root.querySelectorAll("*")) {
       if (element.shadowRoot) visit(element.shadowRoot);
-      const field = element.localName === "input" || element.localName === "textarea";
+      const isInput = element.localName === "input";
+      const field = isInput || element.localName === "textarea";
       if (!field && !element.isContentEditable) continue;
-      const dots = getComputedStyle(element).getPropertyValue("-webkit-text-security");
-      if (element.type !== "password" && (dots === "none" || dots === "")) continue;
+      if (isInput && NON_TEXT.has(element.type)) continue;
+      const isPassword = isInput && element.type === "password";
+      if (!isPassword) {
+        const hasText = field
+          ? Boolean((element.value && element.value.trim()) || (element.defaultValue && element.defaultValue.trim()))
+          : Boolean(element.textContent && element.textContent.trim());
+        if (!hasText) continue;
+        const dots = getComputedStyle(element).getPropertyValue("-webkit-text-security");
+        if (dots === "none" || dots === "") continue;
+      }
       // Raw as page text shows it, and normalized as the tree does.
       for (const value of field ? [element.value, element.defaultValue] : [element.textContent ?? ""])
         values.push(value, value.replace(/[\\u200b\\u00ad]/g, "").trim().replace(/\\s+/g, " "));
@@ -375,43 +442,49 @@ const openReaders = async (page: Page, cdp: CDPSession) => {
     return parent ? ownerOf(parent) : null;
   };
   const sessionReader = (frame: Frame, session: CDPSession) => {
+    trackPageCdp(page, session);
     const owned = frames.filter((each) => ownerOf(each) === session);
-    const open = async () => {
+    let frameIds: Array<string> | undefined;
+    const ensureFrameIds = async () => {
+      if (frameIds !== undefined) return frameIds;
       const { frameTree } = await session.send("Page.getFrameTree");
       const ids = (node: typeof frameTree): Array<string> => [
         node.frame.id,
         ...(node.childFrames ?? []).flatMap(ids),
       ];
+      const list = ids(frameTree);
       // A frame Playwright knows but this session doesn't would go unread.
-      if (ids(frameTree).length !== owned.length) throw pageChanged();
-      return Promise.all(
-        ids(frameTree).map(async (frameId) => {
-          const world = await session.send("Page.createIsolatedWorld", {
-            frameId,
-            worldName: "t3-preview",
-          });
-          return world.executionContextId;
-        }),
-      );
+      if (list.length !== owned.length) throw pageChanged();
+      frameIds = list;
+      return list;
     };
-    let contexts: ReturnType<typeof open> | undefined;
-    const read = async () => {
-      const values = (contexts ??= open()).then((ids) =>
-        Promise.all(
-          ids.map(async (contextId) => {
-            const { result, exceptionDetails } = await session.send("Runtime.evaluate", {
-              contextId,
-              expression: DOTTED_SCRIPT,
-              returnByValue: true,
-            });
-            if (exceptionDetails) throw pageChanged();
-            return result.value as Array<string>;
-          }),
-        ),
-      );
+    const evaluateFrame = async (frameId: string): Promise<Array<string>> => {
+      const hadCached = isolatedWorlds.get(session)?.has(frameId) ?? false;
+      const runOnce = async () => {
+        const contextId = await getIsolatedWorld(session, frameId);
+        const { result, exceptionDetails } = await session.send("Runtime.evaluate", {
+          contextId,
+          expression: DOTTED_SCRIPT,
+          returnByValue: true,
+        });
+        if (exceptionDetails) throw pageChanged();
+        return result.value as Array<string>;
+      };
       try {
-        return (await values).flat();
+        return await runOnce();
       } catch (cause) {
+        if (!hadCached) throw cause;
+        invalidateIsolatedWorld(session, frameId);
+        return await runOnce();
+      }
+    };
+    const read = async () => {
+      try {
+        const list = await ensureFrameIds();
+        const values = await Promise.all(list.map(evaluateFrame));
+        return values.flat();
+      } catch (cause) {
+        invalidateIsolatedWorld(session);
         // The frame may have moved to another process; the next snapshot opens a new session.
         if (session !== cdp) {
           frameSessions.delete(frame);
@@ -546,26 +619,37 @@ const scaledSize = (size: { readonly width: number; readonly height: number }, s
  */
 const readPageMetrics = async (cdp: CDPSession) => {
   const { frameTree } = await cdp.send("Page.getFrameTree");
-  const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
-    frameId: frameTree.frame.id,
-    worldName: "t3-preview-metrics",
-  });
-  let { cssVisualViewport } = await cdp.send("Page.getLayoutMetrics");
-  // Desktop zoom applies asynchronously; bracket the CSS metrics to reject a torn read.
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const zoom = cssVisualViewport.zoom ?? 1;
-    const { result } = await cdp.send("Runtime.evaluate", {
-      expression: "({ ratio: devicePixelRatio, width: innerWidth, height: innerHeight })",
-      contextId: executionContextId,
-      returnByValue: true,
-    });
-    ({ cssVisualViewport } = await cdp.send("Page.getLayoutMetrics"));
-    if ((cssVisualViewport.zoom ?? 1) === zoom) {
-      const { ratio, width, height } = result.value as {
+  const frameId = frameTree.frame.id;
+  const evalMetrics = async () => {
+    const hadCached = isolatedWorlds.get(cdp)?.has(frameId) ?? false;
+    const runOnce = async () => {
+      const executionContextId = await getIsolatedWorld(cdp, frameId);
+      const { result } = await cdp.send("Runtime.evaluate", {
+        expression: "({ ratio: devicePixelRatio, width: innerWidth, height: innerHeight })",
+        contextId: executionContextId,
+        returnByValue: true,
+      });
+      return result.value as {
         readonly ratio: number;
         readonly width: number;
         readonly height: number;
       };
+    };
+    try {
+      return await runOnce();
+    } catch (cause) {
+      if (!hadCached) throw cause;
+      invalidateIsolatedWorld(cdp, frameId);
+      return await runOnce();
+    }
+  };
+  let { cssVisualViewport } = await cdp.send("Page.getLayoutMetrics");
+  // Desktop zoom applies asynchronously; bracket the CSS metrics to reject a torn read.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const zoom = cssVisualViewport.zoom ?? 1;
+    const { ratio, width, height } = await evalMetrics();
+    ({ cssVisualViewport } = await cdp.send("Page.getLayoutMetrics"));
+    if ((cssVisualViewport.zoom ?? 1) === zoom) {
       return { ratio, width, height, zoom };
     }
   }
@@ -576,7 +660,10 @@ const readPageMetrics = async (cdp: CDPSession) => {
 
 /** Runs in the page's own isolated world, as the server has no image library. */
 const SHRINK_IMAGE = `async function (encoded, mimeType, width, height, quality) {
-  const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+  const bytes =
+    typeof Uint8Array.fromBase64 === "function"
+      ? Uint8Array.fromBase64(encoded)
+      : Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
   const bitmap = await createImageBitmap(new Blob([bytes], { type: mimeType }));
   // Namespaced, as an XML document's createElement makes a plain element with no getContext.
   const canvas = document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
@@ -600,25 +687,43 @@ const shrinkImage = async (
   quality?: number,
 ) => {
   const { frameTree } = await cdp.send("Page.getFrameTree");
-  const { executionContextId } = await cdp.send("Page.createIsolatedWorld", {
-    frameId: frameTree.frame.id,
-    worldName: "t3-preview-screenshot",
-  });
-  const { result, exceptionDetails } = await cdp.send("Runtime.callFunctionOn", {
-    functionDeclaration: SHRINK_IMAGE,
-    executionContextId,
-    arguments: [
-      { value: encoded },
-      { value: mimeType },
-      { value: width },
-      { value: height },
-      ...(quality === undefined ? [] : [{ value: quality }]),
-    ],
-    awaitPromise: true,
-    returnByValue: true,
-  });
-  if (exceptionDetails) throw new Error("The snapshot could not shrink its screenshot.");
-  return result.value as string;
+  const frameId = frameTree.frame.id;
+  // Only reuse the cached world for tracked page CDP sessions whose cache clears on navigation;
+  // standalone viewer sessions create a fresh world so they never hit a stale executionContextId.
+  const canCache = isolatedWorlds.has(cdp);
+  const hadCached = canCache && (isolatedWorlds.get(cdp)?.has(frameId) ?? false);
+  const runOnce = async () => {
+    const executionContextId = canCache
+      ? await getIsolatedWorld(cdp, frameId)
+      : (
+          await cdp.send("Page.createIsolatedWorld", {
+            frameId,
+            worldName: "t3-preview-screenshot",
+          })
+        ).executionContextId;
+    const { result, exceptionDetails } = await cdp.send("Runtime.callFunctionOn", {
+      functionDeclaration: SHRINK_IMAGE,
+      executionContextId,
+      arguments: [
+        { value: encoded },
+        { value: mimeType },
+        { value: width },
+        { value: height },
+        ...(quality === undefined ? [] : [{ value: quality }]),
+      ],
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (exceptionDetails) throw new Error("The snapshot could not shrink its screenshot.");
+    return result.value as string;
+  };
+  try {
+    return await runOnce();
+  } catch (cause) {
+    if (!hadCached) throw cause;
+    invalidateIsolatedWorld(cdp, frameId);
+    return await runOnce();
+  }
 };
 
 // Never pass a clip scale: Chromium mirrors the top-left of the page into a `backdrop-filter`
@@ -631,15 +736,25 @@ export const captureViewport = async (
     readonly maxWidth?: number;
     readonly maxHeight?: number;
     readonly timeoutMs?: number;
+    /** Aborts a best-effort capture (e.g. viewer still) promptly on navigation or agent snapshot. */
+    readonly signal?: AbortSignal;
   },
 ) => {
+  if (options.signal?.aborted) {
+    throw new ServerBrowserOperationError({
+      tag: "PreviewAutomationExecutionError",
+      message: "The screenshot capture was superseded.",
+    });
+  }
   const timeoutMs = options.timeoutMs ?? SCREENSHOT_TIMEOUT_MS;
   const deadline = performance.now() + timeoutMs;
   const capture = cdp.send("Page.captureScreenshot", {
     format: options.format,
     ...(options.quality === undefined ? {} : { quality: options.quality }),
   });
+  void capture.catch(constVoid);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(
       () =>
@@ -652,10 +767,23 @@ export const captureViewport = async (
         ),
       timeoutMs,
     );
+    if (options.signal) {
+      onAbort = () =>
+        reject(
+          new ServerBrowserOperationError({
+            tag: "PreviewAutomationExecutionError",
+            message: "The screenshot capture was superseded.",
+          }),
+        );
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
   });
   // Hidden native guests can leave CDP captures pending forever. This deadline also
   // releases a viewer's still-capture lock, which an agent snapshot may be waiting for.
-  const { data } = await Promise.race([capture, expired]).finally(() => clearTimeout(timer));
+  const { data } = await Promise.race([capture, expired]).finally(() => {
+    clearTimeout(timer);
+    if (onAbort) options.signal?.removeEventListener("abort", onAbort);
+  });
   if (
     options.format !== "jpeg" ||
     (options.maxWidth === undefined && options.maxHeight === undefined)
@@ -735,11 +863,44 @@ const shrinkPng = (cdp: CDPSession, png: string, scale: number) => {
   );
 };
 
+export interface DesktopSnapshotFastPath {
+  readonly collectBundle: (
+    includeVisibleText: boolean,
+    dottedScript: string,
+    timeoutMs: number,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly url?: string | undefined;
+    readonly title?: string | undefined;
+    readonly loading?: boolean | undefined;
+    readonly visibleText?: string | undefined;
+    readonly ratio?: number | undefined;
+    readonly width?: number | undefined;
+    readonly height?: number | undefined;
+    readonly zoom?: number | undefined;
+    readonly dottedValues?: ReadonlyArray<string> | undefined;
+    readonly frameCount?: number | undefined;
+  }>;
+  readonly captureScaledPng: (
+    options: { readonly maxWidth: number; readonly fullScreenshot?: boolean | undefined },
+    timeoutMs: number,
+  ) => Promise<{
+    readonly ok: boolean;
+    readonly data?: string | undefined;
+    readonly width?: number | undefined;
+    readonly height?: number | undefined;
+    readonly fullData?: string | undefined;
+    readonly fullWidth?: number | undefined;
+    readonly fullHeight?: number | undefined;
+  }>;
+}
+
 type SnapshotInput = {
   readonly page: Page;
   readonly cdp: CDPSession;
   /** Headless pages render at the scale the server set; a desktop page at its display's. */
   readonly renderScale: number | "display";
+  readonly desktopFastPath?: DesktopSnapshotFastPath | undefined;
   readonly fullScreenshot?: boolean | undefined;
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
@@ -753,7 +914,7 @@ type SnapshotInput = {
   readonly diff?: PreviewAutomationSnapshotInput["diff"];
 };
 
-const snapshotRef = (generation: string, nativeRef: string) => `t3-${generation}-${nativeRef}`;
+const snapshotRef = (generation: string, nativeRef: string) => `g${generation}${nativeRef}`;
 
 /** One compact-tree cache and diagnostics cursor set per page. */
 const snapshotStates = new WeakMap<Page, SnapshotTabState>();
@@ -806,44 +967,101 @@ const capture = async (
       else running.set(stage, count);
     }
   };
-  const { renderScale, viewport } = await track("metrics", () => renderingOf(input));
+  // Stage 3A Desktop fast-path: collect metrics, page state, and before dotted values in 1 pipe hop
+  // when all frames belong to the main webContents debugger (falls back seamlessly otherwise).
+  const bundleTimeout = () => Math.max(1, deadline - Date.now() - 1_000);
+  const initialBundle =
+    input.desktopFastPath !== undefined
+      ? await track("metrics", () =>
+          input.desktopFastPath!.collectBundle(
+            input.includeVisibleText === true,
+            DOTTED_SCRIPT,
+            bundleTimeout(),
+          ),
+        ).catch(() => null)
+      : null;
+  const useBundle =
+    initialBundle !== null &&
+    initialBundle.ok === true &&
+    initialBundle.frameCount === input.page.frames().length &&
+    initialBundle.ratio !== undefined &&
+    initialBundle.width !== undefined &&
+    initialBundle.height !== undefined &&
+    initialBundle.zoom !== undefined &&
+    initialBundle.url !== undefined;
+
+  const { renderScale, viewport } = useBundle
+    ? {
+        renderScale: initialBundle.ratio! / initialBundle.zoom!,
+        viewport: {
+          width: Math.round(initialBundle.width! * initialBundle.zoom!),
+          height: Math.round(initialBundle.height! * initialBundle.zoom!),
+        },
+      }
+    : await track("metrics", () => renderingOf(input));
   // A late metrics reply must not begin a capture after viewers have resumed.
   if (Date.now() >= deadline) throw snapshotTimedOut();
   const scale = Math.min(1, MAX_SCREENSHOT_WIDTH / (viewport.width * renderScale));
   const state = refsFor(input.page);
   invalidateRefs(input.page);
   const generation = state.generation;
-  const { readers, read } = await track("frames", () => openReaders(input.page, input.cdp));
-  const before = await track("frames", () => read());
+  const fallbackReaders = useBundle
+    ? null
+    : await track("frames", () => openReaders(input.page, input.cdp));
+  const before: ReadonlyArray<ReadonlyArray<string> | undefined> = useBundle
+    ? [initialBundle.dottedValues ?? []]
+    : await track("frames", () => fallbackReaders!.read());
+  const pageScript = input.includeVisibleText === true ? SNAPSHOT_SCRIPT : SNAPSHOT_META_SCRIPT;
   // Bracket the tree with value reads to detect changes; await tree completion before retrying failed captures.
   const pageAndScreenshot = Promise.all([
-    track(
-      "page state",
-      () =>
-        input.page.evaluate(SNAPSHOT_SCRIPT) as Promise<
-          Pick<PreviewAutomationSnapshot, "url" | "title" | "loading" | "visibleText">
-        >,
-    ),
+    useBundle
+      ? Promise.resolve({
+          url: initialBundle.url!,
+          title: initialBundle.title ?? "",
+          loading: initialBundle.loading ?? false,
+          visibleText: initialBundle.visibleText ?? "",
+        })
+      : track(
+          "page state",
+          () =>
+            input.page.evaluate(pageScript) as Promise<
+              Pick<PreviewAutomationSnapshot, "url" | "title" | "loading" | "visibleText">
+            >,
+        ),
     // A metadata-only snapshot sizes its screenshot from the metrics; no pixels are needed.
     metadataOnly
       ? Promise.resolve(null)
-      : track("screenshot", () =>
-          captureViewport(input.cdp, { format: "png" }).then(async (full) =>
-            scale < 1
-              ? {
-                  data: await shrinkPng(input.cdp, full, scale),
-                  full: input.fullScreenshot ? full : undefined,
-                }
-              : { data: full, full: undefined },
-          ),
-        ),
+      : track("screenshot", async () => {
+          if (input.desktopFastPath) {
+            const fast = await input.desktopFastPath
+              .captureScaledPng(
+                { maxWidth: MAX_SCREENSHOT_WIDTH, fullScreenshot: input.fullScreenshot },
+                Math.min(SCREENSHOT_TIMEOUT_MS, Math.max(1, deadline - Date.now())),
+              )
+              .catch(() => null);
+            if (fast?.ok && fast.data) {
+              return {
+                data: fast.data,
+                full: input.fullScreenshot ? fast.fullData : undefined,
+              };
+            }
+          }
+          const full = await captureViewport(input.cdp, { format: "png" });
+          return scale < 1
+            ? {
+                data: await shrinkPng(input.cdp, full, scale),
+                full: input.fullScreenshot ? full : undefined,
+              }
+            : { data: full, full: undefined };
+        }),
   ]);
   void pageAndScreenshot.catch(constVoid);
   // Leaves time for the second read; a frame that never loads holds the tree until then.
   const snapshotTimeout = () => Math.max(1, deadline - Date.now() - 2_000);
+  const needsBoxes = input.scope === "viewport" || input.includeBoxes === true;
   const tree = await track("accessibility tree", () => {
     if (input.scope !== "subtree") {
-      return input.page.ariaSnapshot({ mode: "ai", boxes: true, timeout: snapshotTimeout() });
+      return input.page.ariaSnapshot({ mode: "ai", boxes: needsBoxes, timeout: snapshotTimeout() });
     }
     const root = targetLocator(input.page, { locator: input.rootLocator });
     if (root === null) {
@@ -852,15 +1070,28 @@ const capture = async (
         message: "scope 'subtree' needs a rootLocator that names an element.",
       });
     }
-    return root.ariaSnapshot({ mode: "ai", boxes: true, timeout: snapshotTimeout() });
+    return root.ariaSnapshot({ mode: "ai", boxes: needsBoxes, timeout: snapshotTimeout() });
   });
-  const after = await track("frames", () => read(before));
+  let after: ReadonlyArray<ReadonlyArray<string> | undefined>;
+  if (useBundle) {
+    const afterBundle = await track("frames", () =>
+      input.desktopFastPath!.collectBundle(false, DOTTED_SCRIPT, bundleTimeout()),
+    ).catch(() => null);
+    if (!afterBundle?.ok || afterBundle.frameCount !== input.page.frames().length) {
+      throw pageChanged();
+    }
+    after = [afterBundle.dottedValues ?? []];
+  } else {
+    after = await track("frames", () => fallbackReaders!.read(before));
+  }
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
     throw pageChanged();
   const dotted = dottedPattern(after.flatMap((values) => values ?? []));
   // Unread frames can expose values only if their content appears in the tree.
-  const unread = readers.flatMap((reader, i) => (after[i] ? [] : reader.frames));
+  const unread = fallbackReaders
+    ? fallbackReaders.readers.flatMap((reader, i) => (after[i] ? [] : reader.frames))
+    : [];
   const filled = /^\s*- iframe (?:\[active\] )?\[ref=(\S+?)\].*:$/gm;
   for (const [, ref] of unread.length ? tree.matchAll(filled) : []) {
     const iframe = await track("frames", () =>
@@ -921,10 +1152,10 @@ const registerSnapshotRefs = (page: Page, generation: string, tree: string) => {
   const state = refsFor(page);
   // A navigation or takeover while the snapshot was shaped revoked this generation's refs.
   if (state.generation !== generation) return;
-  const prefix = `t3-${generation}-`;
-  for (const match of tree.matchAll(/\[ref=(t3-[^\]\s]+)\]/g)) {
+  const prefix = `g${generation}`;
+  const pattern = new RegExp(`\\[ref=(${prefix}(?:f\\d+)?e\\d+)\\]`, "g");
+  for (const match of tree.matchAll(pattern)) {
     const ref = match[1]!;
-    if (!ref.startsWith(prefix)) continue;
     state.refs.set(ref, ref.slice(prefix.length));
   }
 };
@@ -959,7 +1190,7 @@ const finalizeSnapshot = (input: SnapshotInput, captured: CapturedSnapshot) => {
     renderScale: _renderScale,
     ...rest
   } = captured;
-  const accessibilityTree = tree.slice(0, MAX_VISIBLE_TEXT_LENGTH);
+  const accessibilityTree = tree.slice(0, MAX_FULL_SNAPSHOT_TREE_LENGTH);
   registerSnapshotRefs(input.page, refGeneration, accessibilityTree);
   return {
     ...rest,
@@ -1131,29 +1362,31 @@ const clickTarget = async (
 ) => {
   if (pageAlreadyClosed(page)) throw pageEventErrors.closed();
   const mainFrame = canWatchPageEvents(page) ? page.mainFrame() : undefined;
-  const pointAttempt = targetPoint(page, locator, input, timeout);
-  // A lifecycle event can win the race below, so handle the point attempt's rejection here too.
-  void pointAttempt.catch(constVoid);
-  // Live until the click is dispatched: the pointer may wait on a cursor animation, and a
-  // navigation or close during that wait would otherwise be seen only after the click timeout.
-  const pointWatch =
-    mainFrame === undefined
-      ? undefined
-      : watchTargetPoint(page, mainFrame, { navigation: locator !== null });
-  let point: { readonly x: number; readonly y: number };
-  try {
-    point =
-      pointWatch === undefined
-        ? await pointAttempt
-        : await Promise.race([pointAttempt, pointWatch.raced]);
-    const pointerAttempt = pointer(point, "click");
-    // The watch may win the race; a late pointer rejection must not go unhandled.
-    void pointerAttempt.catch(constVoid);
-    await (pointWatch === undefined
-      ? pointerAttempt
-      : Promise.race([pointerAttempt, pointWatch.raced]));
-  } finally {
-    pointWatch?.dispose();
+  let point: { readonly x: number; readonly y: number } = { x: input.x ?? 0, y: input.y ?? 0 };
+  if (locator === null || pointer !== skipPointer) {
+    const pointAttempt = targetPoint(page, locator, input, timeout);
+    // A lifecycle event can win the race below, so handle the point attempt's rejection here too.
+    void pointAttempt.catch(constVoid);
+    // Live until the click is dispatched: the pointer may wait on a cursor animation, and a
+    // navigation or close during that wait would otherwise be seen only after the click timeout.
+    const pointWatch =
+      mainFrame === undefined
+        ? undefined
+        : watchTargetPoint(page, mainFrame, { navigation: locator !== null });
+    try {
+      point =
+        pointWatch === undefined
+          ? await pointAttempt
+          : await Promise.race([pointAttempt, pointWatch.raced]);
+      const pointerAttempt = pointer(point, "click");
+      // The watch may win the race; a late pointer rejection must not go unhandled.
+      void pointerAttempt.catch(constVoid);
+      await (pointWatch === undefined
+        ? pointerAttempt
+        : Promise.race([pointerAttempt, pointWatch.raced]));
+    } finally {
+      pointWatch?.dispose();
+    }
   }
   const options = { button: input.button ?? "left", clickCount: input.clickCount ?? 1 } as const;
   const clicked =
@@ -1432,15 +1665,98 @@ export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
       await page.keyboard.press("Delete");
     }
 
-    // A single keyboard.type call cannot be cancelled when focus leaves the frame.
-    for (const [key] of input.text.matchAll(/[\r\n]+|./gsu)) {
-      // A document cannot intercept events routed to a different frame.
-      if (sent === 0 || page.frames().length > 1) await requireFocus();
-      else checkDeadline();
-      if (interrupted) throw lostFocus();
-      if (key[0] === "\r" || key[0] === "\n") await page.keyboard.insertText(key);
-      else await page.keyboard.type(key);
-      sent += key.length;
+    // Fast insert mode sends the full text in a single CDP Input.insertText roundtrip while keeping guardTyping active.
+    if (input.inputMode === "insert") {
+      if (input.text.length > 0) {
+        await requireFocus();
+        if (interrupted) throw lostFocus();
+        await page.keyboard.insertText(input.text);
+        sent = input.text.length;
+      }
+    } else {
+      // Multi-frame pages: install lightweight key blockers in sibling frames once so typing does not
+      // roundtrip `requireFocus()` on every character. Fall back to per-char checks if any frame refuses.
+      const siblingCleanups: Array<() => Promise<boolean>> = [];
+      let allFramesGuarded = page.frames().length <= 1;
+      if (!allFramesGuarded && input.text.length > 1) {
+        const ownerFrame = await element.ownerFrame().catch(() => null);
+        const siblings = page
+          .frames()
+          .filter((frame) => frame !== ownerFrame && !frame.isDetached());
+        const guardSibling = (timeoutVal: number) => {
+          const ac = new AbortController();
+          const sig = AbortSignal.any([ac.signal, AbortSignal.timeout(timeoutVal)]);
+          let blocked = false;
+          const block = (event: Event) => {
+            if (!event.isTrusted) return;
+            blocked = true;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          };
+          const view = globalThis as unknown as EventTarget;
+          const opts = { capture: true, signal: sig };
+          view.addEventListener("keydown", block, opts);
+          view.addEventListener("keypress", block, opts);
+          view.addEventListener("beforeinput", block, opts);
+          return {
+            stop: () => {
+              ac.abort();
+              return blocked;
+            },
+          };
+        };
+        const installed = await Promise.all(
+          siblings.map(async (frame) => {
+            try {
+              const handle = await pageAnswer(
+                frame.evaluateHandle(guardSibling, remaining()),
+                Math.min(500, remaining()),
+              );
+              siblingCleanups.push(() =>
+                handle
+                  .evaluate((g) => g.stop())
+                  .catch(() => false)
+                  .finally(() => handle.dispose().catch(constVoid)),
+              );
+              return true;
+            } catch {
+              return false;
+            }
+          }),
+        );
+        allFramesGuarded = ownerFrame !== null && installed.every(Boolean);
+      }
+
+      let siblingBlocked = false;
+      try {
+        // Chunk contiguous single-line characters (up to 16 chars) when every frame is guarded so long
+        // keystrokes avoid 1-char-per-RTT while still aborting promptly on focus loss or timeout.
+        const chunks: Array<{ readonly text: string; readonly newline: boolean }> = [];
+        for (const [token] of input.text.matchAll(/[\r\n]+|[^\r\n]+/gsu)) {
+          if (token[0] === "\r" || token[0] === "\n") {
+            chunks.push({ text: token, newline: true });
+          } else if (!allFramesGuarded) {
+            for (const [ch] of token.matchAll(/./gsu)) chunks.push({ text: ch, newline: false });
+          } else {
+            const units = [...token];
+            for (let i = 0; i < units.length; i += 16) {
+              chunks.push({ text: units.slice(i, i + 16).join(""), newline: false });
+            }
+          }
+        }
+        for (const chunk of chunks) {
+          if (sent === 0 || !allFramesGuarded) await requireFocus();
+          else checkDeadline();
+          if (interrupted) throw lostFocus();
+          if (chunk.newline) await page.keyboard.insertText(chunk.text);
+          else await page.keyboard.type(chunk.text);
+          sent += chunk.text.length;
+        }
+      } finally {
+        const results = await Promise.all(siblingCleanups.map((cleanup) => cleanup()));
+        siblingBlocked = results.some(Boolean);
+      }
+      if (siblingBlocked) throw lostFocus();
     }
   } catch (cause) {
     // Preserve the original error even if the deadline passed or the page navigated.
@@ -1459,7 +1775,9 @@ export const hover = async (
   const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
   try {
-    await pointer(await targetPoint(page, locator, input, remaining), "move");
+    if (locator === null || pointer !== skipPointer) {
+      await pointer(await targetPoint(page, locator, input, remaining), "move");
+    }
     if (locator === null) {
       await page.mouse.move(input.x ?? 0, input.y ?? 0);
       return;

@@ -698,10 +698,19 @@ it.effect("bounds large ARIA trees without dropping every server locator", () =>
       const metadata = result.structuredContent as {
         accessibilityTree: string;
         visibleText: string;
+        snapshotFilePath?: string;
+        snapshotTotalLines?: number;
       };
       expect(metadata.visibleText.slice(0, 1_000)).toBe(visibleText.slice(0, 1_000));
       expect(metadata.accessibilityTree).toContain("[ref=t3-snapshot-e0]");
       expect(metadata.accessibilityTree.length).toBeLessThan(accessibilityTree.length);
+      // Trees larger than the 6 KB threshold spill their full YAML to disk while keeping a compact skeleton inline.
+      expect(metadata.snapshotFilePath).toBeTruthy();
+      expect(metadata.snapshotTotalLines).toBe(2_000);
+      const fs = yield* FileSystem.FileSystem;
+      expect(yield* fs.readFileString(metadata.snapshotFilePath!)).toContain(
+        "[ref=t3-snapshot-e1999]",
+      );
       const body = result.content[1];
       expect(Buffer.byteLength(body?.type === "text" ? body.text : "", "utf8")).toBeLessThanOrEqual(
         McpHttpServer.MAX_SNAPSHOT_TEXT_BYTES,

@@ -317,4 +317,22 @@ describe("ScriptRunner", () => {
     expect(cause).toBeInstanceOf(PreviewScriptExecutionError);
     expect((cause as PreviewScriptExecutionError).message).toContain("sync boom");
   });
+
+  it("isolates consecutive scripts even when served from the pre-warmed worker pool", async () => {
+    const first = await runScript({
+      script: `globalThis.__leaked = "secret"; return globalThis.__leaked;`,
+      host: baseHost([]),
+    });
+    expect(first.value).toBe("secret");
+    const second = await runScript({
+      script: `return typeof globalThis.__leaked;`,
+      host: baseHost([]),
+    });
+    expect(second.value).toBe("undefined");
+    const third = await runScript({
+      script: `return typeof globalThis.__leaked;`,
+      host: baseHost([]),
+    });
+    expect(third.value).toBe("undefined");
+  });
 });
