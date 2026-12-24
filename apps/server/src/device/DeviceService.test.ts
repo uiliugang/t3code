@@ -678,6 +678,10 @@ describe("device setup consent", () => {
       });
       expect(session.deviceId).toBe("emulator-5554");
       expect(requests.filter((url) => url.endsWith("/boot"))).toHaveLength(1);
+      const bootIndex = requests.findIndex((url) => url.endsWith("/boot"));
+      expect(requests.slice(bootIndex + 1).filter((url) => url.endsWith("/api/devices"))).toEqual([
+        "http://device.test/api/devices",
+      ]);
       yield* Deferred.succeed(releaseOldListing, undefined);
       yield* Fiber.join(oldList);
       const state = yield* service.state;
