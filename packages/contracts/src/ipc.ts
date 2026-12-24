@@ -309,10 +309,181 @@ export const DesktopSshEnvironmentBootstrapSchema = Schema.Struct({
 export interface DesktopSshPasswordPromptRequest {
   requestId: string;
   destination: string;
+  hostname?: string;
   username: string | null;
+  port?: number | null;
   prompt: string;
   expiresAt: string;
+  canInstallPublicKey?: boolean;
 }
+
+export const DesktopSshHostKeyFingerprintSchema = Schema.Struct({
+  keyType: Schema.String,
+  fingerprint: Schema.String,
+  bits: Schema.NullOr(Schema.Number),
+});
+export type DesktopSshHostKeyFingerprint = typeof DesktopSshHostKeyFingerprintSchema.Type;
+
+export interface DesktopSshHostKeyPromptRequest {
+  requestId: string;
+  host: string;
+  port: number;
+  knownHostsPattern: string;
+  status: "missing" | "mismatch";
+  existingFingerprints: readonly DesktopSshHostKeyFingerprint[];
+  scannedFingerprints: readonly DesktopSshHostKeyFingerprint[];
+  expiresAt: string;
+}
+
+export const DesktopSshHostKeyPromptResolutionInputSchema = Schema.Struct({
+  requestId: Schema.String,
+  accept: Schema.Boolean,
+});
+
+export const DesktopSshLocalIdentitySchema = Schema.Struct({
+  path: Schema.String,
+  displayPath: Schema.String,
+  keyType: Schema.String,
+  bits: Schema.NullOr(Schema.Number),
+});
+export type DesktopSshLocalIdentity = typeof DesktopSshLocalIdentitySchema.Type;
+
+export const DesktopSshProbeInputSchema = Schema.Struct({
+  host: Schema.String,
+  port: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  username: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type DesktopSshProbeInput = typeof DesktopSshProbeInputSchema.Type;
+
+/** Stable error codes embedded in SSH onboarding error messages as `[code]`. */
+export const SshOnboardingErrorCode = {
+  hostKeyChanged: "t3_ssh_error:host_key_changed",
+  hostKeyRevoked: "t3_ssh_error:host_key_revoked",
+  managedAliasConflict: "t3_ssh_error:managed_alias_conflict",
+  fileChanged: "t3_ssh_error:file_changed",
+  weakKeyRejected: "t3_ssh_error:weak_key_rejected",
+  configParseFailed: "t3_ssh_error:config_parse_failed",
+  proxyHostKeyUnsupported: "t3_ssh_error:proxy_host_key_unsupported",
+  proxyPasswordUnsupported: "t3_ssh_error:proxy_password_unsupported",
+  targetHostnameDrift: "t3_ssh_error:target_hostname_drift",
+  caTrustedHostKey: "t3_ssh_error:ca_trusted_host_key",
+  wildcardHostKey: "t3_ssh_error:wildcard_host_key",
+  sshConfigResolveFailed: "t3_ssh_error:ssh_config_resolve_failed",
+} as const;
+export type SshOnboardingErrorCode =
+  (typeof SshOnboardingErrorCode)[keyof typeof SshOnboardingErrorCode];
+
+export const DesktopSshProbeResultSchema = Schema.Struct({
+  host: Schema.String,
+  port: Schema.NullOr(Schema.Number),
+  kind: Schema.Literals(["cloud-ide", "standard", "unreachable"]),
+  banner: Schema.NullOr(Schema.String),
+  closedOnPort22: Schema.Boolean,
+  suggestedUsername: Schema.NullOr(Schema.String),
+  systemUsername: Schema.NullOr(Schema.String),
+  hostKeyStatus: Schema.Literals([
+    "matched",
+    "missing",
+    "mismatch",
+    "unknown",
+    "revoked",
+    "ca-trusted",
+  ]),
+  knownHostsPattern: Schema.NullOr(Schema.String),
+  existingFingerprints: Schema.Array(DesktopSshHostKeyFingerprintSchema),
+  scannedFingerprints: Schema.Array(DesktopSshHostKeyFingerprintSchema),
+  localIdentity: Schema.NullOr(DesktopSshLocalIdentitySchema),
+  pubkeyAuthReady: Schema.Boolean,
+  sshConfigAlias: Schema.NullOr(Schema.String),
+  usesSshConfigProxy: Schema.optionalKey(Schema.Boolean),
+});
+export type DesktopSshProbeResult = typeof DesktopSshProbeResultSchema.Type;
+
+const DesktopSshTrustHostKeyInputBaseFields = {
+  host: Schema.String,
+  port: Schema.Number,
+  expectedFingerprints: Schema.NonEmptyArray(Schema.NonEmptyString),
+};
+
+export const DesktopSshTrustHostKeyInputSchema = Schema.Union([
+  Schema.Struct({
+    ...DesktopSshTrustHostKeyInputBaseFields,
+    replace: Schema.Literal(false),
+  }),
+  Schema.Struct({
+    ...DesktopSshTrustHostKeyInputBaseFields,
+    replace: Schema.Literal(true),
+    expectedExistingFingerprints: Schema.NonEmptyArray(Schema.NonEmptyString),
+  }),
+]);
+export type DesktopSshTrustHostKeyInput = typeof DesktopSshTrustHostKeyInputSchema.Type;
+
+export const DesktopSshInstallPublicKeyInputSchema = Schema.Struct({
+  host: Schema.String,
+  port: Schema.Number,
+  username: Schema.String,
+  password: Schema.RedactedFromValue(Schema.NonEmptyString),
+  identityPath: Schema.optionalKey(Schema.String),
+  writeSshConfig: Schema.optionalKey(Schema.Boolean),
+  /** Alias written to ~/.ssh/config when `writeSshConfig` is enabled. */
+  alias: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Original connection target alias used to resolve SSH config proxies before any direct install. */
+  connectionAlias: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type DesktopSshInstallPublicKeyInput = typeof DesktopSshInstallPublicKeyInputSchema.Type;
+
+export const DesktopSshConfigWarningCodeSchema = Schema.Literals([
+  "config-shadowed",
+  "alias-conflict",
+]);
+export type DesktopSshConfigWarningCode = typeof DesktopSshConfigWarningCodeSchema.Type;
+
+export const DesktopSshConfigWarningDetailsSchema = Schema.Struct({
+  hostname: Schema.String,
+  port: Schema.Number,
+  user: Schema.String,
+});
+export type DesktopSshConfigWarningDetails = typeof DesktopSshConfigWarningDetailsSchema.Type;
+
+export const DesktopSshInstallPublicKeyResultSchema = Schema.Struct({
+  status: Schema.Literals(["added", "exists"]),
+  identity: DesktopSshLocalIdentitySchema,
+  remoteHostname: Schema.NullOr(Schema.String),
+  verifiedBatchMode: Schema.Boolean,
+  configAlias: Schema.NullOr(Schema.String),
+  configWarning: Schema.NullOr(Schema.String),
+  configWarningCode: Schema.optionalKey(DesktopSshConfigWarningCodeSchema),
+  configWarningDetails: Schema.optionalKey(DesktopSshConfigWarningDetailsSchema),
+});
+export type DesktopSshInstallPublicKeyResult = typeof DesktopSshInstallPublicKeyResultSchema.Type;
+
+export const DesktopSshManagedConfigHostSchema = Schema.Struct({
+  alias: Schema.String,
+  hostname: Schema.String,
+  port: Schema.Number,
+  username: Schema.NullOr(Schema.String),
+  identityFile: Schema.NullOr(Schema.String),
+  managed: Schema.Boolean,
+});
+export type DesktopSshManagedConfigHost = typeof DesktopSshManagedConfigHostSchema.Type;
+
+export const DesktopSshUpsertConfigInputSchema = Schema.Struct({
+  alias: Schema.String,
+  host: Schema.String,
+  port: Schema.Number,
+  username: Schema.String,
+  identityPath: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  previousAlias: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type DesktopSshUpsertConfigInput = typeof DesktopSshUpsertConfigInputSchema.Type;
+
+export const DesktopSshUpsertConfigResultSchema = Schema.Struct({
+  alias: Schema.String,
+  warning: Schema.NullOr(Schema.String),
+  configWarningCode: Schema.optionalKey(DesktopSshConfigWarningCodeSchema),
+  configWarningDetails: Schema.optionalKey(DesktopSshConfigWarningDetailsSchema),
+});
+export type DesktopSshUpsertConfigResult = typeof DesktopSshUpsertConfigResultSchema.Type;
 
 export const DesktopSshPasswordPromptCancelledType = "ssh-password-prompt-cancelled" as const;
 
@@ -327,32 +498,108 @@ export const DesktopSshEnvironmentEnsureOptionsSchema = Schema.Struct({
   targetVersion: Schema.optionalKey(Schema.String),
   password: Schema.optionalKey(Schema.RedactedFromValue(Schema.NonEmptyString)),
   bypassUnreachableBackoff: Schema.optionalKey(Schema.Boolean),
+  expectedHostname: Schema.optionalKey(Schema.String),
+  disableCloudSandboxPassword: Schema.optionalKey(Schema.Boolean),
 });
 
 export const DesktopCloudSandboxConfigSchema = Schema.Struct({
   hostname: Schema.String,
   port: Schema.Number,
+  username: Schema.optionalKey(Schema.String),
+  alias: Schema.optionalKey(Schema.String),
 });
 export type DesktopCloudSandboxConfig = typeof DesktopCloudSandboxConfigSchema.Type;
 
-export function parseDesktopCloudSandboxEndpoint(host: string, defaultPort = 22) {
-  const match = /^(\[[0-9a-f:.]+\]|[a-z0-9][a-z0-9._-]*)(?::(\d+))?$/iu.exec(host.trim());
-  const port = match?.[2] === undefined ? defaultPort : Number(match[2]);
-  if (!match?.[1] || !Number.isInteger(port) || port < 1 || port > 65535) return null;
-  const hostname = match[1].toLowerCase();
-  if (!hostname.startsWith("[")) return { hostname, port };
-  try {
-    return { hostname: new URL(`http://${hostname}`).hostname.slice(1, -1), port };
-  } catch {
-    return null;
+function defaultCloudSandboxUsername(port: number): string | null {
+  return port === 8089 ? "root" : null;
+}
+
+export function effectiveCloudSandboxUsername(
+  config: Pick<DesktopCloudSandboxConfig, "port" | "username">,
+): string | null {
+  const trimmed = config.username?.trim();
+  return trimmed ? trimmed : defaultCloudSandboxUsername(config.port);
+}
+
+export function matchesCloudSandboxCredential(
+  config: Pick<DesktopCloudSandboxConfig, "hostname" | "port" | "username">,
+  target: {
+    readonly hostname: string;
+    readonly port: number;
+    readonly username: string | null;
+  },
+  systemUsername: string | null,
+): boolean {
+  if (
+    config.hostname.toLowerCase() !== target.hostname.toLowerCase() ||
+    config.port !== target.port
+  ) {
+    return false;
   }
+  const normalizedSystem = systemUsername?.trim() || null;
+  const storedUser = effectiveCloudSandboxUsername(config) ?? normalizedSystem;
+  const targetUser = target.username?.trim() || normalizedSystem;
+  if (storedUser !== null || targetUser !== null) {
+    return storedUser === targetUser;
+  }
+  return true;
+}
+
+const BARE_IPV6_RE = /^[0-9a-f:.]+$/iu;
+
+export function parseDesktopCloudSandboxEndpoint(host: string, defaultPort = 22) {
+  const trimmed = host.trim();
+  if (trimmed.length === 0) return null;
+  const validPort = (port: number) =>
+    defaultPort === -1
+      ? port === -1 || (Number.isInteger(port) && port >= 1 && port <= 65535)
+      : Number.isInteger(port) && port >= 1 && port <= 65535;
+  if (trimmed.startsWith("[")) {
+    const match = /^(\[[0-9a-f:.]+\])(?::(\d+))?$/iu.exec(trimmed);
+    if (!match?.[1]) return null;
+    const port = match[2] === undefined ? defaultPort : Number(match[2]);
+    if (!validPort(port)) return null;
+    try {
+      return { hostname: new URL(`http://${match[1]}`).hostname.slice(1, -1), port };
+    } catch {
+      return null;
+    }
+  }
+  // Bare IPv6 addresses contain multiple colons and are never host:port pairs.
+  if (trimmed.includes(":") && trimmed.split(":").length > 2 && BARE_IPV6_RE.test(trimmed)) {
+    const port = defaultPort;
+    if (!validPort(port)) return null;
+    try {
+      const hostname = new URL(`http://[${trimmed}]`).hostname.slice(1, -1);
+      return { hostname, port };
+    } catch {
+      return null;
+    }
+  }
+  const match = /^([a-z0-9][a-z0-9._-]*)(?::(\d+))?$/iu.exec(trimmed);
+  const port = match?.[2] === undefined ? defaultPort : Number(match[2]);
+  if (!match?.[1] || !validPort(port)) return null;
+  return { hostname: match[1].toLowerCase(), port };
 }
 
 export const DesktopCloudSandboxSaveInputSchema = Schema.Struct({
   host: Schema.String,
+  port: Schema.optionalKey(Schema.Number),
+  username: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  alias: Schema.optionalKey(Schema.NullOr(Schema.String)),
   previous: Schema.optionalKey(DesktopCloudSandboxConfigSchema),
   password: Schema.optionalKey(Schema.RedactedFromValue(Schema.NonEmptyString)),
 });
+
+export const DesktopSshPromoteCloudSandboxInputSchema = Schema.Struct({
+  target: DesktopCloudSandboxConfigSchema,
+  username: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  alias: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  writeSshConfig: Schema.optionalKey(Schema.Boolean),
+  removeStoredPassword: Schema.optionalKey(Schema.Boolean),
+});
+export type DesktopSshPromoteCloudSandboxInput =
+  typeof DesktopSshPromoteCloudSandboxInputSchema.Type;
 
 export type DesktopSshInstallProgress =
   | { readonly phase: "downloading"; readonly bytes: number }
@@ -389,6 +636,7 @@ export const DesktopSshBearerBootstrapInputSchema = Schema.Struct({
 export const DesktopSshPasswordPromptResolutionInputSchema = Schema.Struct({
   requestId: Schema.String,
   password: Schema.NullOr(Schema.String),
+  installPublicKey: Schema.optionalKey(Schema.Boolean),
 });
 
 export const PersistedSavedEnvironmentRecordSchema = Schema.Struct({
@@ -1042,6 +1290,26 @@ export interface DesktopBridge {
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;
   resolveSshHost: (alias: string) => Promise<DesktopSshEnvironmentTarget>;
+  probeSshTarget?: (input: DesktopSshProbeInput) => Promise<DesktopSshProbeResult>;
+  trustSshHostKey?: (input: DesktopSshTrustHostKeyInput) => Promise<void>;
+  installSshPublicKey?: (input: {
+    host: string;
+    port: number;
+    username: string;
+    password: string;
+    identityPath?: string;
+    writeSshConfig?: boolean;
+    alias?: string | null;
+    connectionAlias?: string | null;
+  }) => Promise<DesktopSshInstallPublicKeyResult>;
+  listManagedSshConfigHosts?: () => Promise<readonly DesktopSshManagedConfigHost[]>;
+  upsertSshConfigHost?: (
+    input: DesktopSshUpsertConfigInput,
+  ) => Promise<DesktopSshUpsertConfigResult>;
+  removeSshConfigHost?: (alias: string) => Promise<void>;
+  promoteCloudSandboxHost?: (
+    input: DesktopSshPromoteCloudSandboxInput,
+  ) => Promise<DesktopSshInstallPublicKeyResult>;
   ensureSshEnvironment: (
     target: DesktopSshEnvironmentTarget,
     options?: {
@@ -1050,12 +1318,17 @@ export interface DesktopBridge {
       password?: string;
       claimTunnel?: boolean;
       bypassUnreachableBackoff?: boolean;
+      expectedHostname?: string;
+      disableCloudSandboxPassword?: boolean;
     },
   ) => Promise<DesktopSshEnvironmentBootstrap>;
   cloudSandboxEnabled?: (enabled?: boolean) => Promise<boolean>;
   getCloudSandboxConfig: () => Promise<readonly DesktopCloudSandboxConfig[]>;
   saveCloudSandboxConfig: (input: {
     host: string;
+    port?: number;
+    username?: string | null;
+    alias?: string | null;
     previous?: DesktopCloudSandboxConfig;
     password?: string;
   }) => Promise<readonly DesktopCloudSandboxConfig[]>;
@@ -1077,7 +1350,14 @@ export interface DesktopBridge {
   onSshPasswordPrompt: (listener: (request: DesktopSshPasswordPromptRequest) => void) => () => void;
   /** Fires with a prompt's request id once it is answered, cancelled, expired or abandoned. */
   onSshPasswordPromptSettled: (listener: (requestId: string) => void) => () => void;
-  resolveSshPasswordPrompt: (requestId: string, password: string | null) => Promise<void>;
+  resolveSshPasswordPrompt: (
+    requestId: string,
+    password: string | null,
+    options?: { installPublicKey?: boolean },
+  ) => Promise<void>;
+  onSshHostKeyPrompt?: (listener: (request: DesktopSshHostKeyPromptRequest) => void) => () => void;
+  onSshHostKeyPromptSettled?: (listener: (requestId: string) => void) => () => void;
+  resolveSshHostKeyPrompt?: (requestId: string, accept: boolean) => Promise<void>;
   getServerExposureState: () => Promise<DesktopServerExposureState>;
   setServerExposureMode: (mode: DesktopServerExposureMode) => Promise<DesktopServerExposureState>;
   setTailscaleServeEnabled: (input: {

@@ -79,6 +79,10 @@ export interface SshConnectionInput {
   readonly label?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
   readonly password?: import("effect/Redacted").Redacted<string>;
+  /** Endpoint verified during onboarding, checked again before any password is sent. */
+  readonly expectedHostname?: string;
+  /** Set after public-key installation/fallback so no stored sandbox password is sent. */
+  readonly disableCloudSandboxPassword?: boolean;
 }
 
 export interface BridgedConnectionInput {
@@ -515,6 +519,16 @@ const provisionSshRegistration = Effect.fn(
     input.target,
     input.expectedEnvironmentId,
     input.password,
+    input.expectedHostname !== undefined || input.disableCloudSandboxPassword === true
+      ? {
+          ...(input.expectedHostname !== undefined
+            ? { expectedHostname: input.expectedHostname }
+            : {}),
+          ...(input.disableCloudSandboxPassword === true
+            ? { disableCloudSandboxPassword: true }
+            : {}),
+        }
+      : undefined,
   );
   const connectionId = `ssh:${provisioned.environmentId}:${sshTargetKey(provisioned.bootstrap.target)}`;
   const label = input.label?.trim() || provisioned.label || provisioned.bootstrap.target.alias;

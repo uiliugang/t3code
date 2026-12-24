@@ -241,8 +241,15 @@ const releaseSshTunnelClaim = (bridge: DesktopBridge, claim: string) =>
     catch: sshPreparationError,
   }).pipe(Effect.ignore({ log: "Warn" }));
 
-const sshSetupKey = (target: DesktopSshEnvironmentTarget, claimTunnel: boolean) =>
-  `${claimTunnel}:${sshTargetKey(target)}`;
+const sshSetupKey = (
+  target: DesktopSshEnvironmentTarget,
+  claimTunnel: boolean,
+  guard?: {
+    readonly expectedHostname?: string;
+    readonly disableCloudSandboxPassword?: boolean;
+  },
+) =>
+  `${claimTunnel}:${sshTargetKey(target)}:${guard?.expectedHostname ?? ""}:${guard?.disableCloudSandboxPassword === true ? "1" : "0"}`;
 
 const ensureDesktopSshEnvironment = (
   bridge: DesktopBridge,
@@ -250,10 +257,14 @@ const ensureDesktopSshEnvironment = (
   claimTunnel: boolean,
   password?: Redacted.Redacted<string>,
   bypassUnreachableBackoff = false,
+  guard?: {
+    readonly expectedHostname?: string;
+    readonly disableCloudSandboxPassword?: boolean;
+  },
 ) =>
   Effect.tryPromise({
     try: (signal) => {
-      const key = sshSetupKey(target, claimTunnel);
+      const key = sshSetupKey(target, claimTunnel, guard);
       const pending = password === undefined ? pendingSshSetups.get(key) : undefined;
       if (pending?.signal.aborted) {
         pending.signal = signal;
@@ -265,6 +276,12 @@ const ensureDesktopSshEnvironment = (
           ...(claimTunnel ? { claimTunnel } : {}),
           ...(password === undefined ? {} : { password: Redacted.value(password) }),
           ...(bypassUnreachableBackoff ? { bypassUnreachableBackoff: true } : {}),
+          ...(guard?.expectedHostname !== undefined
+            ? { expectedHostname: guard.expectedHostname }
+            : {}),
+          ...(guard?.disableCloudSandboxPassword === true
+            ? { disableCloudSandboxPassword: true }
+            : {}),
         }),
         signal,
       };
@@ -292,6 +309,10 @@ export const provisionDesktopSshEnvironment = Effect.fn(
   claimTunnel = false,
   password?: Redacted.Redacted<string>,
   bypassUnreachableBackoff = false,
+  guard?: {
+    readonly expectedHostname?: string;
+    readonly disableCloudSandboxPassword?: boolean;
+  },
 ) {
   return yield* Effect.uninterruptibleMask((restore) =>
     Effect.gen(function* () {
@@ -302,6 +323,7 @@ export const provisionDesktopSshEnvironment = Effect.fn(
           claimTunnel,
           password,
           bypassUnreachableBackoff,
+          guard,
         ),
       );
       const claim = bootstrap.tunnelClaim;
@@ -515,7 +537,7 @@ const layerCapabilities = Layer.effectContext(
     });
     const ssh = ClientCapabilities.SshEnvironmentGateway.of({
       provision: Effect.fn("web.connectionPlatform.ssh.provision")(
-        function* (target, expectedEnvironmentId, password) {
+        function* (target, expectedEnvironmentId, password, guard) {
           const m = yield* Effect.promise(() => getMessages());
           const bridge = window.desktopBridge;
           if (bridge === undefined) {
@@ -533,6 +555,7 @@ const layerCapabilities = Layer.effectContext(
             // Adding, retrying, or prompting for a password is the user asking for a fresh dial,
             // so a stale unreachable breaker must not answer for it.
             true,
+            guard,
           );
         },
       ),

@@ -70,6 +70,7 @@ import * as DesktopClockFormat from "./DesktopClockFormat.ts";
 import * as DesktopPrimaryPaste from "./DesktopPrimaryPaste.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopCloudSandbox from "../ssh/DesktopCloudSandbox.ts";
+import * as DesktopSshHostKeyPrompts from "../ssh/DesktopSshHostKeyPrompts.ts";
 import * as DesktopSshPasswordPrompts from "../ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
@@ -250,6 +251,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.succeed(DesktopClockFormat.DesktopClockFormat, { hourCycle: undefined }),
           Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {}),
           Layer.mock(DesktopCloudSandbox.DesktopCloudSandbox, {}),
+          Layer.mock(DesktopSshHostKeyPrompts.DesktopSshHostKeyPrompts, {}),
           Layer.mock(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {}),
           Layer.mock(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {}),
           Layer.mock(DesktopWebLinks.DesktopWebLinks, {}),

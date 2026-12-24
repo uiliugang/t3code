@@ -1,3 +1,4 @@
+import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -13,16 +14,46 @@ import { SshPasswordPromptError } from "./errors.ts";
 
 export interface SshPasswordRequest {
   readonly destination: string;
+  readonly hostname?: string;
   readonly username: string | null;
+  readonly port?: number | null;
   readonly prompt: string;
   readonly attempt: number;
+  readonly canInstallPublicKey?: boolean;
+}
+
+export interface SshHostKeyPromptShape {
+  readonly isAvailable: boolean;
+  readonly confirm: (
+    target: DesktopSshEnvironmentTarget,
+  ) => Effect.Effect<boolean, SshPasswordPromptError>;
+}
+
+export class SshHostKeyPrompt extends Context.Service<SshHostKeyPrompt, SshHostKeyPromptShape>()(
+  "@t3tools/ssh/auth/SshHostKeyPrompt",
+) {
+  static readonly disabledLayer = Layer.succeed(
+    SshHostKeyPrompt,
+    SshHostKeyPrompt.of({
+      isAvailable: false,
+      confirm: Effect.fn("SshHostKeyPrompt.confirm")(function () {
+        return Effect.succeed(false);
+      }),
+    }),
+  );
 }
 
 export interface SshAuthOptions {
   readonly authSecret?: string | null;
   readonly batchMode?: "yes" | "no";
   readonly interactiveAuth?: boolean;
+  /** Legacy non-interactive password-only pin that also restricts authentication methods. */
   readonly passwordDestination?: string;
+  /**
+   * Pins the resolved destination hostname without restricting authentication methods, so
+   * keyboard-interactive verification codes and configured proxy routes keep working.
+   */
+  readonly pinnedHostname?: string;
 }
 
 export interface SshPasswordPromptShape {
@@ -174,5 +205,14 @@ export function isSshAgentSigningFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /sign_and_send_pubkey: signing failed(?: for [^\n]* from agent:|: (?:agent refused operation|communication with agent failed))/u.test(
     message,
+  );
+}
+
+export function isSshHostKeyFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes("Host key verification failed") ||
+    message.includes("SSH could not verify the host key for") ||
+    message.includes("REMOTE HOST IDENTIFICATION HAS CHANGED")
   );
 }

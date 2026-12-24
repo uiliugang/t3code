@@ -180,12 +180,23 @@ export const isDesktopSshPasswordPromptCancellation = Schema.is(
   DesktopSshPasswordPromptCancellation,
 );
 
+export interface DesktopSshPasswordPromptResolution {
+  readonly password: string;
+  readonly installPublicKey: boolean;
+  readonly hostname: string;
+  readonly port: number | null;
+  readonly username: string | null;
+}
+
 export class DesktopSshPasswordPrompts extends Context.Service<
   DesktopSshPasswordPrompts,
   {
     readonly request: (
       request: SshPasswordRequest,
     ) => Effect.Effect<string, DesktopSshPasswordPromptRequestError>;
+    readonly requestWithOptions: (
+      request: SshPasswordRequest,
+    ) => Effect.Effect<DesktopSshPasswordPromptResolution, DesktopSshPasswordPromptRequestError>;
     readonly resolve: (
       input: DesktopSshPasswordPromptResolutionInput,
     ) => Effect.Effect<void, DesktopSshPasswordPromptResolveError>;
@@ -195,7 +206,13 @@ export class DesktopSshPasswordPrompts extends Context.Service<
 interface PendingSshPasswordPrompt {
   readonly requestId: string;
   readonly destination: string;
-  readonly deferred: Deferred.Deferred<string, DesktopSshPasswordPromptRequestError>;
+  readonly hostname: string;
+  readonly port: number | null;
+  readonly username: string | null;
+  readonly deferred: Deferred.Deferred<
+    DesktopSshPasswordPromptResolution,
+    DesktopSshPasswordPromptRequestError
+  >;
 }
 
 export interface DesktopSshPasswordPromptsOptions {
@@ -278,11 +295,17 @@ export const make = Effect.fn("desktop.sshPasswordPrompts.make")(function* (
       return;
     }
 
-    yield* Deferred.succeed(entry.deferred, input.password).pipe(Effect.asVoid);
+    yield* Deferred.succeed(entry.deferred, {
+      password: input.password,
+      installPublicKey: input.installPublicKey === true,
+      hostname: entry.hostname,
+      port: entry.port,
+      username: entry.username,
+    }).pipe(Effect.asVoid);
   });
 
-  const request: DesktopSshPasswordPrompts["Service"]["request"] = Effect.fn(
-    "desktop.sshPasswordPrompts.request",
+  const requestWithOptions: DesktopSshPasswordPrompts["Service"]["requestWithOptions"] = Effect.fn(
+    "desktop.sshPasswordPrompts.requestWithOptions",
   )(function* (input) {
     const window = yield* electronWindow.main;
     if (Option.isNone(window)) {
@@ -327,14 +350,25 @@ export const make = Effect.fn("desktop.sshPasswordPrompts.make")(function* (
     const promptRequest: DesktopSshPasswordPromptRequest = {
       requestId,
       destination: input.destination,
+      ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
       username: input.username,
+      ...(input.port !== undefined ? { port: input.port } : {}),
+      ...(input.canInstallPublicKey !== undefined
+        ? { canInstallPublicKey: input.canInstallPublicKey }
+        : {}),
       prompt: input.prompt,
       expiresAt,
     };
-    const deferred = yield* Deferred.make<string, DesktopSshPasswordPromptRequestError>();
+    const deferred = yield* Deferred.make<
+      DesktopSshPasswordPromptResolution,
+      DesktopSshPasswordPromptRequestError
+    >();
     const pending: PendingSshPasswordPrompt = {
       requestId,
       destination: input.destination,
+      hostname: input.hostname ?? input.destination,
+      port: input.port ?? null,
+      username: input.username,
       deferred,
     };
     yield* Ref.update(pendingRef, (entries) => new Map(entries).set(requestId, pending));
@@ -475,8 +509,12 @@ export const make = Effect.fn("desktop.sshPasswordPrompts.make")(function* (
     }).pipe(Effect.ensuring(cleanup));
   });
 
+  const request: DesktopSshPasswordPrompts["Service"]["request"] = (input) =>
+    requestWithOptions(input).pipe(Effect.map((resolution) => resolution.password));
+
   return DesktopSshPasswordPrompts.of({
     request,
+    requestWithOptions,
     resolve,
   });
 });
