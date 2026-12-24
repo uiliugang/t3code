@@ -4526,4 +4526,38 @@ describe("UsageService", () => {
         );
       }),
   );
+
+  it.effect("runs output throughput SQL concurrently with the usage scan", () =>
+    Effect.gen(function* () {
+      const { transcript, home, settings } = yield* setup;
+      yield* Effect.promise(() => NodeFSP.writeFile(transcript, claudeLine(1, 5)));
+      const scanBlocked = yield* Deferred.make<void>();
+      const releaseScan = yield* Deferred.make<void>();
+      const throughputQueried = yield* Deferred.make<void>();
+      const observe: Statement.Transformer = (statement, _sql, _fiber, _span) =>
+        Deferred.succeed(throughputQueried, undefined).pipe(Effect.as(statement));
+      const serviceLayer = layerService({
+        prefix: "usage-service-concurrent-throughput",
+        home,
+        settings,
+        ratesResponse: () =>
+          Deferred.succeed(scanBlocked, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseScan)),
+            Effect.as(Response.json({})),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        const readFiber = yield* service
+          .readSummary(WINDOW)
+          .pipe(Effect.provideService(Statement.CurrentTransformer, observe), Effect.forkChild);
+        yield* Deferred.await(scanBlocked);
+        // Proves throughput SQL begins before scanSummary unblocks.
+        yield* Deferred.await(throughputQueried);
+        yield* Deferred.succeed(releaseScan, undefined);
+        const summary = yield* Fiber.join(readFiber);
+        assert.strictEqual(totalOutputTokens(summary), 5);
+      }).pipe(Effect.scoped, Effect.provide(serviceLayer));
+    }),
+  );
 });

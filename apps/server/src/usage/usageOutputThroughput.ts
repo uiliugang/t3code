@@ -15,33 +15,40 @@ const decodeMixedModels = Schema.decodeUnknownOption(
 );
 
 type ThroughputSample = NonNullable<UsageSummary["outputThroughput"]>[number];
+const MAX_HOURLY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-export const readUsageOutputThroughput = Effect.fn("UsageService.readOutputThroughput")(function* (
-  input: UsageSummaryInput,
-  modelAliases: ReadonlyMap<string, string>,
-  scannedBuckets?: ReadonlyArray<{ readonly provider: string; readonly model: string }>,
-) {
-  const start = DateTime.make(`${input.sinceDay}T00:00:00Z`);
-  const lastDay = DateTime.make(`${input.untilDay}T00:00:00Z`);
-  if (Option.isNone(start) || Option.isNone(lastDay)) return;
-  const localMidnight = (date: DateTime.Utc) =>
-    DateTime.makeZoned(date, { timeZone: input.timeZone, adjustForTimeZone: true });
-  const from: Option.Option<DateTime.DateTime> =
-    input.resolution === "hour" ? DateTime.make(input.sinceTime ?? "") : localMidnight(start.value);
-  const until: Option.Option<DateTime.DateTime> =
-    input.resolution === "hour"
-      ? DateTime.make(input.untilTime ?? "")
-      : localMidnight(DateTime.add(lastDay.value, { days: 1 }));
-  if (Option.isNone(from) || Option.isNone(until)) return;
+interface UsageOutputThroughputRow {
+  readonly provider: string;
+  readonly model: string | null;
+  readonly mixedModels: string | null;
+  readonly outputTokens: number;
+  readonly durationMs: number;
+}
 
-  const sql = yield* SqlClient.SqlClient;
-  const rows = yield* sql<{
-    readonly provider: string;
-    readonly model: string | null;
-    readonly mixedModels: string | null;
-    readonly outputTokens: number;
-    readonly durationMs: number;
-  }>`
+export const readUsageOutputThroughputRows = Effect.fn("UsageService.readOutputThroughput")(
+  function* (input: UsageSummaryInput) {
+    if (input.sinceDay > input.untilDay) return undefined;
+    const start = DateTime.make(`${input.sinceDay}T00:00:00Z`);
+    const lastDay = DateTime.make(`${input.untilDay}T00:00:00Z`);
+    if (Option.isNone(start) || Option.isNone(lastDay)) return undefined;
+    const localMidnight = (date: DateTime.Utc) =>
+      DateTime.makeZoned(date, { timeZone: input.timeZone, adjustForTimeZone: true });
+    const from: Option.Option<DateTime.DateTime> =
+      input.resolution === "hour"
+        ? DateTime.make(input.sinceTime ?? "")
+        : localMidnight(start.value);
+    const until: Option.Option<DateTime.DateTime> =
+      input.resolution === "hour"
+        ? DateTime.make(input.untilTime ?? "")
+        : localMidnight(DateTime.add(lastDay.value, { days: 1 }));
+    if (Option.isNone(from) || Option.isNone(until)) return undefined;
+    const durationMs = DateTime.toEpochMillis(until.value) - DateTime.toEpochMillis(from.value);
+    if (durationMs <= 0 || (input.resolution === "hour" && durationMs > MAX_HOURLY_WINDOW_MS)) {
+      return undefined;
+    }
+
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<UsageOutputThroughputRow>`
       SELECT CASE COALESCE(providerThread.driver, attempt.provider)
         WHEN 'claudeAgent' THEN 'claude'
         ELSE COALESCE(providerThread.driver, attempt.provider)
@@ -75,6 +82,15 @@ export const readUsageOutputThroughput = Effect.fn("UsageService.readOutputThrou
       GROUP BY 1, 2, 3
       ORDER BY 1, 2, 3
     `.pipe(NodeSqliteClient.readOnly);
+  },
+);
+
+export function summarizeUsageOutputThroughput(
+  rows: ReadonlyArray<UsageOutputThroughputRow>,
+  input: UsageSummaryInput,
+  modelAliases: ReadonlyMap<string, string>,
+  scannedBuckets?: ReadonlyArray<{ readonly provider: string; readonly model: string }>,
+): ReadonlyArray<ThroughputSample> | undefined {
   const knownAntigravityModels = new Set<string>();
   for (const bucket of scannedBuckets ?? []) {
     if (bucket.provider === "antigravity") knownAntigravityModels.add(bucket.model);
@@ -143,4 +159,16 @@ export const readUsageOutputThroughput = Effect.fn("UsageService.readOutputThrou
     }
   }
   return merged.size === 0 ? undefined : [...merged.values()];
+}
+
+// Thin convenience wrapper over readUsageOutputThroughputRows (which owns the span).
+export const readUsageOutputThroughput = Effect.fnUntraced(function* (
+  input: UsageSummaryInput,
+  modelAliases: ReadonlyMap<string, string>,
+  scannedBuckets?: ReadonlyArray<{ readonly provider: string; readonly model: string }>,
+) {
+  const rows = yield* readUsageOutputThroughputRows(input);
+  return rows === undefined
+    ? undefined
+    : summarizeUsageOutputThroughput(rows, input, modelAliases, scannedBuckets);
 });
