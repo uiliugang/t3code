@@ -30,6 +30,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Tracer from "effect/Tracer";
 import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -2810,5 +2811,81 @@ it.live(
         assert.isTrue(recordedCalls.some((call) => call.cwd === unrelatedRepo));
         assert.isTrue(yield* fs.exists(containerDir));
       }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);
+
+it.live(
+  "reads cleanup thread rows with slim decoding and scans threads once during listResiduals",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { sql, thread } = context;
+
+      // Update the persisted payload to omit non-cleanup fields (such as modelSelection and full PR
+      // snapshot) while retaining an active PR watch, verifying cleanup decoding stays narrow and
+      // still preserves PR watch protection.
+      const slimPayload = JSON.stringify({
+        id: thread.id,
+        projectId: thread.projectId,
+        title: thread.title,
+        branch: thread.branch,
+        worktreePath: thread.worktreePath,
+        deletedAt: null,
+        archivedAt: null,
+        settledAt: null,
+        settledOverride: null,
+        workspace: thread.workspace,
+        pullRequests: [{ source: "manual", watch: { until: "checks" } }],
+      });
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${slimPayload} WHERE thread_id = ${thread.id}`;
+
+      const readThreadSpans: Array<string> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            if (span.name === "ManagedWorktrees.readThreads") {
+              readThreadSpans.push(span.name);
+            }
+          };
+          return span;
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const listed = yield* service.list({ threadIds: new Set([thread.id]) });
+        assert.strictEqual(listed.length, 1);
+        assert.strictEqual(listed[0]!.status, "blocked");
+        assert.strictEqual(
+          listed[0]!.reason,
+          `${thread.title}: background tasks are still running.`,
+        );
+
+        // A stack-dismissed watch must not block cleanup.
+        const dismissedPayload = JSON.stringify({
+          id: thread.id,
+          projectId: thread.projectId,
+          title: thread.title,
+          branch: thread.branch,
+          worktreePath: thread.worktreePath,
+          deletedAt: null,
+          archivedAt: null,
+          settledAt: null,
+          settledOverride: null,
+          workspace: thread.workspace,
+          pullRequests: [{ source: "stack-dismissed", watch: { until: "checks" } }],
+        });
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = ${dismissedPayload} WHERE thread_id = ${thread.id}`;
+        const unblocked = yield* service.list({ threadIds: new Set([thread.id]) });
+        assert.strictEqual(unblocked.length, 1);
+        assert.strictEqual(unblocked[0]!.status, "ready");
+
+        readThreadSpans.length = 0;
+        yield* service.listResiduals.pipe(Effect.withTracer(tracer));
+        assert.strictEqual(readThreadSpans.length, 1);
+      }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
