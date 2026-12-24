@@ -68,12 +68,24 @@ export function WorkspaceRepositoriesSettings({ project }: { project: Project })
   const save = async () => {
     if (!canSaveRoots) return;
     setSaving(true);
+    const legacyPrimaryRoot = config?.environment.capabilities.repositoryTags !== true;
+    const primaryRoot =
+      roots.find(
+        (root) => root.id === project.workspaceConfig?.primaryRootId && root.defaultSelected,
+      ) ??
+      roots.find((root) => root.defaultSelected) ??
+      roots[0]!;
     const result = await update({
       environmentId: project.environmentId,
       input: {
         projectId: project.id,
-        ...(roots.length === 1 ? { workspaceRoot: roots[0]!.sourcePath } : {}),
-        workspaceConfig: { roots },
+        ...(roots.length === 1 || legacyPrimaryRoot
+          ? { workspaceRoot: primaryRoot.sourcePath }
+          : {}),
+        workspaceConfig: {
+          roots,
+          ...(legacyPrimaryRoot ? { primaryRootId: primaryRoot.id } : {}),
+        },
         expectedWorkspaceVersion: editingVersion,
       },
     }).finally(() => {

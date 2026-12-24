@@ -1,13 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   CommandId,
   EnvironmentId,
   IsoDateTime,
+  ORCHESTRATION_V2_WS_METHODS,
   ProjectIconColor,
   TagId,
   TagError,
   TagName,
   ThreadId,
+  WS_METHODS,
   type TagCreateInput,
   type TagDeleteInput,
   type TagEntity,
@@ -19,11 +23,28 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect } from "vite-plus/test";
 
 import {
+  AVAILABLE_CONNECTION_STATE,
+  type PreparedConnection,
+  PrimaryConnectionTarget,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import type * as RpcSession from "../rpc/session.ts";
+import { runAtomCommand } from "./runtime.ts";
+import {
+  createTagAtoms,
   createTagFanoutWriter,
   deriveMergedTagRegistry,
+  generateTagUuidV4,
   getTagsForRepositoryKey,
   orderTagWriteTargets,
   resolveActiveCanonicalTagIds,
@@ -490,6 +511,197 @@ describe("createTagFanoutWriter", () => {
         });
         assert.deepEqual(createdOnEnv, [{ env: envRemoteA, id: tagOnlyLocal.id }]);
         assert.deepEqual(scratchDispatches, [{ env: envRemoteA, tagIds: [tagOnlyLocal.id] }]);
+      }),
+  );
+
+  it("generates a valid v4 UUID even when globalThis.crypto is undefined (Hermes)", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    try {
+      Object.defineProperty(globalThis, "crypto", {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      const id = generateTagUuidV4();
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(globalThis, "crypto", descriptor);
+      }
+    }
+  });
+
+  it.effect(
+    "blocks setScratchThreadTags on non-tag-capable environments and forwards generateUuid in createTagAtoms",
+    () =>
+      Effect.gen(function* () {
+        const rpcCalls: Array<{ env: EnvironmentId; method: string; payload: unknown }> = [];
+        const makeSupervisor = (environmentId: EnvironmentId) =>
+          Effect.gen(function* () {
+            const session = yield* SubscriptionRef.make(
+              Option.some({
+                transport: "noise",
+                authSessionState: {
+                  authenticated: true,
+                  permissions: [AuthOrchestrationOperateScope, AuthSettingsWriteScope],
+                },
+                client: {
+                  [WS_METHODS.tagsCreate]: (payload: TagCreateInput) =>
+                    Effect.sync(() => {
+                      rpcCalls.push({ env: environmentId, method: WS_METHODS.tagsCreate, payload });
+                      return makeTag({
+                        id: payload.id ?? "fallback",
+                        name: payload.name,
+                      });
+                    }),
+                  [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (payload: unknown) =>
+                    Effect.sync(() => {
+                      rpcCalls.push({
+                        env: environmentId,
+                        method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+                        payload,
+                      });
+                      return { sequence: 1 };
+                    }),
+                },
+              } as unknown as RpcSession.RpcSession),
+            );
+            return EnvironmentSupervisor.EnvironmentSupervisor.of({
+              target: new PrimaryConnectionTarget({
+                environmentId,
+                label: environmentId,
+                httpBaseUrl: "https://tags.example.test",
+                wsBaseUrl: "wss://tags.example.test",
+              }),
+              state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+                ...AVAILABLE_CONNECTION_STATE,
+                desired: true,
+                network: "online",
+                phase: "connected",
+                attempt: 1,
+                generation: 1,
+              }),
+              session,
+              prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+                Option.some({ transport: "noise" } as unknown as PreparedConnection),
+              ),
+              connect: Effect.void,
+              disconnect: Effect.void,
+              retryNow: Effect.void,
+            } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+          });
+
+        const supervisors = new Map<
+          EnvironmentId,
+          EnvironmentSupervisor.EnvironmentSupervisor["Service"]
+        >([
+          [envLocal, yield* makeSupervisor(envLocal)],
+          [envRemoteA, yield* makeSupervisor(envRemoteA)],
+        ]);
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+          environmentId,
+          effect,
+        ) =>
+          Effect.provideService(
+            effect,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisors.get(environmentId)!,
+          );
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          environmentId,
+          stream,
+        ) =>
+          Stream.provideService(
+            stream,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisors.get(environmentId)!,
+          );
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          followStream,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        const atomRegistry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => atomRegistry.dispose()));
+
+        let nextUuid = 0;
+        const generated = [
+          "11111111-1111-4111-8111-111111111111",
+          "22222222-2222-4222-8222-222222222222",
+        ];
+        const tagCapableIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([envLocal]);
+        const runtime = Atom.runtime(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+        );
+        const tagAtoms = createTagAtoms(runtime, {
+          connectedEnvironmentIdsAtom: tagCapableIdsAtom,
+          generateUuid: () => generated[nextUuid++] ?? "33333333-3333-4333-8333-333333333333",
+        });
+
+        // Non-tag-capable environment (envRemoteA not in tagCapableIdsAtom) is blocked before RPC.
+        const blocked = yield* Effect.promise(() =>
+          runAtomCommand(
+            atomRegistry,
+            tagAtoms.setScratchThreadTags,
+            {
+              environmentId: envRemoteA,
+              threadId: ThreadId.make("thread-legacy-scratch"),
+              tagIds: [TagId.make("tag-1")],
+            },
+            { reportFailure: false },
+          ),
+        );
+        assert.equal(blocked._tag, "Failure");
+        assert.equal(rpcCalls.length, 0);
+
+        // Tag-capable environment uses the injected generateUuid for tag creation and scratch command IDs.
+        const created = yield* Effect.promise(() =>
+          runAtomCommand(
+            atomRegistry,
+            tagAtoms.createTag,
+            {
+              name: TagName.make("InjectedUuid"),
+              color: ProjectIconColor.make("blue"),
+            },
+            { reportFailure: false },
+          ),
+        );
+        assert.equal(created._tag, "Success");
+
+        const tagged = yield* Effect.promise(() =>
+          runAtomCommand(
+            atomRegistry,
+            tagAtoms.setScratchThreadTags,
+            {
+              environmentId: envLocal,
+              threadId: ThreadId.make("thread-new-scratch"),
+              tagIds: [],
+            },
+            { reportFailure: false },
+          ),
+        );
+        assert.equal(tagged._tag, "Success");
+        assert.deepEqual(
+          rpcCalls.map((call) => ({
+            env: call.env,
+            method: call.method,
+            id:
+              (call.payload as { id?: string; commandId?: string }).id ??
+              (call.payload as { commandId?: string }).commandId,
+          })),
+          [
+            {
+              env: envLocal,
+              method: WS_METHODS.tagsCreate,
+              id: "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              env: envLocal,
+              method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+              id: "22222222-2222-4222-8222-222222222222",
+            },
+          ],
+        );
       }),
   );
 });

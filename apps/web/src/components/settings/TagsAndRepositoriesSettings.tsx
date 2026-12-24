@@ -1,4 +1,7 @@
-import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  isMultiRootProject,
+  isScratchLikeProject,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -88,7 +91,8 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
   // Deduplicate single repositories by `repositoryKey`, hiding all multi-root combined projects.
   const repoRowsMap = new Map<string, { displayName: string; envIds: Set<EnvironmentId> }>();
   for (const project of projects) {
-    if (project.isScratch || project.archivedAt != null || isMultiRootProject(project)) continue;
+    if (isScratchLikeProject(project) || project.archivedAt != null || isMultiRootProject(project))
+      continue;
     const repositoryKey = resolveProjectRepositoryKey(project);
     if (repositoryKey === null) continue;
     const existing = repoRowsMap.get(repositoryKey);
@@ -354,7 +358,7 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
                           key={tag.id}
                           type="button"
                           size="xs"
-                          variant={active ? "secondary" : "outline"}
+                          variant={active ? "selected-outline" : "outline"}
                           aria-pressed={active}
                           onClick={() => void handleToggleRepoTag(repo.repositoryKey, tag.id)}
                         >

@@ -525,7 +525,7 @@ function ProjectDetail({
                           key={tag.id}
                           type="button"
                           size="xs"
-                          variant={active ? "secondary" : "outline"}
+                          variant={active ? "selected-outline" : "outline"}
                           aria-pressed={active}
                           onClick={() => {
                             const current =

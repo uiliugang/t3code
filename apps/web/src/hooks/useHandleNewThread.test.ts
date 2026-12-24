@@ -376,4 +376,57 @@ describe("default project selection", () => {
       ),
     ).toEqual({ environmentId: "first", projectId: "project" });
   });
+
+  it("skips a legacy multi-root lastUsedProjectKey when live single-repo projects exist", () => {
+    const single = {
+      id: "single" as ProjectId,
+      environmentId: "env-a" as EnvironmentId,
+      title: "Single",
+      workspaceRoot: "/single",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-09T00:00:00.000Z",
+      updatedAt: "2026-11-09T00:00:00.000Z",
+    };
+    const multi = {
+      id: "legacy-multi" as ProjectId,
+      environmentId: "env-a" as EnvironmentId,
+      title: "Legacy Combo",
+      workspaceRoot: "/repo-a",
+      defaultModelSelection: null,
+      scripts: [],
+      workspaceConfig: {
+        version: 1 as const,
+        roots: [
+          {
+            id: "r1" as never,
+            alias: "repo-a",
+            sourcePath: "/repo-a",
+            description: "",
+            accessIntent: "write" as const,
+            defaultSelected: true,
+          },
+          {
+            id: "r2" as never,
+            alias: "repo-b",
+            sourcePath: "/repo-b",
+            description: "",
+            accessIntent: "write" as const,
+            defaultSelected: true,
+          },
+        ],
+      },
+      createdAt: "2026-11-09T00:00:00.000Z",
+      updatedAt: "2026-11-09T00:00:00.000Z",
+    };
+
+    expect(resolveDefaultProjectRef([multi, single], [], "env-a:legacy-multi")).toEqual({
+      environmentId: "env-a",
+      projectId: "single",
+    });
+    expect(resolveDefaultProjectRef([multi], [], "env-a:legacy-multi")).toEqual({
+      environmentId: "env-a",
+      projectId: "legacy-multi",
+    });
+  });
 });

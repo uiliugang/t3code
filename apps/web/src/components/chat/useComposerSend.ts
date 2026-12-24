@@ -450,10 +450,9 @@ export function useComposerSend(input: ComposerSendInput) {
       if (!selectedProjectIds || selectedProjectIds.length < 2) {
         return activeProject;
       }
-      if (
-        readEnvironmentPresentation(environmentId)?.serverConfig?.environment.capabilities
-          .multiRepositoryWorkspaces !== true
-      ) {
+      const targetCapabilities =
+        readEnvironmentPresentation(environmentId)?.serverConfig?.environment.capabilities;
+      if (targetCapabilities?.multiRepositoryWorkspaces !== true) {
         throw new Error(t("This environment does not support multi-repository workspaces."));
       }
       const allProjects = readProjects().filter(
@@ -484,6 +483,7 @@ export function useComposerSend(input: ComposerSendInput) {
           projectId,
           title: groupTitle,
           roots: resolved.flattened.roots,
+          legacyPrimaryRoot: targetCapabilities.repositoryTags !== true,
         }),
       });
       if (createResult._tag === "Failure") {

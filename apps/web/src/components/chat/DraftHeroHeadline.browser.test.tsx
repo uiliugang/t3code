@@ -177,7 +177,7 @@ it("the new-thread project picker follows the manual sidebar project order", asy
     useComposerDraftStore.getState().getDraftSession(draftId)?.selectedProjectIds,
   ).toBeUndefined();
   await page.getByRole("textbox", { name: "Group name" }).fill("Client and API");
-  await page.getByRole("radio", { name: "beta", exact: true }).click();
+  expect(page.getByRole("radio").elements()).toHaveLength(0);
   await expect
     .element(page.getByRole("textbox", { name: "Group name" }))
     .toHaveValue("Client and API");
@@ -207,7 +207,6 @@ it("the new-thread project picker follows the manual sidebar project order", asy
     .not.toBeChecked();
   await page.getByRole("checkbox", { name: "Combine with beta", exact: true }).click();
   await page.getByRole("textbox", { name: "Group name" }).fill("Client and API");
-  await page.getByRole("radio", { name: "beta", exact: true }).click();
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await vi.waitFor(() =>
     expect(
@@ -220,7 +219,7 @@ it("the new-thread project picker follows the manual sidebar project order", asy
     (draft) => (draft.selectedProjectIds?.length ?? 0) === 2,
   );
   expect(session).toMatchObject({
-    selectedProjectIds: ["project-beta", PROJECT_ID],
+    selectedProjectIds: [PROJECT_ID, "project-beta"],
     envMode: "worktree",
     groupTitle: "Client and API",
   });
@@ -308,6 +307,8 @@ it("selects multiple repositories in the new-thread command palette before start
   });
   await userEvent.click(page.elementLocator(trigger));
   await page.getByRole("checkbox", { name: "Remove alpha from group", exact: true }).click();
-  await expect.element(page.getByRole("radio", { name: "beta", exact: true })).toBeChecked();
-  expect(page.getByRole("radio").elements()).toHaveLength(1);
+  expect(page.getByRole("radio").elements()).toHaveLength(0);
+  await expect
+    .element(page.getByRole("checkbox", { name: "Remove beta from group", exact: true }))
+    .toBeChecked();
 });

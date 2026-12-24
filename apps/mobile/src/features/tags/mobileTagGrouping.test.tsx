@@ -277,6 +277,16 @@ vi.mock("../../state/use-remote-environment-registry", () => ({
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
 }));
+vi.mock("../../state/atom-registry", () => ({
+  appAtomRegistry: {
+    get: () => ({ environment: { capabilities: { repositoryTags: true } } }),
+  },
+}));
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    configValueAtom: () => "serverConfig",
+  },
+}));
 vi.mock("../../state/projects", () => ({
   projectEnvironment: {
     openScratch: "openScratch",

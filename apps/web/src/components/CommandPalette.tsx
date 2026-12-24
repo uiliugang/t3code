@@ -188,6 +188,7 @@ import {
   isUnsupportedWindowsProjectPath,
   resolveProjectPathForDispatch,
 } from "@t3tools/client-runtime/state/projects";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import {
   dispatchCommandPalette,
@@ -834,8 +835,9 @@ function OpenCommandPaletteDialog(props: {
     },
   }).filter(
     ({ targetProject }) =>
-      newThreadEnvironmentId === undefined ||
-      targetProject.environmentId === newThreadEnvironmentId,
+      !isMultiRootProject(targetProject) &&
+      (newThreadEnvironmentId === undefined ||
+        targetProject.environmentId === newThreadEnvironmentId),
   );
   const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
     ...targetProject,

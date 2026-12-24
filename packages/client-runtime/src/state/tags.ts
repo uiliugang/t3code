@@ -172,9 +172,21 @@ export function resolveActiveCanonicalTagIds(
   );
 }
 
-/** `crypto.randomUUID` is missing on plain-HTTP LAN origins; always derive v4 UUID via `getRandomValues`. */
-function generateUuidV4(): string {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+/**
+ * Derive a v4 UUID safely across browser (including plain-HTTP LAN origins where `randomUUID` is
+ * absent) and React Native / Hermes (where `globalThis.crypto` may be undefined).
+ */
+export function generateTagUuidV4(): string {
+  const bytes = new Uint8Array(16);
+  const getRandomValues = globalThis.crypto?.getRandomValues;
+  if (typeof getRandomValues === "function") {
+    getRandomValues.call(globalThis.crypto, bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      // oxlint-disable-next-line effecttsgo/global-random -- Hermes fallback when crypto.getRandomValues is absent; mobile injects expo-crypto uuidv4.
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
   bytes[6] = (bytes[6]! & 0x0f) | 0x40;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -182,11 +194,11 @@ function generateUuidV4(): string {
 }
 
 function generateTagId(): TagId {
-  return TagId.make(generateUuidV4());
+  return TagId.make(generateTagUuidV4());
 }
 
 function generateTagCommandId(): CommandId {
-  return CommandId.make(generateUuidV4());
+  return CommandId.make(generateTagUuidV4());
 }
 
 function makeTagMutationTimestamp(nowMs?: number): IsoDateTime {
@@ -646,6 +658,7 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
 export interface CreateTagAtomsOptions {
   readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly primaryEnvironmentIdAtom?: Atom.Atom<EnvironmentId | null>;
+  readonly generateUuid?: () => string;
 }
 
 export function createTagAtoms<R, E>(
@@ -750,6 +763,12 @@ export function createTagAtoms<R, E>(
       getMergedRegistry: () => readMergedRegistry(atomRegistry, connectedIds),
       getEnvironmentSnapshot: (environmentId) =>
         readEnvironmentSnapshot(atomRegistry, environmentId),
+      ...(options?.generateUuid === undefined
+        ? {}
+        : {
+            generateId: () => TagId.make(options.generateUuid!()),
+            generateCommandId: () => CommandId.make(options.generateUuid!()),
+          }),
     });
   };
 
@@ -838,19 +857,28 @@ export function createTagAtoms<R, E>(
     ),
     setScratchThreadTags: createRuntimeCommand(runtime, {
       label: "tags:set-scratch-thread-tags",
-      execute: (input: SetScratchThreadTagsInput, atomRegistry) => {
+      execute: Effect.fn("tags.setScratchThreadTags")(function* (
+        input: SetScratchThreadTagsInput,
+        atomRegistry,
+      ) {
         const connectedIds =
           options === undefined
             ? [input.environmentId]
             : atomRegistry.get(options.connectedEnvironmentIdsAtom);
+        if (options !== undefined && !connectedIds.includes(input.environmentId)) {
+          return yield* new TagError({
+            reason: "storage",
+            message: "This environment does not support repository tags yet.",
+          });
+        }
         const primaryId =
           options?.primaryEnvironmentIdAtom === undefined
             ? null
             : atomRegistry.get(options.primaryEnvironmentIdAtom);
-        return withWriter(atomRegistry, connectedIds, primaryId, (writer) =>
+        return yield* withWriter(atomRegistry, connectedIds, primaryId, (writer) =>
           writer.setScratchThreadTags(input),
         );
-      },
+      }),
     }),
   };
 }

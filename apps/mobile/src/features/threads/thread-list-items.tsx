@@ -2335,6 +2335,28 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     </View>
   ) : null;
 
+  const secondaryTagsNode =
+    props.secondaryTags && props.secondaryTags.length > 0 ? (
+      <View className="mt-0.5 flex-row flex-wrap items-center gap-1.5">
+        {props.secondaryTags.map((tag) => (
+          <View key={tag.id} className="flex-row items-center gap-1">
+            <View className={cn("size-1.5 rounded-full", tagDotClassName(tag.color))} />
+            <Text
+              className={cn(
+                "text-2xs",
+                selected
+                  ? selectedThreadRowColors.mutedForegroundClassName
+                  : rowAppearance.tertiaryForegroundClassName,
+              )}
+              numberOfLines={1}
+            >
+              #{tag.name}
+            </Text>
+          </View>
+        ))}
+      </View>
+    ) : null;
+
   const cardContent = (
     <ThreadRowLines
       content={rowItemContent}
@@ -2388,13 +2410,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       }
       status={statusNode}
       belowTitle={
-        props.searchMatch ? (
-          <ThreadSearchMatchExcerpt
-            sidebar={sidebarPane}
-            match={props.searchMatch}
-            query={props.searchQuery ?? ""}
-            selected={selected}
-          />
+        secondaryTagsNode !== null || props.searchMatch ? (
+          <>
+            {secondaryTagsNode}
+            {props.searchMatch ? (
+              <ThreadSearchMatchExcerpt
+                sidebar={sidebarPane}
+                match={props.searchMatch}
+                query={props.searchQuery ?? ""}
+                selected={selected}
+              />
+            ) : null}
+          </>
         ) : null
       }
     />
@@ -2623,26 +2650,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
                 {providerNameLabel}
               </Text>
             ) : null}
-            {props.secondaryTags && props.secondaryTags.length > 0 ? (
-              <View className="mt-0.5 flex-row flex-wrap items-center gap-1.5">
-                {props.secondaryTags.map((tag) => (
-                  <View key={tag.id} className="flex-row items-center gap-1">
-                    <View className={cn("size-1.5 rounded-full", tagDotClassName(tag.color))} />
-                    <Text
-                      className={cn(
-                        "text-2xs",
-                        selected
-                          ? selectedThreadRowColors.mutedForegroundClassName
-                          : rowAppearance.tertiaryForegroundClassName,
-                      )}
-                      numberOfLines={1}
-                    >
-                      #{tag.name}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
+            {secondaryTagsNode}
             {props.searchMatch ? (
               <ThreadSearchMatchExcerpt
                 sidebar={sidebarPane}

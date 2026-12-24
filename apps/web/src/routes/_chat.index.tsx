@@ -3,6 +3,7 @@ import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { deadlineAfter } from "@t3tools/client-runtime/clock";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -69,9 +70,14 @@ function IndexDraftLanding() {
     threads,
     serverConfigs,
   );
-  const candidateProjects = visibleProjects.some((project) => !project.isScratch)
-    ? visibleProjects.filter((project) => !project.isScratch)
-    : visibleProjects;
+  const nonScratchProjects = visibleProjects.filter((project) => !project.isScratch);
+  const singleRepoProjects = nonScratchProjects.filter((project) => !isMultiRootProject(project));
+  const candidateProjects =
+    singleRepoProjects.length > 0
+      ? singleRepoProjects
+      : nonScratchProjects.length > 0
+        ? nonScratchProjects
+        : visibleProjects;
 
   const [deadline] = useState(() => deadlineAfter(PRIMARY_STARTUP_TIMEOUT_MS));
   const phase = primary?.connection.phase ?? "available";
