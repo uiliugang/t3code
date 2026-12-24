@@ -62,7 +62,7 @@ export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
 
 ## T3 Code browser
 
-When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates, use \`interactiveOnly: true\` / \`diff: true\` for compact snapshots, batch multi-step form/click flows with \`preview_act\` \`steps\` + \`after: "diff"\` (and \`inputMode: "insert"\` for standard text fields) or \`preview_run\` for branching/loops, and read \`snapshotFilePath\` when large pages spill to disk. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
 `;
 
 export const T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS =

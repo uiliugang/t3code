@@ -604,6 +604,7 @@ const previewSchemas = new Map(
     }),
 );
 const decodePreviewAct = Schema.decodeUnknownEffect(Contracts.PreviewAutomationActInput);
+const decodePreviewActStep = Schema.decodeUnknownEffect(Contracts.PreviewAutomationActStepInput);
 const decodePreviewActInput = Record.map(Contracts.PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
@@ -2567,7 +2568,8 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
           if (parsed.action !== undefined) {
             yield* decodePreviewActInput[parsed.action](input);
           } else if (parsed.steps !== undefined) {
-            for (const step of parsed.steps) {
+            for (const rawStep of parsed.steps) {
+              const step = yield* decodePreviewActStep(rawStep);
               if (step.action !== "waitFor") {
                 yield* decodePreviewActInput[step.action](step);
               }

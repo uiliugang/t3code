@@ -552,23 +552,14 @@ export const PreviewAutomationActInput = Schema.Struct({
     Schema.Literals(["click", "type", "hover", "select", "drag", "upload", "press", "scroll"]),
   ),
   steps: Schema.optional(
-    Schema.Array(PreviewAutomationActStepInput)
+    Schema.Array(Schema.Record(Schema.String, Schema.Unknown))
       .check(Schema.isMinLength(1))
-      .check(Schema.isMaxLength(12))
-      .annotate({
-        description:
-          "Run up to 12 declarative steps in one call (stops on error/dialog). Mutually exclusive with top-level `action`.",
-      }),
+      .check(Schema.isMaxLength(12)),
   ),
-  after: Schema.optional(PreviewAutomationActAfterMode).annotate({
-    description:
-      "Inline receipt after the action(s): 'none' (default), 'status' (url/title/dialog), or 'diff' (compact interactive ARIA diff + new errors).",
-  }),
+  after: Schema.optional(PreviewAutomationActAfterMode),
   settleMs: Schema.optional(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).check(Schema.isLessThanOrEqualTo(2_000)),
-  ).annotate({
-    description: "Optional pause (ms, max 2000) after the final action before capturing `after`.",
-  }),
+  ),
   ...PreviewAutomationTabTargetFields,
   locator: Schema.optional(Locator),
   selector: Schema.optional(LegacySelector),

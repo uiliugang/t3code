@@ -9,6 +9,7 @@ import {
   PreviewAutomationRecordingDesktopUpdateRequiredError,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationActInputs,
+  PreviewAutomationActStepInput as PreviewAutomationActStepInputSchema,
   PreviewAutomationWaitForInput,
   OrchestratorMcpFailure,
   type ToolActivityIcon,
@@ -137,41 +138,53 @@ const invokeTargeted = <A extends object>(
 const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
+const decodeActStepEnvelope = Schema.decodeUnknownEffect(PreviewAutomationActStepInputSchema);
 const decodeWaitForInput = Schema.decodeUnknownEffect(PreviewAutomationWaitForInput);
 
 const decodeSingleStep = (
-  step: PreviewAutomationActStepInput,
-): Effect.Effect<PreviewAutomationActStepInput, OrchestratorMcpFailure> => {
-  const { action, ...rest } = step;
-  if (action === "waitFor") {
-    return decodeWaitForInput(rest).pipe(
-      Effect.map(
-        (decoded): PreviewAutomationActStepInput =>
-          ({ action: "waitFor" as const, ...decoded }) as PreviewAutomationActStepInput,
-      ),
-      Effect.mapError(
-        (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
-      ),
-    );
-  }
-  if (rest.modifiers !== undefined && !("modifiers" in PreviewAutomationActInputs[action].fields)) {
-    return Effect.fail(
-      new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: `${action} does not take modifiers; only press does.`,
-      }),
-    );
-  }
-  return decodeActInput[action](rest).pipe(
-    Effect.map(
-      (decoded): PreviewAutomationActStepInput =>
-        ({ action, ...decoded }) as PreviewAutomationActStepInput,
-    ),
+  rawStep: unknown,
+): Effect.Effect<PreviewAutomationActStepInput, OrchestratorMcpFailure> =>
+  decodeActStepEnvelope(rawStep).pipe(
     Effect.mapError(
       (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
     ),
+    Effect.flatMap((step) => {
+      const { action, ...rest } = step;
+      if (action === "waitFor") {
+        return decodeWaitForInput(rest).pipe(
+          Effect.map(
+            (decoded): PreviewAutomationActStepInput =>
+              ({ action: "waitFor" as const, ...decoded }) as PreviewAutomationActStepInput,
+          ),
+          Effect.mapError(
+            (cause) =>
+              new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+          ),
+        );
+      }
+      if (
+        rest.modifiers !== undefined &&
+        !("modifiers" in PreviewAutomationActInputs[action].fields)
+      ) {
+        return Effect.fail(
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `${action} does not take modifiers; only press does.`,
+          }),
+        );
+      }
+      return decodeActInput[action](rest).pipe(
+        Effect.map(
+          (decoded): PreviewAutomationActStepInput =>
+            ({ action, ...decoded }) as PreviewAutomationActStepInput,
+        ),
+        Effect.mapError(
+          (cause) =>
+            new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+        ),
+      );
+    }),
   );
-};
 
 const UploadedRecordingArtifact = Schema.Struct({
   ...PreviewAutomationRecordingArtifact.fields,
@@ -320,7 +333,7 @@ const handlers = {
         ),
       );
     }
-    const rawSteps: ReadonlyArray<PreviewAutomationActStepInput> =
+    const rawSteps: ReadonlyArray<unknown> =
       steps ?? (action !== undefined ? [{ action, ...input }] : []);
     return Effect.forEach(rawSteps, decodeSingleStep).pipe(
       Effect.flatMap((decodedSteps) =>

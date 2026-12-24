@@ -151,7 +151,7 @@ const PreviewSetAppearanceTool = safeBrowserTool(
 export const PreviewSnapshotTool = safeBrowserTool(
   Tool.make("preview_snapshot", {
     description:
-      "Only for requested browser work, including verification; never unasked edit verification or repeated snapshots from earlier turns. Works on user-driven tabs. Returns state, elements, diagnostics, screenshot size. `locator='aria-ref=<ref>'` from `accessibilityTree` targets elements, even in frames. Refs expire on navigation/snapshot/handoff. Prefer `interactiveOnly=true` / `diff=true` to save tokens; large trees spill to `snapshotFilePath` with an interactive skeleton inline so you can grep/read deep refs. Requested screenshot: `save=true`, embed ![alt](screenshotPath).",
+      "Requested browser work only; never unasked edit checks or repeated turns. Works on user tabs. Returns state, elements, diagnostics, screenshot size. `locator='aria-ref=<ref>'` targets elements, even in frames; refs expire on navigation/snapshot/handoff. Prefer `interactiveOnly`/`diff`; large trees spill to `snapshotFilePath` with an interactive skeleton inline. Requested screenshot: `save=true`, embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
       scope: PreviewAutomationSnapshotInput.fields.scope,
@@ -191,7 +191,7 @@ export const PreviewSnapshotTool = safeBrowserTool(
 const PreviewActTool = browserTool(
   Tool.make("preview_act", {
     description:
-      "Act on chosen tab, either one `action` or up to 12 declarative `steps` (supports actions + `waitFor`; stops on error/dialog). Pass `after:'diff'` or `after:'status'` to get an inline receipt without an extra `preview_snapshot` turn. Use `locator='aria-ref=<ref>'`; coordinates need both `x`,`y`. Default `timeoutMs`:15000. click: `button`, `clickCount` 1 to 3. type: literal `text`; `clear=true` replaces; `inputMode:'insert'` fast-fills standard forms (default `'keystrokes'` for keydown-driven controls). hover: menus/tooltips. select: `values` in native <select>. drag: `source` onto `target`. upload: absolute `paths`. press: `key` with `modifiers`. scroll: `deltaX`/`deltaY`.",
+      "Act on tab: one `action` or 1-12 `steps` (+ `waitFor`; stops on error/dialog). `after:'diff'|'status'` (+ `settleMs`) returns inline state. Use `locator='aria-ref=<ref>'` or `x`,`y`. `timeoutMs`:15000. click: `button`, `clickCount` 1-3. type: `text`, `clear`, `inputMode:'insert'|'keystrokes'`. hover. select: `values`. drag: `source`->`target`. upload: `paths`. press: `key`+`modifiers`. scroll: `deltaX`/`deltaY`.",
     parameters: PreviewAutomationActInput,
     success: Schema.Union([
       Schema.Struct({ ...PreviewAutomationActBatchResult.fields, ...presentationFields }),
