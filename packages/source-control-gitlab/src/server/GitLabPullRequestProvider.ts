@@ -143,7 +143,7 @@ export const make = Effect.gen(function* () {
         string | null,
       ];
       return cli
-        .getMergeRequestDetail({ cwd, repository, number, host })
+        .getMergeRequestDetail({ cwd, repository, number, host, settleMergeability: true })
         .pipe(Effect.provideService(PullRequestWebOrigin, origin));
     },
     {
@@ -294,6 +294,73 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const projectMergeKey = (
+    input: {
+      readonly cwd: string;
+      readonly host: string;
+      readonly repository: string;
+    },
+    origin: string | null,
+  ) => JSON.stringify([input.cwd, input.repository, input.host, origin]);
+
+  const projectMerge = (input: {
+    readonly cwd: string;
+    readonly host: string;
+    readonly repository: string;
+  }) =>
+    PullRequestWebOrigin.pipe(
+      Effect.flatMap((origin) =>
+        Cache.get(projectMergeCapabilities, projectMergeKey(input, origin)),
+      ),
+    );
+
+  const mergeTrainsOn = (input: {
+    readonly cwd: string;
+    readonly host: string;
+    readonly repository: string;
+  }) =>
+    recoverRead(
+      projectMerge(input).pipe(Effect.map((caps) => caps.mergeTrainsEnabled === true)),
+      false,
+    );
+
+  const withMergeTrain = <
+    T extends {
+      readonly state: string;
+      readonly baseBranch: string;
+      readonly autoMergeEnabled?: boolean;
+    },
+  >(
+    input: {
+      readonly cwd: string;
+      readonly host: string;
+      readonly repository: string;
+      readonly number: number;
+    },
+    mergeRequest: T,
+    mergeTrainsEnabled?: boolean,
+  ) =>
+    mergeRequest.state !== "open" || mergeRequest.autoMergeEnabled !== true
+      ? Effect.succeed(mergeRequest)
+      : (mergeTrainsEnabled === undefined
+          ? mergeTrainsOn(input)
+          : Effect.succeed(mergeTrainsEnabled)
+        ).pipe(
+          Effect.flatMap((enabled) =>
+            enabled
+              ? recoverRead(
+                  cli.getMergeTrainEntry({ ...input, targetBranch: mergeRequest.baseBranch }),
+                  undefined,
+                )
+              : Effect.undefined,
+          ),
+          Effect.map((mergeQueue) =>
+            mergeQueue === undefined
+              ? mergeRequest
+              : { ...mergeRequest, autoMergeEnabled: true, mergeQueue },
+          ),
+        );
+
   // REST omits line counts; the CLI recovers optional stats failures per batch.
   const mergeRequestWithStats = (
     input: {
@@ -366,11 +433,27 @@ export const make = Effect.gen(function* () {
               })
             : Effect.succeed(carried)
           ).pipe(
-            Effect.map((states) => ({
-              ...batch,
-              items: batch.items.map((item) => withListState(item, states)),
-              continues: true,
-            })),
+            Effect.map((states) => {
+              // GitLab's reviewer filter also answers with merge requests the viewer has reviewed.
+              const items =
+                input.involvement === "reviewing"
+                  ? batch.items.filter(
+                      (item) =>
+                        !states
+                          .get(item.number)
+                          ?.reviewedLogins?.some((login) => sameLogin(login, input.viewer)),
+                    )
+                  : batch.items;
+              return {
+                ...batch,
+                items: items.map((item) => withListState(item, states)),
+                // A GraphQL slice without a cursor cannot go on: its row count is no REST offset.
+                thinned:
+                  items.length < batch.items.length &&
+                  (carried === undefined || batch.resumeAfter !== undefined),
+                continues: true,
+              };
+            }),
           ),
         ),
         Effect.mapError(fail("listChangeRequests")),
@@ -421,25 +504,22 @@ export const make = Effect.gen(function* () {
         ],
         { concurrency: 2 },
       ).pipe(
-        Effect.map(([mergeRequest, states]) => withListState(mergeRequest, states)),
+        Effect.flatMap(([mergeRequest, states]) =>
+          withMergeTrain(input, withListState(mergeRequest, states)),
+        ),
         Effect.mapError(fail("getChangeRequestSummary")),
       ),
 
     getChangeRequest: (input) =>
-      Effect.all(
-        [
-          mergeRequestWithStats(input, mergeRequestDetail(input)),
-          PullRequestWebOrigin.pipe(
-            Effect.flatMap((origin) =>
-              Cache.get(
-                projectMergeCapabilities,
-                JSON.stringify([input.cwd, input.repository, input.host, origin]),
-              ),
-            ),
+      Effect.all([mergeRequestWithStats(input, mergeRequestDetail(input)), projectMerge(input)], {
+        concurrency: 2,
+      }).pipe(
+        Effect.flatMap(([mergeRequest, { mergeTrainsEnabled, ...mergeCapabilities }]) =>
+          Effect.map(
+            withMergeTrain(input, mergeRequest, mergeTrainsEnabled === true),
+            (enriched) => [enriched, mergeCapabilities] as const,
           ),
-        ],
-        { concurrency: 2 },
-      ).pipe(
+        ),
         Effect.mapError(fail("getChangeRequest")),
         Effect.map(([mergeRequest, mergeCapabilities]): ProviderChangeRequestDetail => ({
           ...mergeRequest,
@@ -479,12 +559,15 @@ export const make = Effect.gen(function* () {
             reactionsByNoteId: new Map<string, ReadonlyArray<PullRequestReaction>>(),
             editedAtByNoteId: new Map<string, string>(),
             botLogins: new Set<string>(),
+            approvers: new Map<string, PullRequestActor>(),
+            approvalHeadSha: null,
           }),
           // Fresh, not the cached detail: refs from before a push would mark every thread outdated.
           recoverRead(
             cli.getMergeRequestDetail({ ...input, downstreamChecks: false }).pipe(
               Effect.map((mergeRequest) => ({
                 url: mergeRequest.url,
+                headSha: mergeRequest.headSha ?? mergeRequest.diffRefs?.headSha,
                 diffRefs: mergeRequest.diffRefs,
               })),
             ),
@@ -497,6 +580,21 @@ export const make = Effect.gen(function* () {
         Effect.map(
           ([notes, commits, discussions, awards, detail]): ProviderChangeRequestActivity => {
             const noteUrl = (id: string) => (detail === null ? null : `${detail.url}#note_${id}`);
+            // GitLab returns commits newest first and decodeCommitsJson reverses them.
+            const sameHead =
+              awards.approvalHeadSha !== null &&
+              awards.approvalHeadSha === commits.at(-1)?.oid &&
+              (detail?.headSha === undefined || detail.headSha === awards.approvalHeadSha);
+            // Notes arrive oldest first. Only the last verdict can match a current approver,
+            // and a truncated history may be missing that verdict.
+            const latestByApprover = new Map<string, string>();
+            if (sameHead && !notes.truncated) {
+              for (const note of notes.comments) {
+                if (note.kind !== "review" || !note.author) continue;
+                const login = note.author.login.toLowerCase();
+                if (awards.approvers.has(login)) latestByApprover.set(login, note.id);
+              }
+            }
             const findingIds = new Set(discussions.overviewFindingIds);
             const edited = (id: string) => {
               const editedAt = awards.editedAtByNoteId.get(id);
@@ -516,8 +614,18 @@ export const make = Effect.gen(function* () {
             });
             return {
               reactions: awards.reactions,
+              ...(sameHead && notes.truncated && awards.approvers.size > 0
+                ? { currentApprovers: [...awards.approvers.values()] }
+                : {}),
               comments: notes.comments.map((comment) => ({
                 ...comment,
+                ...(comment.reviewState === "APPROVED"
+                  ? {
+                      approvalConfirmed:
+                        comment.author !== null &&
+                        latestByApprover.get(comment.author.login.toLowerCase()) === comment.id,
+                    }
+                  : {}),
                 ...(findingIds.has(comment.id) ? { kind: "review-comment" as const } : {}),
                 ...edited(comment.id),
                 author: withBotFlag(comment.author),
@@ -657,20 +765,46 @@ export const make = Effect.gen(function* () {
     ),
 
     runAction: writing((input) =>
-      cli
-        .runMergeRequestAction({
+      Effect.gen(function* () {
+        const mergeTrainsEnabled =
+          input.action === "merge"
+            ? yield* PullRequestWebOrigin.pipe(
+                Effect.flatMap((origin) =>
+                  Cache.invalidate(projectMergeCapabilities, projectMergeKey(input, origin)),
+                ),
+                Effect.andThen(projectMerge(input)),
+                Effect.map((caps) => caps.mergeTrainsEnabled === true),
+              )
+            : false;
+        const summary = yield* cli.runMergeRequestAction({
           cwd: input.cwd,
           host: input.host,
           repository: input.repository,
           number: input.number,
           action: input.action,
+          ...(mergeTrainsEnabled ? { mergeTrainsEnabled: true } : {}),
           ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
           ...(input.removeAgentCreditsOnMerge === true ? { removeAgentCreditsOnMerge: true } : {}),
           ...(input.expectedHeadSha === undefined
             ? {}
             : { expectedHeadSha: input.expectedHeadSha }),
-        })
-        .pipe(Effect.mapError(fail("runAction"))),
+        });
+        if (summary !== undefined || !mergeTrainsEnabled) return summary;
+        const mr = yield* cli.getMergeRequestDetail({ ...input, maintainerEdits: false }).pipe(
+          Effect.flatMap((detail) =>
+            withMergeTrain(input, detail, true).pipe(Effect.orElseSucceed(() => detail)),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (mr === undefined) return;
+        const {
+          additions: _additions,
+          deletions: _deletions,
+          changedFiles: _changedFiles,
+          ...rest
+        } = mr;
+        return rest;
+      }).pipe(Effect.mapError(fail("runAction"))),
     ),
 
     updateChangeRequest: writing((input) =>
@@ -754,10 +888,24 @@ export const make = Effect.gen(function* () {
   return provider;
 });
 
-function withListState<Item extends { readonly number: number }>(
+function sameLogin(left: string, right: string): boolean {
+  return left.toLowerCase() === right.toLowerCase();
+}
+
+function withListState<
+  Item extends { readonly number: number; readonly reviewRequestLogins: ReadonlyArray<string> },
+>(
   item: Item,
   states: ReadonlyMap<number, GitLabMergeRequestListState>,
-): Item & Partial<GitLabMergeRequestListState> {
-  const state = states.get(item.number);
-  return state === undefined ? item : { ...item, ...state };
+): Item & Partial<Omit<GitLabMergeRequestListState, "reviewedLogins">> {
+  const found = states.get(item.number);
+  if (found === undefined) return item;
+  const { reviewedLogins = [], ...state } = found;
+  return {
+    ...item,
+    ...state,
+    reviewRequestLogins: item.reviewRequestLogins.filter(
+      (login) => !reviewedLogins.some((reviewed) => sameLogin(login, reviewed)),
+    ),
+  };
 }

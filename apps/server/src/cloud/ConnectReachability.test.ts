@@ -44,6 +44,15 @@ const connected = {
   hostname: "env.example.test",
   origin: null,
   protocol: "quic",
+  connectedOrConfiguredAt: Effect.succeed(0),
+};
+const notConnected = {
+  pid: 1,
+  readyConnections: 0,
+  hostname: null,
+  origin: null,
+  protocol: null,
+  connectedOrConfiguredAt: Effect.succeed(0),
 };
 const descriptor = {
   environmentId: EnvironmentId.make("local-environment"),
@@ -52,7 +61,6 @@ const descriptor = {
   serverVersion: "0.0.0-test",
   capabilities: { repositoryIdentity: true },
 };
-const notConnected = { pid: 1, readyConnections: 0, hostname: null, origin: null, protocol: null };
 const facts = (overrides: Partial<ReachabilityFacts>): ReachabilityFacts => ({
   managedTunnelConfigured: true,
   connector: connected,
@@ -60,6 +68,7 @@ const facts = (overrides: Partial<ReachabilityFacts>): ReachabilityFacts => ({
   originAcceptsTcp: null,
   edgeReachable: null,
   exitNode: null,
+  connectorStalled: false,
   ...overrides,
 });
 
@@ -94,6 +103,7 @@ describe("classifyReachability", () => {
             hostname: "env.example.test",
             origin: null,
             protocol: null,
+            connectedOrConfiguredAt: Effect.succeed(0),
           },
           endpoint: { kind: "status", status: 502 },
           edgeReachable: false,
@@ -111,6 +121,7 @@ describe("classifyReachability", () => {
             hostname: "env.example.test",
             origin: null,
             protocol: null,
+            connectedOrConfiguredAt: Effect.succeed(0),
           },
           endpoint: { kind: "dns_failed" },
           edgeReachable: false,

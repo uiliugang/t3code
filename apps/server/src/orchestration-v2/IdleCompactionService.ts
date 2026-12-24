@@ -26,6 +26,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { IDLE_COMPACTION_MESSAGE_ID_PREFIX, idleCompactionWindow } from "./IdleCompaction.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 /** Bot itself, or a top-level thread Bot supervises, so its lane should be flushed before compaction. */
@@ -70,6 +71,7 @@ export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
   const laneStore = yield* Effect.serviceOption(BotLaneStateStore.BotLaneStateStore);
+  const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
 
   /** When the scheduled task that sent this run fires again in the same session, or null. */
   const nextScheduledRunMs = Effect.fn("IdleCompactionService.nextScheduledRunMs")(function* (
@@ -175,8 +177,10 @@ export const make = Effect.gen(function* () {
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const window = idleCompactionWindow(records, nowMs);
         if (window?.runId !== run.id) return;
-        // The next scheduled run would miss the cache, so compact while it is warm.
-        const compactNow = nextRunMs !== null && nextRunMs > window.endMs;
+        // The next scheduled run would miss the cache, so compact while it is warm, unless
+        // this run's own native background work is still running.
+        const compactNow =
+          nextRunMs !== null && nextRunMs > window.endMs && !window.hasNativeBackgroundWork;
         if (!compactNow && recordsMode !== "beforeCacheExpires") return;
         // Dispatch treats the run as busy until its turn-end capture commits, and that commit
         // reports the run again, with its checkpoint, before the capture effect settles.
@@ -211,6 +215,23 @@ export const make = Effect.gen(function* () {
                 ),
               );
           }
+        }
+        // An owed wake is about to start its own run; a /compact now would get ahead of it.
+        if (window.hasNativeBackgroundWork) {
+          const providerThread = records.providerThreads.find(
+            (candidate) => candidate.id === records.thread.activeProviderThreadId,
+          );
+          const session =
+            providerThread?.providerSessionId == null
+              ? Option.none()
+              : yield* providerSessions.get(providerThread.providerSessionId);
+          if (
+            providerThread !== undefined &&
+            Option.isSome(session) &&
+            session.value.owesBackgroundWake !== undefined &&
+            (yield* session.value.owesBackgroundWake(providerThread))
+          )
+            return;
         }
         yield* orchestrator.dispatch({
           type: "message.dispatch",

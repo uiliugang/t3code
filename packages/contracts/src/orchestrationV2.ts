@@ -1770,6 +1770,13 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
     Schema.Struct({
       kind: Schema.Literal("monitor"),
       pullRequest: Schema.optional(MonitorPullRequestStamp),
+      /** Only for an approval-only notice. Keep the bounded list so later scans can extend it while queued. */
+      approvalBatch: Schema.optional(
+        Schema.Struct({
+          total: PositiveInt,
+          lines: Schema.Array(Schema.String),
+        }),
+      ),
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
       completedRuns: Schema.optional(Schema.Array(MonitorCompletedRunStamp)),
@@ -2379,6 +2386,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       type: Schema.Literal("command_execution"),
       input: Schema.String,
       cwd: Schema.optional(TrimmedNonEmptyString),
+      /** The provider returned a preview. Null when the saved path is unavailable. */
+      savedOutputPath: Schema.optional(Schema.NullOr(Schema.String)),
       output: Schema.optional(Schema.String),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
       outputOmitted: Schema.optional(Schema.Boolean),
@@ -4612,6 +4621,8 @@ export type OrchestrationV2SubscribeCommandOutputInput =
 export const OrchestrationV2CommandOutputFrame = Schema.Struct({
   kind: Schema.Literals(["replace", "append"]),
   text: Schema.String,
+  /** The provider returned a preview. Null when the saved path is unavailable. */
+  savedOutputPath: Schema.optional(Schema.NullOr(Schema.String)),
   /** Earlier output was dropped to keep the tail bounded. */
   truncated: Schema.Boolean,
   running: Schema.Boolean,
