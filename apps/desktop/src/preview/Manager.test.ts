@@ -2640,13 +2640,21 @@ describe("PreviewManager", () => {
 
       fromId.mockReturnValue(initial.wc);
       yield* manager.registerWebview("tab_1", 42);
-      expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "attached", ...serverTab });
+      expect(JSON.parse(yield* Queue.take(lines))).toEqual({
+        type: "attached",
+        ...serverTab,
+        fastPath: true,
+      });
       expect(JSON.parse(yield* Queue.take(lines))).toEqual(failure("https://first.local/"));
 
       fromId.mockReturnValue(replacement.wc);
       yield* manager.registerWebview("tab_1", 43);
       expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "detached", ...serverTab });
-      expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "attached", ...serverTab });
+      expect(JSON.parse(yield* Queue.take(lines))).toEqual({
+        type: "attached",
+        ...serverTab,
+        fastPath: true,
+      });
       expect(JSON.parse(yield* Queue.take(lines))).toEqual(failure("https://second.local/"));
 
       // A callback queued by the old guest must not report a failure for its replacement.
@@ -2662,7 +2670,11 @@ describe("PreviewManager", () => {
       fromId.mockReturnValue(retried.wc);
       yield* manager.registerWebview("tab_1", 44);
       expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "detached", ...serverTab });
-      expect(JSON.parse(yield* Queue.take(lines))).toEqual({ type: "attached", ...serverTab });
+      expect(JSON.parse(yield* Queue.take(lines))).toEqual({
+        type: "attached",
+        ...serverTab,
+        fastPath: true,
+      });
       expect(statuses.at(-1)?.kind).toBe("Success");
     }).pipe(Effect.provide(managerLayer())),
   );

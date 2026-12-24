@@ -71,6 +71,26 @@ export interface DesktopBrowserTabDebugger {
   readonly annotating?: () => boolean;
   /** Paints a base64 PNG's transparent pixels white. */
   readonly flattenScreenshot?: (pngBase64: string) => string;
+  /** Flattens (for PNG) and scales a screenshot natively via Electron nativeImage. */
+  readonly resizeScreenshot?: (
+    base64: string,
+    options: {
+      readonly format: "png" | "jpeg";
+      readonly quality?: number;
+      readonly maxWidth?: number;
+      readonly maxHeight?: number;
+      readonly fullScreenshot?: boolean;
+    },
+  ) => {
+    readonly data: string;
+    readonly width: number;
+    readonly height: number;
+    readonly fullData?: string;
+    readonly fullWidth?: number;
+    readonly fullHeight?: number;
+  };
+  /** Explicitly opt into advertising fast-path pipe commands on `attached`. Defaults to `Boolean(resizeScreenshot)`. */
+  readonly fastPath?: boolean;
 }
 
 const keyOf = ({ threadId, tabId }: DesktopBrowserTabKey) => `${threadId}\u0000${tabId}`;
@@ -213,6 +233,8 @@ interface AttachedTab {
   readonly onNavigationStarted: (
     event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
   ) => void;
+  /** Cached per-frame isolated world executionContextId for direct pipe snapshot bundles. */
+  readonly isolatedWorlds: Map<string, number>;
   /** Stops waiting for the first page; set until the tab is announced. */
   stopWaiting: (() => void) | null;
 }
@@ -863,6 +885,7 @@ export const make = Effect.gen(function* () {
     tab.frameDetachListeners.clear();
     // A route resolved after this would find no session and go to the page.
     tab.frameSessions.clear();
+    tab.isolatedWorlds.clear();
     for (const listener of listeners) listener();
     syncPainting(tab);
     setViewerSize(tab, null);
@@ -956,11 +979,13 @@ export const make = Effect.gen(function* () {
       onNewDocument: () => {
         // Before the next screenshot starts, so its own holds survive.
         tab.capturing.clear();
+        tab.isolatedWorlds.clear();
         dropFocusHolds(tab);
         // A press taken after the navigation started still aimed at the document it replaced.
         tab.navigation++;
         if (tab.screenshotTurn !== null) nextScreenshot(tab);
       },
+      isolatedWorlds: new Map(),
       stopWaiting: null,
     };
     tabs.set(id, tab);
@@ -968,8 +993,9 @@ export const make = Effect.gen(function* () {
     debuggee.webContents.on("did-navigate", tab.onNewDocument);
     debuggee.webContents.on("will-prevent-unload", tab.onPreventUnload);
     debuggee.webContents.on("did-start-navigation", tab.onNavigationStarted);
+    const hasFastPath = debuggee.fastPath ?? debuggee.resizeScreenshot !== undefined;
     const announce = () => {
-      emit({ type: "attached", ...key });
+      emit({ type: "attached", ...key, ...(hasFastPath ? { fastPath: true } : {}) });
       if (tab.humanUsed) emit({ type: "humanInput", ...key });
       const shown = shownTabs.get(id);
       if (shown !== undefined) emit({ type: "shown", ...key, shown });
@@ -1096,6 +1122,358 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  const FAST_EVAL_MAX_BYTES = 64_000;
+  const PNG_HEADER_MIN = 24;
+
+  const readPngSize = (base64: string) => {
+    const header = Buffer.from(base64.slice(0, 32), "base64");
+    if (header.length < PNG_HEADER_MIN) return { width: 0, height: 0 };
+    return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
+  };
+
+  const getTabIsolatedWorld = async (tab: AttachedTab, frameId: string): Promise<number> => {
+    const existing = tab.isolatedWorlds.get(frameId);
+    if (existing !== undefined) return existing;
+    const world = (await tab.debuggee.debugger.sendCommand("Page.createIsolatedWorld", {
+      frameId,
+      worldName: "t3-preview",
+    })) as { readonly executionContextId: number };
+    tab.isolatedWorlds.set(frameId, world.executionContextId);
+    return world.executionContextId;
+  };
+
+  const handleCaptureScaledScreenshot = (
+    tab: AttachedTab,
+    command: Extract<DesktopBrowserCommand, { readonly type: "captureScaledScreenshot" }>,
+  ) => {
+    const { debugger: debuggee, flattenScreenshot, resizeScreenshot } = tab.debuggee;
+    const params: Record<string, unknown> = {
+      format: command.format,
+      ...(command.quality === undefined ? {} : { quality: command.quality }),
+    };
+    const run = async () => {
+      const captured = (await paintUntilAnswered(tab, () =>
+        holdFocus(tab, undefined, undefined, () =>
+          debuggee.sendCommand("Page.captureScreenshot", params),
+        ),
+      )) as { readonly data?: string };
+      const rawData = captured?.data;
+      if (typeof rawData !== "string") {
+        throw new Error("Desktop screenshot capture returned no image data.");
+      }
+      if (resizeScreenshot) {
+        const resized = resizeScreenshot(rawData, {
+          format: command.format,
+          ...(command.quality === undefined ? {} : { quality: command.quality }),
+          ...(command.maxWidth === undefined ? {} : { maxWidth: command.maxWidth }),
+          ...(command.maxHeight === undefined ? {} : { maxHeight: command.maxHeight }),
+          ...(command.fullScreenshot === undefined
+            ? {}
+            : { fullScreenshot: command.fullScreenshot }),
+        });
+        emit({
+          type: "scaledScreenshotResult",
+          requestId: command.requestId,
+          ok: true,
+          data: resized.data,
+          width: resized.width,
+          height: resized.height,
+          ...(resized.fullData === undefined ? {} : { fullData: resized.fullData }),
+          ...(resized.fullWidth === undefined ? {} : { fullWidth: resized.fullWidth }),
+          ...(resized.fullHeight === undefined ? {} : { fullHeight: resized.fullHeight }),
+        });
+        return;
+      }
+      const data =
+        command.format === "png" && flattenScreenshot ? flattenScreenshot(rawData) : rawData;
+      const size = command.format === "png" ? readPngSize(data) : { width: 0, height: 0 };
+      emit({
+        type: "scaledScreenshotResult",
+        requestId: command.requestId,
+        ok: true,
+        data,
+        width: size.width,
+        height: size.height,
+      });
+    };
+    void run().catch((cause: unknown) => {
+      emit({
+        type: "scaledScreenshotResult",
+        requestId: command.requestId,
+        ok: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    });
+  };
+
+  const handleCollectSnapshotBundle = (
+    tab: AttachedTab,
+    command: Extract<DesktopBrowserCommand, { readonly type: "collectSnapshotBundle" }>,
+  ) => {
+    const debuggee = tab.debuggee.debugger;
+    const evalInIsolatedWorld = async <A>(frameId: string, expression: string): Promise<A> => {
+      const hadCached = tab.isolatedWorlds.has(frameId);
+      const exec = async () => {
+        const contextId = await getTabIsolatedWorld(tab, frameId);
+        const reply = (await debuggee.sendCommand("Runtime.evaluate", {
+          contextId,
+          expression,
+          returnByValue: true,
+        })) as {
+          readonly result: { readonly value?: A };
+          readonly exceptionDetails?: { readonly text?: string };
+        };
+        if (reply.exceptionDetails) {
+          throw new Error(reply.exceptionDetails.text ?? "Isolated world evaluation failed.");
+        }
+        return reply.result.value as A;
+      };
+      try {
+        return await exec();
+      } catch (cause) {
+        if (!hadCached) throw cause;
+        tab.isolatedWorlds.delete(frameId);
+        return await exec();
+      }
+    };
+    const run = async () => {
+      const { frameTree } = (await debuggee.sendCommand("Page.getFrameTree")) as {
+        readonly frameTree: {
+          readonly frame: { readonly id: string };
+          readonly childFrames?: ReadonlyArray<unknown>;
+        };
+      };
+      const collectIds = (node: {
+        readonly frame: { readonly id: string };
+        readonly childFrames?: ReadonlyArray<unknown>;
+      }): Array<string> => [
+        node.frame.id,
+        ...(node.childFrames ?? []).flatMap((child) =>
+          collectIds(
+            child as {
+              readonly frame: { readonly id: string };
+              readonly childFrames?: ReadonlyArray<unknown>;
+            },
+          ),
+        ),
+      ];
+      const frameIds = collectIds(frameTree);
+      const mainFrameId = frameTree.frame.id;
+      const metaExpression = command.includeVisibleText
+        ? `({ url: location.href, title: document.title, loading: document.readyState !== "complete", visibleText: document.body?.innerText || "", ratio: devicePixelRatio, width: innerWidth, height: innerHeight })`
+        : `({ url: location.href, title: document.title, loading: document.readyState !== "complete", visibleText: "", ratio: devicePixelRatio, width: innerWidth, height: innerHeight })`;
+      let layout = (await debuggee.sendCommand("Page.getLayoutMetrics")) as {
+        readonly cssVisualViewport: { readonly zoom?: number };
+      };
+      let meta:
+        | {
+            readonly url: string;
+            readonly title: string;
+            readonly loading: boolean;
+            readonly visibleText: string;
+            readonly ratio: number;
+            readonly width: number;
+            readonly height: number;
+          }
+        | undefined;
+      let zoom = layout.cssVisualViewport.zoom ?? 1;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const beforeZoom = layout.cssVisualViewport.zoom ?? 1;
+        meta = await evalInIsolatedWorld(mainFrameId, metaExpression);
+        layout = (await debuggee.sendCommand("Page.getLayoutMetrics")) as {
+          readonly cssVisualViewport: { readonly zoom?: number };
+        };
+        if ((layout.cssVisualViewport.zoom ?? 1) === beforeZoom) {
+          zoom = beforeZoom;
+          break;
+        }
+        meta = undefined;
+      }
+      if (!meta) {
+        throw new Error(
+          "The page's zoom kept changing while the snapshot read its size. Try the snapshot again.",
+        );
+      }
+      const dottedLists = await Promise.all(
+        frameIds.map((frameId) =>
+          evalInIsolatedWorld<ReadonlyArray<string>>(frameId, command.dottedScript),
+        ),
+      );
+      emit({
+        type: "snapshotBundleResult",
+        requestId: command.requestId,
+        ok: true,
+        url: meta.url,
+        title: meta.title,
+        loading: meta.loading,
+        visibleText: meta.visibleText,
+        ratio: meta.ratio,
+        width: meta.width,
+        height: meta.height,
+        zoom,
+        dottedValues: [...new Set(dottedLists.flat())],
+        frameCount: frameIds.length,
+      });
+    };
+    void run().catch((cause: unknown) => {
+      emit({
+        type: "snapshotBundleResult",
+        requestId: command.requestId,
+        ok: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    });
+  };
+
+  const handleFastPageOp = (
+    tab: AttachedTab,
+    command: Extract<DesktopBrowserCommand, { readonly type: "fastPageOp" }>,
+  ) => {
+    const debuggee = tab.debuggee.debugger;
+    const run = async () => {
+      if (command.op === "insertText" || command.op === "press") {
+        if (tab.debuggee.annotating?.() === true) {
+          throw new Error(ANNOTATING_MESSAGE);
+        }
+        tab.agentInputAt = performance.now();
+        tab.agentUsed = true;
+        tab.agentLedAt = performance.now();
+      } else if (command.op === "evaluate") {
+        tab.agentInputAt = performance.now();
+        tab.agentUsed = true;
+        tab.agentLedAt = performance.now();
+      }
+      if (command.op === "insertText") {
+        await debuggee.sendCommand("Input.insertText", { text: command.text ?? "" });
+        emit({ type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null });
+        return;
+      }
+      if (command.op === "scroll") {
+        const dx = command.deltaX ?? 0;
+        const dy = command.deltaY ?? 0;
+        await debuggee.sendCommand("Runtime.evaluate", {
+          expression: `scrollBy(${dx}, ${dy})`,
+          returnByValue: true,
+        });
+        emit({ type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null });
+        return;
+      }
+      if (command.op === "press") {
+        const key = command.key ?? "";
+        const modifiersMask = (command.modifiers ?? []).reduce(
+          (mask, mod) =>
+            mask |
+            (mod === "Alt"
+              ? 1
+              : mod === "Control"
+                ? 2
+                : mod === "Meta"
+                  ? 4
+                  : mod === "Shift"
+                    ? 8
+                    : 0),
+          0,
+        );
+        await debuggee.sendCommand("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key,
+          modifiers: modifiersMask,
+        });
+        await debuggee.sendCommand("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key,
+          modifiers: modifiersMask,
+        });
+        emit({ type: "fastPageOpResult", requestId: command.requestId, ok: true, value: null });
+        return;
+      }
+      // evaluate
+      const expression = command.expression ?? "";
+      const params = {
+        expression,
+        awaitPromise: command.awaitPromise ?? true,
+        returnByValue: true,
+      };
+      const evalOnce = async (opts: typeof params & { replMode?: true }) => {
+        const reply = (await debuggee.sendCommand("Runtime.evaluate", opts)) as {
+          readonly result: {
+            readonly value?: unknown;
+            readonly description?: string;
+            readonly objectId?: string;
+          };
+          readonly exceptionDetails?: {
+            readonly text?: string;
+            readonly scriptId?: string;
+            readonly stackTrace?: unknown;
+            readonly exception?: {
+              readonly className?: string;
+              readonly description?: string;
+              readonly objectId?: string;
+            };
+          };
+        };
+        for (const objectId of new Set([
+          reply.result.objectId,
+          reply.exceptionDetails?.exception?.objectId,
+        ])) {
+          if (objectId !== undefined) {
+            void debuggee.sendCommand("Runtime.releaseObject", { objectId }).catch(() => {});
+          }
+        }
+        return reply;
+      };
+      const classic = await evalOnce(params);
+      const failure = classic.exceptionDetails;
+      const unparsed =
+        failure?.exception?.className === "SyntaxError" &&
+        failure.scriptId !== undefined &&
+        failure.stackTrace === undefined;
+      const finalReply =
+        unparsed && expression.includes("await")
+          ? await evalOnce({ ...params, replMode: true })
+          : classic;
+      if (finalReply.exceptionDetails) {
+        emit({
+          type: "fastPageOpResult",
+          requestId: command.requestId,
+          ok: false,
+          errorTag: "PreviewAutomationExecutionError",
+          error:
+            finalReply.exceptionDetails.exception?.description ??
+            finalReply.exceptionDetails.text ??
+            "Evaluation failed.",
+        });
+        return;
+      }
+      const value =
+        "value" in finalReply.result
+          ? finalReply.result.value
+          : (finalReply.result.description ?? null);
+      const actualBytes = Buffer.byteLength(JSON.stringify(value ?? null), "utf8");
+      if (actualBytes > FAST_EVAL_MAX_BYTES) {
+        emit({
+          type: "fastPageOpResult",
+          requestId: command.requestId,
+          ok: false,
+          errorTag: "PreviewAutomationResultTooLargeError",
+          error: `Evaluation result is ${actualBytes} bytes; the limit is ${FAST_EVAL_MAX_BYTES}.`,
+          detail: { maximumBytes: FAST_EVAL_MAX_BYTES },
+        });
+        return;
+      }
+      emit({ type: "fastPageOpResult", requestId: command.requestId, ok: true, value });
+    };
+    void run().catch((cause: unknown) => {
+      emit({
+        type: "fastPageOpResult",
+        requestId: command.requestId,
+        ok: false,
+        errorTag: "PreviewAutomationExecutionError",
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    });
+  };
+
   const handleCommandLine = (line: string) =>
     Effect.sync(() => {
       const command = decodeCommand(line);
@@ -1116,7 +1494,43 @@ export const make = Effect.gen(function* () {
         return;
       }
       const tab = tabs.get(keyOf(command.value));
-      if (!tab) return;
+      if (!tab) {
+        if (command.value.type === "captureScaledScreenshot") {
+          emit({
+            type: "scaledScreenshotResult",
+            requestId: command.value.requestId,
+            ok: false,
+            error: "Desktop tab is not attached.",
+          });
+        } else if (command.value.type === "collectSnapshotBundle") {
+          emit({
+            type: "snapshotBundleResult",
+            requestId: command.value.requestId,
+            ok: false,
+            error: "Desktop tab is not attached.",
+          });
+        } else if (command.value.type === "fastPageOp") {
+          emit({
+            type: "fastPageOpResult",
+            requestId: command.value.requestId,
+            ok: false,
+            error: "Desktop tab is not attached.",
+          });
+        }
+        return;
+      }
+      if (command.value.type === "captureScaledScreenshot") {
+        handleCaptureScaledScreenshot(tab, command.value);
+        return;
+      }
+      if (command.value.type === "collectSnapshotBundle") {
+        handleCollectSnapshotBundle(tab, command.value);
+        return;
+      }
+      if (command.value.type === "fastPageOp") {
+        handleFastPageOp(tab, command.value);
+        return;
+      }
       if (command.value.type === "pointer") {
         const { threadId, tabId, phase, x, y } = command.value;
         runFork(PubSub.publish(pointers, { key: { threadId, tabId }, phase, x, y }));
@@ -1154,7 +1568,12 @@ export const make = Effect.gen(function* () {
         // Announced once its first page is up.
         if (tab.stopWaiting !== null) return Effect.void;
         const shown = shownTabs.get(keyOf(tab.key));
-        return PubSub.publish(outbox, { type: "attached", ...tab.key }).pipe(
+        const hasFastPath = tab.debuggee.fastPath ?? tab.debuggee.resizeScreenshot !== undefined;
+        return PubSub.publish(outbox, {
+          type: "attached",
+          ...tab.key,
+          ...(hasFastPath ? { fastPath: true } : {}),
+        }).pipe(
           Effect.andThen(
             tab.humanUsed
               ? PubSub.publish(outbox, { type: "humanInput", ...tab.key })

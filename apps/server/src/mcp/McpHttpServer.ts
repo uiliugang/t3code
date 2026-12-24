@@ -34,6 +34,8 @@ import {
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
+import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
+import { compactAccessibilityTree } from "../preview/SnapshotPipeline.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -484,6 +486,8 @@ const layerMcpAuthMiddleware = HttpRouter.middleware<{
 
 /** Claude Code spills oversized results to files, losing locators; bound both text and its preferred structuredContent. */
 export const MAX_SNAPSHOT_TEXT_BYTES = 20_000;
+const DEFAULT_SNAPSHOT_SPILL_BYTES = 6_000;
+const MAX_RETAINED_SPILL_SNAPSHOTS_PER_THREAD = 5;
 const MAX_SNAPSHOT_VISIBLE_TEXT_CHARS = 8_000;
 // Page text and the ARIA tree both shrink to this before either drops below it.
 const SNAPSHOT_TEXT_FLOOR_CHARS = 2_000;
@@ -648,6 +652,60 @@ const screenshotSiteSlug = (rawUrl: string): string => {
     return "site";
   }
 };
+
+const snapshotSpillThresholdBytes = (): number => {
+  const raw = Number(process.env.T3_PREVIEW_SNAPSHOT_SPILL_BYTES);
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_SNAPSHOT_SPILL_BYTES;
+  return Math.max(2_000, Math.min(MAX_SNAPSHOT_TEXT_BYTES, Math.floor(raw)));
+};
+
+const truncateTreeAtLineBoundary = (tree: string, maxBytes: number): string => {
+  if (utf8Length(tree) <= maxBytes) return tree;
+  const lines = tree.split("\n");
+  const kept: Array<string> = [];
+  let bytes = 0;
+  for (const line of lines) {
+    const nextBytes = bytes + (kept.length > 0 ? 1 : 0) + utf8Length(line);
+    if (nextBytes > maxBytes) break;
+    kept.push(line);
+    bytes = nextBytes;
+  }
+  if (kept.length > 0) return kept.join("\n");
+  return cutText(tree, Math.max(256, Math.floor(maxBytes / 2)));
+};
+
+const saveSnapshotTree = Effect.fn("McpHttpServer.saveSnapshotTree")(function* (
+  threadId: string,
+  pageUrl: string,
+  tree: string,
+) {
+  const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const millis = yield* Clock.currentTimeMillis;
+  const random = yield* SecureRandom.SecureRandom;
+  const threadSegment = toSafeThreadAttachmentSegment(threadId) ?? "thread";
+  const dir = path.join(config.browserArtifactsDir, "snapshots", threadSegment);
+  const unique = (yield* random.uuidV4()).slice(0, 8);
+  const fileName = `snapshot-${millis.toString(36).padStart(9, "0")}-${screenshotSiteSlug(pageUrl)}-${unique}.yaml`;
+  const snapshotFilePath = path.join(dir, fileName);
+  yield* fileSystem.makeDirectory(dir, { recursive: true });
+  yield* fileSystem.writeFileString(snapshotFilePath, tree);
+  // Keep only the newest snapshots per thread directory so disk stays bounded.
+  const entries = yield* fileSystem
+    .readDirectory(dir)
+    .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+  const yamlFiles = entries.filter((entry) => entry.endsWith(".yaml")).toSorted();
+  if (yamlFiles.length > MAX_RETAINED_SPILL_SNAPSHOTS_PER_THREAD) {
+    const stale = yamlFiles.slice(0, yamlFiles.length - MAX_RETAINED_SPILL_SNAPSHOTS_PER_THREAD);
+    yield* Effect.forEach(
+      stale,
+      (name) => fileSystem.remove(path.join(dir, name)).pipe(Effect.ignore),
+      { discard: true },
+    );
+  }
+  return snapshotFilePath;
+});
 
 const saveScreenshot = Effect.fn("McpHttpServer.saveScreenshot")(function* (
   pageUrl: string,
@@ -865,8 +923,41 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                   content: [{ type: "text", text: encodeJsonText(saved) }],
                 });
               }
+              const spillThreshold = snapshotSpillThresholdBytes();
+              const fullTree =
+                typeof page.accessibilityTree === "string" ? page.accessibilityTree : undefined;
+              let spilledPath: string | undefined;
+              let spilledMeta:
+                | {
+                    readonly snapshotFilePath: string;
+                    readonly snapshotTotalLines: number;
+                    readonly snapshotTotalBytes: number;
+                  }
+                | undefined;
+              let shapedTree = fullTree;
+              if (fullTree !== undefined && utf8Length(fullTree) > spillThreshold) {
+                spilledPath = yield* saveSnapshotTree(
+                  invocation.thread?.threadId ?? "global",
+                  snapshot.url,
+                  fullTree,
+                ).pipe(Effect.orElseSucceed(() => undefined));
+                if (spilledPath !== undefined) {
+                  const interactive = compactAccessibilityTree(fullTree, { interactiveOnly: true });
+                  shapedTree = truncateTreeAtLineBoundary(
+                    interactive.length > 0 ? interactive : fullTree,
+                    spillThreshold,
+                  );
+                  spilledMeta = {
+                    snapshotFilePath: spilledPath,
+                    snapshotTotalLines: fullTree.split("\n").length,
+                    snapshotTotalBytes: utf8Length(fullTree),
+                  };
+                }
+              }
               const metadata = {
                 ...page,
+                ...(shapedTree === undefined ? {} : { accessibilityTree: shapedTree }),
+                ...spilledMeta,
                 screenshot: {
                   mimeType: "image/png" as const,
                   width: screenshot.width,
@@ -875,26 +966,34 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
                 ...(screenshotPath === undefined ? {} : { screenshotPath }),
               };
               const bounded = boundSnapshotMetadata(metadata);
+              const omitted =
+                spilledMeta === undefined
+                  ? bounded.omitted
+                  : [
+                      ...bounded.omitted,
+                      `full accessibilityTree (${spilledMeta.snapshotTotalBytes} B, ${spilledMeta.snapshotTotalLines} lines) saved to ${spilledMeta.snapshotFilePath}`,
+                    ];
               return new McpSchema.CallToolResult({
                 isError: false,
                 structuredContent:
-                  bounded.omitted.length === 0
-                    ? bounded.value
-                    : { ...bounded.value, omitted: bounded.omitted },
+                  omitted.length === 0 ? bounded.value : { ...bounded.value, omitted },
                 content: [
                   {
                     type: "text",
                     text: encodeJsonText({
                       url: cutText(snapshot.url, MAX_SNAPSHOT_IDENTIFIER_CHARS),
+                      ...(spilledMeta === undefined
+                        ? {}
+                        : { snapshotFilePath: spilledMeta.snapshotFilePath }),
                     }),
                   },
                   { type: "text", text: bounded.text },
-                  ...(bounded.omitted.length === 0
+                  ...(omitted.length === 0
                     ? []
                     : [
                         {
                           type: "text" as const,
-                          text: `Snapshot text was bounded. Omitted: ${bounded.omitted.join("; ")}.`,
+                          text: `Snapshot text was bounded. Omitted: ${omitted.join("; ")}.`,
                         },
                       ]),
                   ...(includeImage && png

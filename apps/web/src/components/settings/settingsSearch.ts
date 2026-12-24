@@ -1455,6 +1455,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     releaseChannelOnly: true,
   },
   {
+    id: "auto-install-updates",
+    title: msg("Automatic updates"),
+    to: "/settings/about",
+    searchTerms: [msg("auto update automatic install upgrade restart current track channel")],
+    desktopOnly: true,
+  },
+  {
     id: "cli-command",
     title: msg("t3 command"),
     to: "/settings/about",

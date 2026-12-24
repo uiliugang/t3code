@@ -15621,6 +15621,8 @@
   "68898ceffcc969e0": "Update available.",
   "074d225fd9ccdd66": "Current version of the application.",
   "44493efcb69fb407": ["Update ", ["version"], " available"],
+  "b86e7cb06cccb51f": "Could not update automatic updates setting",
+  "67fe22342d7f8c10": "Failed to save automatic updates preference.",
   "57c78e9c8d07f649": [
     ["policy"],
     " Nightly builds are not available; switch to Stable to keep getting updates."
@@ -15638,6 +15640,8 @@
   ],
   "f6e315143348a1ff": "Switches this app and every connected machine whose database the target release supports.",
   "8e331bd08e2e005e": "Switches the hosted app release channel.",
+  "7b2476b9d1cf87af": "Automatically download and install the latest version on the current update track.",
+  "488894c9b68517b1": "Automatic updates",
   "36c7621ada1896ee": "Navigation entries",
   "291741e84bb0c0fd": "Resize image attachments",
   "3536e53c8aeccfaa": "Restore default settings?",
@@ -17036,6 +17040,7 @@
   "4a586e2689f2d497": "about check for updates download install upgrade release",
   "22ebda96e6e5d30b": "Update track",
   "44d8a71d6a8af6ff": "release channel stable latest nightly prerelease",
+  "431c76b5eacc8d7c": "auto update automatic install upgrade restart current track channel",
   "57e546f4a6e5972e": "t3 command",
   "53950e7deed2d40e": "cli terminal shell path install command line",
   "91b2507cf21becbe": "Mobile app",

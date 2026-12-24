@@ -46,6 +46,8 @@ export interface UpdatesHarnessOptions {
   readonly appVersion?: string;
   /** Starts from in-memory settings with this track saved, as after a restart. */
   readonly savedChannel?: DesktopAppSettings.DesktopSettings["updateChannel"];
+  /** Starts from in-memory settings with auto-install enabled. */
+  readonly savedAutoInstall?: boolean;
   /** Adds a secondary backend beside the primary. */
   readonly secondaryBackend?: boolean;
 }
@@ -217,14 +219,20 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
   );
 
   let testSettings: DesktopAppSettings.DesktopSettings = {
-    ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+    ...DesktopAppSettings.resolveDefaultDesktopSettings(options.appVersion ?? "1.2.3"),
     ...(options.savedChannel === undefined
       ? {}
       : { updateChannel: options.savedChannel, updateChannelConfiguredByUser: true }),
+    ...(options.savedAutoInstall === undefined
+      ? {}
+      : { autoInstallUpdates: options.savedAutoInstall }),
   };
   const setUpdateChannelError = options.setUpdateChannelError;
   const layerSettings =
-    setUpdateChannelError || options.beforeSetUpdateChannel || options.savedChannel
+    setUpdateChannelError ||
+    options.beforeSetUpdateChannel ||
+    options.savedChannel ||
+    options.savedAutoInstall !== undefined
       ? Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
           get: Effect.sync(() => testSettings),
           load: Effect.sync(() => testSettings),
@@ -247,6 +255,15 @@ export function makeHarness(options: UpdatesHarnessOptions = {}) {
                     }),
                   ),
                 ),
+          setAutoInstallUpdates: (enabled) =>
+            Effect.sync(() => {
+              const changed = testSettings.autoInstallUpdates !== enabled;
+              testSettings = {
+                ...testSettings,
+                autoInstallUpdates: enabled,
+              };
+              return { settings: testSettings, changed };
+            }),
           setCloudSandboxEnabled: () => Effect.die("unexpected Cloud Sandbox toggle"),
           setLocalEnvironmentEnabled: () => Effect.die("unexpected local environment toggle"),
         } satisfies DesktopAppSettings.DesktopAppSettings["Service"])

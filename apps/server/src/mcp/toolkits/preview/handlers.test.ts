@@ -174,6 +174,65 @@ it.effect("preview_run and preview_handoff outlive their own deadlines", () =>
   }).pipe(withPreviewScope),
 );
 
+it.effect("uses host response pageUrl to build toolIcon without a follow-up status RPC", () =>
+  Effect.gen(function* () {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+    const connected = yield* Deferred.make<void>();
+    const tabId = PreviewTabId.make("fast-tab");
+    const operations: Array<string> = [];
+    const events = yield* broker.connect({
+      clientId: "client-fast",
+      environmentId: scope.environmentId,
+      supportedOperations: [...PREVIEW_AUTOMATION_SERVER_OPERATIONS],
+    });
+    yield* Stream.runForEach(events, (event) => {
+      if (event.type === "connected") return Deferred.succeed(connected, undefined);
+      operations.push(event.request.operation);
+      return broker.respond({
+        clientId: "client-fast",
+        connectionId: event.connectionId,
+        requestId: event.request.requestId,
+        ok: true,
+        pageUrl: "https://app.example.test/dashboard",
+        result:
+          event.request.operation === "actBatch"
+            ? {
+                completedSteps: 2,
+                page: { url: "https://app.example.test/dashboard", title: "Dash", loading: false },
+              }
+            : {},
+      });
+    }).pipe(Effect.forkScoped);
+    yield* Deferred.await(connected);
+    const toolkit = yield* PreviewStandardToolkit.pipe(
+      Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+    );
+    const single = yield* toolkit
+      .handle("preview_act", { action: "click", locator: "#go", tabId })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(single.at(-1)?.result).toEqual({
+      toolIcon: { _tag: "website", pageUrl: "https://app.example.test/dashboard" },
+    });
+    const batch = yield* toolkit
+      .handle("preview_act", {
+        tabId,
+        steps: [
+          { action: "type", locator: "#name", text: "alice", inputMode: "insert" },
+          { action: "click", locator: "#submit" },
+        ],
+        after: "diff",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    expect(batch.at(-1)?.result).toEqual({
+      completedSteps: 2,
+      page: { url: "https://app.example.test/dashboard", title: "Dash", loading: false },
+      toolIcon: { _tag: "website", pageUrl: "https://app.example.test/dashboard" },
+    });
+    expect(operations).toEqual(["click", "actBatch"]);
+  }).pipe(withPreviewScope),
+);
+
 describe("claimPreviewRecording", () => {
   it.effect("overlapping and repeated claims return the same retained recording", () =>
     Effect.gen(function* () {

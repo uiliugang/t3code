@@ -1474,4 +1474,141 @@ describe("DesktopBrowserHost", () => {
         expect(debuggee.methods).not.toContain("Page.handleJavaScriptDialog");
       }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "advertises fastPath and serves captureScaledScreenshot, collectSnapshotBundle, and fastPageOp over the pipe",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* DesktopBrowserHost.make;
+        const debuggee = makeDebuggee();
+        const rawSend = debuggee.tab.debugger.sendCommand;
+        debuggee.tab.debugger.sendCommand = vi.fn(
+          async (method: string, params?: Record<string, unknown>, sessionId?: string) => {
+            if (method === "Page.captureScreenshot") {
+              return { data: Buffer.from("RAW-PNG").toString("base64") };
+            }
+            if (method === "Page.getFrameTree") {
+              return { frameTree: { frame: { id: "main-frame" } } };
+            }
+            if (method === "Page.createIsolatedWorld") {
+              return { executionContextId: 42 };
+            }
+            if (method === "Page.getLayoutMetrics") {
+              return { cssVisualViewport: { zoom: 1 } };
+            }
+            if (method === "Runtime.evaluate") {
+              const expr = String(params?.["expression"] ?? "");
+              if (expr.includes("devicePixelRatio")) {
+                return {
+                  result: {
+                    value: {
+                      url: "https://demo.test/",
+                      title: "Demo",
+                      loading: false,
+                      visibleText: "",
+                      ratio: 2,
+                      width: 1280,
+                      height: 800,
+                    },
+                  },
+                };
+              }
+              if (expr === "DOTTED") {
+                return { result: { value: ["secret-pw"] } };
+              }
+              return { result: { value: 42 } };
+            }
+            return rawSend(method, params, sessionId);
+          },
+        );
+        const resizeScreenshot = vi.fn(() => ({
+          data: Buffer.from("SCALED-PNG").toString("base64"),
+          width: 1280,
+          height: 800,
+          fullData: Buffer.from("FULL-PNG").toString("base64"),
+          fullWidth: 2560,
+          fullHeight: 1600,
+        }));
+        host.attach(key, { ...debuggee.tab, resizeScreenshot });
+        const events = yield* Queue.unbounded<DesktopBrowserEvent>();
+        yield* host.events.pipe(
+          Stream.runForEach((line) =>
+            Queue.offer(events, decodeEvent(new TextDecoder().decode(line))),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        const attached = yield* Queue.take(events);
+        expect(attached).toEqual({ type: "attached", ...key, fastPath: true });
+
+        host.setCaptureDrawn(key, true);
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "captureScaledScreenshot",
+            requestId: "req-shot",
+            ...key,
+            format: "png",
+            maxWidth: 1280,
+            fullScreenshot: true,
+          }),
+        );
+        const shotEvent = yield* Queue.take(events);
+        expect(resizeScreenshot).toHaveBeenCalledTimes(1);
+        expect(shotEvent).toEqual({
+          type: "scaledScreenshotResult",
+          requestId: "req-shot",
+          ok: true,
+          data: Buffer.from("SCALED-PNG").toString("base64"),
+          width: 1280,
+          height: 800,
+          fullData: Buffer.from("FULL-PNG").toString("base64"),
+          fullWidth: 2560,
+          fullHeight: 1600,
+        });
+
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "collectSnapshotBundle",
+            requestId: "req-bundle",
+            ...key,
+            includeVisibleText: false,
+            dottedScript: "DOTTED",
+          }),
+        );
+        const bundleEvent = yield* Queue.take(events);
+        expect(bundleEvent).toEqual({
+          type: "snapshotBundleResult",
+          requestId: "req-bundle",
+          ok: true,
+          url: "https://demo.test/",
+          title: "Demo",
+          loading: false,
+          visibleText: "",
+          ratio: 2,
+          width: 1280,
+          height: 800,
+          zoom: 1,
+          dottedValues: ["secret-pw"],
+          frameCount: 1,
+        });
+
+        yield* host.handleCommandLine(
+          encodeJson({
+            type: "fastPageOp",
+            requestId: "req-eval",
+            ...key,
+            op: "evaluate",
+            expression: "21 * 2",
+          }),
+        );
+        const evalEvent = yield* Queue.take(events);
+        expect(evalEvent).toEqual({
+          type: "fastPageOpResult",
+          requestId: "req-eval",
+          ok: true,
+          value: 42,
+        });
+      }).pipe(Effect.scoped),
+  );
 });

@@ -301,6 +301,7 @@ function layerTest(input: {
     setServerExposureMode: () => Effect.die("unexpected server exposure update"),
     setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
     setUpdateChannel: () => Effect.die("unexpected update channel change"),
+    setAutoInstallUpdates: () => Effect.die("unexpected auto install toggle"),
     setLocalEnvironmentEnabled: () => Effect.die("unexpected local environment toggle"),
   } satisfies DesktopAppSettings.DesktopAppSettings["Service"]);
 

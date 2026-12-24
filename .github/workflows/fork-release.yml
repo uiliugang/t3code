@@ -285,8 +285,8 @@ jobs:
     env:
       # The Apple Speech helper requires the macOS 26 SDK.
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
-      # No Apple credentials are passed; stable/manual builds use ad hoc signing,
-      # and nightly builds use the fork's self-signed certificate when configured.
+      # Stable/manual builds use ad hoc signing; nightly builds prefer Apple Development
+      # signing when configured, falling back to the fork's self-signed certificate.
       CSC_FOR_PULL_REQUEST: "true"
       T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
       T3CODE_TELEMETRY_CHANNEL: dev
@@ -314,9 +314,11 @@ jobs:
             }
           done
       - id: macos_signing
-        name: Configure macOS self-signed signing (nightly only)
+        name: Configure macOS nightly signing (Apple Development or self-signed)
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.release_channel }}
+          MACOS_APPLE_DEV_P12_BASE64: ${{ secrets.MACOS_APPLE_DEV_P12_BASE64 }}
+          MACOS_APPLE_DEV_P12_PASSWORD: ${{ secrets.MACOS_APPLE_DEV_P12_PASSWORD }}
           MACOS_SELF_SIGNED_P12_BASE64: ${{ secrets.MACOS_SELF_SIGNED_P12_BASE64 }}
           MACOS_SELF_SIGNED_P12_PASSWORD: ${{ secrets.MACOS_SELF_SIGNED_P12_PASSWORD }}
         run: |
@@ -324,38 +326,48 @@ jobs:
           cert_file="apps/desktop/certs/fork-macos-codesign.cer"
           if [[ "$RELEASE_CHANNEL" != "nightly" ]]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping macOS self-signed signing on release channel '${RELEASE_CHANNEL}' (nightly only)."
+            echo "mode=ad-hoc" >> "$GITHUB_OUTPUT"
+            echo "Skipping macOS nightly signing on release channel '${RELEASE_CHANNEL}' (nightly only)."
             exit 0
           fi
-          if [[ ! -f "$cert_file" || -z "$MACOS_SELF_SIGNED_P12_BASE64" || -z "$MACOS_SELF_SIGNED_P12_PASSWORD" ]]; then
+
+          if [[ -n "$MACOS_APPLE_DEV_P12_BASE64" && -z "$MACOS_APPLE_DEV_P12_PASSWORD" ]] || [[ -z "$MACOS_APPLE_DEV_P12_BASE64" && -n "$MACOS_APPLE_DEV_P12_PASSWORD" ]]; then
+            echo "::error::Partial Apple Development signing secrets: set both MACOS_APPLE_DEV_P12_BASE64 and MACOS_APPLE_DEV_P12_PASSWORD." >&2
+            exit 1
+          fi
+
+          signing_mode=""
+          if [[ -n "$MACOS_APPLE_DEV_P12_BASE64" && -n "$MACOS_APPLE_DEV_P12_PASSWORD" ]]; then
+            signing_mode="apple-development"
+            p12_base64="$MACOS_APPLE_DEV_P12_BASE64"
+            p12_password="$MACOS_APPLE_DEV_P12_PASSWORD"
+          elif [[ -n "$MACOS_SELF_SIGNED_P12_BASE64" && -z "$MACOS_SELF_SIGNED_P12_PASSWORD" ]] || [[ -z "$MACOS_SELF_SIGNED_P12_BASE64" && -n "$MACOS_SELF_SIGNED_P12_PASSWORD" ]]; then
+            echo "::error::Partial self-signed signing secrets: set both MACOS_SELF_SIGNED_P12_BASE64 and MACOS_SELF_SIGNED_P12_PASSWORD." >&2
+            exit 1
+          elif [[ -f "$cert_file" && -n "$MACOS_SELF_SIGNED_P12_BASE64" && -n "$MACOS_SELF_SIGNED_P12_PASSWORD" ]]; then
+            signing_mode="self-signed"
+            p12_base64="$MACOS_SELF_SIGNED_P12_BASE64"
+            p12_password="$MACOS_SELF_SIGNED_P12_PASSWORD"
+          else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "mode=ad-hoc" >> "$GITHUB_OUTPUT"
             {
               echo "### macOS nightly signing: \`ad-hoc\` (fallback)"
-              echo "- 未检测到 \`${cert_file}\` 或 \`MACOS_SELF_SIGNED_P12_*\` Secrets，回退为临时签名（不启用应用内自动更新）"
+              echo "- 未检测到 \`MACOS_APPLE_DEV_P12_*\` 或自签名 \`${cert_file}\` / \`MACOS_SELF_SIGNED_P12_*\` Secrets，回退为临时签名（不启用应用内自动更新）"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-
-          if grep -q "BEGIN CERTIFICATE" "$cert_file"; then
-            cert_inform="PEM"
-          else
-            cert_inform="DER"
-          fi
-          expected_sha1="$(openssl x509 -inform "$cert_inform" -in "$cert_file" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          expected_sha256="$(openssl x509 -inform "$cert_inform" -in "$cert_file" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
-
-          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$cert_file"
 
           umask 077
           keychain="$RUNNER_TEMP/t3-fork-macos-signing.keychain-db"
           keychain_password="$(openssl rand -hex 16)"
           cert_p12="$RUNNER_TEMP/t3-fork-macos-signing.p12"
           echo "::add-mask::$keychain_password"
-          printf '%s' "$MACOS_SELF_SIGNED_P12_BASE64" | base64 --decode > "$cert_p12"
+          printf '%s' "$p12_base64" | base64 --decode > "$cert_p12"
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$cert_p12" -k "$keychain" -P "$MACOS_SELF_SIGNED_P12_PASSWORD" -T /usr/bin/codesign
+          security import "$cert_p12" -k "$keychain" -P "$p12_password" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
           existing_keychains=()
           while IFS= read -r kc; do
@@ -364,38 +376,108 @@ jobs:
           done < <(security list-keychains -d user)
           security list-keychains -d user -s "$keychain" "${existing_keychains[@]}"
 
-          identity_line="$(security find-identity -v -p codesigning "$keychain" | grep -F "$expected_sha1" | head -n 1 || true)"
-          if [[ -z "$identity_line" ]]; then
-            echo "::error::No valid code-signing identity matching ${cert_file} (${expected_sha1}) found in MACOS_SELF_SIGNED_P12_BASE64." >&2
-            security find-identity -p codesigning "$keychain" >&2 || true
-            exit 1
-          fi
+          if [[ "$signing_mode" == "apple-development" ]]; then
+            identity_line="$(security find-identity -v -p codesigning "$keychain" | grep -E '"Apple Development:' | head -n 1 || true)"
+            if [[ -z "$identity_line" ]]; then
+              # Exported .p12 files often omit Apple's WWDR G3 intermediate; import it into the temp keychain (still anchored to macOS Apple Root CA).
+              wwdr_cer="$RUNNER_TEMP/AppleWWDRCAG3.cer"
+              curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$wwdr_cer"
+              security import "$wwdr_cer" -k "$keychain" >/dev/null
+              rm -f "$wwdr_cer"
+              identity_line="$(security find-identity -v -p codesigning "$keychain" | grep -E '"Apple Development:' | head -n 1 || true)"
+            fi
+            if [[ -z "$identity_line" ]]; then
+              echo "::error::No valid Apple Development code-signing identity found in MACOS_APPLE_DEV_P12_BASE64." >&2
+              security find-identity -p codesigning "$keychain" >&2 || true
+              exit 1
+            fi
+            expected_sha1="$(printf '%s\n' "$identity_line" | awk '{ print toupper($2) }')"
+            leaf_pem="$RUNNER_TEMP/t3-fork-macos-leaf.pem"
+            # Drain stdin instead of calling awk exit; exiting early causes SIGPIPE (141) under pipefail when the keychain holds multiple certs.
+            security find-certificate -a -Z -p "$keychain" \
+              | awk -v target="$expected_sha1" '
+                  /^SHA-1 hash:/ { match_cert = (!found && toupper($3) == target) }
+                  match_cert && /-----BEGIN CERTIFICATE-----/ { in_pem = 1 }
+                  in_pem { print }
+                  in_pem && /-----END CERTIFICATE-----/ { in_pem = 0; match_cert = 0; found = 1 }
+                ' > "$leaf_pem"
+            if [[ ! -s "$leaf_pem" ]]; then
+              echo "::error::Could not extract leaf certificate (${expected_sha1}) from MACOS_APPLE_DEV_P12_BASE64." >&2
+              exit 1
+            fi
+            expected_sha256="$(openssl x509 -in "$leaf_pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+            team_id="$(openssl x509 -in "$leaf_pem" -noout -subject -nameopt RFC2253 | sed 's/^subject=[[:space:]]*//' | tr ',' '\n' | awk -F= '$1 ~ /^[[:space:]]*OU$/ && !found { gsub(/[[:space:]]/, "", $2); print $2; found = 1 }')"
+            rm -f "$leaf_pem"
+            if [[ -z "$team_id" ]]; then
+              echo "::error::Apple Development certificate (${expected_sha1}) is missing a Team ID (OU)." >&2
+              exit 1
+            fi
 
-          {
-            echo "CSC_KEYCHAIN=$keychain"
-            echo "CSC_NAME=$expected_sha1"
-            echo "T3CODE_CLI_MAC_SIGN_IDENTITY=$expected_sha1"
-            echo "T3CODE_CLI_MAC_SELF_SIGNED=true"
-            echo "MACOS_SELF_SIGNED_CERT_SHA256=$expected_sha256"
-          } >> "$GITHUB_ENV"
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-          {
-            echo "### macOS nightly signing: \`self-signed\`"
-            echo "- Certificate SHA-256: \`${expected_sha256}\`"
-            echo "- Enabled nightly in-app auto-updates (\`nightly-mac.yml\`, \`.zip\`, \`.zip.blockmap\`) and CLI self-signing."
-          } >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "CSC_KEYCHAIN=$keychain"
+              echo "CSC_NAME=$expected_sha1"
+              echo "T3CODE_CLI_MAC_SIGN_IDENTITY=$expected_sha1"
+              echo "T3CODE_CLI_MAC_APPLE_DEVELOPMENT=true"
+              echo "T3CODE_CLI_MAC_SELF_SIGNED=false"
+              echo "MACOS_NIGHTLY_CERT_SHA256=$expected_sha256"
+              echo "MACOS_NIGHTLY_TEAM_ID=$team_id"
+            } >> "$GITHUB_ENV"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "mode=apple-development" >> "$GITHUB_OUTPUT"
+            {
+              echo "### macOS nightly signing: \`apple-development\`"
+              echo "- Team ID: \`${team_id}\`"
+              echo "- Certificate SHA-256: \`${expected_sha256}\`"
+              echo "- Enabled nightly in-app auto-updates (\`nightly-mac.yml\`, \`.zip\`, \`.zip.blockmap\`) via Squirrel.Mac and CLI signing."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            if grep -q "BEGIN CERTIFICATE" "$cert_file"; then
+              cert_inform="PEM"
+            else
+              cert_inform="DER"
+            fi
+            expected_sha1="$(openssl x509 -inform "$cert_inform" -in "$cert_file" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+            expected_sha256="$(openssl x509 -inform "$cert_inform" -in "$cert_file" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+            sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$cert_file"
+
+            identity_line="$(security find-identity -v -p codesigning "$keychain" | grep -F "$expected_sha1" | head -n 1 || true)"
+            if [[ -z "$identity_line" ]]; then
+              echo "::error::No valid code-signing identity matching ${cert_file} (${expected_sha1}) found in MACOS_SELF_SIGNED_P12_BASE64." >&2
+              security find-identity -p codesigning "$keychain" >&2 || true
+              exit 1
+            fi
+
+            {
+              echo "CSC_KEYCHAIN=$keychain"
+              echo "CSC_NAME=$expected_sha1"
+              echo "T3CODE_CLI_MAC_SIGN_IDENTITY=$expected_sha1"
+              echo "T3CODE_CLI_MAC_APPLE_DEVELOPMENT=false"
+              echo "T3CODE_CLI_MAC_SELF_SIGNED=true"
+              echo "MACOS_NIGHTLY_CERT_SHA256=$expected_sha256"
+            } >> "$GITHUB_ENV"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "mode=self-signed" >> "$GITHUB_OUTPUT"
+            {
+              echo "### macOS nightly signing: \`self-signed\`"
+              echo "- Certificate SHA-256: \`${expected_sha256}\`"
+              echo "- Enabled nightly in-app auto-updates (\`nightly-mac.yml\`, \`.zip\`, \`.zip.blockmap\`) and CLI self-signing."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Build Apple Silicon DMG
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           T3CODE_DESKTOP_DISABLE_UPDATE_FEED: ${{ steps.macos_signing.outputs.enabled == 'true' && 'false' || 'true' }}
-          T3CODE_DESKTOP_MAC_SELF_SIGNED: ${{ steps.macos_signing.outputs.enabled == 'true' && 'true' || 'false' }}
+          T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT: ${{ steps.macos_signing.outputs.mode == 'apple-development' && 'true' || 'false' }}
+          T3CODE_DESKTOP_MAC_SELF_SIGNED: ${{ steps.macos_signing.outputs.mode == 'self-signed' && 'true' || 'false' }}
         run: |
           test "$(uname -m)" = arm64
           vp run dist:desktop:artifact --platform mac --target dmg --arch arm64 \
             --build-version "$RELEASE_VERSION" --output-dir "$GITHUB_WORKSPACE/release"
       - name: Verify packaged desktop starts
         env:
-          MACOS_SELF_SIGNED_ENABLED: ${{ steps.macos_signing.outputs.enabled }}
+          MACOS_NIGHTLY_SIGNING_ENABLED: ${{ steps.macos_signing.outputs.enabled }}
+          MACOS_NIGHTLY_SIGNING_MODE: ${{ steps.macos_signing.outputs.mode }}
         run: |
           set -euo pipefail
           mount="$RUNNER_TEMP/t3-dmg"
@@ -404,18 +486,28 @@ jobs:
           trap 'hdiutil detach "$mount" -force >/dev/null || true; [[ -n "$cert_dir" ]] && rm -rf "$cert_dir"' EXIT
           app=$(ls -d "$mount"/*.app)
           codesign --verify --deep --strict "$app"
-          if [[ "$MACOS_SELF_SIGNED_ENABLED" == "true" ]]; then
+          if [[ "$MACOS_NIGHTLY_SIGNING_ENABLED" == "true" ]]; then
             sig_info="$(codesign -dvvv "$app" 2>&1)"
             if printf '%s\n' "$sig_info" | grep -q '^Signature=adhoc$'; then
-              echo "::error::Expected self-signed desktop bundle, got ad-hoc signature." >&2
+              echo "::error::Expected signed desktop bundle (${MACOS_NIGHTLY_SIGNING_MODE}), got ad-hoc signature." >&2
               exit 1
+            fi
+            if [[ "$MACOS_NIGHTLY_SIGNING_MODE" == "apple-development" ]]; then
+              if ! printf '%s\n' "$sig_info" | grep -q '^Authority=Apple Development:'; then
+                echo "::error::Expected Apple Development signing authority on desktop bundle." >&2
+                exit 1
+              fi
+              if ! printf '%s\n' "$sig_info" | grep -Fxq "TeamIdentifier=${MACOS_NIGHTLY_TEAM_ID}"; then
+                echo "::error::Expected desktop bundle TeamIdentifier=${MACOS_NIGHTLY_TEAM_ID}." >&2
+                exit 1
+              fi
             fi
             cert_dir="$(mktemp -d "$RUNNER_TEMP/t3-app-cert.XXXXXX")"
             codesign -d --extract-certificates="$cert_dir/cert-" "$app"
             actual_sha256="$(shasum -a 256 "$cert_dir/cert-0" | awk '{ print toupper($1) }')"
             rm -rf "$cert_dir"
-            if [[ "$actual_sha256" != "$MACOS_SELF_SIGNED_CERT_SHA256" ]]; then
-              echo "::error::Desktop app certificate SHA-256 ($actual_sha256) does not match expected ($MACOS_SELF_SIGNED_CERT_SHA256)." >&2
+            if [[ "$actual_sha256" != "$MACOS_NIGHTLY_CERT_SHA256" ]]; then
+              echo "::error::Desktop app certificate SHA-256 ($actual_sha256) does not match expected ($MACOS_NIGHTLY_CERT_SHA256)." >&2
               exit 1
             fi
             test -f "$app/Contents/Resources/app-update.yml"
@@ -435,7 +527,8 @@ jobs:
       - name: Build macOS CLI runtime
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          MACOS_SELF_SIGNED_ENABLED: ${{ steps.macos_signing.outputs.enabled }}
+          MACOS_NIGHTLY_SIGNING_ENABLED: ${{ steps.macos_signing.outputs.enabled }}
+          MACOS_NIGHTLY_SIGNING_MODE: ${{ steps.macos_signing.outputs.mode }}
         run: |
           set -euo pipefail
           node scripts/update-release-package-versions.ts "$RELEASE_VERSION"
@@ -448,7 +541,7 @@ jobs:
             --version "$RELEASE_VERSION" --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
             --output-dir release
           node scripts/smoke-cli-archive.ts --archive "release/t3-$RELEASE_VERSION-darwin-arm64.tar.gz" --expect-version "$RELEASE_VERSION"
-          if [[ "$MACOS_SELF_SIGNED_ENABLED" == "true" ]]; then
+          if [[ "$MACOS_NIGHTLY_SIGNING_ENABLED" == "true" ]]; then
             cli_verify_dir="$(mktemp -d "$RUNNER_TEMP/t3-cli-verify.XXXXXX")"
             trap 'rm -rf "$cli_verify_dir"' EXIT
             tar -xzf "release/t3-$RELEASE_VERSION-darwin-arm64.tar.gz" -C "$cli_verify_dir"
@@ -456,13 +549,19 @@ jobs:
             codesign --verify --strict "$cli_bin"
             cli_sig_info="$(codesign -dvvv "$cli_bin" 2>&1)"
             if printf '%s\n' "$cli_sig_info" | grep -q '^Signature=adhoc$'; then
-              echo "::error::Expected self-signed macOS CLI binary, got ad-hoc signature." >&2
+              echo "::error::Expected signed macOS CLI binary (${MACOS_NIGHTLY_SIGNING_MODE}), got ad-hoc signature." >&2
               exit 1
+            fi
+            if [[ "$MACOS_NIGHTLY_SIGNING_MODE" == "apple-development" ]]; then
+              if ! printf '%s\n' "$cli_sig_info" | grep -Fxq "TeamIdentifier=${MACOS_NIGHTLY_TEAM_ID}"; then
+                echo "::error::Expected macOS CLI TeamIdentifier=${MACOS_NIGHTLY_TEAM_ID}." >&2
+                exit 1
+              fi
             fi
             codesign -d --extract-certificates="$cli_verify_dir/cert-" "$cli_bin"
             actual_cli_sha256="$(shasum -a 256 "$cli_verify_dir/cert-0" | awk '{ print toupper($1) }')"
-            if [[ "$actual_cli_sha256" != "$MACOS_SELF_SIGNED_CERT_SHA256" ]]; then
-              echo "::error::macOS CLI certificate SHA-256 ($actual_cli_sha256) does not match expected ($MACOS_SELF_SIGNED_CERT_SHA256)." >&2
+            if [[ "$actual_cli_sha256" != "$MACOS_NIGHTLY_CERT_SHA256" ]]; then
+              echo "::error::macOS CLI certificate SHA-256 ($actual_cli_sha256) does not match expected ($MACOS_NIGHTLY_CERT_SHA256)." >&2
               exit 1
             fi
           fi

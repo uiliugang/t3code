@@ -604,6 +604,7 @@ const previewSchemas = new Map(
     }),
 );
 const decodePreviewAct = Schema.decodeUnknownEffect(Contracts.PreviewAutomationActInput);
+const decodePreviewActStep = Schema.decodeUnknownEffect(Contracts.PreviewAutomationActStepInput);
 const decodePreviewActInput = Record.map(Contracts.PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
@@ -2563,8 +2564,17 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       const invalid = yield* Effect.gen(function* () {
         yield* schemas.decodeInput(input);
         if (name === "preview_act") {
-          const { action } = yield* decodePreviewAct(input);
-          yield* decodePreviewActInput[action](input);
+          const parsed = yield* decodePreviewAct(input);
+          if (parsed.action !== undefined) {
+            yield* decodePreviewActInput[parsed.action](input);
+          } else if (parsed.steps !== undefined) {
+            for (const rawStep of parsed.steps) {
+              const step = yield* decodePreviewActStep(rawStep);
+              if (step.action !== "waitFor") {
+                yield* decodePreviewActInput[step.action](step);
+              }
+            }
+          }
         }
       }).pipe(Effect.match({ onSuccess: () => undefined, onFailure: (error) => error.message }));
       if (invalid !== undefined) return failed(invalid);

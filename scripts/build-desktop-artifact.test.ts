@@ -1234,11 +1234,34 @@ SqliteLocalAgentStore.open({ workspaceRef: process.cwd(), stateRoot: require("no
         false,
       ).pipe(Effect.provide(envLayer));
 
+      const appleDevelopment = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.2.8-nightly.20261216.1",
+        false,
+        false,
+        undefined,
+        undefined,
+        "arm64",
+        false,
+        true,
+      ).pipe(Effect.provide(envLayer));
+
       assert.nestedPropertyVal(adHoc, "electronFuses.resetAdHocDarwinSignature", true);
       assert.nestedPropertyVal(adHoc, "mac.identity", "-");
       assert.nestedPropertyVal(adHoc, "mac.hardenedRuntime", false);
       assert.nestedPropertyVal(adHoc, "mac.notarize", false);
       assert.notNestedProperty(adHoc, "mac.sign");
+
+      assert.nestedPropertyVal(appleDevelopment, "electronFuses.resetAdHocDarwinSignature", false);
+      assert.match(
+        String((appleDevelopment.mac as { sign?: unknown }).sign ?? ""),
+        /scripts\/sign-macos\.ts$/u,
+      );
+      assert.nestedPropertyVal(appleDevelopment, "mac.hardenedRuntime", false);
+      assert.nestedPropertyVal(appleDevelopment, "mac.notarize", false);
+      assert.notNestedProperty(appleDevelopment, "mac.timestamp");
+      assert.notNestedProperty(appleDevelopment, "mac.identity");
 
       assert.nestedPropertyVal(selfSigned, "electronFuses.resetAdHocDarwinSignature", false);
       assert.match(
@@ -1279,12 +1302,32 @@ SqliteLocalAgentStore.open({ workspaceRef: process.cwd(), stateRoot: require("no
           keepStage: Option.none(),
           signed: Option.some(true),
           selfSigned: Option.some(true),
+          appleDevelopment: Option.none(),
           verbose: Option.none(),
           mockUpdates: Option.none(),
           mockUpdateServerPort: Option.none(),
         }),
       );
       assert.instanceOf(conflict, ConflictingMacSigningModeError);
+
+      const appleDevConflict = yield* Effect.flip(
+        resolveBuildOptions({
+          platform: Option.some("mac"),
+          target: Option.none(),
+          arch: Option.some("arm64"),
+          buildVersion: Option.none(),
+          outputDir: Option.none(),
+          skipBuild: Option.none(),
+          keepStage: Option.none(),
+          signed: Option.none(),
+          selfSigned: Option.some(true),
+          appleDevelopment: Option.some(true),
+          verbose: Option.none(),
+          mockUpdates: Option.none(),
+          mockUpdateServerPort: Option.none(),
+        }),
+      );
+      assert.instanceOf(appleDevConflict, ConflictingMacSigningModeError);
     }),
   );
 
@@ -1301,12 +1344,14 @@ SqliteLocalAgentStore.open({ workspaceRef: process.cwd(), stateRoot: require("no
       APPLE_APP_SPECIFIC_PASSWORD: "pw",
       APPLE_TEAM_ID: "TEAM123456",
       T3CODE_DESKTOP_MAC_SELF_SIGNED: "true",
+      T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT: "true",
     };
 
     const adHocEnv = prepareElectronBuilderEnv(baseEnv, {
       platform: "mac",
       signed: false,
       selfSigned: false,
+      appleDevelopment: false,
       verbose: false,
       packageManager: "pnpm@10.0.0",
     });
@@ -1319,15 +1364,33 @@ SqliteLocalAgentStore.open({ workspaceRef: process.cwd(), stateRoot: require("no
     assert.isUndefined(adHocEnv.APPLE_APP_SPECIFIC_PASSWORD);
     assert.isUndefined(adHocEnv.APPLE_TEAM_ID);
     assert.isUndefined(adHocEnv.T3CODE_DESKTOP_MAC_SELF_SIGNED);
+    assert.isUndefined(adHocEnv.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT);
+
+    const appleDevEnv = prepareElectronBuilderEnv(baseEnv, {
+      platform: "mac",
+      signed: false,
+      selfSigned: false,
+      appleDevelopment: true,
+      verbose: false,
+      packageManager: "pnpm@10.0.0",
+    });
+    assert.equal(appleDevEnv.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT, "true");
+    assert.isUndefined(appleDevEnv.T3CODE_DESKTOP_MAC_SELF_SIGNED);
+    assert.equal(appleDevEnv.CSC_LINK, "base64-p12");
+    assert.equal(appleDevEnv.CSC_NAME, "SHA1HASH");
+    assert.isUndefined(appleDevEnv.APPLE_API_KEY);
+    assert.isUndefined(appleDevEnv.APPLE_TEAM_ID);
 
     const selfSignedEnv = prepareElectronBuilderEnv(baseEnv, {
       platform: "mac",
       signed: false,
       selfSigned: true,
+      appleDevelopment: false,
       verbose: false,
       packageManager: "pnpm@10.0.0",
     });
     assert.equal(selfSignedEnv.T3CODE_DESKTOP_MAC_SELF_SIGNED, "true");
+    assert.isUndefined(selfSignedEnv.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT);
     assert.equal(selfSignedEnv.CSC_LINK, "base64-p12");
     assert.equal(selfSignedEnv.CSC_KEY_PASSWORD, "secret");
     assert.equal(selfSignedEnv.CSC_NAME, "SHA1HASH");
@@ -1343,12 +1406,14 @@ SqliteLocalAgentStore.open({ workspaceRef: process.cwd(), stateRoot: require("no
       platform: "mac",
       signed: true,
       selfSigned: false,
+      appleDevelopment: false,
       verbose: false,
       packageManager: "pnpm@10.0.0",
     });
     assert.equal(appleSignedEnv.CSC_LINK, "base64-p12");
     assert.equal(appleSignedEnv.APPLE_API_KEY, "/tmp/key.p8");
     assert.isUndefined(appleSignedEnv.T3CODE_DESKTOP_MAC_SELF_SIGNED);
+    assert.isUndefined(appleSignedEnv.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT);
 
     const baseSignOpts = {
       app: "/tmp/T3 Code (Nightly).app",
@@ -1359,6 +1424,20 @@ SqliteLocalAgentStore.open({ workspaceRef: process.cwd(), stateRoot: require("no
     assert.deepStrictEqual(
       appleSignOpts.optionsForFile?.("/tmp/T3 Code (Nightly).app", { platform: "darwin" }),
       { entitlements: "/tmp/entitlements.plist", hardenedRuntime: true },
+    );
+
+    const appleDevOpts = resolveMacSignOptions(baseSignOpts, {
+      T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT: "true",
+    });
+    assert.isTrue(appleDevOpts.batchCodesignCalls);
+    assert.isFalse(appleDevOpts.preAutoEntitlements);
+    assert.isFalse(appleDevOpts.preEmbedProvisioningProfile);
+    assert.deepStrictEqual(
+      appleDevOpts.optionsForFile?.("/tmp/T3 Code (Nightly).app", { platform: "darwin" }),
+      {
+        entitlements: "/tmp/entitlements.plist",
+        hardenedRuntime: false,
+      },
     );
 
     const selfSignedOpts = resolveMacSignOptions(baseSignOpts, {
