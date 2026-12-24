@@ -628,15 +628,16 @@ const make = Effect.gen(function* () {
                 const repoLower = pr.repository.toLowerCase();
                 const prKey = `${project.id}:${repoLower}#${pr.number}`;
 
-                const alreadyWatched = activeThreads.some((thread) =>
+                // Respect both active watches and ended watches (e.g. after unwatch_pull_request or Stop).
+                const alreadyHandled = activeThreads.some((thread) =>
                   threadPullRequestsOf(thread).some(
                     (link) =>
-                      link.watch != null &&
-                      link.repository.toLowerCase() === repoLower &&
-                      link.number === pr.number,
+                      ((link.source !== "stack-dismissed" && link.watch != null) ||
+                        link.endedWatch != null) &&
+                      threadPullRequestKeysEqual(link, pr),
                   ),
                 );
-                if (alreadyWatched) {
+                if (alreadyHandled) {
                   continue;
                 }
 
