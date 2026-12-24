@@ -2519,3 +2519,61 @@ it.effect(
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
+
+it.effect(
+  "reads external issue, MCM plans, and pull request state concurrently during refresh",
+  () =>
+    Effect.gen(function* () {
+      const issueStarted = yield* Deferred.make<void>();
+      const mcmStarted = yield* Deferred.make<void>();
+      const prStarted = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let releaseReadGate = true;
+      const prs = [
+        "https://git.sankuai.com/projects/acme/repos/api/pull-requests/1",
+        "https://git.sankuai.com/projects/acme/repos/worker/pull-requests/2",
+      ];
+      const test = setup("meituan", 0, false, "meituanIntegrationEnabled", {
+        prs,
+        sourcePullRequestLinks: false,
+        summary: (input) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(prStarted, undefined);
+            yield* Deferred.await(release);
+            return {
+              number: input.number,
+              state: "merged",
+            } as PullRequestSummary;
+          }),
+      });
+      test.publish(2);
+      test.onRead(() =>
+        releaseReadGate
+          ? Effect.gen(function* () {
+              releaseReadGate = false;
+              yield* Deferred.succeed(issueStarted, undefined);
+              yield* Deferred.await(release);
+            })
+          : Effect.void,
+      );
+      test.onMcmRead(() =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(mcmStarted, undefined);
+          yield* Deferred.await(release);
+        }),
+      );
+      return yield* Effect.gen(function* () {
+        const sync = yield* DeliverySync.DeliverySyncReactor;
+        yield* insertWorkItem(test.item());
+        const drain = yield* sync.drain().pipe(Effect.forkChild);
+        // All three external reads must enter before any of them completes.
+        yield* Deferred.await(issueStarted);
+        yield* Deferred.await(mcmStarted);
+        yield* Deferred.await(prStarted);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(drain);
+        expect(test.closed()).toBe(1);
+        expect(test.item().delivery?.syncedRevision).toBe(1);
+      }).pipe(Effect.provide(test.layer), Effect.scoped);
+    }),
+);
