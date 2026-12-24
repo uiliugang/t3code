@@ -24,7 +24,6 @@ import {
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
   type ProviderInteractionMode,
-  type ThreadGroup,
   type ThreadToolOverrides,
   ProjectId,
   type RunId,
@@ -137,8 +136,6 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
-  /** The group a new thread starts in. */
-  readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   /** A thread whose agents may not write the workspace, such as an issue-creation side chat. */
   readonly readOnlyWorkspace?: boolean | undefined;
@@ -2053,7 +2050,6 @@ const make = Effect.gen(function* () {
                 interactionMode: input.interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,
-                ...(input.group === undefined ? {} : { group: input.group }),
                 ...(input.readOnlyWorkspace === true ? { readOnlyWorkspace: true } : {}),
                 ...(input.importedNativeThread === undefined
                   ? {}

@@ -833,7 +833,13 @@ export const make = Effect.gen(function* () {
           ),
         );
       for (const row of rows) {
-        if (row.deletedAt !== null || !isMultiRootConfig(row.workspaceConfig)) continue;
+        if (
+          row.deletedAt !== null ||
+          row.archivedAt !== null ||
+          !isMultiRootConfig(row.workspaceConfig)
+        ) {
+          continue;
+        }
         const rowRoots = yield* Effect.forEach(row.workspaceConfig!.roots, (root) =>
           normalizeWorkspaceRoot({ workspaceRoot: root.sourcePath }).pipe(
             Effect.map((sourcePath) => ({ ...root, sourcePath })),

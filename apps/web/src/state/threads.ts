@@ -56,7 +56,6 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   shellStateAtom: environmentShell.stateValueAtom,
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
-  threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
 function sameThreadKeys(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
   if (left === right) return true;

@@ -952,4 +952,13 @@ describe("native subagent defaults and profile routing", () => {
       AuthProvidersManageScope,
     ]);
   });
+
+  it("ignores legacy thread group fields in settings.json payloads", () => {
+    const server = decodeServerSettings({ threadGroupsEnabled: true });
+    expect("threadGroupsEnabled" in server).toBe(false);
+    const client = decodeClientSettings({ sidebarThreadGroupTint: true });
+    expect("sidebarThreadGroupTint" in client).toBe(false);
+    const serverPatch = decodeServerSettingsPatch({ threadGroupsEnabled: true });
+    expect("threadGroupsEnabled" in serverPatch).toBe(false);
+  });
 });

@@ -30,47 +30,6 @@ const isShelfHeader = (item: SidebarListItem | undefined) =>
     item.marker === "snoozed-header" ||
     item.marker === "settled-header");
 
-const endsSection = (item: SidebarListItem) =>
-  item.kind === "marker" && (item.marker === "pinned-divider" || isShelfHeader(item));
-
-/**
- * The row a dragged group is over. A heading and its member rows move as one block, which can be
- * taller than the room it has to travel. So its leading edge picks the slot: the top edge on the
- * way up, the bottom edge on the way down. Crossing the middle of a row moves the block past it.
- * The block stays in its section, and its own members are not targets.
- */
-function groupDragOver(
-  items: readonly SidebarListItem[],
-  heading: Extract<Row, { kind: "group" }>,
-  { droppableRects: rects, collisionRect }: Parameters<CollisionDetection>[0],
-  valid: (id: string) => boolean,
-) {
-  const home = rects.get(heading.key);
-  if (!home) return heading.key;
-  const start = items.indexOf(heading);
-  let end = start + 1;
-  let height = home.height;
-  for (let item = items[end]; item?.kind === "thread" && item.group === heading.group;) {
-    height = Math.max(height, (rects.get(item.key)?.bottom ?? home.bottom) - home.top);
-    item = items[++end];
-  }
-  const up = collisionRect.top < home.top;
-  const edge = collisionRect.top + (up ? 0 : height);
-  // The rows whose middle the edge crossed, nearest first.
-  const crossed: string[] = [];
-  for (let index = up ? start - 1 : end; index >= 0 && index < items.length; index += up ? -1 : 1) {
-    const item = items[index]!;
-    if (endsSection(item)) break;
-    const id = sidebarListItemId(item);
-    const rect = rects.get(id);
-    if (!rect) continue;
-    const middle = rect.top + rect.height / 2;
-    if (up ? middle < edge : middle > edge) break;
-    crossed.push(id);
-  }
-  return crossed.findLast(valid) ?? heading.key;
-}
-
 export function restrictBelowSidebarLabel(
   { transform, containerNodeRect, draggingNodeRect }: Parameters<Modifier>[0],
   offset: number,
@@ -133,8 +92,6 @@ export function createSidebarCollisionDetection(
       validity.set(id, known);
       return known;
     };
-    if (items && source?.kind === "group")
-      return [{ id: groupDragOver(items, source, args, valid) }];
     if (items && pointer && boundary && source && divider >= 0) {
       section ??= source.section === "pinned" ? "pinned" : "active";
       // Scroll moves the pointer through the list too. Opening a gap moves only the label.
@@ -200,14 +157,7 @@ export function createSidebarSortingStrategy(input: {
     if (!active || active.kind === "marker" || !over || !rects[0]) return [];
     const target = resolveSidebarDropTarget(items, active.key, sidebarListItemId(over));
     if (!target) return [];
-    // A heading drags its members with it.
     const block: Row[] = [active];
-    if (active.kind === "group") {
-      for (const item of items.slice(activeIndex + 1)) {
-        if (item.kind !== "thread" || item.group !== active.group) break;
-        block.push(item);
-      }
-    }
     const groups: Record<SidebarSection, Row[]> = {
       pinned: [],
       active: [],
@@ -233,21 +183,7 @@ export function createSidebarSortingStrategy(input: {
           cardHeight ??= rects[index]?.height;
         else slimHeight ??= rects[index]?.height;
       }
-      // A heading whose last listed member is leaving has no row after the drop.
-      const emptied =
-        item.kind === "group" &&
-        active.kind === "thread" &&
-        active.group === item.group &&
-        active.section === item.section &&
-        target.group !== item.group &&
-        !items.some(
-          (other) =>
-            other.kind === "thread" &&
-            other !== active &&
-            other.group === item.group &&
-            other.section === item.section,
-        );
-      if (!block.includes(item) && !emptied) groups[item.section].push(item);
+      if (!block.includes(item)) groups[item.section].push(item);
     }
     const scale =
       slimHeight !== undefined ? slimHeight / 36 : (headerScale ?? (cardHeight ?? 82) / 82);
@@ -257,14 +193,7 @@ export function createSidebarSortingStrategy(input: {
     const order = target.section === "settled" ? input.settledOrder : target.rows;
     const ranks = new Map(order.map((key, index) => [key, index]));
     const rank = ranks.get(active.key) ?? Number.POSITIVE_INFINITY;
-    // The settled order has no headings. There, a thread that sorts first in a group goes above it.
-    let index = group.findIndex(
-      (item) =>
-        (ranks.get(item.key) ?? (item.kind === "group" ? -1 : Number.POSITIVE_INFINITY)) > rank,
-    );
-    const heading = group[index - 1];
-    if (target.section === "settled" && heading?.kind === "group" && heading.group !== target.group)
-      index -= 1;
+    let index = group.findIndex((item) => (ranks.get(item.key) ?? Number.POSITIVE_INFINITY) > rank);
     group.splice(
       index < 0 ? group.length : index,
       0,
@@ -282,10 +211,7 @@ export function createSidebarSortingStrategy(input: {
     if (routeKey && settledOrder.includes(routeKey) && !visible.includes(routeKey)) {
       visible.push(routeKey);
     }
-    // The settled order names threads only, so a shelf with group headings keeps its rows as listed.
-    if (!groups.settled.some((item) => item.kind === "group")) {
-      groups.settled = visible.map((key) => ({ kind: "thread", key, section: "settled" }));
-    }
+    groups.settled = visible.map((key) => ({ kind: "thread", key, section: "settled" }));
     const projected: SidebarListItem[] = [];
     const marker = (name: SidebarListMarker) => projected.push({ kind: "marker", marker: name });
     const section = (name: "active" | "settled") => {
@@ -328,11 +254,8 @@ export function createSidebarSortingStrategy(input: {
         // Each boundary cancels the list's 1px gap with a negative margin.
         return (rect?.height ?? 0) - 1;
       }
-      // A group drag shows no drop hints, so its placeholders keep their empty height.
       return item.kind === "marker" && item.marker.endsWith("placeholder")
-        ? active.kind === "group"
-          ? (rect?.height ?? 0)
-          : slimHeight
+        ? slimHeight
         : moved
           ? fallback
           : (rect?.height ?? fallback);

@@ -421,6 +421,7 @@ const make = Effect.gen(function* () {
           input.kind.type === "initial" &&
           Option.isSome(tagService) &&
           isScratchProject(projection.thread, project.value) &&
+          projection.thread.scratchTags?.source !== "manual" &&
           (projection.thread.scratchTags === undefined ||
             projection.thread.scratchTags === null ||
             projection.thread.scratchTags.tagIds.length === 0);

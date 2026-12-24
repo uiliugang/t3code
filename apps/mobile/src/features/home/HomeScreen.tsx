@@ -1,5 +1,3 @@
-import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
-import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
@@ -66,7 +64,6 @@ import {
   useThreadList,
   useThreadListSnoozePresets,
 } from "../threads/useThreadList";
-import { createEditableThreadGroupIdsCache } from "../threads/threadList";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
@@ -81,7 +78,6 @@ import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layout";
 import {
   renderThreadListProjectFolderRow,
-  ThreadListGroupHeader,
   ThreadListPendingRow,
   ThreadListRow,
   ThreadListSettledShelfHeader,
@@ -493,16 +489,11 @@ export function HomeScreen(props: HomeScreenProps) {
     boringSidebarEnabled,
     boringSidebarMultilineRows,
     collapsedProjectFolderKeys,
-    toggledGroupKeys,
-    toggleThreadGroup,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
   } = useThreadListShelfPreferences();
-  const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
-  const listedThreadGroups = readListedThreadGroups(props.threads);
-  const [readEditableThreadGroupIds] = useState(createEditableThreadGroupIdsCache);
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -532,10 +523,6 @@ export function HomeScreen(props: HomeScreenProps) {
     titleRegenerationEnvironmentIds,
   } = listEnvironments;
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
-  const editableThreadGroupIds = readEditableThreadGroupIds(
-    props.threads,
-    rowPermissionsByEnvironmentId,
-  );
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListSnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
@@ -572,7 +559,6 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
-    toggledGroupKeys,
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
@@ -722,30 +708,6 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       );
     }
-    if (item.type === "list-group") {
-      return (
-        <ThreadListGroupHeader
-          heading={item.heading}
-          sharedWakeLabelText={item.sharedWakeLabelText}
-          {...threadGroupHeadingPermissions({
-            heading: item.heading,
-            canOperate: (id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread === true,
-            canTriage: (id) => {
-              const permissions = rowPermissionsByEnvironmentId.get(id);
-              return permissions?.canOperateThread === true || permissions?.triageOnly === true;
-            },
-            pinningEnvironmentIds,
-            settlementEnvironmentIds,
-            snoozeEnvironmentIds,
-          })}
-          snoozePresets={resolvedSnoozePresets.get(item.heading.environmentIds[0]!)}
-          snoozePresetSettings={snoozePresetsByEnvironmentId.get(item.heading.environmentIds[0]!)}
-          actions={props.bulkActions}
-          onToggle={toggleThreadGroup}
-          pane={sidebarSurface ? "sidebar" : "screen"}
-        />
-      );
-    }
     if (item.type === "list-project-folder" || item.type === "list-project-folder-more") {
       return renderThreadListProjectFolderRow({
         item,
@@ -813,12 +775,6 @@ export function HomeScreen(props: HomeScreenProps) {
         onNewThreadOnBranch={props.onNewThreadOnBranch}
         thread={thread}
         variant={item.item.variant}
-        outline={item.item.outline}
-        groupEnd={item.item.groupEnd}
-        groupActive={item.item.groupActive}
-        canGroupThreads={rowPermissions.canGroupThreads}
-        canEditThreadGroup={thread.group ? editableThreadGroupIds.has(thread.group.id) : undefined}
-        threadGroups={listedThreadGroups}
         hasQueuedMessages={item.hasQueuedMessages}
         snoozed={item.item.snoozed}
         pinned={item.item.pinned}
@@ -893,8 +849,6 @@ export function HomeScreen(props: HomeScreenProps) {
 
   // extraData changes invalidate every visible row; put reorder support and the minute clock on items to limit updates.
   const v2ExtraData = {
-    listedThreadGroups,
-    editableThreadGroupIds,
     snoozeMenuLocale,
     activeNewTask,
     projectByKey,

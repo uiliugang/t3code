@@ -342,37 +342,6 @@ describe("useNewThreadHandler", () => {
   });
 });
 
-describe("useNewThreadHandler with a thread group", () => {
-  const projectRef = { environmentId: "environment-ssh", projectId: "project-remote" } as never;
-  const group = { id: "group-1", name: "Launch" };
-
-  it.each([
-    // An ordinary New thread never takes over the group's open draft, nor the reverse.
-    { name: "an ordinary thread from a group draft", open: group, ask: undefined, reuses: false },
-    { name: "a group thread from an ordinary draft", open: undefined, ask: group, reuses: false },
-    {
-      name: "a group thread from another group's draft",
-      open: { ...group, id: "group-2" },
-      ask: group,
-      reuses: false,
-    },
-    { name: "a group thread from that group's draft", open: group, ask: group, reuses: true },
-  ])("$name reuses the open empty draft: $reuses", async ({ open, ask, reuses }) => {
-    testState.reset(null);
-    testState.openEmptyDraft("draft-open", open);
-
-    const opened = await useNewThreadHandler()(projectRef, ask ? { group: ask } : undefined);
-
-    expect(opened?.draftId).toBe(reuses ? "draft-open" : "draft-delayed");
-    expect(testState.draftStore.getDraftSessionByLogicalProjectKey).toHaveBeenLastCalledWith(
-      "remote-project",
-      ask?.id,
-    );
-    const written = testState.draftStore.setLogicalProjectDraftThreadId.mock.lastCall?.[3];
-    expect(written?.group).toEqual(reuses ? undefined : ask);
-  });
-});
-
 describe("default project selection", () => {
   it("prefers the last used project in its environment and falls back when unavailable", () => {
     const projects = [

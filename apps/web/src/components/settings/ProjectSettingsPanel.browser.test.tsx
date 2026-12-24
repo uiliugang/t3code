@@ -463,7 +463,6 @@ describe("project settings permissions", () => {
       "github.com/example/shared-repo",
       scopeProjectRef(remoteId, remoteProject!.id),
       groupDraftId,
-      { group: { id: "release", name: "Release work" } },
     );
     drafts.setPrompt(groupDraftId, "keep this group prompt");
     await using screen = await mountPanel();

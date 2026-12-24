@@ -59,14 +59,8 @@ export type OrderRow = Pick<
   | "unsettledAt"
   | "pinnedAt"
 > &
-  // A group member's move is dated, so it does not drag members created before it.
-  Partial<Pick<EnvironmentThreadShell, "activeOrderAt">> &
-  Partial<Pick<EnvironmentThreadShell, "group">>;
+  Partial<Pick<EnvironmentThreadShell, "activeOrderAt">>;
 
-/**
- * The list keeps a group's members together at its first member's place, so
- * Move up and Move down step over a whole group instead of one of its rows.
- */
 function resolveStep(
   ordered: readonly OrderRow[],
   movedId: string,
@@ -75,39 +69,10 @@ function resolveStep(
 ): { readonly movedId: string; readonly destination: ThreadMoveDestination } | null {
   if (typeof direction !== "string") return { movedId, destination: direction };
   if (index < 0) return null;
-  const groupAt = (at: number) => ordered[at]?.group?.id;
-  const lead = (at: number) => {
-    let start = at;
-    while (groupAt(start) !== undefined && groupAt(start - 1) === groupAt(start)) start -= 1;
-    return start;
-  };
-  const group = groupAt(index);
   if (direction === "up") {
-    if (index === 0) return null;
-    const above = group !== undefined && groupAt(index - 1) === group ? index - 1 : lead(index - 1);
-    const targetId = rowId(ordered[above]!);
-    return above === index - 1
-      ? { movedId, destination: "up" }
-      : { movedId, destination: { targetId, placement: "before" } };
+    return index === 0 ? null : { movedId, destination: "up" };
   }
-  const next = ordered[index + 1];
-  if (next === undefined) return null;
-  if (group !== undefined) {
-    // The group stays at its first member's place: a row moving into the lead takes it.
-    if (groupAt(index + 1) === group)
-      return lead(index) === index
-        ? { movedId: rowId(next), destination: "up" }
-        : { movedId, destination: "down" };
-    return {
-      movedId: rowId(next),
-      destination: { targetId: rowId(ordered[lead(index)]!), placement: "before" },
-    };
-  }
-  let last = index + 1;
-  while (groupAt(last) !== undefined && groupAt(last + 1) === groupAt(last)) last += 1;
-  return last === index + 1
-    ? { movedId, destination: "down" }
-    : { movedId, destination: { targetId: rowId(ordered[last]!), placement: "after" } };
+  return index + 1 >= ordered.length ? null : { movedId, destination: "down" };
 }
 
 export interface PendingThreadOrder {
@@ -132,7 +97,6 @@ function savedOrder(row: OrderRow, section: PendingThreadOrder["section"]) {
   return {
     key: storedKey(row, section),
     anchor: section === "pinned" ? (row.pinnedAt ?? "") : (row.unsettledAt ?? row.createdAt),
-    group: row.group?.id ?? null,
   };
 }
 
@@ -269,16 +233,6 @@ export function computeThreadMoveAvailability(input: {
     }
     return writes > 0 && unwritableWrites === 0;
   };
-  // Steps over a group write other rows, so they are planned in full; groups are few.
-  const grouped = rows.some((row) => row.group);
-  let planGroupStep: ReturnType<typeof createThreadMovePlanner> | undefined;
-  const groupStepAvailable = (movedId: string, index: number, direction: "up" | "down") => {
-    if (!grouped) return null;
-    const step = resolveStep(rows, movedId, direction, index);
-    if (step !== null && step.movedId === movedId && step.destination === direction) return null;
-    planGroupStep ??= createThreadMovePlanner(input);
-    return planGroupStep(movedId, direction) !== null;
-  };
   for (const row of rows) {
     const movedId = rowId(row);
     const denied = { canMoveUp: false, canMoveDown: false };
@@ -292,8 +246,6 @@ export function computeThreadMoveAvailability(input: {
       continue;
     }
     const adjacentAvailable = (towardUp: boolean): boolean => {
-      const viaGroup = groupStepAvailable(movedId, index, towardUp ? "up" : "down");
-      if (viaGroup !== null) return viaGroup;
       const shifted = index + (towardUp ? -1 : 1);
       if (shifted < 0 || shifted >= orderedIds.length) return false;
       const beforeIndex = towardUp ? index - 2 : index + 1;
@@ -350,8 +302,7 @@ export function reconcilePendingThreadOrder(
     const id = rowId(row);
     const before = pending.before.get(id);
     const current = savedOrder(row, pending.section);
-    if (before === undefined || current.anchor !== before.anchor || current.group !== before.group)
-      return null;
+    if (before === undefined || current.anchor !== before.anchor) return null;
     const assigned = pending.assignments.get(id);
     if (assigned !== undefined && current.key === assigned) confirmed.add(id);
     else if (current.key !== before.key || confirmed.has(id)) return null;

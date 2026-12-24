@@ -59,7 +59,6 @@ const CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE = "[CLIENT_SETTINGS]";
 export type WebClientSettingsPatch = ClientSettingsPatch & {
   openThreadsAtLastUserMessage?: boolean;
   sidebarRowLayoutSetAt?: string;
-  sidebarThreadGroupTint?: boolean;
 };
 
 type UnifiedSettingsPatch = ServerSettingsPatch & WebClientSettingsPatch;

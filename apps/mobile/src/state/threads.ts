@@ -77,7 +77,6 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   preserveMovedThreadKeysAtom,
   preserveAllMovedThreadsAtom,
-  threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
 const isLocalDraftThreadAtom = (ref: ScopedThreadRef) => {
   const key = scopedThreadKey(ref.environmentId, ref.threadId);
@@ -173,7 +172,6 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   preserveMovedThreadKeysAtom,
   preserveAllMovedThreadsAtom,
-  threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
 });
 export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
 /** Search lists read the live rows, so a match that arrives while searching shows. */

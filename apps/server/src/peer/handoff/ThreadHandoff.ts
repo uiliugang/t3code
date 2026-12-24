@@ -18,7 +18,6 @@ import {
   type ProjectId,
   resolveWorkspaceCwd,
   type RuntimeMode,
-  type ThreadGroup,
   type ThreadHandoffOption,
   type ThreadHandoffProjectChoice,
   type ThreadId,
@@ -1241,18 +1240,12 @@ const make = Effect.gen(function* () {
         }),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
       };
-      const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
-        forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
-      const group = thread.group;
-      const importThere = group
-        ? importWith({ ...importArgs, group }).pipe(
-            Effect.catchIf(
-              (error) =>
-                refusesArgument(error, "group") && !refusesArgument(error, "subagentBranches"),
-              () => importWith(importArgs),
-            ),
-          )
-        : importWith(importArgs);
+      const importThere = forwarding.call(
+        scope,
+        ProjectToolkit.tools.t3_thread_import,
+        handoff.environmentId,
+        importArgs,
+      );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* setHandoff(
