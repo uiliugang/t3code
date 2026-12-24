@@ -299,6 +299,7 @@ export const make = Effect.gen(function* () {
       threadVisitedTracking: true,
       threadPullRequests: true,
       multiRepositoryWorkspaces: true,
+      repositoryTags: true,
       projectConfigurationImport: true,
       threadPullRequestWatch: true,
       threadPullRequestAutoMerge: true,

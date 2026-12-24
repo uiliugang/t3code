@@ -36,8 +36,10 @@ import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { waitForProject } from "../../state/entities";
 import { projectEnvironment } from "../../state/projects";
+import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { tagDotClassName } from "./tagColors";
@@ -281,11 +283,15 @@ export function RepositoryScopePickerSheet(props: {
         return;
       }
 
+      const targetServerConfig = appAtomRegistry.get(
+        serverEnvironment.configValueAtom(targetEnvironmentId),
+      );
       const createInput = {
         ...workspaceCreateInput({
           projectId: attempt.projectId,
           title,
           roots: flattened.roots,
+          legacyPrimaryRoot: targetServerConfig?.environment.capabilities.repositoryTags !== true,
         }),
         commandId: attempt.commandId,
       };
@@ -362,19 +368,22 @@ export function RepositoryScopePickerSheet(props: {
   return (
     <Sheet title={title} onClose={props.onClose} dismissDisabled={submitting} expanded>
       <View className="flex-1 gap-3 px-4 pb-6 pt-2">
-        <SearchField
-          inputRef={searchInputRef}
-          autoFocus={false}
-          accessibilityLabel={gt`Search repositories`}
-          clearAccessibilityLabel={gt`Clear search`}
-          placeholder={gt`Search repositories`}
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-        />
+        <View className="flex-row">
+          <SearchField
+            inputRef={searchInputRef}
+            autoFocus={false}
+            accessibilityLabel={gt`Search repositories`}
+            clearAccessibilityLabel={gt`Clear search`}
+            placeholder={gt`Search repositories`}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+          />
+        </View>
 
         {props.environments.length > 1 ? (
           <ScrollView
             horizontal
+            className="grow-0 shrink-0"
             showsHorizontalScrollIndicator={false}
             contentContainerClassName="flex-row gap-1.5"
           >
@@ -445,6 +454,7 @@ export function RepositoryScopePickerSheet(props: {
         ) : props.tagRegistry.tags.length > 0 ? (
           <ScrollView
             horizontal
+            className="grow-0 shrink-0"
             showsHorizontalScrollIndicator={false}
             contentContainerClassName="flex-row gap-1.5"
           >

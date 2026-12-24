@@ -30,6 +30,7 @@ import {
   selectProjectGroupingSettings,
   type ProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import { resolveNewThreadEnvMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   readProjects,
@@ -507,8 +508,10 @@ export function resolveDefaultProjectRef(
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
   if (!fallbackReady) return null;
   const liveProjects = projects.filter((project) => project.archivedAt == null);
+  const singleRepoProjects = liveProjects.filter((project) => !isMultiRootProject(project));
+  const preferredProjects = singleRepoProjects.length > 0 ? singleRepoProjects : liveProjects;
   const [firstProject] = orderItemsByPreferredIds({
-    items: liveProjects,
+    items: preferredProjects,
     preferredIds: projectOrder,
     getId: getProjectOrderKey,
     getPreferenceIds: (project) => [

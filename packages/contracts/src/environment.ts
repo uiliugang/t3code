@@ -204,6 +204,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   previewTunnelSetting: Schema.optionalKey(Schema.Boolean),
   threadPullRequests: Schema.optionalKey(Schema.Boolean),
   multiRepositoryWorkspaces: Schema.optionalKey(Schema.Boolean),
+  /** Server supports Repo Tags (`tags.*` RPCs, `thread.setScratchTags`, peerless multi-root workspaces). */
+  repositoryTags: Schema.optionalKey(Schema.Boolean),
   projectConfigurationImport: Schema.optionalKey(Schema.Boolean),
   threadPullRequestWatch: Schema.optionalKey(Schema.Boolean),
   /** Server supports arming a pull request watch that merges when checks pass and settles the thread. */

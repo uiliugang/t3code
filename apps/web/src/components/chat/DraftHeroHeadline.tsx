@@ -10,7 +10,8 @@ import {
 } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
-import { CheckIcon, FolderPlusIcon } from "lucide-react";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
+import { FolderPlusIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 
@@ -64,8 +65,6 @@ import { Button, InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Input } from "../ui/input";
-import { Label } from "../ui/label";
-import { Radio, RadioGroup } from "../ui/radio-group";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
@@ -182,17 +181,36 @@ export function DraftHeroHeadline({
         ) ?? null);
   const activeProjectKey = activeProjectGroup?.projectKey ?? "";
   const isAdhocGroupDraft = (draftSession?.selectedProjectIds?.length ?? 0) >= 2;
+  const derivedAdhocGroupTitle = (() => {
+    if (!isAdhocGroupDraft || !draftSession?.selectedProjectIds) return null;
+    const targetEnvId = draftSession.environmentId ?? activeProjectRef?.environmentId ?? null;
+    if (targetEnvId === null) return null;
+    const titles = draftSession.selectedProjectIds.flatMap((id) => {
+      const candidate = projects.find(
+        (project) => project.environmentId === targetEnvId && project.id === id,
+      );
+      return candidate ? [candidate.title] : [];
+    });
+    if (titles.length < 2) return null;
+    return titles.length === 2
+      ? `${titles[0]!} + ${titles[1]!}`
+      : `${titles[0]!} + ${titles[1]!} +${titles.length - 2}`;
+  })();
   const effectiveProjectTitle =
-    (isAdhocGroupDraft ? draftSession?.groupTitle : undefined) ?? activeProjectTitle;
+    (isAdhocGroupDraft ? (draftSession?.groupTitle ?? derivedAdhocGroupTitle) : undefined) ??
+    activeProjectTitle;
   const hasResolvedProject = effectiveProjectTitle !== null;
   const canChooseProject = pickableGroups.some((group) =>
-    group.memberProjects.some(isPickableProjectMember),
+    group.memberProjects.some(
+      (member) => isPickableProjectMember(member) && !isMultiRootProject(member),
+    ),
   );
   const shouldShowProjectMenu = canChooseProject;
   const menuEntries = hasPopupContent
     ? projectPickerEntries.filter(
         ({ targetProject }) =>
-          !isScratchProject(targetProject, scratchWorkspaceRootFor(targetProject.environmentId)),
+          !isScratchProject(targetProject, scratchWorkspaceRootFor(targetProject.environmentId)) &&
+          !isMultiRootProject(targetProject),
       )
     : [];
   const activeProject =
@@ -207,7 +225,7 @@ export function DraftHeroHeadline({
     ? resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
     : activeProjectTitle;
   const displayProjectTitle =
-    (isAdhocGroupDraft ? draftSession?.groupTitle : undefined) ??
+    (isAdhocGroupDraft ? (draftSession?.groupTitle ?? derivedAdhocGroupTitle) : undefined) ??
     resolvedProjectTitle ??
     activeProjectTitle;
   const scratchTargetEnvironmentId = scratchEnvironmentId(activeProjectRef?.environmentId ?? null);
@@ -406,25 +424,6 @@ export function DraftHeroHeadline({
     stageSelectedProjects([...currentSelected, member]);
   };
 
-  const makePrimaryProject = (projectId: ProjectId) => {
-    if (!selectedEnvironmentId || selectedProjectIdsForDraft.length < 2) return;
-    const envProjectsById = new Map(
-      projects
-        .filter((candidate) => candidate.environmentId === selectedEnvironmentId)
-        .map((candidate) => [candidate.id, candidate] as const),
-    );
-    const currentSelected = selectedProjectIdsForDraft.flatMap((id) => {
-      const found = envProjectsById.get(id);
-      return found ? [found] : [];
-    });
-    const nextPrimary = currentSelected.find((candidate) => candidate.id === projectId);
-    if (!nextPrimary || currentSelected[0]?.id === projectId) return;
-    stageSelectedProjects([
-      nextPrimary,
-      ...currentSelected.filter((candidate) => candidate.id !== projectId),
-    ]);
-  };
-
   const selectedProjectsResolved =
     selectedEnvironmentId === null
       ? []
@@ -604,23 +603,12 @@ export function DraftHeroHeadline({
                 {key === ADD_PROJECT_VALUE ? (
                   <FolderPlusIcon className="size-4 shrink-0" />
                 ) : entry ? (
-                  <span className="relative flex shrink-0">
-                    <ProjectFavicon
-                      project={entry.group}
-                      fallbackProjects={groupIconFallbacks(entry.group.memberProjects, entry.group)}
-                      className="size-4 shrink-0"
-                      defer
-                    />
-                    {selectedProjectIdsForDraft.length > 1 && selected ? (
-                      <span className="pointer-events-none absolute -right-1 -bottom-1 grid size-3 place-items-center rounded-full bg-primary ring-2 ring-popover">
-                        <CheckIcon
-                          className="size-2 text-primary-foreground"
-                          strokeWidth={4}
-                          aria-hidden
-                        />
-                      </span>
-                    ) : null}
-                  </span>
+                  <ProjectFavicon
+                    project={entry.group}
+                    fallbackProjects={groupIconFallbacks(entry.group.memberProjects, entry.group)}
+                    className="size-4 shrink-0"
+                    defer
+                  />
                 ) : null}
                 <SharedTooltipTrigger
                   render={<span className="min-w-0 flex-1 text-sm" />}
@@ -674,24 +662,6 @@ export function DraftHeroHeadline({
         />
         {(pendingSelection || isAdhocGroupDraft) && draftId ? (
           <div className="space-y-2 border-t border-border/70 px-3 py-2.5">
-            <Label>{t("Primary repository")}</Label>
-            <div className="max-h-32 overflow-y-auto">
-              <RadioGroup
-                aria-label={t("Primary repository")}
-                value={selectedProjectIdsForDraft[0] ?? ""}
-                onValueChange={(value) => {
-                  const project = selectedProjectsResolved.find((entry) => entry.id === value);
-                  if (project) makePrimaryProject(project.id);
-                }}
-              >
-                {selectedProjectsResolved.map((project) => (
-                  <Label key={project.id}>
-                    <Radio value={project.id} />
-                    <span className="truncate">{project.title}</span>
-                  </Label>
-                ))}
-              </RadioGroup>
-            </div>
             {selectedProjectIdsForDraft.length > 1 ? (
               <Input
                 size="sm"

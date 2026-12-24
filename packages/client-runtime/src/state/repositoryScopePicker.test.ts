@@ -151,6 +151,13 @@ describe("derivePickerRepositories", () => {
       canonicalKey: null,
       isScratch: true,
     });
+    const offlineScratch = makeProject({
+      env: envGM3,
+      id: "offline-scratch",
+      title: "No project",
+      root: "/Users/me/.t3/scratch",
+      canonicalKey: null,
+    });
     const single = makeProject({
       env: envGM5,
       id: "single",
@@ -162,7 +169,7 @@ describe("derivePickerRepositories", () => {
     expect(isMultiRootProject(single)).toBe(false);
 
     const entries = derivePickerRepositories({
-      projects: [comboProject, scratch, single],
+      projects: [comboProject, scratch, offlineScratch, single],
       tagRegistry: registry,
     });
     expect(entries.map((entry) => entry.repositoryKey)).toEqual(["github.com/org/only-gm5"]);

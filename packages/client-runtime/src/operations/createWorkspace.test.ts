@@ -39,6 +39,11 @@ describe("group creation", () => {
     expect(created.createWorkspaceRootIfMissing).toBe(false);
     expect(created.workspaceConfig?.primaryRootId).toBeUndefined();
     expect(
+      workspaceCreateInput({ ...input, legacyPrimaryRoot: true }).workspaceConfig,
+    ).toMatchObject({
+      primaryRootId: frontend.id,
+    });
+    expect(
       created.workspaceConfig?.roots.map((root) => [root.alias, root.sourcePath, root.description]),
     ).toEqual([
       ["frontend", "/code/frontend/", "Web UI"],

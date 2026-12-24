@@ -453,6 +453,15 @@ describe("TagStore & TagService", () => {
           const peerHttp = HttpClient.make((request, url) =>
             Effect.gen(function* () {
               httpPosts += 1;
+              if (url.origin === "https://env-legacy.peer") {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(JSON.stringify({ error: "Not found" }), {
+                    status: 404,
+                    headers: { "content-type": "application/json" },
+                  }),
+                );
+              }
               const targetEnv = hostToEnv.get(url.origin);
               const targetService = targetEnv ? serviceByEnv.get(targetEnv) : undefined;
               assert.isDefined(targetService);
@@ -573,6 +582,19 @@ describe("TagStore & TagService", () => {
           const postsBeforeReadOnly = httpPosts;
           yield* syncReadOnly.syncWithPeer(readOnlyEnv);
           assert.equal(httpPosts, postsBeforeReadOnly);
+          assert.deepEqual(syncErrors, []);
+
+          // Rolling upgrade check: an un-upgraded peer returning HTTP 404 is skipped cleanly
+          // without polluting peer link error state.
+          const legacyEnv = EnvironmentId.make("env-legacy-404");
+          const syncLegacy = yield* TagSync.TagSync.pipe(
+            Effect.provide(
+              makePeerSyncFor(envA, [{ env: legacyEnv, url: "https://env-legacy.peer" }]),
+            ),
+          );
+          const postsBeforeLegacy = httpPosts;
+          yield* syncLegacy.syncWithPeer(legacyEnv);
+          assert.equal(httpPosts - postsBeforeLegacy, 1);
           assert.deepEqual(syncErrors, []);
         }),
       ),

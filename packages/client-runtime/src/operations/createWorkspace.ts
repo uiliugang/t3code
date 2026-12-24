@@ -53,6 +53,8 @@ export function workspaceCreateInput(input: {
   projectId: ProjectId;
   title: string;
   roots: readonly ProjectWorkspaceRoot[];
+  /** Include legacy `primaryRootId` when targeting a pre-`repositoryTags` server. */
+  legacyPrimaryRoot?: boolean;
 }): CreateProjectInput {
   const error = workspaceCreationError(input);
   if (error) throw new Error(error);
@@ -67,7 +69,10 @@ export function workspaceCreateInput(input: {
     projectId: input.projectId,
     title: input.title.trim(),
     workspaceRoot: roots[0]!.sourcePath,
-    workspaceConfig: { roots },
+    workspaceConfig: {
+      roots,
+      ...(input.legacyPrimaryRoot ? { primaryRootId: roots[0]!.id } : {}),
+    },
     createWorkspaceRootIfMissing: false,
     defaultModelSelection: null,
   };

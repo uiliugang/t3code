@@ -173,5 +173,9 @@ describe("ProjectRepositoriesEditor", () => {
         setupScript: legacySetupScript,
       },
     ]);
+    // Without `capabilities.repositoryTags`, include legacy `primaryRootId` for pre-tag-repo servers.
+    expect(state.update.mock.calls[0]?.[0]?.input.workspaceConfig?.primaryRootId).toBe(
+      state.update.mock.calls[0]?.[0]?.input.workspaceConfig?.roots[0]?.id,
+    );
   });
 });

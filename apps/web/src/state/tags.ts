@@ -1,21 +1,34 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createTagAtoms, type MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
-import { resolveRepositoryKey, type ProjectIconColor } from "@t3tools/contracts";
+import {
+  resolveRepositoryKey,
+  type EnvironmentId,
+  type ProjectIconColor,
+} from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
+import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentSummaries } from "./presentation";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
+import { serverEnvironment } from "./server";
 import { useAtomCommand } from "./use-atom-command";
 
+/** Only subscribe/write tags against servers advertising `capabilities.repositoryTags`. */
+const tagCapableEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
+  get(environmentSummaries.connectedEnvironmentIdsAtom).filter(
+    (environmentId) =>
+      get(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities
+        .repositoryTags === true,
+  ),
+).pipe(Atom.withLabel("web-tag-capable-environment-ids"));
+
 export const tagAtoms = createTagAtoms(connectionAtomRuntime, {
-  connectedEnvironmentIdsAtom: environmentSummaries.connectedEnvironmentIdsAtom,
+  connectedEnvironmentIdsAtom: tagCapableEnvironmentIdsAtom,
   primaryEnvironmentIdAtom,
 });
 
-const mergedTagRegistryAtom = tagAtoms.makeMergedRegistryAtom(
-  environmentSummaries.connectedEnvironmentIdsAtom,
-);
+const mergedTagRegistryAtom = tagAtoms.makeMergedRegistryAtom(tagCapableEnvironmentIdsAtom);
 
 export function useMergedTagRegistry(): MergedTagRegistry {
   return useAtomValue(mergedTagRegistryAtom);

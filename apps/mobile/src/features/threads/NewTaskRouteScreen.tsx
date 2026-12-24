@@ -498,6 +498,8 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         projectId: attempt.projectId,
         title: selection.title,
         roots,
+        legacyPrimaryRoot:
+          serverConfigs.get(environmentId)?.environment.capabilities.repositoryTags !== true,
       }),
       commandId: attempt.commandId,
     };

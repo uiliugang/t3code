@@ -8,6 +8,7 @@ import {
 import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentProject } from "./models.ts";
+import { SCRATCH_PROJECT_TITLE } from "./projectGrouping.ts";
 import { normalizeProjectPathForComparison } from "./projects.ts";
 import { type MergedTagRegistry, resolveActiveCanonicalTagIds } from "./tags.ts";
 
@@ -51,6 +52,18 @@ const compareStrings = (left: string, right: string): number =>
 /** Returns true for any multi-root project, including manually named combinations. */
 export function isMultiRootProject(project: Pick<PickerProject, "workspaceConfig">): boolean {
   return project.workspaceConfig !== undefined && project.workspaceConfig.roots.length >= 2;
+}
+
+/**
+ * Exclude both hydrated scratch projects and cached offline scratch entries whose server config
+ * (`scratchWorkspaceRoot`) has not loaded yet.
+ */
+export function isScratchLikeProject(
+  project: Pick<PickerProject, "isScratch" | "title" | "workspaceRoot" | "repositoryIdentity">,
+): boolean {
+  if (project.isScratch === true) return true;
+  if (project.repositoryIdentity != null || project.title !== SCRATCH_PROJECT_TITLE) return false;
+  return /[\\/]scratch$/i.test(project.workspaceRoot.trim().replace(/[\\/]+$/, ""));
 }
 
 function resolveRepositoryKey(project: PickerProject): string {
@@ -146,7 +159,8 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
       : resolveCanonicalTagId(input.tagFilter, input.tagRegistry.tagsById);
 
   const allSingleRepoProjects = input.projects.filter(
-    (project) => !project.isScratch && project.archivedAt == null && !isMultiRootProject(project),
+    (project) =>
+      !isScratchLikeProject(project) && project.archivedAt == null && !isMultiRootProject(project),
   );
   // Detect same-machine multi-clones from full projects so switching environmentScope keeps keys stable.
   const multiCloneEnvKeys = new Set<string>();

@@ -381,6 +381,7 @@ interface MessagesTimelineProps {
   resolvedTheme: "light" | "dark";
   timestampFormat: TimestampFormat;
   workspaceRoot: string | undefined;
+  workspaceDisplayLabel?: string | null | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
   runs: ReadonlyArray<HandoffTimelineRun>;
   anchorMessageId: MessageId | null;
@@ -502,6 +503,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   resolvedTheme,
   timestampFormat,
   workspaceRoot,
+  workspaceDisplayLabel,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
   anchorMessageId,
@@ -1845,7 +1847,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   if (showsEmptyState) {
-    const workspaceLabel = workspaceRoot?.split(/[\\/]/).findLast(Boolean) ?? null;
+    const workspaceLabel =
+      workspaceDisplayLabel ?? workspaceRoot?.split(/[\\/]/).findLast(Boolean) ?? null;
     const starterChips: ReadonlyArray<{
       readonly symbol: "@" | "$" | "/";
       readonly label: string;

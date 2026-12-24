@@ -43,6 +43,24 @@ const isAuthorizationRejection = (cause: Cause.Cause<unknown>): boolean => {
   return tag === "EnvironmentHttpForbiddenError" || tag === "EnvironmentHttpUnauthorizedError";
 };
 
+const isUnsupportedPeerRoute = (cause: Cause.Cause<unknown>): boolean => {
+  const err = Cause.squash(cause);
+  if (!Predicate.isObject(err)) return false;
+  const record = err as {
+    readonly _tag?: unknown;
+    readonly status?: unknown;
+    readonly response?: { readonly status?: unknown } | undefined;
+  };
+  if (record._tag === "EnvironmentHttpNotFoundError") return true;
+  const status =
+    typeof record.status === "number"
+      ? record.status
+      : typeof record.response?.status === "number"
+        ? record.response.status
+        : null;
+  return status === 404 || status === 405 || status === 501;
+};
+
 export class TagSync extends Context.Service<
   TagSync,
   {
@@ -123,6 +141,11 @@ const make = Effect.gen(function* () {
             peerEnvironmentId,
             cause,
           }).pipe(Effect.as("rejected" as const));
+        }
+        if (isUnsupportedPeerRoute(cause)) {
+          return Effect.logDebug("Peer does not support tag sync route yet; skipping", {
+            peerEnvironmentId,
+          }).pipe(Effect.as("skipped" as const));
         }
         return peerLinks
           .recordOutcome(peerEnvironmentId, { error: Cause.pretty(cause).slice(0, 240) })

@@ -84,6 +84,7 @@ import {
   type TagId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { resolveDraftProjectSelection } from "@t3tools/client-runtime/operations/create-workspace";
 import {
   buildSidebarGroupedSections,
   computeScratchTagDropUpdate,
@@ -189,6 +190,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../state/environments";
 import {
+  readProjects,
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
@@ -4778,6 +4780,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         onOpenChange={(open) => setRepoPickerState((current) => ({ ...current, open }))}
         onConfirm={(selection) => {
           if (isMobile) setOpenMobile(false);
+          if (selection.selectedProjectIds && selection.selectedProjectIds.length >= 2) {
+            const envProjects = readProjects().filter(
+              (candidate) => candidate.environmentId === selection.projectRef.environmentId,
+            );
+            const selectedProjects = selection.selectedProjectIds.flatMap((id) => {
+              const found = envProjects.find((candidate) => candidate.id === id);
+              return found ? [found] : [];
+            });
+            const resolved = resolveDraftProjectSelection(selectedProjects, envProjects);
+            if (resolved?.kind === "existing-group") {
+              void handleNewThread(resolved.projectRef, {
+                envMode: "worktree",
+                initialScratchTagIds: null,
+              });
+              return;
+            }
+            if (resolved?.kind === "adhoc-group") {
+              void handleNewThread(resolved.primaryProjectRef, {
+                logicalProjectKey: resolved.logicalProjectKey,
+                envMode: "worktree",
+                selectedProjectIds: resolved.selectedProjectIds,
+                groupTitle: resolved.title,
+                initialScratchTagIds: null,
+              });
+              return;
+            }
+          }
           void handleNewThread(selection.projectRef, {
             selectedProjectIds: selection.selectedProjectIds,
             initialScratchTagIds: selection.initialScratchTagIds,
