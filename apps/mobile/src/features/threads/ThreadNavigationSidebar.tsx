@@ -61,9 +61,22 @@ import { useWorkspaceState } from "../../state/workspace";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import {
   useThreadListProjectFolders,
+  useThreadListTagGroups,
   useThreadList,
   useThreadListSnoozePresets,
 } from "./useThreadList";
+import {
+  setPendingDraftScratchTagIds,
+  tagEnvironment,
+  useMergedTagRegistry,
+} from "../../state/tags";
+import { createNewTaskDraft } from "../../state/use-composer-drafts";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { RepositoryScopePickerSheet } from "../tags/RepositoryScopePickerSheet";
+import { TagEditorSheet } from "../tags/TagEditorSheet";
+import * as Dialog from "../../components/ui/Dialog";
+import { IsoDateTime, type TagEntity, type TagId } from "@t3tools/contracts";
+import { uuidv4 } from "../../lib/uuid";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { requestThreadMessageJump } from "./threadMessageJump";
@@ -87,6 +100,7 @@ import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColu
 import { useThreadRowLayout, useThreadSwipes } from "./thread-row-layout";
 import {
   renderThreadListProjectFolderRow,
+  renderThreadListTagGroupRow,
   ThreadListPendingRow,
   ThreadListRow,
   ThreadListSettledShelfHeader,
@@ -370,12 +384,24 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     workingShelfExpanded,
     boringSidebarEnabled,
     boringSidebarMultilineRows,
+    sidebarGroupBy,
+    sidebarTagMembershipMode,
+    tagGroupSortOrder,
     collapsedProjectFolderKeys,
+    collapsedTagGroupKeys,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    toggleTagGroup,
+    setSidebarGroupBy,
+    setSidebarTagMembershipMode,
   } = useThreadListShelfPreferences();
+  const tagRegistry = useMergedTagRegistry();
+  const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
+  const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
+  const [pickerTagFilter, setPickerTagFilter] = useState<TagId | null | undefined>(undefined);
+  const [editingTag, setEditingTag] = useState<TagEntity | null>(null);
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -383,11 +409,20 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
-    enabled: boringSidebarEnabled,
+    enabled: sidebarGroupBy === "none" && boringSidebarEnabled,
     projectScopes,
     threads: launchingThreads,
     filterScope: selectedProjectScope,
     collapsedKeys: collapsedProjectFolderKeys,
+    selectedThreadKey,
+  });
+  const { buildGroupedProjection, toggleShowAll: toggleTagGroupShowAll } = useThreadListTagGroups({
+    groupBy: sidebarGroupBy,
+    membershipMode: sidebarTagMembershipMode,
+    tagGroupSortOrder,
+    projects,
+    tagRegistry,
+    collapsedKeys: collapsedTagGroupKeys,
     selectedThreadKey,
   });
   const now = useThreadListNow(threads);
@@ -434,9 +469,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled,
+    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
     workingShelfExpanded,
     projectFolders,
+    buildGroupedProjection,
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
@@ -573,6 +609,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     rowLayout,
     threadSwipes,
     boringSidebarMultilineRows,
+    sidebarGroupBy,
+    sidebarTagMembershipMode,
+    tagRegistry,
   };
   useThreadJumpShortcuts(threadListItems, handleSelectThread, props.onOpenPendingTask);
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
@@ -631,6 +670,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         const thread = item.item.thread;
         const threadKey = scopedThreadKey(thread.environmentId, thread.id);
         const scopeKey = scopedProjectKey(thread.environmentId, thread.projectId);
+        const threadProject = projectByKey.get(scopeKey) ?? null;
         const rowPermissions =
           rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
         return (
@@ -638,6 +678,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             threadSwipes={threadSwipes}
             rowLayout={rowLayout}
             folderRowsMultiline={boringSidebarMultilineRows}
+            isScratchThread={threadProject?.isScratch === true}
             selectionMode={selectionMode}
             multiSelected={selectedThreadKeys.has(threadKey)}
             onStartMultiSelect={startSelection}
@@ -720,6 +761,38 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           />
         );
       }
+      case "list-tag-group":
+      case "list-tag-group-more":
+        return renderThreadListTagGroupRow({
+          item,
+          onToggle: toggleTagGroup,
+          onToggleShowAll: toggleTagGroupShowAll,
+          onNewThreadForTag: (tagId) => setPickerTagFilter(tagId),
+          onTogglePinTag: (tag) => {
+            void updateTag({
+              id: tag.id,
+              pinnedAt: tag.pinnedAt === null ? IsoDateTime.make(new Date().toISOString()) : null,
+            });
+          },
+          onEditTag: (tag) => setEditingTag(tag),
+          onDeleteTag: (tag) => {
+            const boundRepoCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
+            Dialog.confirm({
+              title: gt`Delete tag “${{ name: tag.name }}”?`,
+              message:
+                boundRepoCount > 0
+                  ? gt`This will unbind ${{ count: boundRepoCount }} repositories. Threads and code will not be deleted.`
+                  : gt`Threads and code will not be deleted.`,
+              confirmText: gt`Delete`,
+              cancelText: gt`Cancel`,
+              destructive: true,
+              onConfirm: () => {
+                void deleteTag({ id: tag.id });
+              },
+            });
+          },
+          pane: "sidebar",
+        });
       case "list-project-folder":
       case "list-project-folder-more":
         return renderThreadListProjectFolderRow({
@@ -797,6 +870,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         hiddenProjectKeys,
         onEnvironmentChange: setSelectedEnvironmentId,
         onProjectsChange: setSelectedProjectKeys,
+        viewOptions: {
+          groupBy: sidebarGroupBy,
+          membershipMode: sidebarTagMembershipMode,
+          onGroupByChange: setSidebarGroupBy,
+          onMembershipModeChange: setSidebarTagMembershipMode,
+        },
       }}
       sidebar={{
         width: props.width,
@@ -846,6 +925,65 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         </View>
       ) : null}
     </View>
+  );
+
+  const tagOverlays = (
+    <>
+      {pickerTagFilter !== undefined ? (
+        <RepositoryScopePickerSheet
+          projects={projects}
+          tagRegistry={tagRegistry}
+          environments={environments.map((env) => ({
+            environmentId: env.environmentId,
+            label: env.label,
+            connected: env.connectionState === "connected",
+          }))}
+          initialTagFilter={pickerTagFilter}
+          initialEnvironmentId={options.selectedEnvironmentId}
+          onClose={() => setPickerTagFilter(undefined)}
+          onResolved={(result) => {
+            const draftId =
+              result.initialScratchTagIds !== null && result.initialScratchTagIds.length > 0
+                ? createNewTaskDraft({
+                    environmentId: result.project.environmentId,
+                    projectId: result.project.id,
+                  })
+                : undefined;
+            if (draftId !== undefined && result.initialScratchTagIds !== null) {
+              setPendingDraftScratchTagIds(draftId, result.initialScratchTagIds);
+            }
+            selectDetail({
+              name: "Thread",
+              params: {
+                draft: {
+                  requestId: uuidv4(),
+                  environmentId: String(result.project.environmentId),
+                  projectId: String(result.project.id),
+                  title: result.project.title,
+                  ...(draftId === undefined ? {} : { draftId }),
+                },
+              },
+            });
+          }}
+        />
+      ) : null}
+      {editingTag !== null ? (
+        <TagEditorSheet
+          mode="edit"
+          initialTag={editingTag}
+          existingTags={tagRegistry.allTags}
+          onClose={() => setEditingTag(null)}
+          onSubmit={async ({ name, color }) => {
+            const res = await updateTag({
+              id: editingTag.id,
+              name,
+              color,
+            });
+            return res._tag === "Success";
+          }}
+        />
+      ) : null}
+    </>
   );
 
   if (Platform.OS === "ios") {
@@ -901,6 +1039,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onClearanceChange={setNoticeClearance}
             selectionBar={selectionBar}
           />
+          {tagOverlays}
         </View>
       </>
     );
@@ -968,6 +1107,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         onClearanceChange={setNoticeClearance}
         selectionBar={selectionBar}
       />
+      {tagOverlays}
     </View>
   );
 }

@@ -132,6 +132,55 @@ export function AndroidHomeListFilters(
     ]);
   };
 
+  const viewOptions = props.viewOptions;
+  const viewActions = viewOptions
+    ? [
+        {
+          id: "group:tag",
+          title: gt`Group by tag`,
+          state: viewOptions.groupBy === "tag" ? ("on" as const) : ("off" as const),
+        },
+        {
+          id: "group:repository",
+          title: gt`Group by repository`,
+          state: viewOptions.groupBy === "repository" ? ("on" as const) : ("off" as const),
+        },
+        {
+          id: "group:none",
+          title: gt`No grouping`,
+          state: viewOptions.groupBy === "none" ? ("on" as const) : ("off" as const),
+        },
+        ...(viewOptions.groupBy !== "none"
+          ? [
+              {
+                id: "membership:multi",
+                title: gt`Multi-home`,
+                state: viewOptions.membershipMode === "multi" ? ("on" as const) : ("off" as const),
+              },
+              {
+                id: "membership:single",
+                title: gt`Single-home`,
+                state: viewOptions.membershipMode === "single" ? ("on" as const) : ("off" as const),
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const selectViewOption = (id: string) => {
+    if (!viewOptions) return;
+    if (id === "group:tag") viewOptions.onGroupByChange("tag");
+    else if (id === "group:repository") viewOptions.onGroupByChange("repository");
+    else if (id === "group:none") viewOptions.onGroupByChange("none");
+    else if (id === "membership:multi") viewOptions.onMembershipModeChange("multi");
+    else if (id === "membership:single") viewOptions.onMembershipModeChange("single");
+  };
+  const viewChipLabel =
+    viewOptions?.groupBy === "tag"
+      ? gt`Tags`
+      : viewOptions?.groupBy === "repository"
+        ? gt`Repos`
+        : gt`Flat`;
+
   return (
     <AndroidFilterBar trailing={props.trailing}>
       {useEnvironmentSheet ? (
@@ -204,6 +253,26 @@ export function AndroidHomeListFilters(
           />
         )}
       </AndroidAnchoredMenu>
+      {viewOptions ? (
+        <AndroidAnchoredMenu
+          className="min-w-0 max-w-full shrink"
+          title={gt`Group threads`}
+          actions={viewActions}
+          onPressAction={({ nativeEvent }) => selectViewOption(nativeEvent.event)}
+        >
+          {(open, expanded) => (
+            <AndroidFilterButton
+              label={viewChipLabel}
+              accessibilityLabel={gt`Group threads: ${{ mode: viewChipLabel }}`}
+              active={viewOptions.groupBy !== "none"}
+              expanded={expanded}
+              icon={props.compact ? "tag" : undefined}
+              pill={props.pill}
+              onPress={open}
+            />
+          )}
+        </AndroidAnchoredMenu>
+      ) : null}
     </AndroidFilterBar>
   );
 }

@@ -29,6 +29,9 @@ import {
 import { RowPressable } from "../../components/ui/RowPressable";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
+import { ScratchThreadTagSheet } from "../tags/ScratchThreadTagSheet";
+import { TagGroupHeader } from "../tags/TagGroupHeader";
+import type { TagEntity, TagId } from "@t3tools/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -179,6 +182,8 @@ import type { ThreadContextMenuItemId } from "./threadContextMenuLayout";
 import {
   THREAD_LIST_SETTLED_PAGE_COUNT,
   threadListShowMoreAccessibilityLabel,
+  type ThreadListTagGroupHeaderItem,
+  type ThreadListTagGroupMoreItem,
   resolveThreadListSnoozeGateExpiryMs,
   resolveThreadListSnoozeMenuSelection,
   resolveThreadListSnoozePresets,
@@ -837,6 +842,49 @@ export function renderThreadListProjectFolderRow(input: {
   );
 }
 
+export function renderThreadListTagGroupRow(input: {
+  readonly item: ThreadListTagGroupHeaderItem | ThreadListTagGroupMoreItem;
+  readonly onToggle: (groupKey: string) => void;
+  readonly onToggleShowAll: (groupKey: string) => void;
+  readonly onNewThreadForTag?: ((tagId: TagId) => void) | undefined;
+  readonly onTogglePinTag?: ((tag: TagEntity) => void) | undefined;
+  readonly onEditTag?: ((tag: TagEntity) => void) | undefined;
+  readonly onDeleteTag?: ((tag: TagEntity) => void) | undefined;
+  readonly pane: "screen" | "sidebar";
+}) {
+  if (input.item.type === "list-tag-group-more") {
+    return (
+      <ThreadListProjectFolderMoreRow
+        folderKey={input.item.groupKey}
+        hiddenCount={input.item.hiddenCount}
+        onPress={input.onToggleShowAll}
+        pane={input.pane}
+      />
+    );
+  }
+  return (
+    <TagGroupHeader
+      groupKey={input.item.groupKey}
+      kind={input.item.kind}
+      tag={input.item.tag}
+      tagId={input.item.tagId}
+      repositoryKey={input.item.repositoryKey}
+      label={input.item.label}
+      pinned={input.item.pinned}
+      collapsed={input.item.collapsed}
+      totalCount={input.item.totalCount}
+      dot={input.item.dot}
+      disabled={input.item.disabled}
+      pane={input.pane}
+      onToggle={input.onToggle}
+      onNewThreadForTag={input.onNewThreadForTag}
+      onTogglePinTag={input.onTogglePinTag}
+      onEditTag={input.onEditTag}
+      onDeleteTag={input.onDeleteTag}
+    />
+  );
+}
+
 export const ThreadListShowMoreRow = memo(function ThreadListShowMoreRow(props: {
   readonly pane?: "screen" | "sidebar";
   readonly hiddenCount: number;
@@ -1159,6 +1207,7 @@ export const ThreadListPendingRow = memo(function ThreadListPendingRow(props: {
 export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
+  readonly isScratchThread?: boolean;
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
@@ -1458,12 +1507,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
   const handleSettle = useCallback(() => onSettleThread(thread), [onSettleThread, thread]);
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
+  const [tagSheetOpen, setTagSheetOpen] = useState(false);
   // Recycling changes identity without remounting; clear local UI directly because equality may skip the render closure.
   const rowIdentity = `${thread.environmentId}:${thread.id}`;
   const [boundIdentity, setBoundIdentity] = useState(rowIdentity);
   if (boundIdentity !== rowIdentity) {
     setBoundIdentity(rowIdentity);
     setCustomSnoozeOpen(false);
+    setTagSheetOpen(false);
   }
   const handleSnooze = useCallback(
     (snoozedUntil: string) => onSnoozeThread(thread, snoozedUntil),
@@ -1761,6 +1812,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             attributes: { disabled: !threadCanArchive(thread.runtime) },
           }
         : undefined,
+      "change-tags":
+        props.isScratchThread === true && canOperateThread
+          ? {
+              id: "change-tags",
+              title: gt`Change tags…`,
+              image: "tag",
+            }
+          : undefined,
       "regenerate-title": titleRegenerationMenuItem,
       "copy-thread-id": { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
       arrange: arrangeAction,
@@ -1776,6 +1835,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     botMenuItems,
     canContinueElsewhere,
     canMoveWorkspace,
+    canOperateThread,
     canShareWithGuest,
     canTurnIntoProject,
     canUnsettle,
@@ -1784,6 +1844,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     menuLayout,
     onStartMultiSelect,
     pinMenuItems,
+    props.isScratchThread,
     props.settlementSupported,
     reorderMenuItems,
     snoozePresetActions,
@@ -1883,6 +1944,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "rename") handleRename();
       if (nativeEvent.event === "regenerate-title") handleRegenerateTitle();
       if (nativeEvent.event === "turn-into-project") void turnThreadIntoProject(thread);
+      if (nativeEvent.event === "change-tags") {
+        setTagSheetOpen(true);
+        return;
+      }
       if (nativeEvent.event === "mark-unread") {
         void markThreadUnread({
           environmentId: thread.environmentId,
@@ -2636,6 +2701,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     <View collapsable={false}>
       {customSnoozeOpen && (
         <CustomSnoozeSheet onClose={() => setCustomSnoozeOpen(false)} onSnooze={handleSnooze} />
+      )}
+      {tagSheetOpen && (
+        <ScratchThreadTagSheet thread={thread} onClose={() => setTagSheetOpen(false)} />
       )}
       {!primaryAction ? (
         <View style={swipeContainerStyle}>{withMenu(() => {})}</View>

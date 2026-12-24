@@ -1,4 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  DEFAULT_SIDEBAR_GROUP_BY,
+  DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE,
+  type SidebarGroupBy,
+  type SidebarTagMembershipMode,
+} from "@t3tools/contracts/settings";
 import { AsyncResult } from "effect/reactivity";
 import { useMemo } from "react";
 
@@ -19,6 +25,16 @@ export function useThreadListShelfPreferences() {
   const boringSidebarEnabled = loaded && preferencesResult.value.boringSidebarEnabled === true;
   const boringSidebarMultilineRows =
     !loaded || preferencesResult.value.boringSidebarMultilineRows !== false;
+  const sidebarGroupBy: SidebarGroupBy = loaded
+    ? (preferencesResult.value.sidebarGroupBy ??
+      (preferencesResult.value.boringSidebarEnabled === false ? "none" : DEFAULT_SIDEBAR_GROUP_BY))
+    : DEFAULT_SIDEBAR_GROUP_BY;
+  const sidebarTagMembershipMode: SidebarTagMembershipMode = loaded
+    ? (preferencesResult.value.sidebarTagMembershipMode ?? DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE)
+    : DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE;
+  const tagGroupSortOrder: "sort_order" | "recent_activity" = loaded
+    ? (preferencesResult.value.threadListTagGroupSortOrder ?? "sort_order")
+    : "sort_order";
   const collapsedFolders = loaded
     ? preferencesResult.value.threadListCollapsedProjectFolders
     : null;
@@ -26,6 +42,8 @@ export function useThreadListShelfPreferences() {
     () => new Set(collapsedFolders ?? []),
     [collapsedFolders],
   );
+  const collapsedTags = loaded ? preferencesResult.value.threadListCollapsedTagGroups : null;
+  const collapsedTagGroupKeys = useMemo(() => new Set(collapsedTags ?? []), [collapsedTags]);
 
   // Transforms read optimistic state so same-frame presses toggle twice.
   const toggleSnoozedShelf = () => {
@@ -62,6 +80,31 @@ export function useThreadListShelfPreferences() {
       },
     });
   };
+  const toggleTagGroup = (groupKey: string) => {
+    if (!loaded) return;
+    void savePreferences({
+      transform: (current) => {
+        const next = new Set(current.threadListCollapsedTagGroups ?? []);
+        if (!next.delete(groupKey)) next.add(groupKey);
+        return { threadListCollapsedTagGroups: [...next] };
+      },
+    });
+  };
+  const setSidebarGroupBy = (groupBy: SidebarGroupBy) => {
+    if (!loaded) return;
+    void savePreferences({
+      sidebarGroupBy: groupBy,
+      boringSidebarEnabled: groupBy !== "none",
+    });
+  };
+  const setSidebarTagMembershipMode = (mode: SidebarTagMembershipMode) => {
+    if (!loaded) return;
+    void savePreferences({ sidebarTagMembershipMode: mode });
+  };
+  const setTagGroupSortOrder = (order: "sort_order" | "recent_activity") => {
+    if (!loaded) return;
+    void savePreferences({ threadListTagGroupSortOrder: order });
+  };
 
   return {
     loaded,
@@ -71,10 +114,18 @@ export function useThreadListShelfPreferences() {
     workingShelfExpanded,
     boringSidebarEnabled,
     boringSidebarMultilineRows,
+    sidebarGroupBy,
+    sidebarTagMembershipMode,
+    tagGroupSortOrder,
     collapsedProjectFolderKeys,
+    collapsedTagGroupKeys,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    toggleTagGroup,
+    setSidebarGroupBy,
+    setSidebarTagMembershipMode,
+    setTagGroupSortOrder,
   } as const;
 }

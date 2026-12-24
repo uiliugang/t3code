@@ -54,7 +54,13 @@ import {
   resolveThreadActivityTimestamp,
   sortPinnedThreadsByOrderKey,
 } from "@t3tools/client-runtime/state/thread-sort";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type {
+  SidebarGroupDot,
+  SidebarGroupKind,
+  SidebarGroupSection,
+  SidebarGroupedProjection,
+} from "@t3tools/client-runtime/state/sidebar-tag-projection";
+import type { EnvironmentId, ProjectId, TagEntity, TagId } from "@t3tools/contracts";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 
 import type { ThreadMoveAvailability } from "./threadOrder";
@@ -396,11 +402,24 @@ export interface ThreadListItem {
   readonly pinned: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
+  readonly occurrenceKey?: string;
+  readonly sourceTagId?: TagId | null;
+  readonly secondaryTagIds?: ReadonlyArray<TagId>;
+  readonly repositoryKeys?: ReadonlyArray<string>;
+}
+
+export interface ThreadListTagGroupSectionLayout {
+  readonly section: SidebarGroupSection<EnvironmentThreadShell>;
+  readonly startIndex: number;
+  readonly visibleCount: number;
 }
 
 export interface ThreadListLayout {
   readonly items: ThreadListItem[];
   readonly projectFolders?: ReadonlyArray<ThreadListProjectFolder> | null;
+  readonly tagGroupSections?: ReadonlyArray<ThreadListTagGroupSectionLayout> | null;
+  readonly dedupedUnreadCount?: number;
+  readonly dedupedAttentionCount?: number;
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
@@ -464,11 +483,36 @@ export interface ThreadListSettledShelfListItem {
   readonly disabled: boolean;
 }
 
+export interface ThreadListTagGroupHeaderItem {
+  readonly type: "list-tag-group";
+  readonly key: string;
+  readonly groupKey: string;
+  readonly kind: SidebarGroupKind;
+  readonly tagId: TagId | null;
+  readonly tag: TagEntity | null;
+  readonly repositoryKey: string | null;
+  readonly label: string;
+  readonly pinned: boolean;
+  readonly collapsed: boolean;
+  readonly totalCount: number;
+  readonly dot: SidebarGroupDot | null;
+  readonly disabled: boolean;
+}
+
+export interface ThreadListTagGroupMoreItem {
+  readonly type: "list-tag-group-more";
+  readonly key: string;
+  readonly groupKey: string;
+  readonly hiddenCount: number;
+}
+
 export type ThreadListRowItem =
   | ThreadListThreadRow
   | ThreadListPendingListItem
   | ThreadListProjectFolderListItem
   | ThreadListProjectFolderMoreListItem
+  | ThreadListTagGroupHeaderItem
+  | ThreadListTagGroupMoreItem
   | ThreadListWorkingShelfListItem
   | ThreadListSnoozedShelfListItem
   | ThreadListSettledShelfListItem;
@@ -479,6 +523,8 @@ export function isThreadListRowItem(value: { readonly type: string }): value is 
     value.type === "list-pending" ||
     value.type === "list-project-folder" ||
     value.type === "list-project-folder-more" ||
+    value.type === "list-tag-group" ||
+    value.type === "list-tag-group-more" ||
     value.type === "list-working-shelf" ||
     value.type === "list-snoozed-shelf" ||
     value.type === "list-settled-shelf"
@@ -520,6 +566,29 @@ export function threadListRowsAreEqual(
     case "list-project-folder":
     case "list-project-folder-more":
       return projectFolderListItemsAreEqual(previous, item);
+    case "list-tag-group":
+      return (
+        previous.type === "list-tag-group" &&
+        previous.key === item.key &&
+        previous.groupKey === item.groupKey &&
+        previous.kind === item.kind &&
+        previous.tagId === item.tagId &&
+        previous.tag === item.tag &&
+        previous.repositoryKey === item.repositoryKey &&
+        previous.label === item.label &&
+        previous.pinned === item.pinned &&
+        previous.collapsed === item.collapsed &&
+        previous.totalCount === item.totalCount &&
+        previous.dot === item.dot &&
+        previous.disabled === item.disabled
+      );
+    case "list-tag-group-more":
+      return (
+        previous.type === "list-tag-group-more" &&
+        previous.key === item.key &&
+        previous.groupKey === item.groupKey &&
+        previous.hiddenCount === item.hiddenCount
+      );
     case "list-working-shelf":
       return (
         previous.type === "list-working-shelf" &&
@@ -571,6 +640,7 @@ export function buildThreadListRowItems(input: {
   readonly items: ReadonlyArray<ThreadListItem>;
   readonly pendingTasks: ReadonlyArray<PendingNewTask>;
   readonly projectFolders?: ThreadListLayout["projectFolders"];
+  readonly tagGroupSections?: ThreadListLayout["tagGroupSections"];
   readonly workingCount?: number;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
@@ -617,7 +687,7 @@ export function buildThreadListRowItems(input: {
           input.activeReorderEnvironmentIds?.has(item.thread.environmentId) === true);
     return {
       type: "list-thread",
-      key: `list-thread:${item.thread.environmentId}:${item.thread.id}`,
+      key: item.occurrenceKey ?? `list-thread:${item.thread.environmentId}:${item.thread.id}`,
       item,
       snoozeWakeLabelText,
       timeLabel: resolveThreadListItemTimeLabel(item, snoozeWakeLabelText !== undefined, resolve),
@@ -648,18 +718,53 @@ export function buildThreadListRowItems(input: {
   const activeEnd = workingShelfHeaderIndex ?? workingEnd;
   const shelfDisabled = input.shelfPreferencesLoading === true;
   const folders = input.projectFolders;
-  const pinnedEnd = folders?.[0]?.startIndex ?? activeEnd;
-  const result: ThreadListRowItem[] = [
-    ...pendingItems,
-    ...(folders != null
-      ? [
-          ...threadItems.slice(0, pinnedEnd),
-          ...spliceProjectFolderListItems(threadItems, activeEnd, folders, shelfDisabled).slice(
-            pinnedEnd,
-          ),
-        ]
-      : threadItems.slice(0, activeEnd)),
-  ];
+  const tagGroups = input.tagGroupSections;
+  let groupedActiveRows: ThreadListRowItem[];
+  if (tagGroups != null) {
+    const pinnedEnd = tagGroups[0]?.startIndex ?? activeEnd;
+    const rows: ThreadListRowItem[] = threadItems.slice(0, pinnedEnd);
+    for (const entry of tagGroups) {
+      const { section } = entry;
+      rows.push({
+        type: "list-tag-group",
+        key: `list-tag-group:${section.key}`,
+        groupKey: section.key,
+        kind: section.kind,
+        tagId: section.tagId,
+        tag: section.tag,
+        repositoryKey: section.repositoryKey,
+        label: section.label,
+        pinned: section.pinned,
+        collapsed: section.collapsed,
+        totalCount: section.totalCount,
+        dot: section.dot,
+        disabled: shelfDisabled,
+      });
+      if (!section.collapsed && entry.visibleCount > 0) {
+        rows.push(...threadItems.slice(entry.startIndex, entry.startIndex + entry.visibleCount));
+      }
+      if (!section.collapsed && (section.hiddenCount > 0 || section.canShowLess)) {
+        rows.push({
+          type: "list-tag-group-more",
+          key: `list-tag-group-more:${section.key}`,
+          groupKey: section.key,
+          hiddenCount: section.hiddenCount,
+        });
+      }
+    }
+    groupedActiveRows = rows;
+  } else if (folders != null) {
+    const pinnedEnd = folders[0]?.startIndex ?? activeEnd;
+    groupedActiveRows = [
+      ...threadItems.slice(0, pinnedEnd),
+      ...spliceProjectFolderListItems(threadItems, activeEnd, folders, shelfDisabled).slice(
+        pinnedEnd,
+      ),
+    ];
+  } else {
+    groupedActiveRows = threadItems.slice(0, activeEnd);
+  }
+  const result: ThreadListRowItem[] = [...pendingItems, ...groupedActiveRows];
   if (workingShelfHeaderIndex !== null && workingCount > 0) {
     result.push({
       type: "list-working-shelf",
@@ -721,6 +826,11 @@ export function buildThreadListItems(input: {
   readonly workingShelfEnabled?: boolean;
   readonly workingShelfExpanded?: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
+  readonly buildGroupedProjection?:
+    | ((
+        activeThreads: ReadonlyArray<EnvironmentThreadShell>,
+      ) => SidebarGroupedProjection<EnvironmentThreadShell>)
+    | null;
   readonly isWorking?: (thread: EnvironmentThreadShell) => boolean;
   readonly inboxReturnAt?: (thread: EnvironmentThreadShell) => number | undefined;
   readonly snoozedShelfExpanded?: boolean;
@@ -748,7 +858,9 @@ export function buildThreadListItems(input: {
     ? new Set(input.projectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`))
     : null;
   const projectFolders = input.projectFolders ?? null;
-  const workingShelfEnabled = input.workingShelfEnabled === true && projectFolders === null;
+  const buildGroupedProjection = input.buildGroupedProjection ?? null;
+  const usesGroupedActive = buildGroupedProjection !== null || projectFolders !== null;
+  const workingShelfEnabled = input.workingShelfEnabled === true && !usesGroupedActive;
   const partition = partitionThreadList({
     threads: input.threads,
     now,
@@ -757,7 +869,7 @@ export function buildThreadListItems(input: {
     delegatedUnderParent: input.delegatedUnderParent,
     queuedThreadKeys: input.queuedThreadKeys?.size ? input.queuedThreadKeys : undefined,
     workingShelfEnabled,
-    sortActiveBySend: projectFolders !== null,
+    sortActiveBySend: usesGroupedActive,
     isWorking: input.isWorking,
     inboxReturnAt: input.inboxReturnAt,
     sortSettled: sortSettledThreadsReusingLast,
@@ -820,7 +932,7 @@ export function buildThreadListItems(input: {
 
   const orderedPinned = applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending);
   const orderedActive =
-    projectFolders !== null || workingShelfEnabled
+    usesGroupedActive || workingShelfEnabled
       ? partition.activeThreads
       : applyPendingThreadOrder(partition.activeThreads, "active", pending);
   const selectedThreadKey = input.selectedThreadKey ?? null;
@@ -854,8 +966,11 @@ export function buildThreadListItems(input: {
     }
   };
   push(orderedPinned, { variant: "card", snoozed: false, pinned: true });
+  const groupedProjection =
+    buildGroupedProjection === null ? null : buildGroupedProjection(orderedActive);
+  let tagGroupSections: ThreadListTagGroupSectionLayout[] | null = null;
   const builtFolders =
-    projectFolders === null
+    groupedProjection !== null || projectFolders === null
       ? null
       : buildProjectFolderSections({
           projectFolders,
@@ -863,7 +978,30 @@ export function buildThreadListItems(input: {
           startIndex: items.length,
           selectedThreadKey,
         });
-  if (builtFolders) {
+  if (groupedProjection !== null) {
+    tagGroupSections = [];
+    for (const section of groupedProjection.sections) {
+      const startIndex = items.length;
+      const visibleCount = section.collapsed ? 0 : section.visibleEntries.length;
+      if (!section.collapsed) {
+        for (const entry of section.visibleEntries) {
+          items.push({
+            thread: entry.thread,
+            variant: "folder",
+            snoozed: false,
+            pinned: false,
+            wokeAt: resolveThreadListWokeAt(entry.thread, { now }),
+            isLast: false,
+            occurrenceKey: entry.occurrenceKey,
+            sourceTagId: entry.sourceTagId,
+            secondaryTagIds: entry.secondaryTagIds,
+            repositoryKeys: entry.repositoryKeys,
+          });
+        }
+      }
+      tagGroupSections.push({ section, startIndex, visibleCount });
+    }
+  } else if (builtFolders) {
     push(builtFolders.visibleThreads, {
       variant: "folder",
       snoozed: false,
@@ -885,6 +1023,13 @@ export function buildThreadListItems(input: {
   return {
     items,
     projectFolders: builtFolders?.folders ?? null,
+    tagGroupSections,
+    ...(groupedProjection === null
+      ? {}
+      : {
+          dedupedUnreadCount: groupedProjection.dedupedUnreadCount,
+          dedupedAttentionCount: groupedProjection.dedupedAttentionCount,
+        }),
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,
     workingCount: shelves.workingCount,

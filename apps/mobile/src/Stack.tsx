@@ -171,6 +171,7 @@ import {
 } from "./features/settings/SettingsOpenSourceLicensesRouteScreen";
 import { SettingsProjectGroupingRouteScreen } from "./features/settings/SettingsProjectGroupingRouteScreen";
 import { SettingsProjectOverviewRouteScreen } from "./features/settings/SettingsProjectOverviewRouteScreen";
+import { SettingsTagsAndRepositoriesRouteScreen } from "./features/settings/SettingsTagsAndRepositoriesRouteScreen";
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import {
   UsageSourceAccountScreen,
@@ -245,6 +246,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsOrganization: msg("General"),
   SettingsLanguage: msg("Language"),
   SettingsProjectOverview: msg("Projects"),
+  SettingsTagsAndRepositories: msg("Tags & Repositories"),
   SettingsKeyboard: msg("Keyboard"),
   SettingsVoice: msg("Voice"),
   SettingsVoiceAdvanced: msg("Advanced"),
@@ -483,6 +485,11 @@ const SETTINGS_SCREENS = {
   SettingsProjectOverview: createNativeStackScreen({
     screen: SettingsProjectOverviewRouteScreen,
     linking: "settings/project",
+    options: settingsPage(),
+  }),
+  SettingsTagsAndRepositories: createNativeStackScreen({
+    screen: SettingsTagsAndRepositoriesRouteScreen,
+    linking: "settings/tags",
     options: settingsPage(),
   }),
   SettingsKeyboard: createNativeStackScreen({

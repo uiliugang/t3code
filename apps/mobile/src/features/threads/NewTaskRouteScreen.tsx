@@ -22,7 +22,18 @@ import {
 import { isScratchProject, type CreateProjectInput } from "@t3tools/client-runtime/state/projects";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-workspace";
-import { AuthOrchestrationOperateScope, CommandId, ProjectId } from "@t3tools/contracts";
+import {
+  isMultiRootProject,
+  resolveNewThreadTagIntent,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
+import { resolveActiveCanonicalTagIds } from "@t3tools/client-runtime/state/tags";
+import {
+  AuthOrchestrationOperateScope,
+  CommandId,
+  ProjectId,
+  repositoryGroupingKeyOf,
+  TagId,
+} from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import {
   isAtomCommandInterrupted,
@@ -48,7 +59,12 @@ import { projectEnvironment } from "../../state/projects";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { uuidv4 } from "../../lib/uuid";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { retargetSavedNewTaskDraft, useComposerDraft } from "../../state/use-composer-drafts";
+import {
+  createNewTaskDraft,
+  retargetSavedNewTaskDraft,
+  useComposerDraft,
+} from "../../state/use-composer-drafts";
+import { setPendingDraftScratchTagIds, useMergedTagRegistry } from "../../state/tags";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
 import type { WorkspaceState } from "../../state/workspaceModel";
 import type { MessageResolver } from "../../i18n/messages";
@@ -72,6 +88,7 @@ type NewTaskRouteParams = {
   readonly incomingShareId?: string | string[];
   /** An existing draft whose project is gone; the chosen project takes it over. */
   readonly draftId?: string | string[];
+  readonly initialTagFilter?: string | string[];
   readonly prompt?: string | string[];
   readonly repo?: string | string[];
   readonly pr?: string | string[];
@@ -194,8 +211,19 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const gt = useGT();
   const m = useMessages();
   const projects = useProjects();
+  const tagRegistry = useMergedTagRegistry();
   const [searchText, setSearchText] = useState("");
   const [choosingMultiple, setChoosingMultiple] = useState(false);
+  const [showAllRepositories, setShowAllRepositories] = useState(false);
+  const rawInitialTagFilter = Array.isArray(route.params?.initialTagFilter)
+    ? route.params.initialTagFilter[0]
+    : route.params?.initialTagFilter;
+  const initialTagFilter =
+    rawInitialTagFilter && rawInitialTagFilter.trim().length > 0
+      ? TagId.make(rawInitialTagFilter.trim())
+      : null;
+  const initialTag =
+    initialTagFilter !== null ? (tagRegistry.activeTagsById.get(initialTagFilter) ?? null) : null;
   const flow = useNewTaskFlow();
   const { projectScopes, selectedEnvironmentId, setProject } = flow;
   const { state: catalogState } = useWorkspaceState();
@@ -249,12 +277,31 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const screenTitle = incomingShare ? gt`Start a task` : gt`Choose project`;
   const projectEmptyState = deriveProjectEmptyState(catalogState, m);
   const serverConfigs = useServerConfigs();
-  const rawListScopes = pickableProjectGroups(projectScopes).filter(
-    (scope) =>
-      !scope.projects.every((project) =>
+  const rawListScopes = pickableProjectGroups(projectScopes).filter((scope) => {
+    if (
+      scope.projects.every((project) =>
         isScratchProject(project, serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot),
-      ),
-  );
+      )
+    ) {
+      return false;
+    }
+    if (isMultiRootProject(scope.representative)) {
+      return false;
+    }
+    if (initialTagFilter !== null && !showAllRepositories) {
+      const repoKey = scope.representative.repositoryIdentity
+        ? repositoryGroupingKeyOf(scope.representative.repositoryIdentity)
+        : `folder:${scope.representative.environmentId}:${normalizeProjectPathForComparison(scope.representative.workspaceRoot)}`;
+      const tagIds = resolveActiveCanonicalTagIds(
+        tagRegistry.tagIdsByRepositoryKey.get(repoKey) ?? [],
+        tagRegistry,
+      );
+      if (!tagIds.includes(initialTagFilter)) {
+        return false;
+      }
+    }
+    return true;
+  });
   const listScopes =
     lockedEnvironmentId === null
       ? rawListScopes
@@ -334,7 +381,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   }, []);
   useFocusEffect(useCallback(() => cancelPendingScratch, [cancelPendingScratch]));
 
-  async function selectProject(project: EnvironmentProject, signal?: AbortSignal): Promise<void> {
+  async function selectProject(
+    project: EnvironmentProject,
+    signal?: AbortSignal,
+    options?: { readonly isScratch?: boolean },
+  ): Promise<void> {
     if (incomingShare?.destination && !reservedDestinationProject) {
       try {
         await releaseShareReservation(incomingShare.id, incomingShare.destination);
@@ -348,6 +399,10 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       }
       if (signal?.aborted) return;
     }
+    const { initialScratchTagIds } = resolveNewThreadTagIntent({
+      initialTagFilter,
+      selectedRepoCount: options?.isScratch ? 0 : 1,
+    });
     const root = navigation.getState()?.routeNames.includes("NewTaskProject")
       ? navigation
       : navigation.getParent();
@@ -375,7 +430,17 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       Dialog.alert(gt`Could not change project`, gt`Saved drafts could not be loaded. Try again.`);
       return;
     }
-    const draftId = retargeted ? routeDraftId : undefined;
+    let draftId = retargeted ? routeDraftId : undefined;
+    if (initialScratchTagIds !== null && initialScratchTagIds.length > 0 && options?.isScratch) {
+      const targetDraftId =
+        draftId ??
+        createNewTaskDraft({
+          environmentId: project.environmentId,
+          projectId: project.id,
+        });
+      setPendingDraftScratchTagIds(targetDraftId, initialScratchTagIds);
+      draftId = targetDraftId;
+    }
     selectDetail({
       name: "Thread",
       params: {
@@ -460,7 +525,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       }
       return;
     }
-    await selectProject(result.value, request.signal);
+    await selectProject(result.value, request.signal, { isScratch: true });
     if (pendingScratchRef.current === request) pendingScratchRef.current = null;
   }
 
@@ -548,6 +613,27 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               <Text textRole="footnote" className="text-foreground-muted">
                 {gt`Machine is locked while this draft contains saved secrets. Remove them to switch machines.`}
               </Text>
+            </View>
+          ) : null}
+          {initialTagFilter !== null ? (
+            <View className="flex-row items-center justify-between gap-2 rounded-xl bg-grouped-card px-4 py-2.5">
+              <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
+                {showAllRepositories
+                  ? gt`Showing all single repositories`
+                  : gt`Filtered by #${{ tag: initialTag?.name ?? initialTagFilter }}`}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  showAllRepositories ? gt`Show tagged only` : gt`Show all repositories`
+                }
+                onPress={() => setShowAllRepositories((current) => !current)}
+                className="rounded-lg border border-border px-2.5 py-1"
+              >
+                <Text className="text-xs font-t3-medium text-foreground">
+                  {showAllRepositories ? gt`Show tagged only` : gt`Show all repositories`}
+                </Text>
+              </Pressable>
             </View>
           ) : null}
           {combinableProjects.length > 0 ? (
