@@ -261,6 +261,7 @@ function AboutVersionSection() {
   const updateState = useDesktopUpdateState();
   const [switchChannel, setSwitchChannel] = useState<DesktopUpdateChannel | null>(null);
   const [isUpdateActionPending, setIsUpdateActionPending] = useState(false);
+  const [isAutoInstallPending, setIsAutoInstallPending] = useState(false);
   const { environments } = useEnvironments();
   const sessionStates = useAtomValue(
     environmentSessionStatesAtom(
@@ -403,6 +404,36 @@ function AboutVersionSection() {
     );
   const manualDownload =
     updatesDenial === undefined && (!hasDesktopBridge || updateState?.status === "disabled");
+  const autoInstallSupported =
+    hasDesktopBridge && typeof window.desktopBridge?.setAutoInstallUpdates === "function";
+  const autoInstallEnabled = updateState?.autoInstall === true;
+  const autoInstallDisabled =
+    isAutoInstallPending ||
+    updatesDenial !== undefined ||
+    updateState === null ||
+    !updateState.enabled ||
+    switchChannel !== null ||
+    updateRun !== null;
+
+  const handleAutoInstallChange = (checked: boolean) => {
+    const setAutoInstallUpdates = window.desktopBridge?.setAutoInstallUpdates;
+    if (typeof setAutoInstallUpdates !== "function" || isAutoInstallPending) return;
+    setIsAutoInstallPending(true);
+    void setAutoInstallUpdates(checked)
+      .catch((error: unknown) => {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not update automatic updates setting`,
+            description:
+              error instanceof Error
+                ? (thrownErrorMessage(error, messages) ?? error.message)
+                : gt`Failed to save automatic updates preference.`,
+          }),
+        );
+      })
+      .finally(() => setIsAutoInstallPending(false));
+  };
 
   return (
     <>
@@ -547,6 +578,26 @@ function AboutVersionSection() {
                 </SelectItem>
               </SelectPopup>
             </Select>
+          }
+        />
+      ) : null}
+      {autoInstallSupported ? (
+        <SettingsRow
+          {...setting("auto-install-updates")}
+          description={
+            disabledReason ??
+            (updateState?.enabled === false
+              ? messages(manualUpdateGuidance)
+              : gt`Automatically download and install the latest version on the current update track.`)
+          }
+          managed={updatesDenial}
+          control={
+            <Switch
+              checked={autoInstallEnabled}
+              disabled={autoInstallDisabled}
+              onCheckedChange={(checked) => handleAutoInstallChange(Boolean(checked))}
+              aria-label={gt`Automatic updates`}
+            />
           }
         />
       ) : null}

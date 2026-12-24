@@ -338,6 +338,9 @@ const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input:
 const MacSigningConfig = Config.all({
   identity: Config.String("T3CODE_CLI_MAC_SIGN_IDENTITY").pipe(Config.option),
   selfSigned: Config.Boolean("T3CODE_CLI_MAC_SELF_SIGNED").pipe(Config.withDefault(false)),
+  appleDevelopment: Config.Boolean("T3CODE_CLI_MAC_APPLE_DEVELOPMENT").pipe(
+    Config.withDefault(false),
+  ),
   // oxlint-disable-next-line t3code/prefer-redacted-config -- not the key: notarytool's --key takes the path of the .p8 file
   appleApiKey: Config.String("APPLE_API_KEY").pipe(Config.option),
   appleApiKeyId: Config.String("APPLE_API_KEY_ID").pipe(Config.option),
@@ -366,14 +369,15 @@ const resolveNotaryCredentials = Effect.fn("resolveNotaryCredentials")(function*
   const signing = yield* MacSigningConfig;
   const identity = Option.getOrUndefined(signing.identity)?.trim() || "-";
   const selfSigned = signing.selfSigned && identity !== "-";
+  const appleDevelopment = signing.appleDevelopment && !selfSigned && identity !== "-";
   const key = Option.getOrUndefined(signing.appleApiKey);
   const keyId = Option.getOrUndefined(signing.appleApiKeyId);
   const issuer = Option.getOrUndefined(signing.appleApiIssuer);
   const credentials =
-    identity !== "-" && !selfSigned && key && keyId && issuer
+    identity !== "-" && !selfSigned && !appleDevelopment && key && keyId && issuer
       ? Option.some(["--key", key, "--key-id", keyId, "--issuer", issuer])
       : Option.none<ReadonlyArray<string>>();
-  return { identity, selfSigned, credentials };
+  return { identity, selfSigned, appleDevelopment, credentials };
 });
 
 const notarytool = Effect.fn("notarytool")(function* (
@@ -434,7 +438,7 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { identity, selfSigned, credentials } = yield* resolveNotaryCredentials();
+  const { identity, selfSigned, appleDevelopment, credentials } = yield* resolveNotaryCredentials();
   const deferred = Option.getOrUndefined(input.notarySubmissionFile);
   // A stale id would let await-notarization approve bytes from an earlier build.
   if (deferred !== undefined) yield* fs.remove(deferred, { force: true });
@@ -460,7 +464,9 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
           ? []
           : selfSigned
             ? ["--timestamp=none"]
-            : ["--options", "runtime", "--timestamp"]),
+            : appleDevelopment
+              ? ["--timestamp"]
+              : ["--options", "runtime", "--timestamp"]),
         ...(target === input.executablePath ? ["--entitlements", entitlements] : []),
         target,
       ]),
@@ -473,6 +479,12 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
   }
   if (selfSigned) {
     yield* Effect.log("[cli-archive] Signed with self-signed certificate (notarization skipped).");
+    return;
+  }
+  if (appleDevelopment) {
+    yield* Effect.log(
+      "[cli-archive] Signed with Apple Development certificate (notarization skipped).",
+    );
     return;
   }
   if (Option.isNone(credentials)) {
