@@ -5,7 +5,7 @@ import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments"
 import { ChevronLeftIcon, ChevronRightIcon, FileIcon, FolderIcon } from "lucide-react";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { msg, useGT, useMessages, plural, part } from "gt-react";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
@@ -116,6 +116,7 @@ export default function BinaryViewer(props: {
   readonly name: string;
   readonly kind: "archive" | "sqlite";
   readonly onRetry?: () => void;
+  readonly onLoad?: () => void;
   readonly allowLargeFile?: boolean;
   readonly onLoadAnyway?: () => void;
 }) {
@@ -124,6 +125,7 @@ export default function BinaryViewer(props: {
   const messages = useMessages();
   const gt = useGT();
   const resolve = useStableCallback(messages);
+  const handleLoad = useEffectEvent(() => props.onLoad?.());
   const locale = useFormattingLocale();
   const numberFormat = new Intl.NumberFormat(locale);
   const [sizeBytes, setSizeBytes] = useState<number | null>(null);
@@ -194,6 +196,7 @@ export default function BinaryViewer(props: {
       }
       if (timerRef.current) clearTimeout(timerRef.current);
       setBusy(false);
+      if (result.type !== "error") handleLoad();
       if (result.type === "password") setIncorrectPassword(result.incorrect);
       else if (result.type === "error") {
         setDownloadTooLarge(result.code === "document-too-large" ? result : null);
