@@ -16166,8 +16166,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             return existing;
           }
+          const promptSuggestionsSetting = yield* promptSuggestionsEnabled;
           const promptSuggestions =
-            !isDelegatedAppThread(turnInput.appThread) && (yield* promptSuggestionsEnabled);
+            !isDelegatedAppThread(turnInput.appThread) && promptSuggestionsSetting;
           let replaceStaleProcess = false;
           if (
             !turnInput.resume &&
@@ -16186,9 +16187,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 nativeThreadId,
                 (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
               ));
-            // The SDK fixes suggestions at launch. Resume with the new option only when no work would be lost.
+            // The SDK fixes suggestions at launch. Resume with the new option only when no work
+            // would be lost, and keep a warm query enabled across automated wakes while the setting is on.
             if (
               existing.options.promptSuggestions !== promptSuggestions &&
+              (promptSuggestions || !promptSuggestionsSetting) &&
               !keepsWork &&
               !heldTurnNotificationsByNativeThread.has(nativeThreadId) &&
               !sessionCronNativeThreads.has(nativeThreadId) &&
