@@ -23,6 +23,8 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   elapsedShare,
+  exhaustedProviderQuota,
+  exhaustedQuotaReason,
   exhaustedUsageWindow,
   formatResetsIn,
   paceOf,
@@ -2014,5 +2016,472 @@ describe("HTTP quota account notices", () => {
     expect(httpQuotaAccountNotice(account)).toBe("No limits reported.");
     expect(httpQuotaAccountNotice({ ...account, status: "ok", windows: [window] })).toBeNull();
     expect(httpQuotaAccountNotice({ ...account, windows: [window] })).toBeNull();
+  });
+});
+
+describe("exhaustedProviderQuota", () => {
+  const checkedAt = "2026-09-03T11:00:00.000Z";
+  const futureReset = "2026-09-03T18:00:00.000Z";
+  const pastReset = "2026-09-03T10:00:00.000Z";
+  const catpawId = ProviderInstanceId.make("claudeAgent_catpaw");
+  const claudeProvider = provider({
+    instanceId: catpawId,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    usageLimits: {
+      checkedAt,
+      windows: [],
+      unavailable: { reason: "unsupported" },
+    },
+  });
+  const httpSource = (
+    quotaAccounts: NonNullable<UsageLimitSourceSnapshots[number]["quotaAccounts"]>,
+    error?: string,
+  ): UsageLimitSourceSnapshots => [
+    {
+      id: UsageLimitSourceId.make("meituan-oidc"),
+      kind: "http",
+      label: "Meituan OIDC",
+      checkedAt,
+      accounts: [],
+      quotaAccounts,
+      ...(error ? { error } : {}),
+    },
+  ];
+
+  it("blocks bound HTTP quotas only at 100% used and allows non-zero, expired, unhealthy, or unknown quotas", () => {
+    const zero = exhaustedProviderQuota({
+      provider: claudeProvider,
+      now,
+      model: "claude-sonnet",
+      usageLimitSources: httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [
+            {
+              id: "catpaw_daily",
+              kind: "other",
+              label: "Daily",
+              usedPercent: 100,
+              resetsAt: futureReset,
+            },
+          ],
+        },
+      ]),
+    });
+    expect(zero?.source).toBe("http");
+    expect(exhaustedQuotaReason(zero!)).toBe(
+      `Remaining quota is 0% (Daily; resets at ${futureReset}).`,
+    );
+
+    // Exact fractional boundaries below 100% remain non-zero and must not be blocked.
+    for (const usedPercent of [99, 99.5, 99.51, 99.99]) {
+      expect(
+        exhaustedProviderQuota({
+          provider: claudeProvider,
+          now,
+          model: "claude-sonnet",
+          usageLimitSources: httpSource([
+            {
+              id: "catpaw-personal",
+              label: "CatPaw Console",
+              providerInstanceId: catpawId,
+              windows: [{ id: "catpaw_daily", kind: "other", label: "Daily", usedPercent }],
+            },
+          ]),
+        }),
+      ).toBeUndefined();
+    }
+
+    // Expired reset, failed source, non-ok status without error, errored account, or empty windows are allowed.
+    for (const sources of [
+      httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [
+            {
+              id: "catpaw_daily",
+              kind: "other",
+              label: "Daily",
+              usedPercent: 100,
+              resetsAt: pastReset,
+            },
+          ],
+        },
+      ]),
+      httpSource(
+        [
+          {
+            id: "catpaw-personal",
+            label: "CatPaw Console",
+            providerInstanceId: catpawId,
+            windows: [{ id: "catpaw_daily", kind: "other", label: "Daily", usedPercent: 100 }],
+          },
+        ],
+        "Offline",
+      ),
+      httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          status: "needs_auth",
+          windows: [{ id: "catpaw_daily", kind: "other", label: "Daily", usedPercent: 100 }],
+        },
+      ]),
+      httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          status: "needs_auth",
+          error: { code: "auth_required", message: "Sign in" },
+          windows: [{ id: "catpaw_daily", kind: "other", label: "Daily", usedPercent: 100 }],
+        },
+      ]),
+      httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [],
+        },
+      ]),
+      [],
+    ]) {
+      expect(
+        exhaustedProviderQuota({
+          provider: claudeProvider,
+          now,
+          model: "claude-sonnet",
+          usageLimitSources: sources,
+        }),
+      ).toBeUndefined();
+    }
+  });
+
+  it("handles Cursor totalPercentUsed, Grok subscription, OpenCode go_* scoping, and probeFailed reset rules", () => {
+    const cursorTotal = provider({
+      instanceId: ProviderInstanceId.make("cursor"),
+      driver: ProviderDriverKind.make("cursor"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "totalPercentUsed",
+            kind: "monthly",
+            label: "Overall",
+            usedPercent: 100,
+            resetsAt: futureReset,
+          },
+        ],
+      },
+    });
+    expect(exhaustedProviderQuota({ provider: cursorTotal, now, model: null })?.source).toBe(
+      "native",
+    );
+    expect(exhaustedProviderQuota({ provider: cursorTotal, now, model: "auto" })?.source).toBe(
+      "native",
+    );
+    expect(
+      exhaustedProviderQuota({ provider: cursorTotal, now, model: "claude-opus" })?.source,
+    ).toBe("native");
+
+    const grokHub = provider({
+      instanceId: ProviderInstanceId.make("cursor-grok"),
+      driver: ProviderDriverKind.make("cursor"),
+      auth: { status: "authenticated", endpoint: "https://hub.example" },
+    });
+    const grokSources: UsageLimitSourceSnapshots = [
+      {
+        id: UsageLimitSourceId.make("hub"),
+        kind: "cliproxy",
+        label: "Hub",
+        origin: "https://hub.example",
+        checkedAt,
+        accounts: [
+          {
+            id: "grok.json",
+            driver: ProviderDriverKind.make("cursor"),
+            email: "owner@example.org",
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "subscription",
+                  kind: "monthly",
+                  label: "Monthly",
+                  usedPercent: 100,
+                  resetsAt: futureReset,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    const grokNull = exhaustedProviderQuota({
+      provider: grokHub,
+      now,
+      model: null,
+      usageLimitSources: grokSources,
+    });
+    const grokModel = exhaustedProviderQuota({
+      provider: grokHub,
+      now,
+      model: "grok-4",
+      usageLimitSources: grokSources,
+    });
+    expect(grokNull?.source).toBe("hub");
+    expect(grokModel?.source).toBe("hub");
+    // Error copy must not leak personal hub account emails or auth file names.
+    expect(exhaustedQuotaReason(grokModel!)).not.toContain("owner@example.org");
+    expect(exhaustedQuotaReason(grokModel!)).not.toContain("grok");
+
+    // OpenCode Go windows only block opencode-go/* models, not the whole instance.
+    const openCode = provider({
+      instanceId: ProviderInstanceId.make("opencode"),
+      driver: ProviderDriverKind.make("opencode"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "go_weekly",
+            kind: "weekly",
+            label: "Go weekly",
+            usedPercent: 100,
+            resetsAt: futureReset,
+          },
+        ],
+      },
+    });
+    expect(exhaustedProviderQuota({ provider: openCode, now, model: null })).toBeUndefined();
+    expect(
+      exhaustedProviderQuota({ provider: openCode, now, model: "anthropic/claude" }),
+    ).toBeUndefined();
+    expect(
+      exhaustedProviderQuota({ provider: openCode, now, model: "opencode-go/big-pickle" })?.source,
+    ).toBe("native");
+
+    // probeFailed with a future resetsAt stays blocked; probeFailed without resetsAt is unknown.
+    const probeFailedWithReset = provider({
+      usageLimits: {
+        checkedAt,
+        unavailable: { reason: "probeFailed" },
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "Session",
+            usedPercent: 100,
+            resetsAt: futureReset,
+          },
+        ],
+      },
+    });
+    const probeFailedWithoutReset = provider({
+      usageLimits: {
+        checkedAt,
+        unavailable: { reason: "probeFailed" },
+        windows: [{ id: "primary", kind: "session", label: "Session", usedPercent: 100 }],
+      },
+    });
+    expect(
+      exhaustedProviderQuota({ provider: probeFailedWithReset, now, model: "gpt-5.4" })?.source,
+    ).toBe("native");
+    expect(
+      exhaustedProviderQuota({ provider: probeFailedWithoutReset, now, model: "gpt-5.4" }),
+    ).toBeUndefined();
+  });
+
+  it("blocks cliproxy hub providers only when every routed account has 0% quota and resolves model aliases", () => {
+    const hubProvider = provider({
+      instanceId: ProviderInstanceId.make("codex-hub"),
+      driver: ProviderDriverKind.make("codex"),
+      auth: { status: "authenticated", endpoint: "https://hub.example" },
+    });
+    const hubAccount = (id: string, usedPercent: number | null): UsageLimitSourceAccount => ({
+      id,
+      driver: ProviderDriverKind.make("codex"),
+      email: `${id}@example.org`,
+      usageLimits:
+        usedPercent === null
+          ? { checkedAt, windows: [], unavailable: { reason: "probeFailed" } }
+          : {
+              checkedAt,
+              windows: [
+                {
+                  id: "primary",
+                  kind: "session",
+                  label: "Session",
+                  usedPercent,
+                  resetsAt: futureReset,
+                },
+              ],
+            },
+    });
+    const hubSources = (accounts: ReadonlyArray<UsageLimitSourceAccount>, error?: string) => [
+      {
+        id: UsageLimitSourceId.make("hub"),
+        kind: "cliproxy" as const,
+        label: "Hub",
+        origin: "https://hub.example",
+        checkedAt,
+        accounts,
+        ...(error ? { error } : {}),
+      },
+    ];
+
+    const exhaustedHub = exhaustedProviderQuota({
+      provider: hubProvider,
+      now,
+      model: "gpt-5.4",
+      usageLimitSources: hubSources([hubAccount("a", 100), hubAccount("b", 100)]),
+    });
+    expect(exhaustedHub?.source).toBe("hub");
+    expect(exhaustedQuotaReason(exhaustedHub!)).not.toContain("@example.org");
+    expect(
+      exhaustedProviderQuota({
+        provider: hubProvider,
+        now,
+        model: "gpt-5.4",
+        usageLimitSources: hubSources([hubAccount("a", 100), hubAccount("b", 50)]),
+      }),
+    ).toBeUndefined();
+    expect(
+      exhaustedProviderQuota({
+        provider: hubProvider,
+        now,
+        model: "gpt-5.4",
+        usageLimitSources: hubSources([hubAccount("a", 100), hubAccount("b", null)]),
+      }),
+    ).toBeUndefined();
+    expect(
+      exhaustedProviderQuota({
+        provider: hubProvider,
+        now,
+        model: "gpt-5.4",
+        usageLimitSources: hubSources([hubAccount("a", 100)], "Offline"),
+      }),
+    ).toBeUndefined();
+
+    // Alias "opus" resolves to "claude-opus-5-6" so it only checks the Opus-routing hub account.
+    const claudeHubProvider = provider({
+      instanceId: ProviderInstanceId.make("claude-hub"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      auth: { status: "authenticated", endpoint: "https://hub.example" },
+      models: [
+        {
+          slug: "claude-opus-5-6",
+          name: "Claude Opus 5.6",
+          aliases: ["opus"],
+          isCustom: false,
+          capabilities: null,
+        },
+        {
+          slug: "claude-sonnet-5-6",
+          name: "Claude Sonnet 5.6",
+          aliases: ["sonnet"],
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+    });
+    const aliasHubSources: UsageLimitSourceSnapshots = [
+      {
+        id: UsageLimitSourceId.make("hub"),
+        kind: "cliproxy",
+        label: "Hub",
+        origin: "https://hub.example",
+        checkedAt,
+        accounts: [
+          {
+            id: "opus-account",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            models: ["claude-opus-5-6"],
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5-hour",
+                  usedPercent: 100,
+                  resetsAt: futureReset,
+                },
+              ],
+            },
+          },
+          {
+            id: "sonnet-account",
+            driver: ProviderDriverKind.make("claudeAgent"),
+            models: ["claude-sonnet-5-6"],
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5-hour",
+                  usedPercent: 20,
+                  resetsAt: futureReset,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    expect(
+      exhaustedProviderQuota({
+        provider: claudeHubProvider,
+        now,
+        model: "opus",
+        usageLimitSources: aliasHubSources,
+      })?.source,
+    ).toBe("hub");
+    expect(
+      exhaustedProviderQuota({
+        provider: claudeHubProvider,
+        now,
+        model: "sonnet",
+        usageLimitSources: aliasHubSources,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("falls back in resolveNewThreadModelSelection when default provider has 0% bound HTTP quota", () => {
+    const fallbackId = ProviderInstanceId.make("antigravity");
+    const fallbackProvider = provider({
+      instanceId: fallbackId,
+      driver: ProviderDriverKind.make("antigravity"),
+    });
+    const resolved = resolveNewThreadModelSelection({
+      defaultSelection: { instanceId: catpawId, model: "gemini-4-neon" },
+      fallbackSelection: { instanceId: fallbackId, model: "gemini-4-neon" },
+      providers: [claudeProvider, fallbackProvider],
+      now,
+      usageLimitSources: httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [
+            {
+              id: "catpaw_daily",
+              kind: "other",
+              label: "Daily",
+              usedPercent: 100,
+              resetsAt: futureReset,
+            },
+          ],
+        },
+      ]),
+    });
+    expect(resolved.selection).toEqual({ instanceId: fallbackId, model: "gemini-4-neon" });
+    expect(resolved.fallback?.resetsAt).toBe(futureReset);
   });
 });

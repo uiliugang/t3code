@@ -69,6 +69,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
@@ -233,8 +234,8 @@ const boxProjects: ReadonlyArray<Project> = [
   },
 ];
 
-const serveBox = (thread: BoxThread) => {
-  return servePeer(box, boxToolkitLayer(thread));
+const serveBox = (thread: BoxThread, boxProviders?: Ref.Ref<ReadonlyArray<ServerProvider>>) => {
+  return servePeer(box, boxToolkitLayer(thread, boxProviders));
 };
 
 const boxRunId = RunId.make("run:box");
@@ -243,16 +244,26 @@ const boxQueuedRunId = RunId.make("run:box-queued");
 const boxWakeRunId = RunId.make("run:box-wake");
 const continuationOf = (runId: RunId) => RunId.make(`${runId}:restarted`);
 
-const boxToolkitLayer = (thread: BoxThread) => {
+const boxToolkitLayer = (
+  thread: BoxThread,
+  boxProviders?: Ref.Ref<ReadonlyArray<ServerProvider>>,
+) => {
   const runId = boxRunId;
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const launchedWith = yield* Ref.get(thread.launchedWith);
       return {
         ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
         projectId: boxProject,
+        ...(launchedWith === null
+          ? {}
+          : {
+              providerInstanceId: launchedWith.modelSelection.instanceId,
+              modelSelection: launchedWith.modelSelection,
+            }),
         ...(linkOrigin === null ? {} : { linkOrigin }),
       };
     });
@@ -654,6 +665,31 @@ const boxToolkitLayer = (thread: BoxThread) => {
         ...base,
         getThreadShell: (threadId) =>
           there(mocked.getThreadShell(threadId), (real) => real.getThreadShell(threadId)),
+        listProjectThreads: (input) =>
+          Effect.gen(function* () {
+            if (input.threadId !== undefined) {
+              const shell = yield* shellOf(input.threadId);
+              if (shell !== null) return [shell];
+            }
+            return yield* base.listProjectThreads(input);
+          }),
+        getShellSnapshot: (input) =>
+          Effect.gen(function* () {
+            const snapshot = yield* base.getShellSnapshot(input);
+            if (input?.location === "archive") return snapshot;
+            const launchedId = yield* Ref.get(thread.launched);
+            if (
+              launchedId === null ||
+              (input?.threadIds !== undefined && !input.threadIds.includes(launchedId)) ||
+              snapshot.threads.some((entry) => entry.id === launchedId)
+            ) {
+              return snapshot;
+            }
+            const shell = yield* shellOf(launchedId);
+            return shell === null
+              ? snapshot
+              : { ...snapshot, threads: [shell, ...snapshot.threads] };
+          }),
         getProjectThreadRecords: (input, kinds, options) =>
           there(requireProjectThreadRecords(input), (real) =>
             real.getProjectThreadRecords(input, kinds, options),
@@ -737,13 +773,36 @@ const boxToolkitLayer = (thread: BoxThread) => {
       }),
     ),
   );
-  const boxClaudeAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
-    instanceId: boxClaude.instanceId,
-    driver: boxClaude.driver,
+  const makeBoxAdapter = (
+    provider: Pick<ServerProvider, "instanceId" | "driver">,
+  ): ProviderAdapter.ProviderAdapter["Service"] => ({
+    instanceId: provider.instanceId,
+    driver: provider.driver,
     getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("No provider process needed"),
-  };
+  });
+  const layerBoxProviders =
+    boxProviders === undefined
+      ? ProviderRegistryMock.layer([boxClaude])
+      : Layer.effect(
+          ProviderRegistry.ProviderRegistry,
+          Effect.map(ProviderRegistry.ProviderRegistry, (real) =>
+            ProviderRegistry.ProviderRegistry.of({
+              ...real,
+              getProviders: Ref.get(boxProviders),
+              refreshInstance: () => Ref.get(boxProviders),
+            }),
+          ),
+        ).pipe(Layer.provide(ProviderRegistryMock.layer([boxClaude])));
+  const layerBoxAdapters =
+    boxProviders === undefined
+      ? ProviderAdapterRegistry.layerFromAdapters([makeBoxAdapter(boxClaude)])
+      : Layer.unwrap(
+          Effect.map(Ref.get(boxProviders), (providers) =>
+            ProviderAdapterRegistry.layerFromAdapters(providers.map(makeBoxAdapter)),
+          ),
+        );
   const layerBoxEnv = Layer.succeed(ServerEnvironment.ServerEnvironment, {
     getEnvironmentId: Effect.succeed(box.environmentId),
     getDescriptor: Effect.succeed(box),
@@ -773,8 +832,8 @@ const boxToolkitLayer = (thread: BoxThread) => {
         ),
       ),
     ),
-    Layer.provide(ProviderRegistryMock.layer([boxClaude])),
-    Layer.provide(ProviderAdapterRegistry.layerFromAdapters([boxClaudeAdapter])),
+    Layer.provide(layerBoxProviders),
+    Layer.provide(layerBoxAdapters),
     Layer.provide(
       Layer.effect(
         ProjectService.ProjectService,
@@ -2712,4 +2771,136 @@ it.effect("a task cancelled while the box is unreachable is stopped there after 
       expect(yield* taskResult(after, delegated.taskId)).toMatchObject({ status: "cancelled" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "remote driverKind picks a model-available instance and still replays after its quota drops to 0%",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const checkedAt = "2026-09-13T00:00:00.000Z";
+        const futureReset = "2099-09-13T00:00:00.000Z";
+        const claudeA: ServerProvider = {
+          ...boxClaude,
+          instanceId: ProviderInstanceId.make("claude-box-a"),
+          models: [
+            { slug: "claude-opus-4-6", name: "Claude Opus", isCustom: false, capabilities: null },
+            {
+              slug: "claude-sonnet-4-6",
+              name: "Claude Sonnet",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "5-hour",
+                usedPercent: 10,
+                resetsAt: futureReset,
+              },
+              {
+                id: "seven_day_opus",
+                kind: "weekly",
+                label: "Opus · Weekly",
+                usedPercent: 100,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        };
+        const claudeB: ServerProvider = {
+          ...boxClaude,
+          instanceId: ProviderInstanceId.make("claude-box-b"),
+          models: claudeA.models,
+          usageLimits: {
+            checkedAt,
+            windows: [
+              {
+                id: "five_hour",
+                kind: "session",
+                label: "5-hour",
+                usedPercent: 10,
+                resetsAt: futureReset,
+              },
+            ],
+          },
+        };
+        const boxProviders = yield* Ref.make<ReadonlyArray<ServerProvider>>([claudeA, claudeB]);
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, boxProviders);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        // First call: claudeA has 0% on Opus (Sonnet still ok), so driverKind + Opus picks claudeB.
+        const first = yield* a.call("delegate_task", {
+          task: "Review on box.",
+          target: {
+            environmentId: box.environmentId,
+            driverKind: "claudeAgent",
+            model: "claude-opus-4-6",
+          },
+          clientRequestId: "remote-driver-replay-quota",
+        });
+        expect(first.isError, JSON.stringify(first.content)).toBe(false);
+        const firstTaskId = (first.structuredContent as { taskId: NodeId }).taskId;
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection.instanceId).toBe(
+          claudeB.instanceId,
+        );
+
+        // Now ALL Claude instances on the box drop to 0% quota; retrying the same clientRequestId must replay.
+        yield* Ref.set(boxProviders, [
+          {
+            ...claudeA,
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5-hour",
+                  usedPercent: 100,
+                  resetsAt: futureReset,
+                },
+              ],
+            },
+          },
+          {
+            ...claudeB,
+            usageLimits: {
+              checkedAt,
+              windows: [
+                {
+                  id: "five_hour",
+                  kind: "session",
+                  label: "5-hour",
+                  usedPercent: 100,
+                  resetsAt: futureReset,
+                },
+              ],
+            },
+          },
+        ]);
+
+        const retried = yield* a.call("delegate_task", {
+          task: "Review on box.",
+          target: {
+            environmentId: box.environmentId,
+            driverKind: "claudeAgent",
+            model: "claude-opus-4-6",
+          },
+          clientRequestId: "remote-driver-replay-quota",
+        });
+        expect(retried.isError, JSON.stringify(retried.content)).toBe(false);
+        expect((retried.structuredContent as { taskId: NodeId }).taskId).toBe(firstTaskId);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

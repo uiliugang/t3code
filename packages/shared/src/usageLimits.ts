@@ -57,11 +57,34 @@ export function windowLimitsModel(
   return model !== null && scopeToken(model).includes(window.id.slice(SCOPED_WINDOW_PREFIX.length));
 }
 
-export function exhaustedUsageWindow(
+function isWindowActiveExhausted(
+  window: Pick<ServerProviderUsageWindow, "usedPercent" | "resetsAt">,
+  now: number,
+  unavailable?: ServerProviderUsageLimits["unavailable"],
+): boolean {
+  if (unavailable?.reason === "unsupported") return false;
+  if ((window.usedPercent ?? 0) < 100) return false;
+  if (!window.resetsAt) return unavailable === undefined;
+  const resetMs = Date.parse(window.resetsAt);
+  if (!Number.isFinite(resetMs)) return unavailable === undefined;
+  return resetMs > now;
+}
+
+export function isHealthyHttpQuotaAccount(account: HttpQuotaAccount): boolean {
+  return (
+    !account.error &&
+    (account.status === undefined || account.status === "ok") &&
+    account.windows.length > 0
+  );
+}
+
+function matchingExhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
-  model?: string | null,
+  model: string | null | undefined,
+  respectUnavailable: boolean,
 ) {
+  const unavailable = respectUnavailable ? provider?.usageLimits?.unavailable : undefined;
   const windows = planUsageWindows(provider?.driver, provider?.usageLimits?.windows ?? []);
   // Claude's monthly spend cap covers extra usage when the account has plan windows.
   const hasClaudePlanWindows =
@@ -70,14 +93,11 @@ export function exhaustedUsageWindow(
   const exhausted = windows.filter(
     (window) =>
       !(hasClaudePlanWindows && window.id === "monthly_spend") &&
-      (window.usedPercent ?? 0) >= 100 &&
+      isWindowActiveExhausted(window, now, unavailable) &&
       (model == null || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model == null ||
         window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+        window.providerIds.includes(model.split("/")[0] ?? "")),
   );
   if (model === undefined) return exhausted[0];
   // A null model asks when the first usable pool reopens for the account.
@@ -94,13 +114,16 @@ export function exhaustedUsageWindow(
           ({ id }) => !id.startsWith("seven_day_") && !(rolling && id === "monthly_spend"),
         );
       }
-      case "cursor":
+      case "cursor": {
+        const subscription = limits.find(({ id }) => id === "subscription");
+        if (subscription) return subscription;
         if (
           !windows.some(({ id }) => id === "apiPercentUsed") ||
           !windows.some(({ id }) => id === "autoPercentUsed")
         )
           return limits.find(({ id }) => id === "totalPercentUsed");
         return limits.filter(({ id }) => id === "apiPercentUsed" || id === "autoPercentUsed")[1];
+      }
       case "antigravity": {
         const pools = new Set<string>();
         return limits.find(({ id }) => {
@@ -110,6 +133,8 @@ export function exhaustedUsageWindow(
           return pools.size === 2;
         });
       }
+      case "opencode":
+        return limits.find(({ id }) => !id.startsWith("go_"));
       default:
         return limits[0];
     }
@@ -118,9 +143,18 @@ export function exhaustedUsageWindow(
     case "claudeAgent":
       return exhausted.find((window) => windowLimitsModel(window, model));
     case "cursor": {
+      const subscription = exhausted.find((window) => window.id === "subscription");
+      if (subscription) return subscription;
       const api = exhausted.find((window) => window.id === "apiPercentUsed");
       const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
+      const total = exhausted.find((window) => window.id === "totalPercentUsed");
+      const hasApi = windows.some((window) => window.id === "apiPercentUsed");
+      const hasAuto = windows.some((window) => window.id === "autoPercentUsed");
+      if (!hasApi && !hasAuto) return total ?? exhausted[0];
+      if (/^(auto|default|grok|composer)/.test(model)) {
+        return (auto && api) || (!hasApi || !hasAuto ? total : undefined);
+      }
+      return api ?? (!hasApi ? total : undefined);
     }
     case "antigravity": {
       // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
@@ -145,6 +179,128 @@ export function exhaustedUsageWindow(
   }
 }
 
+export function exhaustedUsageWindow(
+  provider: ServerProvider | undefined,
+  now: number,
+  model?: string | null,
+) {
+  return matchingExhaustedUsageWindow(provider, now, model, false);
+}
+
+export interface ExhaustedProviderQuota {
+  readonly source: "http" | "native" | "hub";
+  readonly window: Pick<ServerProviderUsageWindow, "id" | "label" | "usedPercent" | "resetsAt">;
+}
+
+function hubListsModel(hubs: UsageLimitSourceSnapshots, model: string): boolean {
+  const full = model.replace(/\[1m\]$/i, "");
+  const base = full.replace(/\([^)]*\)$/, "");
+  return hubs.some((source) =>
+    source.accounts.some(
+      (account) => account.models?.includes(base) || account.models?.includes(full),
+    ),
+  );
+}
+
+function resolveHubQuotaModel(
+  provider: ServerProvider,
+  hubs: UsageLimitSourceSnapshots,
+  model: string | null | undefined,
+): string | null | undefined {
+  if (!model || hubListsModel(hubs, model)) return model;
+  const matched = provider.models.find((entry) =>
+    entry.aliases?.some((alias) => alias.toLowerCase() === model.toLowerCase()),
+  );
+  return matched?.slug ?? model;
+}
+
+/**
+ * Returns the active bound HTTP quota at 0% remaining for `provider`, or `undefined` when none is
+ * exhausted (non-zero, expired, unhealthy, or unbound).
+ */
+export function exhaustedHttpProviderQuota(input: {
+  readonly provider: ServerProvider | undefined;
+  readonly now: number;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
+}): ExhaustedProviderQuota | undefined {
+  const { provider, now, usageLimitSources = [] } = input;
+  if (!provider) return undefined;
+  for (const source of usageLimitSources) {
+    if (source.kind !== "http" || source.error) continue;
+    for (const account of source.quotaAccounts ?? []) {
+      if (
+        !isHealthyHttpQuotaAccount(account) ||
+        !httpQuotaAccountMatchesProvider(account, provider.instanceId)
+      ) {
+        continue;
+      }
+      const window = account.windows.find((candidate) => isWindowActiveExhausted(candidate, now));
+      if (window !== undefined) {
+        return { source: "http", window };
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Returns the active zero-remaining quota blocking delegation to `provider` (for `model`, or for
+ * the whole provider when `model` is null), or `undefined` when quota is non-zero or unknown.
+ */
+export function exhaustedProviderQuota(input: {
+  readonly provider: ServerProvider | undefined;
+  readonly now: number;
+  readonly model?: string | null;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
+}): ExhaustedProviderQuota | undefined {
+  const { provider, now, model, usageLimitSources = [] } = input;
+  if (!provider) return undefined;
+
+  const httpExhausted = exhaustedHttpProviderQuota({ provider, now, usageLimitSources });
+  if (httpExhausted !== undefined) return httpExhausted;
+
+  const nativeWindow = matchingExhaustedUsageWindow(provider, now, model, true);
+  if (nativeWindow !== undefined) {
+    return { source: "native", window: nativeWindow };
+  }
+
+  const hubs = instanceHubs(provider, usageLimitSources).filter(
+    (source) => source.kind === "cliproxy",
+  );
+  if (hubs.length > 0 && hubs.every((hub) => !hub.error)) {
+    const hubModel = resolveHubQuotaModel(provider, hubs, model);
+    const routes = hubRoutes(hubs, provider.driver, hubModel ?? null);
+    const routed = hubs.flatMap((hub) => hub.accounts.filter(routes));
+    if (routed.length > 0) {
+      let firstExhausted: ExhaustedProviderQuota | undefined;
+      let allExhausted = true;
+      for (const account of routed) {
+        const window = matchingExhaustedUsageWindow(
+          { ...provider, driver: account.driver, usageLimits: account.usageLimits },
+          now,
+          hubModel,
+          true,
+        );
+        if (window === undefined) {
+          allExhausted = false;
+          break;
+        }
+        firstExhausted ??= { source: "hub", window };
+      }
+      if (allExhausted && firstExhausted !== undefined) {
+        return firstExhausted;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+export function exhaustedQuotaReason(exhausted: ExhaustedProviderQuota): string {
+  const resets = exhausted.window.resetsAt ? `; resets at ${exhausted.window.resetsAt}` : "";
+  return `Remaining quota is 0% (${exhausted.window.label}${resets}).`;
+}
+
 export function resolveNewThreadModelSelection(input: {
   readonly defaultSelection: ModelSelection | null;
   readonly explicitSelection?: ModelSelection | null;
@@ -153,6 +309,7 @@ export function resolveNewThreadModelSelection(input: {
   readonly now: number;
   readonly settings?: ServerSettings;
   readonly projectId?: ProjectId | null;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
 }) {
   const configured = input.explicitSelection ?? input.defaultSelection;
   const selection = input.settings ? resolveVirtualModel(input.settings, configured) : configured;
@@ -163,23 +320,33 @@ export function resolveNewThreadModelSelection(input: {
   if (input.explicitSelection || !selection || selection.virtualModelId || !fallbackSelection)
     return unchanged;
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
-  const window = exhaustedUsageWindow(provider, input.now, selection.model);
+  const exhausted = exhaustedProviderQuota({
+    provider,
+    now: input.now,
+    model: selection.model,
+    usageLimitSources: input.usageLimitSources,
+  });
   const fallback = input.providers.find(
     (entry) => entry.instanceId === fallbackSelection.instanceId,
   );
-  if (provider && window && fallbackSelection.virtualModelId)
+  if (provider && exhausted && fallbackSelection.virtualModelId)
     return {
       selection: fallbackSelection,
-      fallback: { provider, resetsAt: window.resetsAt ?? null },
+      fallback: { provider, resetsAt: exhausted.window.resetsAt ?? null },
     };
   if (
     !provider ||
-    !window ||
+    !exhausted ||
     !fallback?.enabled ||
     !fallback.installed ||
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||
-    exhaustedUsageWindow(fallback, input.now, fallbackSelection.model) ||
+    exhaustedProviderQuota({
+      provider: fallback,
+      now: input.now,
+      model: fallbackSelection.model,
+      usageLimitSources: input.usageLimitSources,
+    }) ||
     (input.settings &&
       !resolveProjectProviderInstanceEnabled(
         input.settings,
@@ -190,7 +357,7 @@ export function resolveNewThreadModelSelection(input: {
     return unchanged;
   return {
     selection: fallbackSelection,
-    fallback: { provider, resetsAt: window.resetsAt ?? null },
+    fallback: { provider, resetsAt: exhausted.window.resetsAt ?? null },
   };
 }
 
