@@ -37,6 +37,7 @@ import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchServ
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as WorkItems from "../../../work-items/WorkItemService.ts";
 import * as BotSupervisionLaneService from "../../../assistant/BotSupervisionLaneService.ts";
+import * as BotWatchReactor from "../../../assistant/BotWatchReactor.ts";
 import * as TrackerIssues from "../../../issue/IssueService.ts";
 import * as RequirementIssues from "../../../sourceControl/IssueService.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
@@ -65,6 +66,20 @@ function cutQueuedText(text: string, limit: number) {
     starts.push(index);
   }
   return { text, truncated: false };
+}
+
+type UpdateBotSupervisionLists =
+  ServerSettings.ServerSettingsService["Service"]["updateBotSupervisionLists"];
+
+function readOptionalUpdateBotSupervisionLists(service: {
+  readonly updateBotSupervisionLists: UpdateBotSupervisionLists;
+}): UpdateBotSupervisionLists | null {
+  try {
+    const method = service.updateBotSupervisionLists;
+    return typeof method === "function" && !Effect.isEffect(method) ? method : null;
+  } catch {
+    return null;
+  }
 }
 
 export function queueEntry(
@@ -937,13 +952,25 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           if (!current.botWatchedThreadIds.includes(input.threadId)) {
             return yield* error;
           }
-          const updated = yield* settingsService
-            .updateSettings({
-              botWatchedThreadIds: current.botWatchedThreadIds.filter(
-                (id) => id !== input.threadId,
-              ),
-            })
-            .pipe(Effect.mapError(unavailable));
+          const missingThreadId = input.threadId;
+          const updateBotSupervisionLists = readOptionalUpdateBotSupervisionLists(settingsService);
+          const updated =
+            updateBotSupervisionLists !== null
+              ? yield* updateBotSupervisionLists((latest) => {
+                  if (!latest.botWatchedThreadIds.includes(missingThreadId)) return null;
+                  return {
+                    botWatchedThreadIds: latest.botWatchedThreadIds.filter(
+                      (id) => id !== missingThreadId,
+                    ),
+                  };
+                }).pipe(Effect.mapError(unavailable))
+              : yield* settingsService
+                  .updateSettings({
+                    botWatchedThreadIds: current.botWatchedThreadIds.filter(
+                      (id) => id !== missingThreadId,
+                    ),
+                  })
+                  .pipe(Effect.mapError(unavailable));
           return {
             globalSupervision: updated.botGlobalSupervision,
             watchedThreadIds: updated.botWatchedThreadIds,
@@ -974,24 +1001,46 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             message: "Bot only supervises top-level threads, not subagent or side-chat threads.",
           });
         }
-        const nextWatched =
-          input.action === "watch"
-            ? current.botWatchedThreadIds.includes(targetThreadId)
-              ? current.botWatchedThreadIds
-              : [...current.botWatchedThreadIds, targetThreadId]
-            : current.botWatchedThreadIds.filter((id) => id !== targetThreadId);
-        const nextExcluded =
-          input.action === "watch"
-            ? current.botExcludedThreadIds.filter((id) => id !== targetThreadId)
-            : current.botExcludedThreadIds.includes(targetThreadId)
-              ? current.botExcludedThreadIds
-              : [...current.botExcludedThreadIds, targetThreadId];
-        const updated = yield* settingsService
-          .updateSettings({
-            botWatchedThreadIds: nextWatched,
-            botExcludedThreadIds: nextExcluded,
-          })
-          .pipe(Effect.mapError(unavailable));
+        const mutateLists = (latest: {
+          readonly botWatchedThreadIds: ReadonlyArray<ThreadId>;
+          readonly botExcludedThreadIds: ReadonlyArray<ThreadId>;
+        }) => {
+          const nextWatched =
+            input.action === "watch"
+              ? latest.botWatchedThreadIds.includes(targetThreadId)
+                ? latest.botWatchedThreadIds
+                : [...latest.botWatchedThreadIds, targetThreadId]
+              : latest.botWatchedThreadIds.filter((id) => id !== targetThreadId);
+          const nextExcluded =
+            input.action === "watch"
+              ? latest.botExcludedThreadIds.filter((id) => id !== targetThreadId)
+              : latest.botExcludedThreadIds.includes(targetThreadId)
+                ? latest.botExcludedThreadIds
+                : [...latest.botExcludedThreadIds, targetThreadId];
+          const unchanged =
+            nextWatched.length === latest.botWatchedThreadIds.length &&
+            nextExcluded.length === latest.botExcludedThreadIds.length &&
+            nextWatched.every((id, index) => id === latest.botWatchedThreadIds[index]) &&
+            nextExcluded.every((id, index) => id === latest.botExcludedThreadIds[index]);
+          return unchanged
+            ? null
+            : { botWatchedThreadIds: nextWatched, botExcludedThreadIds: nextExcluded };
+        };
+        const updateBotSupervisionLists = readOptionalUpdateBotSupervisionLists(settingsService);
+        const updated =
+          updateBotSupervisionLists !== null
+            ? yield* updateBotSupervisionLists(mutateLists).pipe(Effect.mapError(unavailable))
+            : yield* settingsService
+                .updateSettings(mutateLists(current) ?? {})
+                .pipe(Effect.mapError(unavailable));
+        if (input.action === "watch" && updated.botEnabled) {
+          const reactor = yield* Effect.serviceOption(BotWatchReactor.BotWatchReactor);
+          if (Option.isSome(reactor)) {
+            yield* reactor.value
+              .reconcileWatchedThread(targetThreadId, "mcp_watch")
+              .pipe(Effect.ignore);
+          }
+        }
         return {
           globalSupervision: updated.botGlobalSupervision,
           watchedThreadIds: updated.botWatchedThreadIds,

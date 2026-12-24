@@ -61,8 +61,10 @@ import {
   formatComposerContextReference,
   threadContextRecord,
 } from "@t3tools/shared/composerContextReferences";
+import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { McpSchema, McpServer } from "effect/ai";
+import * as ByteSize from "effect/ByteSize";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -71,11 +73,18 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous disk I/O keeps TestClock-driven tests free of libuv callback races.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous disk I/O keeps TestClock-driven tests free of libuv callback races.
+import * as NodePath from "node:path";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
@@ -122,6 +131,7 @@ import * as BotSupervisionLaneService from "./BotSupervisionLaneService.ts";
 import * as BotSweeper from "./BotSweeper.ts";
 import * as BotWatchReactor from "./BotWatchReactor.ts";
 import * as BotWatchdogService from "./BotWatchdogService.ts";
+import { threadPullRequestKeyOf } from "../sourceControl/threadPullRequests.ts";
 import { readBotStatus } from "./botStatus.ts";
 import { buildBotAgentsMd } from "./botCharter.ts";
 
@@ -347,13 +357,20 @@ function makePullRequestLink(
   state: "open" | "closed" | "merged",
   options?: {
     readonly watched?: boolean;
+    readonly watchUntil?: "merged";
     readonly endedWatch?: boolean;
     readonly syncedAt?: typeof NOW_ISO;
+    readonly isDraft?: boolean;
+    readonly checksState?: "failing" | "passing" | "pending" | "missing" | null;
+    readonly mergeability?: "conflicting" | "mergeable" | "unknown" | "missing";
+    readonly reviewDecision?: "changes-requested" | "approved" | "missing" | null;
+    readonly watchHeadSha?: string | null;
+    readonly target?: NonNullable<ThreadPullRequestLink["target"]>;
   },
 ): ThreadPullRequestLink {
   const watch = {
     startedAt: NOW_ISO,
-    headSha: null,
+    headSha: options?.watchHeadSha ?? null,
     failedChecks: [],
     passed: false,
     passedChecks: [],
@@ -361,17 +378,37 @@ function makePullRequestLink(
     remarkIds: [],
     conflicting: false,
     wakes: NonNegativeInt.make(0),
+    ...(options?.watchUntil === undefined ? {} : { until: options.watchUntil }),
   };
+  const checksState =
+    options?.checksState === undefined
+      ? "passing"
+      : options.checksState === "missing"
+        ? undefined
+        : options.checksState;
+  const mergeability =
+    options?.mergeability === undefined
+      ? "mergeable"
+      : options.mergeability === "missing"
+        ? undefined
+        : options.mergeability;
+  const reviewDecision =
+    options?.reviewDecision === undefined
+      ? "approved"
+      : options.reviewDecision === "missing"
+        ? undefined
+        : options.reviewDecision;
   return {
     host: TrimmedNonEmptyString.make("github.com"),
     repository: TrimmedNonEmptyString.make("acme/app"),
     number: PositiveInt.make(number),
     url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${number}`),
+    ...(options?.target === undefined ? {} : { target: options.target }),
     source: "agent",
     linkedAt: NOW_ISO,
     snapshot: {
       state,
-      isDraft: false,
+      isDraft: options?.isDraft ?? false,
       title: TrimmedNonEmptyString.make(`PR ${number}`),
       headBranch: GitRefName.make(`feat/pr-${number}`),
       baseBranch: GitRefName.make("main"),
@@ -381,9 +418,9 @@ function makePullRequestLink(
       additions: NonNegativeInt.make(1),
       deletions: NonNegativeInt.make(0),
       changedFiles: NonNegativeInt.make(1),
-      checksState: "passing",
-      mergeability: "mergeable",
-      reviewDecision: "approved",
+      ...(checksState === undefined ? {} : { checksState }),
+      ...(mergeability === undefined ? {} : { mergeability }),
+      ...(reviewDecision === undefined ? {} : { reviewDecision }),
       syncedAt: options?.syncedAt ?? NOW_ISO,
     },
     stack: null,
@@ -1520,21 +1557,37 @@ describe("BotWatchReactor", () => {
           assert.equal(yield* Queue.size(wakes), 0);
 
           // Anti-loop cap: 3 normal failure wakes, 4th escalates, 5th is suppressed.
+          const publishWorkerFailure = () =>
+            Effect.gen(function* () {
+              const event = runSettled(workerThreadId, "failed");
+              const runId = event.type === "thread.run_settled" ? event.runId : null;
+              shells.set(
+                workerThreadId,
+                makeThreadShell({
+                  id: workerThreadId,
+                  projectId,
+                  title: "Fix CI",
+                  status: "failed",
+                  latestRunId: runId,
+                }),
+              );
+              yield* hub.publish(event);
+            });
           for (let attempt = 1; attempt <= 3; attempt += 1) {
-            yield* hub.publish(runSettled(workerThreadId, "failed"));
+            yield* publishWorkerFailure();
             yield* advanceCoalesce;
             const wake = yield* Queue.take(wakes);
             assert.equal(wake.notification?.outcome, "failed");
             assert.notInclude(wake.text, "retry limit reached");
           }
 
-          yield* hub.publish(runSettled(workerThreadId, "failed"));
+          yield* publishWorkerFailure();
           yield* advanceCoalesce;
           const escalation = yield* Queue.take(wakes);
           assert.include(escalation.text, "auto-remediation retry limit reached");
 
           // 5th consecutive failure is suppressed.
-          yield* hub.publish(runSettled(workerThreadId, "failed"));
+          yield* publishWorkerFailure();
           yield* advanceCoalesce;
           assert.equal(yield* Queue.size(wakes), 0);
 
@@ -1549,7 +1602,7 @@ describe("BotWatchReactor", () => {
           );
           yield* TestClock.adjust(0);
 
-          yield* hub.publish(runSettled(workerThreadId, "failed"));
+          yield* publishWorkerFailure();
           yield* advanceCoalesce;
           const postReset = yield* Queue.take(wakes);
           assert.notInclude(postReset.text, "retry limit reached");
@@ -2464,6 +2517,7 @@ describe("BotSweeper", () => {
       | undefined;
     readonly issueTriageLayer?: Layer.Layer<BotIssueTriageService> | undefined;
     readonly botShell?: OrchestrationV2ThreadShell | undefined;
+    readonly shells?: ReadonlyArray<OrchestrationV2ThreadShell> | undefined;
     readonly ensureBot?:
       | (() => Effect.Effect<{
           readonly projectId: ProjectId;
@@ -2472,6 +2526,13 @@ describe("BotSweeper", () => {
         }>)
       | undefined;
     readonly dispatch?: ((command: OrchestrationV2Command) => Effect.Effect<never>) | undefined;
+    readonly getShellSnapshot?:
+      | ProjectionStore.ProjectionStoreV2["Service"]["getShellSnapshot"]
+      | undefined;
+    readonly pullRequestWatchLayer?:
+      | Layer.Layer<PullRequestWatchService.PullRequestWatchService>
+      | undefined;
+    readonly backgroundPolicyShouldRun?: boolean | undefined;
   }) =>
     BotSweeper.layer.pipe(
       Layer.provide(input.fileSystemLayer),
@@ -2502,15 +2563,18 @@ describe("BotSweeper", () => {
       ),
       Layer.provide(
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-          shouldRunHostWork: Effect.succeed(false),
+          shouldRunHostWork: Effect.succeed(input.backgroundPolicyShouldRun ?? false),
         }),
       ),
       Layer.provide(
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThreadShell: (id) =>
             Effect.succeed(
-              input.botShell !== undefined && id === input.botShell.id ? input.botShell : null,
+              [input.botShell, ...(input.shells ?? [])].find((shell) => shell?.id === id) ?? null,
             ),
+          ...(input.getShellSnapshot === undefined
+            ? {}
+            : { getShellSnapshot: input.getShellSnapshot }),
         }),
       ),
       Layer.provide(
@@ -2518,9 +2582,16 @@ describe("BotSweeper", () => {
           getProviders: Effect.succeed([makeProvider(CLAUDE_INSTANCE_ID, "claude-sonnet-4-6")]),
         }),
       ),
-      Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+      Layer.provide(
+        Layer.mock(ProjectService.ProjectService)({
+          listShells: () => Effect.succeed([]),
+        }),
+      ),
       Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
-      Layer.provide(Layer.mock(PullRequestWatchService.PullRequestWatchService)({})),
+      Layer.provide(
+        input.pullRequestWatchLayer ??
+          Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
+      ),
       Layer.provide(
         Layer.mock(Orchestrator.OrchestratorV2)({
           streamDomainEvents: input.domainEvents ?? Stream.empty,
@@ -3038,7 +3109,11 @@ describe("BotSweeper", () => {
           ),
           Layer.provide(
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
-              getThreadShell: (id) => Effect.succeed(id === botThreadId ? botShell : null),
+              getThreadShell: (id) =>
+                Effect.succeed(
+                  [botShell, branchShell, alreadyWatchedShell].find((shell) => shell.id === id) ??
+                    null,
+                ),
               getShellSnapshot: () =>
                 Effect.succeed({
                   schemaVersion: 1,
@@ -3154,6 +3229,303 @@ describe("BotSweeper", () => {
           assert.notInclude(wake.text, "acme/app#105");
 
           // Subsequent sweeps must not re-attach or re-wake already processed PRs.
+          yield* TestClock.adjust("10 minutes");
+          assert.equal(watchCalls.length, 2);
+          assert.equal(yield* Queue.size(wakes), 0);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "auto-watches supervised local and branch PRs with global supervision off while respecting unwatch and skipping orphan or settled PRs",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-sweep-single-",
+        });
+        const botThreadId = ThreadId.make("thread:bot");
+        const watchedThreadId = ThreadId.make("thread:watched-worker");
+        const settledThreadId = ThreadId.make("thread:settled-worker");
+        const branchThreadId = ThreadId.make("thread:branch-worker");
+        const endedThreadId = ThreadId.make("thread:ended-watch-worker");
+        const projectId = ProjectId.make("project:app");
+        const localTarget = {
+          provider: SourceControlProviderKind.make("github"),
+          origin: TrimmedNonEmptyString.make("https://github.com/acme/app"),
+        } as const;
+
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+        });
+        const watchedShell = makeThreadShell({
+          id: watchedThreadId,
+          projectId,
+          title: "Watched local PR",
+          branch: "feat/watched-local",
+          pullRequests: [makePullRequestLink(201, "open", { target: localTarget })],
+        });
+        const settledShell = makeThreadShell({
+          id: settledThreadId,
+          projectId,
+          title: "Settled local PR",
+          branch: "feat/settled-local",
+          settledAt: NOW_UTC,
+          settledOverride: "settled",
+          pullRequests: [makePullRequestLink(202, "open")],
+        });
+        const branchShell = makeThreadShell({
+          id: branchThreadId,
+          projectId,
+          title: "Branch worker",
+          branch: "feat/branch",
+        });
+        const endedShell = makeThreadShell({
+          id: endedThreadId,
+          projectId,
+          title: "Explicitly unwatched",
+          branch: "feat/ended",
+          pullRequests: [makePullRequestLink(204, "open", { endedWatch: true })],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, botShell],
+          [watchedThreadId, watchedShell],
+          [settledThreadId, settledShell],
+          [branchThreadId, branchShell],
+          [endedThreadId, endedShell],
+        ]);
+
+        const watchCalls: Array<{
+          readonly threadId: ThreadId;
+          readonly until?: string | undefined;
+          readonly target: {
+            readonly url?: string | undefined;
+            readonly host?: string | undefined;
+            readonly repository?: string | undefined;
+            readonly number?: number | undefined;
+            readonly target?: unknown;
+          };
+        }> = [];
+        const wakes =
+          yield* Queue.unbounded<
+            Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
+          >();
+
+        const appProject = {
+          id: projectId,
+          title: "App",
+          workspaceRoot: "/tmp/acme-app",
+          repositoryIdentity: {
+            provider: "github",
+            host: "github.com",
+            owner: "acme",
+            name: "app",
+          },
+        } as unknown as OrchestrationProjectShell;
+
+        const makePr = (overrides: {
+          readonly number: number;
+          readonly title: string;
+          readonly headBranch: string;
+          readonly checksState?: "passing" | "failing" | "pending";
+        }): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("github.com"),
+          projectId,
+          projectTitle: TrimmedNonEmptyString.make("App"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(overrides.number),
+          title: TrimmedNonEmptyString.make(overrides.title),
+          url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${overrides.number}`),
+          author: null,
+          headBranch: GitRefName.make(overrides.headBranch),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(10),
+          deletions: NonNegativeInt.make(2),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          ...(overrides.checksState !== undefined ? { checksState: overrides.checksState } : {}),
+        });
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.succeed(
+              ManagedProjectFolders.ManagedProjectFolders,
+              ManagedProjectFolders.ManagedProjectFolders.of({
+                namedProjectsRoot: "/projects",
+                scratchRoot: Effect.succeedNone,
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(BotService.BotService, BotService.BotService.of({} as never)),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: false,
+              botAutoRemediate: true,
+              botWatchedThreadIds: [
+                watchedThreadId,
+                settledThreadId,
+                branchThreadId,
+                endedThreadId,
+              ],
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              BackgroundPolicy.BackgroundPolicy,
+              BackgroundPolicy.BackgroundPolicy.of({
+                shouldRunHostWork: Effect.succeed(true),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionStore.ProjectionStoreV2,
+              ProjectionStore.ProjectionStoreV2.of({
+                getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+                getShellSnapshot: (options?: ProjectionStore.ShellSnapshotOptions) =>
+                  Effect.sync(() => {
+                    const requested =
+                      options?.threadIds === undefined ? null : new Set(options.threadIds);
+                    const matching = [...shells.values()].filter((shell) => {
+                      if (requested !== null && !requested.has(shell.id)) return false;
+                      if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
+                      return true;
+                    });
+                    return {
+                      schemaVersion: 1,
+                      snapshotSequence: 1,
+                      threads: matching,
+                      archivedThreads: [],
+                    };
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectService.ProjectService,
+              ProjectService.ProjectService.of({
+                listShells: () => Effect.succeed([appProject]),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestService.PullRequestService,
+              PullRequestService.PullRequestService.of({
+                withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+                list: () =>
+                  Effect.succeed({
+                    viewers: {},
+                    providers: [],
+                    entries: [
+                      makePr({
+                        number: 203,
+                        title: "Branch PR",
+                        headBranch: "feat/branch",
+                      }),
+                      makePr({
+                        number: 204,
+                        title: "Explicitly unwatched branch PR",
+                        headBranch: "feat/ended",
+                      }),
+                      makePr({
+                        number: 205,
+                        title: "Orphan failing PR",
+                        headBranch: "fix/orphan-ci",
+                        checksState: "failing",
+                      }),
+                      makePr({
+                        number: 202,
+                        title: "Settled thread branch PR",
+                        headBranch: "feat/settled-local",
+                        checksState: "failing",
+                      }),
+                    ],
+                    errors: [],
+                    truncated: false,
+                    nextCursors: {},
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestWatchService.PullRequestWatchService,
+              PullRequestWatchService.PullRequestWatchService.of({
+                setWatching: (
+                  input: Parameters<
+                    PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+                  >[0],
+                ) =>
+                  Effect.sync(() => {
+                    watchCalls.push(input);
+                    return { watching: true, wasWatching: false } as never;
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              Orchestrator.OrchestratorV2,
+              Orchestrator.OrchestratorV2.of({
+                streamDomainEvents: Stream.empty,
+                dispatch: (command: OrchestrationV2Command) =>
+                  command.type === "message.dispatch"
+                    ? Queue.offer(wakes, command).pipe(
+                        Effect.as({ sequence: 1, storedEvents: [] } as never),
+                      )
+                    : Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ServerEnvironment.ServerEnvironment,
+              ServerEnvironment.ServerEnvironment.of({
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+
+          yield* TestClock.adjust("10 minutes");
+
+          assert.deepEqual(
+            watchCalls
+              .map((call) => `${String(call.threadId)}|${call.target.url}|${call.until}`)
+              .toSorted(),
+            [
+              `${String(branchThreadId)}|https://github.com/acme/app/pull/203|merged`,
+              `${String(watchedThreadId)}|https://github.com/acme/app/pull/201|merged`,
+            ].toSorted(),
+          );
+          const localWatch = watchCalls.find((call) => call.threadId === watchedThreadId);
+          assert.deepEqual(localWatch?.target.target, localTarget);
+          assert.isFalse(watchCalls.some((call) => call.threadId === botThreadId));
+          assert.isFalse(watchCalls.some((call) => call.threadId === settledThreadId));
+          assert.isFalse(watchCalls.some((call) => call.threadId === endedThreadId));
+          assert.equal(yield* Queue.size(wakes), 0);
+
+          // Subsequent sweeps must not re-attach any PR.
           yield* TestClock.adjust("10 minutes");
           assert.equal(watchCalls.length, 2);
           assert.equal(yield* Queue.size(wakes), 0);
@@ -4022,6 +4394,479 @@ describe("BotSweeper", () => {
           const written = yield* Queue.take(writes);
           assert.equal(written, expected);
           assert.equal(yield* fileSystem.readFileString(agentsPath), expected);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("only marks an auto-attached watch after setWatching reports watching", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "bot-sweep-watch-false-",
+      });
+      const scratchRootDir = path.join(baseDir, "scratch");
+      const botThreadId = ThreadId.make("bot:sweep-watch-false");
+      const projectId = ProjectId.make("project:scratch");
+      const workerThreadId = ThreadId.make("thread:sweep-watch-false");
+      const botShell = makeThreadShell({
+        id: botThreadId,
+        projectId,
+        title: "Bot",
+        worktreePath: path.join(scratchRootDir, "bot"),
+      });
+      const workerShell = makeThreadShell({
+        id: workerThreadId,
+        projectId,
+        title: "Worker",
+        status: "completed",
+        pullRequests: [makePullRequestLink(141, "open")],
+      });
+      const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+      const falseWatchLayer = Layer.succeed(
+        PullRequestWatchService.PullRequestWatchService,
+        PullRequestWatchService.PullRequestWatchService.of({
+          setWatching: (
+            input: Parameters<
+              PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+            >[0],
+          ) =>
+            Effect.sync(() => {
+              watchCalls.push(input);
+              return { watching: false, wasWatching: false } as never;
+            }),
+        } as never),
+      );
+      const layer = makeBotSweeperTestLayer({
+        baseDir,
+        scratchRootDir,
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botWatchedThreadIds: [workerThreadId],
+          botExcludedThreadIds: [],
+        },
+        fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        botShell,
+        shells: [workerShell],
+        backgroundPolicyShouldRun: true,
+        pullRequestWatchLayer: falseWatchLayer,
+        getShellSnapshot: makeReactorShellSnapshotReader(new Map([[workerThreadId, workerShell]])),
+      });
+
+      yield* Effect.gen(function* () {
+        const sweeper = yield* BotSweeper.BotSweeper;
+        yield* sweeper.start();
+        yield* TestClock.adjust(0);
+        yield* TestClock.adjust("10 minutes");
+        yield* TestClock.adjust(0);
+        assert.lengthOf(watchCalls, 1);
+        assert.equal(watchCalls[0]?.threadId, workerThreadId);
+        yield* TestClock.adjust("10 minutes");
+        yield* TestClock.adjust(0);
+        assert.lengthOf(watchCalls, 2);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not recreate a link step A just failed to attach, and skips stack-dismissed links in step B",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-sweep-step-b-skip-",
+        });
+        const scratchRootDir = path.join(baseDir, "scratch");
+        const botThreadId = ThreadId.make("bot:sweep-step-b");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:sweep-step-b");
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+          worktreePath: path.join(scratchRootDir, "bot"),
+        });
+        const makeLocalLink = (
+          number: number,
+          options?: { readonly dismissed?: boolean },
+        ): ThreadPullRequestLink => ({
+          ...makePullRequestLink(number, "open"),
+          source: options?.dismissed ? "stack-dismissed" : "agent",
+        });
+        const workerShell = makeThreadShell({
+          id: workerThreadId,
+          projectId,
+          title: "Worker",
+          branch: "feat/step-b",
+          status: "completed",
+          pullRequests: [makeLocalLink(151), makeLocalLink(152, { dismissed: true })],
+        });
+        const makePr = (number: number): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make("github.com"),
+          projectId,
+          projectTitle: TrimmedNonEmptyString.make("App"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(number),
+          title: TrimmedNonEmptyString.make(`PR ${number}`),
+          url: TrimmedNonEmptyString.make(`https://github.com/acme/app/pull/${number}`),
+          author: null,
+          headBranch: GitRefName.make("feat/step-b"),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(1),
+          deletions: NonNegativeInt.make(0),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          checksState: "passing",
+        });
+        const watchCalls: Array<{
+          readonly threadId: ThreadId;
+          readonly url: string;
+          readonly requireExistingLink?: boolean | undefined;
+        }> = [];
+        const appProject = {
+          id: projectId,
+          title: "App",
+          workspaceRoot: "/tmp/acme-app",
+          repositoryIdentity: {
+            provider: "github",
+            host: "github.com",
+            owner: "acme",
+            name: "app",
+          },
+        } as unknown as OrchestrationProjectShell;
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.succeed(
+              ManagedProjectFolders.ManagedProjectFolders,
+              ManagedProjectFolders.ManagedProjectFolders.of({
+                namedProjectsRoot: "/projects",
+                scratchRoot: Effect.succeedNone,
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(BotService.BotService, BotService.BotService.of({} as never)),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: false,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              BackgroundPolicy.BackgroundPolicy,
+              BackgroundPolicy.BackgroundPolicy.of({
+                shouldRunHostWork: Effect.succeed(true),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionStore.ProjectionStoreV2,
+              ProjectionStore.ProjectionStoreV2.of({
+                getThreadShell: (id: ThreadId) =>
+                  Effect.succeed([botShell, workerShell].find((shell) => shell.id === id) ?? null),
+                getShellSnapshot: () =>
+                  Effect.succeed({
+                    schemaVersion: 1,
+                    snapshotSequence: 1,
+                    threads: [botShell, workerShell],
+                    archivedThreads: [],
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectService.ProjectService,
+              ProjectService.ProjectService.of({
+                listShells: () => Effect.succeed([appProject]),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestService.PullRequestService,
+              PullRequestService.PullRequestService.of({
+                withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+                list: () =>
+                  Effect.succeed({
+                    viewers: {},
+                    providers: [],
+                    entries: [makePr(151), makePr(152)],
+                    errors: [],
+                    truncated: false,
+                    nextCursors: {},
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestWatchService.PullRequestWatchService,
+              PullRequestWatchService.PullRequestWatchService.of({
+                setWatching: (
+                  input: Parameters<
+                    PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+                  >[0],
+                ) =>
+                  Effect.sync(() => {
+                    watchCalls.push({
+                      threadId: input.threadId,
+                      url: input.target.url ?? "",
+                      requireExistingLink: input.requireExistingLink,
+                    });
+                    return { watching: false, wasWatching: false } as never;
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              Orchestrator.OrchestratorV2,
+              Orchestrator.OrchestratorV2.of({
+                streamDomainEvents: Stream.empty,
+                dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ServerEnvironment.ServerEnvironment,
+              ServerEnvironment.ServerEnvironment.of({
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+          yield* TestClock.adjust("10 minutes");
+
+          assert.lengthOf(watchCalls, 1);
+          assert.equal(watchCalls[0]?.threadId, workerThreadId);
+          assert.equal(watchCalls[0]?.url, "https://github.com/acme/app/pull/151");
+          assert.isTrue(watchCalls[0]?.requireExistingLink);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "step B skips a PR step A already attempted even when another thread or orphan matches it",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-sweep-step-b-global-skip-",
+        });
+        const scratchRootDir = path.join(baseDir, "scratch");
+        const botThreadId = ThreadId.make("bot:sweep-global-skip");
+        const projectId = ProjectId.make("project:app");
+        const workerAId = ThreadId.make("thread:sweep-global-skip-a");
+        const workerBId = ThreadId.make("thread:sweep-global-skip-b");
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+          worktreePath: path.join(scratchRootDir, "bot"),
+        });
+        const workerAShell = makeThreadShell({
+          id: workerAId,
+          projectId,
+          title: "Worker A",
+          branch: "feat/step-a",
+          status: "completed",
+          pullRequests: [makePullRequestLink(153, "open")],
+        });
+        const workerBShell = makeThreadShell({
+          id: workerBId,
+          projectId,
+          title: "Worker B",
+          branch: "feat/step-b",
+          status: "completed",
+        });
+        const watchCalls: Array<{
+          readonly threadId: ThreadId;
+          readonly url: string;
+          readonly requireExistingLink?: boolean | undefined;
+        }> = [];
+        const appProject = {
+          id: projectId,
+          title: "App",
+          workspaceRoot: "/tmp/acme-app",
+          repositoryIdentity: {
+            provider: "github",
+            host: "github.com",
+            owner: "acme",
+            name: "app",
+          },
+        } as unknown as OrchestrationProjectShell;
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.succeed(
+              ManagedProjectFolders.ManagedProjectFolders,
+              ManagedProjectFolders.ManagedProjectFolders.of({
+                namedProjectsRoot: "/projects",
+                scratchRoot: Effect.succeedNone,
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(BotService.BotService, BotService.BotService.of({} as never)),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: false,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              BackgroundPolicy.BackgroundPolicy,
+              BackgroundPolicy.BackgroundPolicy.of({
+                shouldRunHostWork: Effect.succeed(true),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionStore.ProjectionStoreV2,
+              ProjectionStore.ProjectionStoreV2.of({
+                getThreadShell: (id: ThreadId) =>
+                  Effect.succeed(
+                    [botShell, workerAShell, workerBShell].find((shell) => shell.id === id) ?? null,
+                  ),
+                getShellSnapshot: () =>
+                  Effect.succeed({
+                    schemaVersion: 1,
+                    snapshotSequence: 1,
+                    threads: [botShell, workerAShell, workerBShell],
+                    archivedThreads: [],
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectService.ProjectService,
+              ProjectService.ProjectService.of({
+                listShells: () => Effect.succeed([appProject]),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestService.PullRequestService,
+              PullRequestService.PullRequestService.of({
+                withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+                list: () =>
+                  Effect.succeed({
+                    viewers: {},
+                    providers: [],
+                    entries: [
+                      {
+                        provider: SourceControlProviderKind.make("github"),
+                        host: TrimmedNonEmptyString.make("github.com"),
+                        projectId,
+                        projectTitle: TrimmedNonEmptyString.make("App"),
+                        repository: TrimmedNonEmptyString.make("acme/app"),
+                        number: PositiveInt.make(153),
+                        title: TrimmedNonEmptyString.make("PR 153"),
+                        url: TrimmedNonEmptyString.make("https://github.com/acme/app/pull/153"),
+                        author: null,
+                        headBranch: GitRefName.make("feat/step-b"),
+                        baseBranch: GitRefName.make("main"),
+                        state: "open",
+                        isDraft: false,
+                        mergeability: "mergeable",
+                        additions: NonNegativeInt.make(1),
+                        deletions: NonNegativeInt.make(0),
+                        createdAt: NOW_ISO,
+                        updatedAt: NOW_ISO,
+                        viewerReviewRequested: false,
+                        labels: [],
+                        checksState: "passing",
+                      },
+                    ],
+                    errors: [],
+                    truncated: false,
+                    nextCursors: {},
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestWatchService.PullRequestWatchService,
+              PullRequestWatchService.PullRequestWatchService.of({
+                setWatching: (
+                  input: Parameters<
+                    PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+                  >[0],
+                ) =>
+                  Effect.sync(() => {
+                    watchCalls.push({
+                      threadId: input.threadId,
+                      url: input.target.url ?? "",
+                      requireExistingLink: input.requireExistingLink,
+                    });
+                    return { watching: false, wasWatching: false } as never;
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              Orchestrator.OrchestratorV2,
+              Orchestrator.OrchestratorV2.of({
+                streamDomainEvents: Stream.empty,
+                dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ServerEnvironment.ServerEnvironment,
+              ServerEnvironment.ServerEnvironment.of({
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+          yield* TestClock.adjust("10 minutes");
+
+          assert.lengthOf(watchCalls, 1);
+          assert.equal(watchCalls[0]?.threadId, workerAId);
+          assert.equal(watchCalls[0]?.url, "https://github.com/acme/app/pull/153");
+          assert.isTrue(watchCalls[0]?.requireExistingLink);
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -7265,9 +8110,11 @@ function makeSupervisionLaneTestLayer(input: {
     | ReadonlyMap<ThreadId, Partial<Omit<WatchdogThreadRecords, "thread">>>
     | undefined;
   readonly dispatchFailureFor?: ((command: OrchestrationV2Command) => boolean) | undefined;
+  readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem> | undefined;
   readonly shellSnapshotOptions?:
     | Array<ProjectionStore.ShellSnapshotOptions | undefined>
     | undefined;
+  readonly settingsLayer?: ReturnType<typeof ServerSettings.layerTest> | undefined;
 }) {
   const shells = new Map(input.shells.map((shell) => [shell.id, shell]));
   const launchCalls: Array<ThreadLaunchService.ThreadLaunchInput> = [];
@@ -7344,7 +8191,7 @@ function makeSupervisionLaneTestLayer(input: {
     Layer.provide(ServerConfig.ServerConfig.layerTest(input.baseDir, input.baseDir)),
     Layer.provide(managedFoldersLayer),
     Layer.provide(projectionLayer),
-    Layer.provideMerge(ServerSettings.layerTest(input.settings)),
+    Layer.provideMerge(input.settingsLayer ?? ServerSettings.layerTest(input.settings)),
     Layer.provide(
       Layer.mock(ProviderRegistry.ProviderRegistry)({
         getProviders: Effect.succeed(input.providers ?? [makeProvider()]),
@@ -7407,6 +8254,7 @@ function makeSupervisionLaneTestLayer(input: {
         ? Layer.empty
         : Layer.succeed(BotIssueTriageService, BotIssueTriageService.of(input.triage)),
     ),
+    Layer.provide(input.fileSystemLayer ?? Layer.empty),
     Layer.provide(NodeCrypto.layer),
   );
   return { layer, launchCalls, dispatches, commands, shells };
@@ -7660,8 +8508,10 @@ function makeLaneMock(input: {
   readonly syncLaneModelsQueue?: Queue.Queue<ThreadId | undefined> | undefined;
   readonly notifyOverviewChangedRef?: Ref.Ref<number> | undefined;
   readonly overviewEvents?: Queue.Queue<string> | undefined;
+  readonly resolveInboxDone?: Deferred.Deferred<void> | undefined;
   /** Set to false to simulate a lane that cannot accept a dispatch. Defaults to delivering. */
   readonly dispatchSucceedsRef?: Ref.Ref<boolean> | undefined;
+  readonly dispatchAttemptsRef?: Ref.Ref<number> | undefined;
   readonly dispatchDiesRef?: Ref.Ref<boolean> | undefined;
   readonly dispatchGate?:
     | {
@@ -7671,25 +8521,55 @@ function makeLaneMock(input: {
       }
     | undefined;
   readonly routerOverview?: BotRouterOverviewSnapshot | undefined;
+  /** Set to false to simulate a durable escalation write that failed to persist. */
+  readonly recordEscalationDurableResultRef?: Ref.Ref<boolean> | undefined;
+  readonly recordEscalationDurableGate?:
+    | {
+        readonly started: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+      }
+    | undefined;
+  /** Per-call durable escalation gates, consumed in call order. */
+  readonly recordEscalationDurableGates?:
+    | ReadonlyArray<{
+        readonly started: Deferred.Deferred<void>;
+        readonly release: Deferred.Deferred<void>;
+      }>
+    | undefined;
+  readonly listUnresolvedInboxDedupeKeys?:
+    | BotSupervisionLaneService.BotSupervisionLaneService["Service"]["listUnresolvedInboxDedupeKeys"]
+    | undefined;
+  readonly onDispatch?:
+    | ((dispatch: BotSupervisionLaneService.BotSupervisionLaneDispatchInput) => Effect.Effect<void>)
+    | undefined;
 }) {
+  let durableGateIndex = 0;
+  const listUnresolvedInboxDedupeKeysImpl = input.listUnresolvedInboxDedupeKeys;
   const service = BotSupervisionLaneService.BotSupervisionLaneService.of({
     ensureLane: () => Effect.die("ensureLane is not used by this mock"),
     dispatchToLane: (dispatch) =>
       Effect.gen(function* () {
+        if (input.dispatchAttemptsRef !== undefined) {
+          yield* Ref.update(input.dispatchAttemptsRef, (count) => count + 1);
+        }
+        if (input.dispatchGate !== undefined && (yield* Ref.get(input.dispatchGate.enabled))) {
+          yield* Deferred.succeed(input.dispatchGate.started, undefined);
+          yield* Deferred.await(input.dispatchGate.release);
+        }
         const succeeds =
           input.dispatchSucceedsRef === undefined
             ? true
             : yield* Ref.get(input.dispatchSucceedsRef);
         if (!succeeds) return false;
-        if (input.dispatchGate !== undefined && (yield* Ref.get(input.dispatchGate.enabled))) {
-          yield* Deferred.succeed(input.dispatchGate.started, undefined);
-          yield* Deferred.await(input.dispatchGate.release);
+        if (dispatch.verifyBeforeSend !== undefined && !(yield* dispatch.verifyBeforeSend())) {
+          return false;
         }
         if (input.dispatchDiesRef !== undefined && (yield* Ref.get(input.dispatchDiesRef))) {
           return yield* Effect.die(new Error("simulated lane dispatch failure"));
         }
         yield* Ref.update(input.bypassRef, (count) => count + 1);
         yield* Ref.update(input.dispatchesRef, (items) => [...items, dispatch]);
+        if (input.onDispatch !== undefined) yield* input.onDispatch(dispatch);
         return true;
       }),
     escalateFromLane: () =>
@@ -7703,8 +8583,36 @@ function makeLaneMock(input: {
       Ref.update(input.bypassRef, (count) => count + 1).pipe(Effect.asVoid),
     recordEscalation: (escalation) =>
       Ref.update(input.escalationsRef, (items) => [...items, escalation]).pipe(Effect.asVoid),
+    recordEscalationDurable: (escalation) =>
+      Effect.gen(function* () {
+        yield* Ref.update(input.escalationsRef, (items) => [...items, escalation]);
+        if (input.recordEscalationDurableGate !== undefined) {
+          yield* Deferred.succeed(input.recordEscalationDurableGate.started, undefined);
+          yield* Deferred.await(input.recordEscalationDurableGate.release);
+        }
+        if (input.recordEscalationDurableGates !== undefined) {
+          const gate = input.recordEscalationDurableGates[durableGateIndex++];
+          if (gate !== undefined) {
+            yield* Deferred.succeed(gate.started, undefined);
+            yield* Deferred.await(gate.release);
+          }
+        }
+        return input.recordEscalationDurableResultRef === undefined
+          ? true
+          : yield* Ref.get(input.recordEscalationDurableResultRef);
+      }),
     resolveInboxItems: (resolution) =>
-      Ref.update(input.resolvedRef, (items) => [...items, resolution]).pipe(Effect.asVoid),
+      Ref.update(input.resolvedRef, (items) => [...items, resolution]).pipe(
+        Effect.tap(() =>
+          input.resolveInboxDone === undefined
+            ? Effect.void
+            : Deferred.succeed(input.resolveInboxDone, undefined).pipe(Effect.asVoid),
+        ),
+      ),
+    listUnresolvedInboxDedupeKeys:
+      listUnresolvedInboxDedupeKeysImpl === undefined
+        ? (undefined as never)
+        : listUnresolvedInboxDedupeKeysImpl,
     dismissInboxItem: () => Effect.succeed({ ok: false }),
     dismissInboxItems: () =>
       Effect.succeed({ ok: false, dismissedCount: NonNegativeInt.make(0), dismissedIds: [] }),
@@ -8598,6 +9506,89 @@ describe("BotSupervisionLaneService", () => {
   );
 
   it.effect(
+    "skips launching a new lane when verifyBeforeSend turns invalid while the recovery anchor builds",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-new-verify-before-send-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:router-new-verify-before-send");
+        const projectId = ProjectId.make("project:app");
+        const target = ThreadId.make("thread:lane-new-verify-before-send");
+        const anchorStarted = yield* Deferred.make<void>();
+        const anchorRelease = yield* Deferred.make<void>();
+        let armAnchorGate = false;
+        let verifyValid = true;
+        const emptyRead = (threadId: ThreadId) => ({
+          threadId,
+          path: `${baseDir}/lanes/${String(threadId)}.md`,
+          exists: false,
+          content: null,
+          updatedAt: null,
+        });
+        const laneStoreLayer = Layer.succeed(
+          BotLaneStateStore.BotLaneStateStore,
+          BotLaneStateStore.BotLaneStateStore.of({
+            lanePathFor: (threadId) => Effect.succeed(`${baseDir}/lanes/${String(threadId)}.md`),
+            readLane: (threadId) => Effect.succeed(emptyRead(threadId)),
+            syncLane: (syncInput) => Effect.succeed(emptyRead(syncInput.threadId)),
+            flushBeforeCompaction: () => Effect.succeed(null),
+            buildRecoveryAnchor: () =>
+              Effect.gen(function* () {
+                if (armAnchorGate) {
+                  armAnchorGate = false;
+                  yield* Deferred.succeed(anchorStarted, undefined);
+                  yield* Deferred.await(anchorRelease);
+                }
+                return null;
+              }),
+          }),
+        );
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+          },
+          shells: [
+            makeThreadShell({
+              id: botThreadId,
+              projectId,
+              title: "Router",
+              worktreePath: `${baseDir}/scratch/bot`,
+            }),
+            makeThreadShell({ id: target, projectId, title: "Fix" }),
+          ],
+          laneStoreLayer,
+        });
+
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          armAnchorGate = true;
+          const fiber = yield* lane
+            .dispatchToLane({
+              targetThreadId: target,
+              text: "delivery exception",
+              summary: "delivery exception",
+              outcome: "updated",
+              verifyBeforeSend: () => Effect.sync(() => verifyValid),
+            })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(anchorStarted);
+          verifyValid = false;
+          yield* Deferred.succeed(anchorRelease, undefined);
+          const delivered = yield* Fiber.join(fiber);
+          assert.isFalse(delivered);
+          assert.lengthOf(fixture.launchCalls, 0);
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "clears stale lane_dispatch_failed cards when dispatchToLane succeeds for a new or existing lane",
     () =>
       Effect.gen(function* () {
@@ -9022,7 +10013,7 @@ describe("BotSupervisionLaneService", () => {
   );
 
   it.effect(
-    "clears supervision cards for a settled target while keeping issue proposals, Bot self-health cards, and lane dispatch",
+    "clears supervision cards for a settled target while keeping issue proposals, Bot self-health cards, and rejecting lane delivery",
     () =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -9124,16 +10115,17 @@ describe("BotSupervisionLaneService", () => {
           );
           assert.equal(selfHealthCard?.targetThreadId, botThreadId);
 
-          // Lane ensure/dispatch must not degrade to `not_supervised` for a settled target.
+          // A target that settled before the final pre-dispatch check must not get a lane or delivery.
           const ensured = yield* Effect.result(lane.ensureLane({ targetThreadId }));
-          assert.isTrue(Result.isSuccess(ensured));
+          assert.isTrue(Result.isFailure(ensured));
+          assert.equal(Result.isFailure(ensured) ? ensured.failure.reason : null, "unavailable");
           const delivered = yield* lane.dispatchToLane({
             targetThreadId,
             text: "failure body",
             summary: "failure",
             outcome: "failed",
           });
-          assert.isTrue(delivered);
+          assert.isFalse(delivered);
         }).pipe(Effect.provide(fixture.layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
@@ -10318,7 +11310,7 @@ describe("BotWatchReactor supervision routing", () => {
         const runSettled = (
           threadId: ThreadId,
           outcome: "completed" | "failed",
-        ): MilestoneEvent => ({
+        ): Extract<MilestoneEvent, { readonly type: "thread.run_settled" }> => ({
           id: nextId(),
           type: "thread.run_settled",
           occurredAt: NOW_ISO,
@@ -10380,7 +11372,19 @@ describe("BotWatchReactor supervision routing", () => {
             yield* TestClock.adjust("2 seconds");
           });
 
-          yield* hub.publish(runSettled(workerThreadId, "failed"));
+          const failedRun = runSettled(workerThreadId, "failed");
+          shells.set(
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Fix CI",
+              status: "failed",
+              latestRunId: failedRun.runId,
+              pullRequests: [makePullRequestLink(7, "open", { watched: true })],
+            }),
+          );
+          yield* hub.publish(failedRun);
           yield* advance;
           assert.equal(yield* Queue.size(wakes), 0);
           assert.equal((yield* Ref.get(dispatchesRef)).length, 1);
@@ -10410,7 +11414,19 @@ describe("BotWatchReactor supervision routing", () => {
           assert.include(prDispatch.text, "t3_thread_send");
           assert.notInclude(prDispatch.text, "here and push");
 
-          yield* hub.publish(runSettled(workerThreadId, "completed"));
+          const workerCompletedRun = runSettled(workerThreadId, "completed");
+          shells.set(
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Fix CI",
+              status: "completed",
+              latestRunId: workerCompletedRun.runId,
+              pullRequests: [makePullRequestLink(7, "open", { watched: true })],
+            }),
+          );
+          yield* hub.publish(workerCompletedRun);
           yield* advance;
           assert.equal(yield* Queue.size(wakes), 0);
           assert.equal((yield* Ref.get(dispatchesRef)).length, 2);
@@ -11182,6 +12198,22 @@ describe("BotWatchReactor supervision routing", () => {
           // Archiving or deleting a supervised thread resolves all of its supervision inbox cards.
           for (const eventType of ["thread.archived", "thread.deleted"] as const) {
             yield* seedCards;
+            laneFixture.shells.set(
+              workerThreadId,
+              eventType === "thread.archived"
+                ? makeThreadShell({
+                    id: workerThreadId,
+                    projectId,
+                    title: "Fix CI",
+                    archivedAt: NOW_UTC,
+                  })
+                : makeThreadShell({
+                    id: workerThreadId,
+                    projectId,
+                    title: "Fix CI",
+                    deletedAt: NOW_UTC,
+                  }),
+            );
             yield* Queue.offer(harness.domainEvents, {
               id: EventId.make(`evt:${eventType}`),
               type: eventType,
@@ -11680,6 +12712,489 @@ describe("BotWatchReactor supervision routing", () => {
   );
 
   it.effect(
+    "rechecks held run-completion PR faults once a mixed subagent-and-PR-watch hold clears to PR watch only",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:router-mixed-hold");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:mixed-hold");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const run1 = RunId.make("run:mixed-hold-1");
+        const run2 = RunId.make("run:mixed-hold-2");
+        const failingLink = makePullRequestLink(17, "open", {
+          watched: true,
+          watchUntil: "merged",
+          checksState: "failing",
+          watchHeadSha: "sha-17",
+        });
+        const prWatchTask: OrchestrationV2PendingBackgroundTask = {
+          taskId: TrimmedNonEmptyString.make("pull-request-watch:github.com/acme/app#17"),
+          kind: "monitor",
+          awaited: true,
+        };
+        const subagentTask: OrchestrationV2PendingBackgroundTask = {
+          taskId: TrimmedNonEmptyString.make("sub:1"),
+          kind: "subagent",
+        };
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Mixed hold worker",
+              status: "completed",
+              latestRunId: run1,
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Mixed hold worker",
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const recheckLaneRead = yield* Deferred.make<void>();
+        const releaseRecheckLaneRead = yield* Deferred.make<void>();
+        let pauseRecheckLaneRead = false;
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) =>
+            Effect.gen(function* () {
+              if (id === laneThreadId && pauseRecheckLaneRead) {
+                pauseRecheckLaneRead = false;
+                yield* Deferred.succeed(recheckLaneRead, undefined);
+                yield* Deferred.await(releaseRecheckLaneRead);
+              }
+              return shells.get(id) ?? null;
+            }),
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:mixed-hold-1"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: run1,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Mixed hold worker",
+              status: "completed",
+              latestRunId: run2,
+              pendingBackgroundTasks: [subagentTask, prWatchTask],
+              pullRequests: [failingLink],
+            }),
+          );
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:mixed-hold-2"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: run2,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Mixed hold worker",
+              status: "completed",
+              latestRunId: run2,
+              pendingBackgroundTasks: [prWatchTask],
+              pullRequests: [failingLink],
+            }),
+          );
+          pauseRecheckLaneRead = true;
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:mixed-hold-delivery-cleared"),
+            type: "run.updated",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: {
+              id: run2,
+              threadId,
+              ordinal: PositiveInt.make(2),
+              providerInstanceId: CODEX_INSTANCE_ID,
+              modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("msg:mixed-hold"),
+              rootNodeId: NodeId.make("node:mixed-hold"),
+              activeAttemptId: RunAttemptId.make("attempt:mixed-hold"),
+              status: "completed",
+              requestedAt: NOW_UTC,
+              startedAt: NOW_UTC,
+              completedAt: NOW_UTC,
+              checkpointId: null,
+              contextHandoffId: null,
+              delegatedCompletion: {
+                disposition: "disposed",
+                nextGeneration: PositiveInt.make(2),
+                delivery: null,
+              },
+            },
+          });
+          yield* Deferred.await(recheckLaneRead);
+          yield* Deferred.succeed(releaseRecheckLaneRead, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 2);
+          assert.equal(dispatches[1]?.targetThreadId, threadId);
+          assert.include(dispatches[1]?.text ?? "", "acme/app#17");
+          const milestoneCards = (yield* Ref.get(lane.escalationsRef)).filter(
+            (item) => item.targetThreadId === threadId && item.kind === "milestone_ready",
+          );
+          assert.lengthOf(milestoneCards, 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a held completed run milestone when a delayed older active run event arrives during a mixed subagent and PR watch hold",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:router-mixed-hold-delayed-old-run");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:mixed-hold-delayed-old-run");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runA = RunId.make(`run:thread:${encodeURIComponent(String(threadId))}:ordinal:1`);
+        const runB = RunId.make(`run:thread:${encodeURIComponent(String(threadId))}:ordinal:2`);
+        const failingLink = makePullRequestLink(18, "open", {
+          watched: true,
+          watchUntil: "merged",
+          checksState: "failing",
+          watchHeadSha: "sha-18",
+        });
+        const prWatchTask: OrchestrationV2PendingBackgroundTask = {
+          taskId: TrimmedNonEmptyString.make("pull-request-watch:github.com/acme/app#18"),
+          kind: "monitor",
+          awaited: true,
+        };
+        const subagentTask: OrchestrationV2PendingBackgroundTask = {
+          taskId: TrimmedNonEmptyString.make("sub:1"),
+          kind: "subagent",
+        };
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Delayed old run mixed hold worker",
+              status: "completed",
+              latestRunId: runB,
+              pendingBackgroundTasks: [subagentTask, prWatchTask],
+              pullRequests: [failingLink],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Delayed old run mixed hold worker",
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const recheckLaneRead = yield* Deferred.make<void>();
+        const releaseRecheckLaneRead = yield* Deferred.make<void>();
+        let pauseRecheckLaneRead = false;
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) =>
+            Effect.gen(function* () {
+              if (id === laneThreadId && pauseRecheckLaneRead) {
+                pauseRecheckLaneRead = false;
+                yield* Deferred.succeed(recheckLaneRead, undefined);
+                yield* Deferred.await(releaseRecheckLaneRead);
+              }
+              return shells.get(id) ?? null;
+            }),
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:mixed-hold-delayed-old-run-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId,
+              runId: runA,
+              ordinal: 1,
+              status: "running",
+              suffix: "mixed-hold-delayed-old-run-a-running",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Delayed old run mixed hold worker",
+              status: "completed",
+              latestRunId: runB,
+              pendingBackgroundTasks: [prWatchTask],
+              pullRequests: [failingLink],
+            }),
+          );
+          pauseRecheckLaneRead = true;
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:mixed-hold-delayed-old-run-delivery-cleared"),
+            type: "run.updated",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: {
+              id: runB,
+              threadId,
+              ordinal: PositiveInt.make(2),
+              providerInstanceId: CODEX_INSTANCE_ID,
+              modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("msg:mixed-hold-delayed-old-run"),
+              rootNodeId: NodeId.make("node:mixed-hold-delayed-old-run"),
+              activeAttemptId: RunAttemptId.make("attempt:mixed-hold-delayed-old-run"),
+              status: "completed",
+              requestedAt: NOW_UTC,
+              startedAt: NOW_UTC,
+              completedAt: NOW_UTC,
+              checkpointId: null,
+              contextHandoffId: null,
+              delegatedCompletion: {
+                disposition: "disposed",
+                nextGeneration: PositiveInt.make(2),
+                delivery: null,
+              },
+            },
+          });
+          yield* Deferred.await(recheckLaneRead);
+          yield* Deferred.succeed(releaseRecheckLaneRead, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#18");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps prFaultRecheckOnly retries from delivering a completed-run wake after the PR watch ends",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-recheck-only");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-recheck-only");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:pr-recheck-only-1");
+        const failingLink = makePullRequestLink(17, "open", {
+          watched: true,
+          watchUntil: "merged",
+          checksState: "failing",
+          watchHeadSha: "sha-17",
+        });
+        const completedHealthyLink = makePullRequestLink(17, "open", {
+          endedWatch: true,
+          checksState: "passing",
+        });
+        const prWatchTask: OrchestrationV2PendingBackgroundTask = {
+          taskId: TrimmedNonEmptyString.make("pull-request-watch:github.com/acme/app#17"),
+          kind: "monitor",
+          awaited: true,
+        };
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "PR recheck worker",
+              status: "completed",
+              latestRunId: runId,
+              pendingBackgroundTasks: [prWatchTask],
+              pullRequests: [failingLink],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: PR recheck worker",
+            }),
+          ],
+        ]);
+        let failNextLaneRead = false;
+        let waitForRetryRead = false;
+        const laneReadFailed = yield* Deferred.make<void>();
+        const retryReadDone = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) =>
+            id === laneThreadId && failNextLaneRead
+              ? Effect.gen(function* () {
+                  failNextLaneRead = false;
+                  yield* Deferred.succeed(laneReadFailed, undefined).pipe(Effect.ignore);
+                  return yield* Effect.fail(new Error("lane projection unavailable") as never);
+                })
+              : id === threadId && waitForRetryRead
+                ? Effect.gen(function* () {
+                    waitForRetryRead = false;
+                    yield* Deferred.succeed(retryReadDone, undefined).pipe(Effect.ignore);
+                    return shells.get(id) ?? null;
+                  })
+                : Effect.succeed(shells.get(id) ?? null),
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          failNextLaneRead = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-recheck-only"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* Deferred.await(laneReadFailed);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "PR recheck worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [completedHealthyLink],
+            }),
+          );
+          yield* TestClock.adjust("4 seconds");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          waitForRetryRead = true;
+          yield* TestClock.adjust("1 second");
+          yield* Deferred.await(retryReadDone);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          const milestoneCards = (yield* Ref.get(lane.escalationsRef)).filter(
+            (item) => item.targetThreadId === threadId && item.kind === "milestone_ready",
+          );
+          assert.lengthOf(milestoneCards, 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "isolates unexpected defects in a single milestone without breaking later milestones",
     () =>
       Effect.gen(function* () {
@@ -12000,8 +13515,20 @@ function makeReactorBaseHarness(input: {
     | ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
   readonly getThreadShell?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"];
   readonly getThreadRecords?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"];
+  readonly getShellSnapshot?: ProjectionStore.ProjectionStoreV2["Service"]["getShellSnapshot"];
   readonly onCommand?: ((command: OrchestrationV2Command) => void) | undefined;
   readonly watchdogLayer?: Layer.Layer<BotWatchdogService.BotWatchdogService> | undefined;
+  readonly pullRequestWatchLayer?:
+    | Layer.Layer<PullRequestWatchService.PullRequestWatchService>
+    | undefined;
+  readonly workItemsLayer?: Layer.Layer<WorkItems.WorkItemService> | undefined;
+  readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem> | undefined;
+  readonly serverConfigBaseDir?: string | undefined;
+  readonly failDispatch?: ((command: OrchestrationV2Command) => boolean) | undefined;
+  readonly onDispatchFailure?:
+    | ((command: OrchestrationV2Command) => Effect.Effect<void>)
+    | undefined;
+  readonly settingsLayer?: ReturnType<typeof ServerSettings.layerTest> | undefined;
 }) {
   return Effect.gen(function* () {
     const shells: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> =
@@ -12022,6 +13549,12 @@ function makeReactorBaseHarness(input: {
             Effect.gen(function* () {
               input.onCommand?.(command as OrchestrationV2Command);
               if (command.type === "message.dispatch") {
+                if (input.failDispatch?.(command as OrchestrationV2Command) === true) {
+                  if (input.onDispatchFailure !== undefined) {
+                    yield* input.onDispatchFailure(command as OrchestrationV2Command);
+                  }
+                  return yield* Effect.die(new Error("simulated orchestrator dispatch failure"));
+                }
                 yield* Queue.offer(wakes, command);
               }
               return { sequence: 1, storedEvents: [] } as never;
@@ -12035,9 +13568,12 @@ function makeReactorBaseHarness(input: {
           ...(input.getThreadRecords === undefined
             ? {}
             : { getThreadRecords: input.getThreadRecords }),
+          ...(input.getShellSnapshot === undefined
+            ? {}
+            : { getShellSnapshot: input.getShellSnapshot }),
         }),
       ),
-      Layer.provide(ServerSettings.layerTest(input.settings)),
+      Layer.provideMerge(input.settingsLayer ?? ServerSettings.layerTest(input.settings)),
       Layer.provide(
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getEnvironmentId: Effect.succeed(ENV_ID),
@@ -12045,6 +13581,24 @@ function makeReactorBaseHarness(input: {
       ),
       Layer.provide(Layer.mock(BotService.BotService)({})),
       Layer.provide(input.watchdogLayer ?? Layer.empty),
+      Layer.provide(input.pullRequestWatchLayer ?? Layer.empty),
+      Layer.provide(input.workItemsLayer ?? Layer.empty),
+      Layer.provide(
+        input.fileSystemLayer ??
+          (input.serverConfigBaseDir === undefined
+            ? Layer.empty
+            : Layer.effect(
+                FileSystem.FileSystem,
+                Effect.map(FileSystem.FileSystem, makeSyncDiskFileSystem),
+              ).pipe(Layer.provide(NodeServices.layer))),
+      ),
+      Layer.provide(
+        input.serverConfigBaseDir === undefined
+          ? Layer.empty
+          : ServerConfig.layerTest(input.serverConfigBaseDir, input.serverConfigBaseDir).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+      ),
       Layer.provide(NodeCrypto.layer),
     );
     return { layer, wakes, domainEvents };
@@ -12059,8 +13613,20 @@ function makeReactorRoutingHarness<ROut, E, RIn>(input: {
   readonly laneServiceLayer: Layer.Layer<ROut, E, RIn>;
   readonly getThreadShell?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"];
   readonly getThreadRecords?: ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"];
+  readonly getShellSnapshot?: ProjectionStore.ProjectionStoreV2["Service"]["getShellSnapshot"];
   readonly onCommand?: ((command: OrchestrationV2Command) => void) | undefined;
   readonly watchdogLayer?: Layer.Layer<BotWatchdogService.BotWatchdogService> | undefined;
+  readonly pullRequestWatchLayer?:
+    | Layer.Layer<PullRequestWatchService.PullRequestWatchService>
+    | undefined;
+  readonly workItemsLayer?: Layer.Layer<WorkItems.WorkItemService> | undefined;
+  readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem> | undefined;
+  readonly serverConfigBaseDir?: string | undefined;
+  readonly failDispatch?: ((command: OrchestrationV2Command) => boolean) | undefined;
+  readonly onDispatchFailure?:
+    | ((command: OrchestrationV2Command) => Effect.Effect<void>)
+    | undefined;
+  readonly settingsLayer?: ReturnType<typeof ServerSettings.layerTest> | undefined;
 }) {
   return Effect.gen(function* () {
     const base = yield* makeReactorBaseHarness({
@@ -12068,8 +13634,22 @@ function makeReactorRoutingHarness<ROut, E, RIn>(input: {
       shells: input.shells,
       ...(input.getThreadShell === undefined ? {} : { getThreadShell: input.getThreadShell }),
       ...(input.getThreadRecords === undefined ? {} : { getThreadRecords: input.getThreadRecords }),
+      ...(input.getShellSnapshot === undefined ? {} : { getShellSnapshot: input.getShellSnapshot }),
       ...(input.onCommand === undefined ? {} : { onCommand: input.onCommand }),
       ...(input.watchdogLayer === undefined ? {} : { watchdogLayer: input.watchdogLayer }),
+      ...(input.pullRequestWatchLayer === undefined
+        ? {}
+        : { pullRequestWatchLayer: input.pullRequestWatchLayer }),
+      ...(input.workItemsLayer === undefined ? {} : { workItemsLayer: input.workItemsLayer }),
+      ...(input.fileSystemLayer === undefined ? {} : { fileSystemLayer: input.fileSystemLayer }),
+      ...(input.serverConfigBaseDir === undefined
+        ? {}
+        : { serverConfigBaseDir: input.serverConfigBaseDir }),
+      ...(input.failDispatch === undefined ? {} : { failDispatch: input.failDispatch }),
+      ...(input.onDispatchFailure === undefined
+        ? {}
+        : { onDispatchFailure: input.onDispatchFailure }),
+      ...(input.settingsLayer === undefined ? {} : { settingsLayer: input.settingsLayer }),
     });
     return {
       ...base,
@@ -12077,6 +13657,3218 @@ function makeReactorRoutingHarness<ROut, E, RIn>(input: {
     };
   });
 }
+
+interface RecordedPullRequestWatchCall {
+  readonly threadId: ThreadId;
+  readonly projectId?: ProjectId | undefined;
+  readonly target: {
+    readonly url?: string | undefined;
+    readonly host?: string | undefined;
+    readonly repository?: string | undefined;
+    readonly number?: number | undefined;
+    readonly target?: ThreadPullRequestLink["target"];
+  };
+  readonly watching: boolean;
+  readonly until?: "checks" | "merged" | undefined;
+  readonly requireExistingLink?: boolean | undefined;
+}
+
+function makeRecordedPullRequestWatchLayer(
+  calls: Array<RecordedPullRequestWatchCall>,
+): Layer.Layer<PullRequestWatchService.PullRequestWatchService> {
+  return Layer.succeed(
+    PullRequestWatchService.PullRequestWatchService,
+    PullRequestWatchService.PullRequestWatchService.of({
+      setWatching: (
+        input: Parameters<
+          PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+        >[0],
+      ) =>
+        Effect.sync(() => {
+          calls.push(input);
+          return { watching: true, wasWatching: false } as never;
+        }),
+    } as never),
+  );
+}
+
+function toPlatformError(
+  method: string,
+  pathOrDescriptor: string,
+  cause: unknown,
+): PlatformError.PlatformError {
+  const code = (cause as NodeJS.ErrnoException | null | undefined)?.code;
+  const _tag =
+    code === "ENOENT"
+      ? "NotFound"
+      : code === "EEXIST"
+        ? "AlreadyExists"
+        : code === "EACCES" || code === "EPERM"
+          ? "PermissionDenied"
+          : "Unknown";
+  return PlatformError.systemError({
+    _tag,
+    module: "FileSystem",
+    method,
+    pathOrDescriptor,
+    cause,
+  });
+}
+
+function makeFileType(stats: NodeFS.Stats): FileSystem.File.Type {
+  return stats.isFile()
+    ? "File"
+    : stats.isDirectory()
+      ? "Directory"
+      : stats.isSymbolicLink()
+        ? "SymbolicLink"
+        : stats.isBlockDevice()
+          ? "BlockDevice"
+          : stats.isCharacterDevice()
+            ? "CharacterDevice"
+            : stats.isFIFO()
+              ? "FIFO"
+              : stats.isSocket()
+                ? "Socket"
+                : "Unknown";
+}
+
+function makeFileInfo(stats: NodeFS.Stats): FileSystem.File.Info {
+  return {
+    type: makeFileType(stats),
+    mtime: Option.fromNullishOr(stats.mtime),
+    atime: Option.fromNullishOr(stats.atime),
+    birthtime: Option.fromNullishOr(stats.birthtime),
+    dev: BigInt(stats.dev),
+    ino: Option.fromNullishOr(stats.ino === undefined ? undefined : BigInt(stats.ino)),
+    mode: stats.mode,
+    nlink: Option.fromNullishOr(stats.nlink === undefined ? undefined : BigInt(stats.nlink)),
+    uid: Option.fromNullishOr(stats.uid),
+    gid: Option.fromNullishOr(stats.gid),
+    rdev: Option.fromNullishOr(stats.rdev === undefined ? undefined : BigInt(stats.rdev)),
+    size: ByteSize.bytes(stats.size),
+    blksize:
+      stats.blksize === undefined ? Option.none() : Option.some(ByteSize.bytes(stats.blksize)),
+    blocks: Option.fromNullishOr(stats.blocks === undefined ? undefined : BigInt(stats.blocks)),
+  };
+}
+
+function makeSyncDiskFileSystem(fileSystem: FileSystem.FileSystem): FileSystem.FileSystem {
+  return {
+    ...fileSystem,
+    readFileString: (targetPath, encoding) =>
+      Effect.try({
+        try: () => NodeFS.readFileSync(targetPath, (encoding ?? "utf8") as BufferEncoding),
+        catch: (cause) => toPlatformError("readFileString", targetPath, cause),
+      }),
+    writeFileString: (targetPath, data) =>
+      Effect.try({
+        try: () => NodeFS.writeFileSync(targetPath, data, "utf8"),
+        catch: (cause) => toPlatformError("writeFileString", targetPath, cause),
+      }),
+    exists: (targetPath) => Effect.sync(() => NodeFS.existsSync(targetPath)),
+    makeDirectory: (targetPath, options) =>
+      Effect.try({
+        try: () =>
+          NodeFS.mkdirSync(targetPath, {
+            recursive: options?.recursive === true,
+            ...(options?.mode === undefined ? {} : { mode: options.mode }),
+          }),
+        catch: (cause) => toPlatformError("makeDirectory", targetPath, cause),
+      }),
+    makeTempDirectory: (options) =>
+      Effect.try({
+        try: () =>
+          NodeFS.mkdtempSync(
+            NodePath.join(options?.directory ?? NodeOS.tmpdir(), options?.prefix ?? "tmp-"),
+          ),
+        catch: (cause) =>
+          toPlatformError("makeTempDirectory", options?.directory ?? NodeOS.tmpdir(), cause),
+      }),
+    readLink: (targetPath) =>
+      Effect.try({
+        try: () => NodeFS.readlinkSync(targetPath),
+        catch: (cause) => toPlatformError("readLink", targetPath, cause),
+      }),
+    realPath: (targetPath) =>
+      Effect.try({
+        try: () => NodeFS.realpathSync(targetPath),
+        catch: (cause) => toPlatformError("realPath", targetPath, cause),
+      }),
+    stat: (targetPath) =>
+      Effect.try({
+        try: () => makeFileInfo(NodeFS.statSync(targetPath)),
+        catch: (cause) => toPlatformError("stat", targetPath, cause),
+      }),
+    chmod: (targetPath, mode) =>
+      Effect.try({
+        try: () => NodeFS.chmodSync(targetPath, mode),
+        catch: (cause) => toPlatformError("chmod", targetPath, cause),
+      }),
+    rename: (oldPath, newPath) =>
+      Effect.try({
+        try: () => NodeFS.renameSync(oldPath, newPath),
+        catch: (cause) => toPlatformError("rename", oldPath, cause),
+      }),
+    remove: (targetPath, options) =>
+      Effect.try({
+        try: () =>
+          NodeFS.rmSync(targetPath, {
+            recursive: options?.recursive === true,
+            force: options?.force === true,
+          }),
+        catch: (cause) => toPlatformError("remove", targetPath, cause),
+      }),
+    open: (targetPath, options) =>
+      options?.flag === "r"
+        ? Effect.succeed({ sync: Effect.void } as never)
+        : Effect.acquireRelease(
+            Effect.try({
+              try: () => NodeFS.openSync(targetPath, options?.flag ?? "r", options?.mode),
+              catch: (cause) => toPlatformError("open", targetPath, cause),
+            }),
+            (fd) => Effect.sync(() => NodeFS.closeSync(fd)),
+          ).pipe(
+            Effect.map(
+              (fd) =>
+                ({
+                  writeAll: (chunk: Uint8Array) =>
+                    Effect.try({
+                      try: () => {
+                        let offset = 0;
+                        while (offset < chunk.length) {
+                          const written = NodeFS.writeSync(
+                            fd,
+                            chunk,
+                            offset,
+                            chunk.length - offset,
+                          );
+                          if (written <= 0) {
+                            throw new Error("writeAll wrote zero bytes");
+                          }
+                          offset += written;
+                        }
+                      },
+                      catch: (cause) => toPlatformError("writeAll", targetPath, cause),
+                    }),
+                  sync: Effect.try({
+                    try: () => NodeFS.fsyncSync(fd),
+                    catch: (cause) => toPlatformError("sync", targetPath, cause),
+                  }),
+                }) as never,
+            ),
+          ),
+  };
+}
+
+function makeStateWriteTrackingLayer(
+  fileSystem: FileSystem.FileSystem,
+  stateWritten?: Deferred.Deferred<void>,
+  stateRead?: Deferred.Deferred<void>,
+) {
+  return Effect.gen(function* () {
+    const writes = yield* Queue.unbounded<string>();
+    const dirSyncs = yield* Queue.unbounded<void>();
+    const syncFs = makeSyncDiskFileSystem(fileSystem);
+    const layer = Layer.succeed(FileSystem.FileSystem, {
+      ...syncFs,
+      open: (targetPath, options) =>
+        options?.flag === "r"
+          ? Effect.succeed({
+              sync: Queue.offer(dirSyncs, undefined).pipe(Effect.asVoid),
+            } as never)
+          : syncFs.open(targetPath, options),
+      readFileString: (targetPath, options) =>
+        syncFs
+          .readFileString(targetPath, options)
+          .pipe(
+            Effect.ensuring(
+              stateRead === undefined || !targetPath.endsWith("supervision-reconcile-state.json")
+                ? Effect.void
+                : Deferred.succeed(stateRead, undefined).pipe(Effect.asVoid),
+            ),
+          ),
+      rename: (oldPath, newPath) =>
+        syncFs
+          .rename(oldPath, newPath)
+          .pipe(
+            Effect.tap(() =>
+              newPath.endsWith("supervision-reconcile-state.json")
+                ? Queue.offer(writes, newPath).pipe(
+                    Effect.andThen(
+                      stateWritten === undefined
+                        ? Effect.void
+                        : Deferred.succeed(stateWritten, undefined).pipe(Effect.asVoid),
+                    ),
+                  )
+                : Effect.void,
+            ),
+          ),
+    });
+    const waitWritten = Effect.gen(function* () {
+      yield* Queue.take(writes);
+      yield* Queue.take(dirSyncs);
+      yield* Effect.yieldNow;
+    });
+    return { layer, writes, dirSyncs, waitWritten };
+  });
+}
+
+function makeReactorShellSnapshotReader(
+  shells: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
+): ProjectionStore.ProjectionStoreV2["Service"]["getShellSnapshot"] {
+  return (options?: ProjectionStore.ShellSnapshotOptions) =>
+    Effect.sync(() => {
+      const requested = options?.threadIds === undefined ? null : new Set(options.threadIds);
+      const matching = [...shells.values()].filter(
+        (shell) => shell.deletedAt === null && (requested === null || requested.has(shell.id)),
+      );
+      return {
+        schemaVersion: 1,
+        snapshotSequence: 1,
+        threads: matching.filter((shell) => shell.archivedAt === null),
+        archivedThreads: matching.filter((shell) => shell.archivedAt !== null),
+      };
+    });
+}
+
+function makeRecordingLaneService(
+  botThreadId: ThreadId,
+  options?: {
+    readonly dispatchSucceedsRef?: Ref.Ref<boolean> | undefined;
+    readonly dispatchAttemptsRef?: Ref.Ref<number> | undefined;
+    readonly recordEscalationDurableResultRef?: Ref.Ref<boolean> | undefined;
+    readonly recordEscalationDurableGate?:
+      | {
+          readonly started: Deferred.Deferred<void>;
+          readonly release: Deferred.Deferred<void>;
+        }
+      | undefined;
+    readonly recordEscalationDurableGates?:
+      | ReadonlyArray<{
+          readonly started: Deferred.Deferred<void>;
+          readonly release: Deferred.Deferred<void>;
+        }>
+      | undefined;
+    readonly dispatchGate?:
+      | {
+          readonly enabled: Ref.Ref<boolean>;
+          readonly started: Deferred.Deferred<void>;
+          readonly release: Deferred.Deferred<void>;
+        }
+      | undefined;
+    readonly resolveInboxDone?: Deferred.Deferred<void> | undefined;
+    readonly listUnresolvedInboxDedupeKeys?:
+      | BotSupervisionLaneService.BotSupervisionLaneService["Service"]["listUnresolvedInboxDedupeKeys"]
+      | undefined;
+    readonly onDispatch?:
+      | ((
+          dispatch: BotSupervisionLaneService.BotSupervisionLaneDispatchInput,
+        ) => Effect.Effect<void>)
+      | undefined;
+  },
+) {
+  return Effect.gen(function* () {
+    const bypassRef = yield* Ref.make(0);
+    const dispatchesRef = yield* Ref.make<
+      ReadonlyArray<BotSupervisionLaneService.BotSupervisionLaneDispatchInput>
+    >([]);
+    const escalationsRef = yield* Ref.make<
+      ReadonlyArray<BotSupervisionLaneService.BotSupervisionRecordEscalationInput>
+    >([]);
+    const resolvedRef = yield* Ref.make<
+      ReadonlyArray<BotSupervisionLaneService.BotSupervisionResolveInboxInput>
+    >([]);
+    const layer = makeLaneMock({
+      bypassRef,
+      dispatchesRef,
+      escalationsRef,
+      resolvedRef,
+      botThreadId,
+      ...(options?.dispatchSucceedsRef === undefined
+        ? {}
+        : { dispatchSucceedsRef: options.dispatchSucceedsRef }),
+      ...(options?.dispatchAttemptsRef === undefined
+        ? {}
+        : { dispatchAttemptsRef: options.dispatchAttemptsRef }),
+      ...(options?.recordEscalationDurableResultRef === undefined
+        ? {}
+        : { recordEscalationDurableResultRef: options.recordEscalationDurableResultRef }),
+      ...(options?.recordEscalationDurableGate === undefined
+        ? {}
+        : { recordEscalationDurableGate: options.recordEscalationDurableGate }),
+      ...(options?.recordEscalationDurableGates === undefined
+        ? {}
+        : { recordEscalationDurableGates: options.recordEscalationDurableGates }),
+      ...(options?.dispatchGate === undefined ? {} : { dispatchGate: options.dispatchGate }),
+      ...(options?.resolveInboxDone === undefined
+        ? {}
+        : { resolveInboxDone: options.resolveInboxDone }),
+      ...(options?.listUnresolvedInboxDedupeKeys === undefined
+        ? {}
+        : { listUnresolvedInboxDedupeKeys: options.listUnresolvedInboxDedupeKeys }),
+      ...(options?.onDispatch === undefined ? {} : { onDispatch: options.onDispatch }),
+    });
+    return { layer, bypassRef, dispatchesRef, escalationsRef, resolvedRef };
+  });
+}
+
+describe("BotWatchReactor supervision reconciliation", () => {
+  it.effect(
+    "reconciles newly watched threads with zero-token auto-watch, running skips, and lane versus card handling for PR faults",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:reconcile-watch");
+        const projectId = ProjectId.make("project:app");
+        const healthyThreadId = ThreadId.make("thread:reconcile-healthy");
+        const runningThreadId = ThreadId.make("thread:reconcile-running");
+        const faultyAutoThreadId = ThreadId.make("thread:reconcile-faulty-auto");
+        const faultyManualThreadId = ThreadId.make("thread:reconcile-faulty-manual");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            healthyThreadId,
+            makeThreadShell({
+              id: healthyThreadId,
+              projectId,
+              title: "Healthy PR",
+              status: "completed",
+              pullRequests: [makePullRequestLink(1, "open")],
+            }),
+          ],
+          [
+            runningThreadId,
+            makeThreadShell({
+              id: runningThreadId,
+              projectId,
+              title: "Running PR",
+              status: "running",
+              activeRunId: RunId.make("run:reconcile-running"),
+              pullRequests: [makePullRequestLink(2, "open")],
+            }),
+          ],
+          [
+            faultyAutoThreadId,
+            makeThreadShell({
+              id: faultyAutoThreadId,
+              projectId,
+              title: "Faulty auto",
+              status: "completed",
+              pullRequests: [makePullRequestLink(3, "open", { checksState: "failing" })],
+            }),
+          ],
+          [
+            faultyManualThreadId,
+            makeThreadShell({
+              id: faultyManualThreadId,
+              projectId,
+              title: "Faulty manual",
+              status: "completed",
+              pullRequests: [makePullRequestLink(4, "open", { checksState: "failing" })],
+            }),
+          ],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* settings.updateSettings({
+            botWatchedThreadIds: [healthyThreadId, runningThreadId, faultyAutoThreadId],
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          assert.deepEqual(
+            watchCalls
+              .map((call) => `${String(call.threadId)}|${call.target.url}|${call.until}`)
+              .toSorted(),
+            [
+              `${String(healthyThreadId)}|https://github.com/acme/app/pull/1|merged`,
+              `${String(faultyAutoThreadId)}|https://github.com/acme/app/pull/3|merged`,
+            ].toSorted(),
+          );
+          assert.isFalse(watchCalls.some((call) => call.threadId === runningThreadId));
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, faultyAutoThreadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#3");
+          assert.include(dispatches[0]?.text ?? "", "CI checks failing");
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          // With auto-remediation off, a newly watched faulty PR records a deduped card instead.
+          yield* settings.updateSettings({
+            botAutoRemediate: false,
+            botWatchedThreadIds: [
+              healthyThreadId,
+              runningThreadId,
+              faultyAutoThreadId,
+              faultyManualThreadId,
+            ],
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          assert.lengthOf(watchCalls, 3);
+          assert.isTrue(
+            watchCalls.some(
+              (call) =>
+                call.threadId === faultyManualThreadId &&
+                call.target.url === "https://github.com/acme/app/pull/4" &&
+                call.until === "merged",
+            ),
+          );
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(escalations, 1);
+          assert.equal(escalations[0]?.kind, "lane_attention");
+          assert.equal(escalations[0]?.targetThreadId, faultyManualThreadId);
+          assert.include(escalations[0]?.summary ?? "", "acme/app#4");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "dedupes mcp_watch reconcile calls against streamChanges watch_added triggers inside the window",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:reconcile-dedupe");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:reconcile-dedupe");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Healthy PR",
+              status: "completed",
+              pullRequests: [makePullRequestLink(5, "open")],
+            }),
+          ],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* settings.updateSettings({ botWatchedThreadIds: [threadId] });
+          yield* reactor.reconcileWatchedThread(threadId, "mcp_watch");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(watchCalls, 1);
+          assert.equal(watchCalls[0]?.threadId, threadId);
+          assert.equal(watchCalls[0]?.target.url, "https://github.com/acme/app/pull/5");
+          assert.equal(watchCalls[0]?.until, "merged");
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "deliverCompletedRunWake prechecks PRs without an active lane, auto-watches healthy PRs, wakes lanes for auto-remediable faults, and holds running subagents",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:completed-precheck");
+        const projectId = ProjectId.make("project:app");
+        const healthyThreadId = ThreadId.make("thread:completed-healthy");
+        const failingAutoThreadId = ThreadId.make("thread:completed-failing-auto");
+        const heldThreadId = ThreadId.make("thread:completed-held");
+        const runHealthy = RunId.make("run:completed-healthy");
+        const runFailing = RunId.make("run:completed-failing");
+        const runHeld = RunId.make("run:completed-held");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            healthyThreadId,
+            makeThreadShell({
+              id: healthyThreadId,
+              projectId,
+              title: "Healthy",
+              status: "completed",
+              latestRunId: runHealthy,
+              pullRequests: [makePullRequestLink(11, "open")],
+            }),
+          ],
+          [
+            failingAutoThreadId,
+            makeThreadShell({
+              id: failingAutoThreadId,
+              projectId,
+              title: "Failing",
+              status: "completed",
+              latestRunId: runFailing,
+              pullRequests: [makePullRequestLink(12, "open", { checksState: "failing" })],
+            }),
+          ],
+          [
+            heldThreadId,
+            makeThreadShell({
+              id: heldThreadId,
+              projectId,
+              title: "Held",
+              status: "completed",
+              latestRunId: runHeld,
+              runningSubagentCount: 1,
+              pullRequests: [makePullRequestLink(13, "open")],
+            }),
+          ],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishCompleted = (threadId: ThreadId, runId: RunId) =>
+            hub.publish({
+              id: MilestoneId.make(`milestone:completed-precheck-${++seq}`),
+              type: "thread.run_settled",
+              occurredAt: NOW_ISO,
+              projectId,
+              threadId,
+              parentThreadId: null,
+              actor: { type: "agent" },
+              isSubagentChild: false,
+              runId,
+              outcome: "completed",
+            });
+
+          yield* publishCompleted(healthyThreadId, runHealthy);
+          yield* publishCompleted(failingAutoThreadId, runFailing);
+          yield* publishCompleted(heldThreadId, runHeld);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          assert.deepEqual(
+            watchCalls
+              .map((call) => `${String(call.threadId)}|${call.target.url}|${call.until}`)
+              .toSorted(),
+            [
+              `${String(healthyThreadId)}|https://github.com/acme/app/pull/11|merged`,
+              `${String(failingAutoThreadId)}|https://github.com/acme/app/pull/12|merged`,
+            ].toSorted(),
+          );
+          assert.isFalse(watchCalls.some((call) => call.threadId === heldThreadId));
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, failingAutoThreadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#12");
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) =>
+                entry.kind === "milestone_ready" && entry.targetThreadId === healthyThreadId,
+            ),
+          );
+          assert.isFalse(escalations.some((entry) => entry.targetThreadId === heldThreadId));
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "deliverCompletedRunWake records a blocker attention card for a watched failing PR when auto-remediation is off",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:completed-manual");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:completed-manual");
+        const runId = RunId.make("run:completed-manual");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Manual PR",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [
+                makePullRequestLink(21, "open", { watched: true, checksState: "failing" }),
+              ],
+            }),
+          ],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:completed-manual"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          assert.lengthOf(watchCalls, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(escalations, 1);
+          assert.equal(escalations[0]?.kind, "lane_attention");
+          assert.equal(escalations[0]?.targetThreadId, threadId);
+          assert.include(escalations[0]?.summary ?? "", "acme/app#21");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "wakes once on synced PR faults across failing, conflicting, and changes-requested links while skipping repeats and head backfills",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-sync-faults");
+        const projectId = ProjectId.make("project:app");
+        const failingThreadId = ThreadId.make("thread:pr-sync-failing");
+        const conflictingThreadId = ThreadId.make("thread:pr-sync-conflicting");
+        const changesThreadId = ThreadId.make("thread:pr-sync-changes");
+        const failingShell = makeThreadShell({
+          id: failingThreadId,
+          projectId,
+          title: "Failing",
+          status: "completed",
+        });
+        const conflictingShell = makeThreadShell({
+          id: conflictingThreadId,
+          projectId,
+          title: "Conflicting",
+          status: "completed",
+        });
+        const changesShell = makeThreadShell({
+          id: changesThreadId,
+          projectId,
+          title: "Changes",
+          status: "completed",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [failingThreadId, failingShell],
+          [conflictingThreadId, conflictingShell],
+          [changesThreadId, changesShell],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let eventSeq = 0;
+          const pushSynced = (
+            threadId: ThreadId,
+            shell: OrchestrationV2ThreadShell,
+            links: ReadonlyArray<ThreadPullRequestLink>,
+          ) =>
+            Effect.gen(function* () {
+              shells.set(threadId, { ...shell, pullRequests: [...links] });
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:pr-sync-${++eventSeq}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: links }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+            });
+
+          const failingTarget = {
+            provider: SourceControlProviderKind.make("github"),
+            origin: TrimmedNonEmptyString.make("https://github.com/acme/app"),
+          } as const;
+          const failingLink = makePullRequestLink(31, "open", {
+            checksState: "failing",
+            target: failingTarget,
+          });
+          const conflictingLink = makePullRequestLink(32, "open", {
+            mergeability: "conflicting",
+          });
+          const changesLink = makePullRequestLink(33, "open", {
+            reviewDecision: "changes-requested",
+          });
+          yield* pushSynced(failingThreadId, failingShell, [failingLink]);
+          yield* pushSynced(conflictingThreadId, conflictingShell, [conflictingLink]);
+          yield* pushSynced(changesThreadId, changesShell, [changesLink]);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          assert.lengthOf(watchCalls, 3);
+          assert.deepEqual(
+            watchCalls.find((call) => call.threadId === failingThreadId)?.target.target,
+            failingTarget,
+          );
+          assert.deepEqual(
+            (yield* Ref.get(lane.dispatchesRef))
+              .map((entry) => String(entry.targetThreadId))
+              .toSorted(),
+            [failingThreadId, conflictingThreadId, changesThreadId].map(String).toSorted(),
+          );
+          const failingDispatch = (yield* Ref.get(lane.dispatchesRef)).find(
+            (entry) => entry.targetThreadId === failingThreadId,
+          );
+          assert.include(failingDispatch?.text ?? "", "acme/app#31");
+          assert.include(failingDispatch?.text ?? "", "CI checks failing");
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          // A watched repeat sync schedules the grace timer, which skips the already-seen fault.
+          const watchedNullShell = makeThreadShell({
+            id: failingThreadId,
+            projectId,
+            title: "Failing",
+            status: "completed",
+            pullRequests: [
+              makePullRequestLink(31, "open", {
+                watched: true,
+                checksState: "failing",
+                target: failingTarget,
+              }),
+            ],
+          });
+          shells.set(failingThreadId, watchedNullShell);
+          yield* pushSynced(failingThreadId, watchedNullShell, [
+            makePullRequestLink(31, "open", {
+              watched: true,
+              checksState: "failing",
+              target: failingTarget,
+            }),
+          ]);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 3);
+
+          // A first head SHA backfill is adopted without waking the lane again.
+          const watchedBackfillLink = makePullRequestLink(31, "open", {
+            watched: true,
+            checksState: "failing",
+            watchHeadSha: "sha-backfill",
+            target: failingTarget,
+          });
+          const backfillShell = makeThreadShell({
+            id: failingThreadId,
+            projectId,
+            title: "Failing",
+            status: "completed",
+            pullRequests: [watchedBackfillLink],
+          });
+          shells.set(failingThreadId, backfillShell);
+          yield* pushSynced(failingThreadId, backfillShell, [watchedBackfillLink]);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          assert.lengthOf(watchCalls, 3);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 3);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "holds non-terminal pr.watch_wake faults through the grace period, cancels on a new run, and wakes the lane on expiry",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-grace");
+        const projectId = ProjectId.make("project:app");
+        const workerOneId = ThreadId.make("thread:pr-grace-one");
+        const workerTwoId = ThreadId.make("thread:pr-grace-two");
+        const runOne = RunId.make("run:grace-one");
+        const runTwo = RunId.make("run:grace-two");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            workerOneId,
+            makeThreadShell({
+              id: workerOneId,
+              projectId,
+              title: "Grace one",
+              status: "completed",
+              latestRunId: runOne,
+              pullRequests: [
+                makePullRequestLink(41, "open", {
+                  watched: true,
+                  checksState: "failing",
+                  watchHeadSha: "sha-41",
+                }),
+              ],
+            }),
+          ],
+          [
+            workerTwoId,
+            makeThreadShell({
+              id: workerTwoId,
+              projectId,
+              title: "Grace two",
+              status: "completed",
+              latestRunId: runTwo,
+              pullRequests: [
+                makePullRequestLink(42, "open", {
+                  watched: true,
+                  checksState: "failing",
+                  watchHeadSha: "sha-42",
+                }),
+              ],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishPrWake = (threadId: ThreadId, number: number) =>
+            hub.publish({
+              id: MilestoneId.make(`milestone:pr-grace-${++seq}`),
+              type: "pr.watch_wake",
+              occurredAt: NOW_ISO,
+              projectId,
+              threadId,
+              parentThreadId: null,
+              actor: { type: "agent" },
+              isSubagentChild: false,
+              pullRequests: [
+                {
+                  host: TrimmedNonEmptyString.make("github.com"),
+                  repository: TrimmedNonEmptyString.make("acme/app"),
+                  number: PositiveInt.make(number),
+                },
+              ],
+              outcome: "failed",
+              summary: "CI is failing",
+              watchEnded: false,
+            });
+
+          yield* publishPrWake(workerOneId, 41);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 minute");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          shells.set(
+            workerOneId,
+            makeThreadShell({
+              id: workerOneId,
+              projectId,
+              title: "Grace one",
+              status: "running",
+              activeRunId: runOne,
+              latestRunId: runOne,
+              pullRequests: [
+                makePullRequestLink(41, "open", {
+                  watched: true,
+                  checksState: "failing",
+                  watchHeadSha: "sha-41",
+                }),
+              ],
+            }),
+          );
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId: workerOneId,
+              runId: runOne,
+              status: "running",
+              suffix: "grace-one-cancel",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 minutes");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* publishPrWake(workerTwoId, 42);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 minute");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, workerTwoId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#42");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "escalates repeated completed-run PR faults to a blocker, stops looping, resets after human input, and clears cards on recovery",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-escalation");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:pr-escalation");
+        const watchedFailingLink = makePullRequestLink(51, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-51",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Escalation worker",
+              status: "completed",
+              latestRunId: RunId.make("run:escalation-1"),
+              pullRequests: [watchedFailingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const runCompletedInWorker = (runId: RunId) =>
+            Effect.gen(function* () {
+              shells.set(
+                workerThreadId,
+                makeThreadShell({
+                  id: workerThreadId,
+                  projectId,
+                  title: "Escalation worker",
+                  status: "completed",
+                  latestRunId: runId,
+                  pullRequests: [watchedFailingLink],
+                }),
+              );
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:escalation-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId: workerThreadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+              yield* TestClock.adjust("2 seconds");
+            });
+
+          yield* runCompletedInWorker(RunId.make("run:escalation-1"));
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          yield* runCompletedInWorker(RunId.make("run:escalation-2"));
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          yield* runCompletedInWorker(RunId.make("run:escalation-3"));
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          let escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(
+            escalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === workerThreadId &&
+                (entry.dedupeKey ?? "").includes("\0pr_fault_blocker\0"),
+            ),
+          );
+          assert.equal(yield* Queue.size(harness.wakes), 1);
+          const blockerWake = yield* Queue.take(harness.wakes);
+          assert.equal(blockerWake.threadId, botThreadId);
+          assert.include(blockerWake.text, "acme/app#51");
+          assert.include(blockerWake.text, "still unhealthy after auto-remediation retries");
+          const escalationCountAtBlocker = escalations.length;
+
+          // No loop: another identical completed run with a fresh runId is skipped.
+          yield* runCompletedInWorker(RunId.make("run:escalation-4"));
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.equal((yield* Ref.get(lane.escalationsRef)).length, escalationCountAtBlocker);
+
+          // A human message resets the escalation counter.
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeUserMessageEvent({
+              id: MessageId.make("msg:pr-escalation-reset"),
+              threadId: workerThreadId,
+              text: "Try again after the fix",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* runCompletedInWorker(RunId.make("run:escalation-5"));
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 3);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          // PR recovery clears both PR attention and blocker cards.
+          const healthyLink = makePullRequestLink(51, "open", {
+            watched: true,
+            checksState: "passing",
+            watchHeadSha: "sha-51",
+          });
+          const healthyShell = makeThreadShell({
+            id: workerThreadId,
+            projectId,
+            title: "Escalation worker",
+            status: "completed",
+            latestRunId: RunId.make("run:escalation-5"),
+            pullRequests: [healthyLink],
+          });
+          shells.set(workerThreadId, healthyShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:pr-escalation-healthy"),
+            type: "thread.pull-request-synced",
+            threadId: workerThreadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(healthyShell, {
+              pullRequests: [healthyLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+
+          const resolutions = yield* Ref.get(lane.resolvedRef);
+          const prResolve = resolutions.find(
+            (entry) =>
+              entry.kinds?.includes("lane_attention") === true &&
+              entry.dedupeKeyPrefixes?.some(
+                (prefix) =>
+                  prefix.includes("\0pr_fault_blocker\0") && prefix.includes("acme/app#51"),
+              ) === true,
+          );
+          assert.isDefined(prResolve);
+          assert.equal(prResolve?.targetThreadId, workerThreadId);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "escalates completed-run PR faults while an awaited until-merged PR monitor holds the run and keeps healthy completions quiet",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-monitor-held-escalation");
+        const projectId = ProjectId.make("project:app");
+        const failingThreadId = ThreadId.make("thread:pr-monitor-held-failing");
+        const healthyThreadId = ThreadId.make("thread:pr-monitor-held-healthy");
+        const failingLink = makePullRequestLink(111, "open", {
+          watched: true,
+          watchUntil: "merged",
+          checksState: "failing",
+          watchHeadSha: "sha-111",
+        });
+        const healthyLink = makePullRequestLink(112, "open", {
+          watched: true,
+          watchUntil: "merged",
+          checksState: "passing",
+          watchHeadSha: "sha-112",
+        });
+        const pendingPrMonitors = (runId: RunId, link: ThreadPullRequestLink) => {
+          const tasks = derivePendingBackgroundWork({
+            latestRun: { id: runId, ordinal: 1, status: "completed" },
+            providerThreads: [],
+            turnItems: [],
+            pullRequests: [link],
+          });
+          assert.lengthOf(tasks, 1);
+          assert.equal(tasks[0]?.kind, "monitor");
+          assert.equal(tasks[0]?.awaited, true);
+          return tasks;
+        };
+        const workerShell = (
+          threadId: ThreadId,
+          title: string,
+          runId: RunId,
+          link: ThreadPullRequestLink,
+        ) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title,
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+            pendingBackgroundTasks: pendingPrMonitors(runId, link),
+          });
+        const failingRun1 = RunId.make("run:pr-monitor-held-failing-1");
+        const failingRun2 = RunId.make("run:pr-monitor-held-failing-2");
+        const failingRun3 = RunId.make("run:pr-monitor-held-failing-3");
+        const healthyRun = RunId.make("run:pr-monitor-held-healthy");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            failingThreadId,
+            workerShell(failingThreadId, "Held failing worker", failingRun1, failingLink),
+          ],
+          [
+            healthyThreadId,
+            workerShell(healthyThreadId, "Held healthy worker", healthyRun, healthyLink),
+          ],
+        ]);
+        const healthyLaneThreadId = botLaneThreadIdFor(healthyThreadId);
+        const healthyTargetReRead = yield* Deferred.make<void>();
+        let healthyLaneRead = false;
+        let awaitingHealthyRecheck = false;
+        const dispatchQueue = yield* Queue.unbounded<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          onDispatch: () => Queue.offer(dispatchQueue, undefined),
+        });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) =>
+            Effect.gen(function* () {
+              if (awaitingHealthyRecheck) {
+                if (id === healthyLaneThreadId) healthyLaneRead = true;
+                if (id === healthyThreadId && healthyLaneRead) {
+                  awaitingHealthyRecheck = false;
+                  yield* Deferred.succeed(healthyTargetReRead, undefined).pipe(Effect.ignore);
+                }
+              }
+              return shells.get(id) ?? null;
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const completeRun = (
+            threadId: ThreadId,
+            title: string,
+            runId: RunId,
+            link: ThreadPullRequestLink,
+          ) =>
+            Effect.gen(function* () {
+              shells.set(threadId, workerShell(threadId, title, runId, link));
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:pr-monitor-held-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+            });
+
+          yield* completeRun(failingThreadId, "Held failing worker", failingRun1, failingLink);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Queue.take(dispatchQueue);
+          let dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, failingThreadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#111");
+          assert.include(dispatches[0]?.text ?? "", "CI checks failing");
+          assert.notInclude(dispatches[0]?.text ?? "", "Run completed");
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          let escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(escalations.some((entry) => entry.kind === "milestone_ready"));
+
+          yield* completeRun(failingThreadId, "Held failing worker", failingRun2, failingLink);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Queue.take(dispatchQueue);
+          dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 2);
+          assert.equal(dispatches[1]?.targetThreadId, failingThreadId);
+          assert.include(dispatches[1]?.text ?? "", "acme/app#111");
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(escalations.some((entry) => entry.kind === "milestone_ready"));
+
+          yield* completeRun(failingThreadId, "Held failing worker", failingRun3, failingLink);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(escalations.some((entry) => entry.kind === "milestone_ready"));
+          assert.isTrue(
+            escalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === failingThreadId &&
+                (entry.dedupeKey ?? "").includes("\0pr_fault_blocker\0"),
+            ),
+          );
+          assert.equal(yield* Queue.size(harness.wakes), 1);
+          const blockerWake = yield* Queue.take(harness.wakes);
+          assert.equal(blockerWake.threadId, botThreadId);
+          assert.include(blockerWake.text, "acme/app#111");
+          assert.include(blockerWake.text, "still unhealthy after auto-remediation retries");
+
+          healthyLaneRead = false;
+          awaitingHealthyRecheck = true;
+          yield* completeRun(healthyThreadId, "Held healthy worker", healthyRun, healthyLink);
+          yield* Deferred.await(healthyTargetReRead);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) =>
+                entry.targetThreadId === healthyThreadId || entry.kind === "milestone_ready",
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "prunes watched settled, archived, and deleted threads while preserving excluded ids, open PRs, and incomplete work item deliveries",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-watch-prune-",
+        });
+        const botThreadId = ThreadId.make("bot:watch-prune");
+        const projectId = ProjectId.make("project:app");
+        const settledId = ThreadId.make("thread:prune-settled");
+        const archivedId = ThreadId.make("thread:prune-archived");
+        const deletedId = ThreadId.make("thread:prune-deleted");
+        const openPrId = ThreadId.make("thread:prune-open-pr");
+        const workItemId = ThreadId.make("thread:prune-work-item");
+        const excludedId = ThreadId.make("thread:prune-excluded");
+        const openPrLink = makePullRequestLink(61, "open");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            settledId,
+            makeThreadShell({
+              id: settledId,
+              projectId,
+              title: "Settled",
+              settledAt: NOW_UTC,
+              settledOverride: "settled",
+            }),
+          ],
+          [
+            archivedId,
+            makeThreadShell({
+              id: archivedId,
+              projectId,
+              title: "Archived",
+              archivedAt: NOW_UTC,
+            }),
+          ],
+          [
+            openPrId,
+            makeThreadShell({
+              id: openPrId,
+              projectId,
+              title: "Open PR",
+              pullRequests: [openPrLink],
+            }),
+          ],
+          [workItemId, makeThreadShell({ id: workItemId, projectId, title: "Work item" })],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [settledId, archivedId, deletedId, openPrId, workItemId],
+            botExcludedThreadIds: [excludedId],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          workItemsLayer: Layer.succeed(
+            WorkItems.WorkItemService,
+            WorkItems.WorkItemService.of({
+              listActiveFull: () =>
+                Effect.succeed([makeDeliveryWorkItem({ threadId: workItemId })]),
+            } as never),
+          ),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushThreadEvent = (
+            type: "thread.settled" | "thread.archived" | "thread.deleted",
+            threadId: ThreadId,
+            shell: OrchestrationV2ThreadShell | undefined,
+            patch: {
+              readonly archivedAt?: DateTime.Utc | null;
+              readonly settledAt?: DateTime.Utc | null;
+              readonly settledOverride?: "active" | "settled" | null;
+              readonly deletedAt?: DateTime.Utc | null;
+            },
+          ) =>
+            Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:watch-prune-${++seq}`),
+              type,
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shell!, patch),
+            } as OrchestrationV2DomainEvent).pipe(Effect.andThen(TestClock.adjust(0)));
+
+          yield* pushThreadEvent("thread.settled", settledId, shells.get(settledId)!, {
+            settledAt: NOW_UTC,
+            settledOverride: "settled",
+          });
+          yield* pushThreadEvent("thread.archived", archivedId, shells.get(archivedId)!, {
+            archivedAt: NOW_UTC,
+          });
+          yield* pushThreadEvent(
+            "thread.deleted",
+            deletedId,
+            makeThreadShell({ id: deletedId, projectId, title: "Deleted", deletedAt: NOW_UTC }),
+            { deletedAt: NOW_UTC },
+          );
+          yield* pushThreadEvent("thread.settled", openPrId, shells.get(openPrId)!, {
+            settledAt: NOW_UTC,
+            settledOverride: "settled",
+          });
+          yield* pushThreadEvent("thread.settled", workItemId, shells.get(workItemId)!, {
+            settledAt: NOW_UTC,
+            settledOverride: "settled",
+          });
+
+          let current = yield* settings.getSettings;
+          assert.deepEqual(current.botWatchedThreadIds, [openPrId, workItemId]);
+          assert.deepEqual(current.botExcludedThreadIds, [excludedId]);
+
+          // The settled open-PR thread converges once the PR transitions to merged.
+          const mergedLink = makePullRequestLink(61, "merged");
+          const settledOpenPrShell = makeThreadShell({
+            id: openPrId,
+            projectId,
+            title: "Open PR",
+            settledAt: NOW_UTC,
+            settledOverride: "settled",
+            pullRequests: [mergedLink],
+          });
+          shells.set(openPrId, settledOpenPrShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:watch-prune-merged-sync"),
+            type: "thread.pull-request-synced",
+            threadId: openPrId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(settledOpenPrShell, {
+              settledAt: NOW_UTC,
+              settledOverride: "settled",
+              pullRequests: [mergedLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+
+          current = yield* settings.getSettings;
+          assert.deepEqual(current.botWatchedThreadIds, [workItemId]);
+          assert.deepEqual(current.botExcludedThreadIds, [excludedId]);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "startup reconcile batch-prunes stale watched threads with zero wakes, reconciles remaining PRs, persists state, and stays idempotent after restart",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-startup-reconcile-",
+        });
+        const botThreadId = ThreadId.make("bot:startup-reconcile");
+        const projectId = ProjectId.make("project:app");
+        const excludedId = ThreadId.make("thread:startup-excluded");
+        const staleIds = Array.from({ length: 45 }, (_, index) =>
+          ThreadId.make(`thread:startup-stale-${index}`),
+        );
+        const healthyThreadId = ThreadId.make("thread:startup-healthy");
+        const faultyThreadId = ThreadId.make("thread:startup-faulty");
+        const healthyLink = makePullRequestLink(71, "open");
+        const faultyLink = makePullRequestLink(72, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-72",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            healthyThreadId,
+            makeThreadShell({
+              id: healthyThreadId,
+              projectId,
+              title: "Healthy active",
+              status: "completed",
+              pullRequests: [healthyLink],
+            }),
+          ],
+          [
+            faultyThreadId,
+            makeThreadShell({
+              id: faultyThreadId,
+              projectId,
+              title: "Faulty active",
+              status: "completed",
+              pullRequests: [faultyLink],
+            }),
+          ],
+        ]);
+        staleIds.forEach((id, index) => {
+          if (index < 15) {
+            shells.set(
+              id,
+              makeThreadShell({
+                id,
+                projectId,
+                title: `Settled ${index}`,
+                settledAt: NOW_UTC,
+                settledOverride: "settled",
+              }),
+            );
+          } else if (index < 30) {
+            shells.set(
+              id,
+              makeThreadShell({
+                id,
+                projectId,
+                title: `Archived ${index}`,
+                archivedAt: NOW_UTC,
+              }),
+            );
+          }
+          // The remaining 15 deleted threads are absent from the projection snapshot.
+        });
+
+        const baseSettings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [...staleIds, healthyThreadId, faultyThreadId],
+          botExcludedThreadIds: [excludedId],
+        };
+        const stateDir = `${baseDir}/bot`;
+        const stateFile = `${stateDir}/supervision-reconcile-state.json`;
+        const stateRenamed = yield* Deferred.make<void>();
+        const stateDirSynced = yield* Deferred.make<void>();
+        const trackingFirstFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          open: (filePath, options) =>
+            options?.flag === "r"
+              ? Effect.succeed({
+                  sync: Deferred.succeed(stateDirSynced, undefined).pipe(Effect.asVoid),
+                } as never)
+              : fileSystem.open(filePath, options),
+          remove: (targetPath, options) =>
+            targetPath.startsWith(stateDir) ? Effect.void : fileSystem.remove(targetPath, options),
+          rename: (oldPath, newPath) =>
+            fileSystem
+              .rename(oldPath, newPath)
+              .pipe(
+                Effect.tap(() =>
+                  newPath === stateFile
+                    ? Deferred.succeed(stateRenamed, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+                ),
+              ),
+        });
+        const watchCallsFirst: Array<RecordedPullRequestWatchCall> = [];
+        const laneFirst = yield* makeRecordingLaneService(botThreadId);
+        const harnessFirst = yield* makeReactorRoutingHarness({
+          settings: baseSettings,
+          shells,
+          laneServiceLayer: laneFirst.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCallsFirst),
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+          fileSystemLayer: trackingFirstFsLayer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("15 seconds");
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Deferred.await(stateRenamed);
+          yield* Deferred.await(stateDirSynced);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+
+          const afterStartup = yield* settings.getSettings;
+          assert.deepEqual(afterStartup.botWatchedThreadIds, [healthyThreadId, faultyThreadId]);
+          assert.deepEqual(afterStartup.botExcludedThreadIds, [excludedId]);
+          assert.deepEqual(
+            watchCallsFirst.map(
+              (call) => `${String(call.threadId)}|${call.target.url}|${call.until}`,
+            ),
+            [`${String(healthyThreadId)}|https://github.com/acme/app/pull/71|merged`],
+          );
+          assert.isTrue(yield* fileSystem.exists(stateFile));
+          const persisted = yield* fileSystem.readFileString(stateFile);
+          assert.include(persisted, String(faultyThreadId));
+          assert.include(persisted, "failing");
+          assert.include(persisted, "lane_wake");
+
+          assert.equal(yield* Queue.size(harnessFirst.wakes), 0);
+          assert.lengthOf(yield* Ref.get(laneFirst.escalationsRef), 0);
+          const dispatches = yield* Ref.get(laneFirst.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, faultyThreadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#72");
+        }).pipe(Effect.provide(harnessFirst.layer));
+
+        // Simulate a restart: the second reactor loads the persisted fault state and skips it.
+        const healthyWatchedShell = makeThreadShell({
+          id: healthyThreadId,
+          projectId,
+          title: "Healthy active",
+          status: "completed",
+          pullRequests: [makePullRequestLink(71, "open", { watched: true })],
+        });
+        shells.set(healthyThreadId, healthyWatchedShell);
+        const stateRead = yield* Deferred.make<void>();
+        const trackingSecondFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          open: (filePath, options) =>
+            options?.flag === "r"
+              ? Effect.succeed({ sync: Effect.void } as never)
+              : fileSystem.open(filePath, options),
+          readFileString: (targetPath, options) =>
+            fileSystem
+              .readFileString(targetPath, options)
+              .pipe(
+                Effect.tap(() =>
+                  targetPath === stateFile
+                    ? Deferred.succeed(stateRead, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+                ),
+              ),
+        });
+        const watchCallsSecond: Array<RecordedPullRequestWatchCall> = [];
+        const laneSecond = yield* makeRecordingLaneService(botThreadId);
+        const harnessSecond = yield* makeReactorRoutingHarness({
+          settings: {
+            ...baseSettings,
+            botWatchedThreadIds: [healthyThreadId, faultyThreadId],
+          },
+          shells,
+          laneServiceLayer: laneSecond.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCallsSecond),
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+          fileSystemLayer: trackingSecondFsLayer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("15 seconds");
+          yield* Deferred.await(stateRead);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+
+          const afterRestart = yield* settings.getSettings;
+          assert.deepEqual(afterRestart.botWatchedThreadIds, [healthyThreadId, faultyThreadId]);
+          assert.deepEqual(afterRestart.botExcludedThreadIds, [excludedId]);
+          assert.lengthOf(watchCallsSecond, 0);
+          assert.lengthOf(yield* Ref.get(laneSecond.dispatchesRef), 0);
+          assert.lengthOf(yield* Ref.get(laneSecond.escalationsRef), 0);
+          assert.equal(yield* Queue.size(harnessSecond.wakes), 0);
+        }).pipe(Effect.provide(harnessSecond.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "reads the real shell for running synced PR payloads and records the observed run id in grace state",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-synced-running-shell-",
+        });
+        const botThreadId = ThreadId.make("bot:synced-running");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:synced-running");
+        const run1 = RunId.make("run:synced-running-1");
+        const run2 = RunId.make("run:synced-running-2");
+        const run3 = RunId.make("run:synced-running-3");
+        const run4 = RunId.make("run:synced-running-4");
+        const watchedLink = makePullRequestLink(81, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-81",
+        });
+        const healthyLink = makePullRequestLink(82, "open");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Running sync",
+              status: "running",
+              activeRunId: run1,
+              latestRunId: run1,
+              pullRequests: [watchedLink, healthyLink],
+            }),
+          ],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (
+            shell: OrchestrationV2ThreadShell,
+            links: ReadonlyArray<ThreadPullRequestLink>,
+          ) =>
+            Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:synced-running-${++seq}`),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shell, { pullRequests: links }),
+            } as OrchestrationV2DomainEvent).pipe(Effect.andThen(TestClock.adjust(0)));
+
+          yield* pushSynced(shells.get(threadId)!, [watchedLink, healthyLink]);
+          yield* TestClock.adjust(0);
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Running sync",
+              status: "completed",
+              latestRunId: run2,
+              pullRequests: [watchedLink],
+            }),
+          );
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          assert.lengthOf(watchCalls, 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          const run2Shell = makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Running sync",
+            status: "completed",
+            latestRunId: run2,
+            pullRequests: [watchedLink],
+          });
+          shells.set(threadId, run2Shell);
+          yield* pushSynced(run2Shell, [watchedLink]);
+          yield* TestClock.adjust("1 minute");
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Running sync",
+              status: "completed",
+              latestRunId: run3,
+              pullRequests: [watchedLink],
+            }),
+          );
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          const run4Shell = makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Running sync",
+            status: "completed",
+            latestRunId: run4,
+            pullRequests: [watchedLink],
+          });
+          shells.set(threadId, run4Shell);
+          yield* pushSynced(run4Shell, [watchedLink]);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          yield* stateTracking.waitWritten;
+          const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+          assert.isTrue(yield* fileSystem.exists(stateFile));
+          const persisted = JSON.parse(yield* fileSystem.readFileString(stateFile)) as {
+            prFaults: ReadonlyArray<{
+              readonly prKey: string;
+              readonly lastRunId: string | null;
+              readonly lastAction: string;
+            }>;
+          };
+          const entry = persisted.prFaults.find((item) => item.prKey.includes("#81"));
+          assert.equal(entry?.lastRunId, String(run4));
+          assert.equal(entry?.lastAction, "lane_wake");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "persists PR fault state only after the coalesced lane dispatch, so a crash before dispatch recovers",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-coalesce-crash-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:coalesce-crash");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-crash");
+        const failingLink = makePullRequestLink(83, "open", { checksState: "failing" });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        const makeHarness = () => {
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+            [
+              threadId,
+              makeThreadShell({
+                id: threadId,
+                projectId,
+                title: "Crash recovery",
+                status: "completed",
+                latestRunId: RunId.make("run:coalesce-1"),
+                pullRequests: [failingLink],
+              }),
+            ],
+          ]);
+          const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+          return Effect.gen(function* () {
+            const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+            const lane = yield* makeRecordingLaneService(botThreadId);
+            const harness = yield* makeReactorRoutingHarness({
+              settings,
+              shells,
+              laneServiceLayer: lane.layer,
+              pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+              fileSystemLayer: stateTracking.layer,
+              serverConfigBaseDir: baseDir,
+            });
+            return { harness, lane, stateTracking };
+          });
+        };
+        const pushFaultSync = (input: {
+          readonly harness: {
+            readonly domainEvents: Queue.Queue<OrchestrationV2DomainEvent>;
+          };
+        }) =>
+          Effect.gen(function* () {
+            const shell = makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Crash recovery",
+              status: "completed",
+              latestRunId: RunId.make("run:coalesce-1"),
+              pullRequests: [failingLink],
+            });
+            yield* Queue.offer(input.harness.domainEvents, {
+              id: EventId.make(
+                `evt:coalesce-crash-${String(DateTime.toEpochMillis(yield* DateTime.now))}`,
+              ),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shell, {
+                pullRequests: [failingLink],
+              }),
+            } as OrchestrationV2DomainEvent);
+            yield* TestClock.adjust(0);
+          });
+
+        const first = yield* makeHarness();
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* pushFaultSync(first);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+          assert.lengthOf(yield* Ref.get(first.lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(first.harness.layer));
+
+        assert.isFalse(yield* fileSystem.exists(stateFile));
+
+        const second = yield* makeHarness();
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* pushFaultSync(second);
+          yield* TestClock.adjust("2 seconds");
+          const dispatches = yield* Ref.get(second.lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          yield* second.stateTracking.waitWritten;
+          assert.isTrue(yield* fileSystem.exists(stateFile));
+          const persisted = yield* fileSystem.readFileString(stateFile);
+          assert.include(persisted, "lane_wake");
+        }).pipe(Effect.provide(second.harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps PR cards across a new run and re-shows the attention card after human input resets manual mode",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:manual-card-reset");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:manual-card-reset");
+        const run1 = RunId.make("run:manual-card-1");
+        const run2 = RunId.make("run:manual-card-2");
+        const failingLink = makePullRequestLink(84, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-84",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Manual card",
+              status: "completed",
+              latestRunId: run1,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishCompleted = (runId: RunId) =>
+            hub.publish({
+              id: MilestoneId.make(`milestone:manual-card-${++seq}`),
+              type: "thread.run_settled",
+              occurredAt: NOW_ISO,
+              projectId,
+              threadId,
+              parentThreadId: null,
+              actor: { type: "agent" },
+              isSubagentChild: false,
+              runId,
+              outcome: "completed",
+            });
+
+          yield* publishCompleted(run1);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId,
+              runId: run2,
+              status: "running",
+              suffix: "manual-card-active-run",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          const activeResolve = (yield* Ref.get(lane.resolvedRef)).find(
+            (entry) =>
+              entry.targetThreadId === threadId &&
+              entry.kinds?.includes("lane_attention") === true &&
+              entry.excludeDedupeKeyPrefixes !== undefined,
+          );
+          assert.deepEqual(activeResolve?.excludeDedupeKeyPrefixes, [
+            `${String(threadId)}\0pr_fault_attention\0`,
+            `${String(threadId)}\0pr_fault_blocker\0`,
+          ]);
+
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeUserMessageEvent({
+              id: MessageId.make("msg:manual-card-human"),
+              threadId,
+              text: "I am fixing it manually",
+            }),
+          );
+          yield* TestClock.adjust(0);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Manual card",
+              status: "completed",
+              latestRunId: run2,
+              pullRequests: [failingLink],
+            }),
+          );
+          yield* publishCompleted(run2);
+          yield* TestClock.adjust(0);
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(escalations, 2);
+          assert.equal(escalations[1]?.kind, "lane_attention");
+          assert.include(escalations[1]?.summary ?? "", "acme/app#84");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "respects explicit unwatch across syncs, grace timers, completed runs, and auto-watch",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-explicit-unwatch-",
+        });
+        const botThreadId = ThreadId.make("bot:explicit-unwatch");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:explicit-unwatch");
+        const watchedLink = makePullRequestLink(91, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-91",
+        });
+        const endedLink = makePullRequestLink(91, "open", {
+          endedWatch: true,
+          checksState: "failing",
+          watchHeadSha: "sha-91",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Explicit unwatch",
+              status: "completed",
+              latestRunId: RunId.make("run:explicit-1"),
+              pullRequests: [watchedLink],
+            }),
+          ],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (shell: OrchestrationV2ThreadShell, link: ThreadPullRequestLink) =>
+            Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:explicit-unwatch-${++seq}`),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+            } as OrchestrationV2DomainEvent).pipe(Effect.andThen(TestClock.adjust(0)));
+
+          yield* pushSynced(shells.get(threadId)!, watchedLink);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+          yield* stateTracking.waitWritten;
+          assert.equal(
+            yield* Queue.size(stateTracking.writes),
+            0,
+            `extra writes after first persist; state=${yield* fileSystem.readFileString(`${baseDir}/bot/supervision-reconcile-state.json`)}`,
+          );
+
+          yield* pushSynced(shells.get(threadId)!, watchedLink);
+          yield* TestClock.adjust("30 seconds");
+          const endedShell = makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Explicit unwatch",
+            status: "completed",
+            latestRunId: RunId.make("run:explicit-2"),
+            pullRequests: [endedLink],
+          });
+          shells.set(threadId, endedShell);
+          yield* pushSynced(endedShell, endedLink);
+          yield* TestClock.adjust(0);
+          yield* stateTracking.waitWritten;
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(0);
+          assert.equal(
+            JSON.parse(
+              yield* fileSystem.readFileString(`${baseDir}/bot/supervision-reconcile-state.json`),
+            ).prFaults.length,
+            0,
+            "unwatched PR fault entry should be cleared",
+          );
+          assert.isTrue(
+            (yield* Ref.get(lane.resolvedRef)).some(
+              (entry) =>
+                entry.targetThreadId === threadId &&
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.some((prefix) =>
+                  prefix.includes("\0pr_fault_blocker\0"),
+                ) === true,
+            ),
+          );
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+          if (yield* fileSystem.exists(stateFile)) {
+            const persisted = JSON.parse(yield* fileSystem.readFileString(stateFile)) as {
+              prFaults: ReadonlyArray<unknown>;
+            };
+            assert.lengthOf(persisted.prFaults, 0);
+          }
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:explicit-unwatch-completed"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: RunId.make("run:explicit-2"),
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+          assert.lengthOf(watchCalls, 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps per-PR grace timers isolated on the same thread and lets terminal merges cancel only their PR",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:multi-pr-grace");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:multi-pr-grace");
+        const linkA = makePullRequestLink(101, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-101",
+        });
+        const linkB = makePullRequestLink(102, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-102",
+        });
+        const shellWith = (pullRequests: ReadonlyArray<ThreadPullRequestLink>) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Multi PR",
+            status: "completed",
+            latestRunId: RunId.make("run:multi-pr"),
+            pullRequests,
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith([linkA, linkB])],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (
+            shell: OrchestrationV2ThreadShell,
+            links: ReadonlyArray<ThreadPullRequestLink>,
+          ) =>
+            Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:multi-pr-${++seq}`),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shell, { pullRequests: links }),
+            } as OrchestrationV2DomainEvent).pipe(Effect.andThen(TestClock.adjust(0)));
+
+          const shellA = shellWith([linkA]);
+          shells.set(threadId, shellA);
+          yield* pushSynced(shellA, [linkA]);
+          yield* TestClock.adjust("1 minute");
+          const shellAB = shellWith([linkA, linkB]);
+          shells.set(threadId, shellAB);
+          yield* pushSynced(shellAB, [linkA, linkB]);
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          let dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#101");
+          assert.isFalse((dispatches[0]?.text ?? "").includes("acme/app#102"));
+
+          const mergedA = makePullRequestLink(101, "merged", {
+            watched: true,
+            watchHeadSha: "sha-101",
+          });
+          const shellMergedA = shellWith([mergedA, linkB]);
+          shells.set(threadId, shellMergedA);
+          yield* pushSynced(shellMergedA, [mergedA, linkB]);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+          assert.isTrue(
+            (yield* Ref.get(lane.resolvedRef)).some(
+              (entry) =>
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.some((prefix) => prefix.includes("acme/app#101")) === true,
+            ),
+          );
+          assert.isFalse(
+            (yield* Ref.get(lane.resolvedRef)).some(
+              (entry) =>
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.some((prefix) => prefix.includes("acme/app#102")) === true,
+            ),
+          );
+
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 2);
+          assert.include(dispatches[1]?.text ?? "", "acme/app#102");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps retry counts across failing-pending-failing flaps and ignores blocker re-wakes after long cooldowns",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:retry-flap");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:retry-flap");
+        const run1 = RunId.make("run:retry-1");
+        const run2 = RunId.make("run:retry-2");
+        const run3 = RunId.make("run:retry-3");
+        const run4 = RunId.make("run:retry-4");
+        const run5 = RunId.make("run:retry-5");
+        const failingLink = makePullRequestLink(111, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-111",
+        });
+        const pendingLink = makePullRequestLink(111, "open", {
+          watched: true,
+          checksState: "pending",
+          watchHeadSha: "sha-111",
+        });
+        const shiftedLink = makePullRequestLink(111, "open", {
+          watched: true,
+          checksState: "failing",
+          mergeability: "conflicting",
+          watchHeadSha: "sha-112",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Retry flap",
+              status: "completed",
+              latestRunId: run1,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const setShell = (
+            runId: RunId,
+            link: ThreadPullRequestLink,
+          ): OrchestrationV2ThreadShell => {
+            const shell = makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Retry flap",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [link],
+            });
+            shells.set(threadId, shell);
+            return shell;
+          };
+          const pushSynced = (shell: OrchestrationV2ThreadShell, link: ThreadPullRequestLink) =>
+            Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:retry-flap-${++seq}`),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+            } as OrchestrationV2DomainEvent).pipe(Effect.andThen(TestClock.adjust(0)));
+          const publishCompleted = (runId: RunId) =>
+            Effect.gen(function* () {
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:retry-flap-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+              yield* TestClock.adjust("2 seconds");
+            });
+
+          yield* publishCompleted(run1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          yield* pushSynced(setShell(run1, pendingLink), pendingLink);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          setShell(run2, failingLink);
+          yield* publishCompleted(run2);
+          setShell(run3, failingLink);
+          yield* publishCompleted(run3);
+          const escalationsAfterBlocker = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          assert.isTrue(
+            escalationsAfterBlocker.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                (entry.dedupeKey ?? "").includes("\0pr_fault_blocker\0"),
+            ),
+          );
+          assert.equal(yield* Queue.size(harness.wakes), 1);
+          yield* Queue.take(harness.wakes);
+
+          yield* pushSynced(setShell(run3, pendingLink), pendingLink);
+          setShell(run4, failingLink);
+          yield* publishCompleted(run4);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          const escalationCountAfterBlocker = (yield* Ref.get(lane.escalationsRef)).length;
+
+          yield* TestClock.adjust("31 minutes");
+          yield* pushSynced(setShell(run4, shiftedLink), shiftedLink);
+          setShell(run5, shiftedLink);
+          yield* publishCompleted(run5);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 2);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.equal((yield* Ref.get(lane.escalationsRef)).length, escalationCountAfterBlocker);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "never prunes watched threads when WorkItem reads are truncated or fail, or the shell read fails",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:fail-closed-prune");
+        const projectId = ProjectId.make("project:app");
+        const truncatedId = ThreadId.make("thread:prune-truncated");
+        const failingReadId = ThreadId.make("thread:prune-read-fail");
+        const shellFailId = ThreadId.make("thread:prune-shell-fail");
+        const settledShell = (id: ThreadId) =>
+          makeThreadShell({
+            id,
+            projectId,
+            title: String(id),
+            settledAt: NOW_UTC,
+            settledOverride: "settled",
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [truncatedId, settledShell(truncatedId)],
+          [failingReadId, settledShell(failingReadId)],
+          [shellFailId, settledShell(shellFailId)],
+        ]);
+        let mode: "truncated" | "fail" = "truncated";
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [truncatedId, failingReadId, shellFailId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (threadId) =>
+            threadId === shellFailId
+              ? Effect.die(new Error("projection read failed"))
+              : Effect.succeed(shells.get(threadId) ?? null),
+          workItemsLayer: Layer.succeed(
+            WorkItems.WorkItemService,
+            WorkItems.WorkItemService.of({
+              listActiveDeliveries: () =>
+                mode === "truncated"
+                  ? Effect.succeed(
+                      Array.from({ length: 501 }, (_, index) =>
+                        makeDeliveryWorkItem({ id: `item-${index}`, threadId: truncatedId }),
+                      ),
+                    )
+                  : Effect.die(new Error("work items unavailable")),
+              listActiveFull: () => Effect.die(new Error("unexpected fallback")),
+            } as never),
+          ),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSettled = (threadId: ThreadId) =>
+            Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:fail-closed-${++seq}`),
+              type: "thread.settled",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shells.get(threadId)!, {
+                settledAt: NOW_UTC,
+                settledOverride: "settled",
+              }),
+            } as OrchestrationV2DomainEvent).pipe(Effect.andThen(TestClock.adjust(0)));
+
+          yield* pushSettled(truncatedId);
+          let current = yield* settings.getSettings;
+          assert.include(current.botWatchedThreadIds, truncatedId);
+
+          mode = "fail";
+          yield* pushSettled(failingReadId);
+          current = yield* settings.getSettings;
+          assert.include(current.botWatchedThreadIds, failingReadId);
+
+          yield* pushSettled(shellFailId);
+          current = yield* settings.getSettings;
+          assert.include(current.botWatchedThreadIds, shellFailId);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "serializes concurrent updateBotSupervisionLists mutations without losing a newly watched thread",
+    () => {
+      const existingId = ThreadId.make("thread:atomic-existing");
+      const addedId = ThreadId.make("thread:atomic-added");
+      return Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* Effect.all(
+          [
+            settings.updateBotSupervisionLists((current) => ({
+              botWatchedThreadIds: current.botWatchedThreadIds.filter((id) => id !== existingId),
+            })),
+            settings.updateBotSupervisionLists((current) => ({
+              botWatchedThreadIds: [...current.botWatchedThreadIds, addedId],
+            })),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const current = yield* settings.getSettings;
+        assert.deepEqual([...current.botWatchedThreadIds], [addedId]);
+        const unchanged = yield* settings.updateBotSupervisionLists(() => null);
+        assert.deepEqual([...unchanged.botWatchedThreadIds], [addedId]);
+      }).pipe(
+        Effect.provide(
+          ServerSettings.layerTest({
+            ...DEFAULT_SERVER_SETTINGS,
+            botWatchedThreadIds: [existingId],
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "startup global reconcile excludes lanes and workflows while honoring an unexpired grace timer",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:startup-global");
+        const projectId = ProjectId.make("project:app");
+        const normalThreadId = ThreadId.make("thread:startup-global-normal");
+        const healthyThreadId = ThreadId.make("thread:startup-global-healthy");
+        const workflowThreadId = ThreadId.make("thread:startup-global-workflow");
+        const workerThreadId = ThreadId.make("thread:startup-global-worker");
+        const laneThreadId = botLaneThreadIdFor(workerThreadId);
+        const normalLink = makePullRequestLink(123, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-123",
+        });
+        const healthyLink = makePullRequestLink(124, "open");
+        const laneLink = makePullRequestLink(121, "open", { checksState: "failing" });
+        const workflowLink = makePullRequestLink(122, "open", { checksState: "failing" });
+        const normalShell = makeThreadShell({
+          id: normalThreadId,
+          projectId,
+          title: "Normal",
+          status: "completed",
+          latestRunId: RunId.make("run:startup-normal"),
+          pullRequests: [normalLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [normalThreadId, normalShell],
+          [
+            healthyThreadId,
+            makeThreadShell({
+              id: healthyThreadId,
+              projectId,
+              title: "Healthy",
+              status: "completed",
+              pullRequests: [healthyLink],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane",
+              status: "completed",
+              pullRequests: [laneLink],
+            }),
+          ],
+          [
+            workflowThreadId,
+            makeThreadShell({
+              id: workflowThreadId,
+              projectId,
+              title: "Workflow step",
+              status: "completed",
+              workflowRun: {
+                environmentId: ENV_ID,
+                runId: "wf:run-1",
+                workflow: "ci",
+                step: "build",
+              },
+              pullRequests: [workflowLink],
+            }),
+          ],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("5 seconds");
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:startup-global-sync"),
+            type: "thread.pull-request-synced",
+            threadId: normalThreadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(normalShell, {
+              pullRequests: [normalLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+
+          yield* TestClock.adjust("10 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.deepEqual(
+            watchCalls.map((call) => `${String(call.threadId)}|${call.target.url}`),
+            [`${String(healthyThreadId)}|https://github.com/acme/app/pull/124`],
+          );
+
+          yield* TestClock.adjust("110 seconds");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, normalThreadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#123");
+          assert.isFalse(watchCalls.some((call) => call.threadId === laneThreadId));
+          assert.isFalse(watchCalls.some((call) => call.threadId === workflowThreadId));
+          assert.isFalse(
+            dispatches.some(
+              (entry) =>
+                entry.targetThreadId === laneThreadId || entry.targetThreadId === workflowThreadId,
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not let an awaited PR watch monitor block startup reconciliation, PR fault grace timers, or coalesced dispatch validation",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-monitor-hold");
+        const projectId = ProjectId.make("project:app");
+        const startupThreadId = ThreadId.make("thread:pr-monitor-startup");
+        const graceThreadId = ThreadId.make("thread:pr-monitor-grace");
+        const startupRunId = RunId.make("run:pr-monitor-startup");
+        const graceRunId = RunId.make("run:pr-monitor-grace");
+        const startupLink = makePullRequestLink(631, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-631",
+          watchUntil: "merged",
+        });
+        const graceLink = makePullRequestLink(632, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-632",
+          watchUntil: "merged",
+        });
+        const pendingPrMonitors = (runId: RunId, link: ThreadPullRequestLink) => {
+          const tasks = derivePendingBackgroundWork({
+            latestRun: { id: runId, ordinal: 1, status: "completed" },
+            providerThreads: [],
+            turnItems: [],
+            pullRequests: [link],
+          });
+          assert.lengthOf(tasks, 1);
+          assert.equal(tasks[0]?.kind, "monitor");
+          assert.equal(tasks[0]?.awaited, true);
+          return tasks;
+        };
+        const startupShell = makeThreadShell({
+          id: startupThreadId,
+          projectId,
+          title: "Startup PR",
+          status: "completed",
+          latestRunId: startupRunId,
+          pullRequests: [startupLink],
+          pendingBackgroundTasks: pendingPrMonitors(startupRunId, startupLink),
+        });
+        const graceShell = makeThreadShell({
+          id: graceThreadId,
+          projectId,
+          title: "Grace PR",
+          status: "completed",
+          latestRunId: graceRunId,
+          pullRequests: [graceLink],
+          pendingBackgroundTasks: pendingPrMonitors(graceRunId, graceLink),
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [startupThreadId, startupShell],
+          [graceThreadId, graceShell],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:pr-monitor-grace-sync"),
+            type: "thread.pull-request-synced",
+            threadId: graceThreadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(graceShell, {
+              pullRequests: [graceLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+
+          yield* TestClock.adjust("15 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          let dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, startupThreadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#631");
+
+          yield* TestClock.adjust("103 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 2);
+          assert.equal(dispatches[1]?.targetThreadId, graceThreadId);
+          assert.include(dispatches[1]?.text ?? "", "acme/app#632");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "leaves a corrupt or unreadable reconcile state file untouched instead of overwriting it",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const botThreadId = ThreadId.make("bot:state-guard");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:state-guard");
+        const failingLink = makePullRequestLink(131, "open", { checksState: "failing" });
+        const makeStateHarness = (baseDir: string, fsLayer: Layer.Layer<FileSystem.FileSystem>) =>
+          Effect.gen(function* () {
+            const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+              [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+              [
+                threadId,
+                makeThreadShell({
+                  id: threadId,
+                  projectId,
+                  title: "State guard",
+                  status: "completed",
+                  latestRunId: RunId.make("run:state-guard"),
+                  pullRequests: [failingLink],
+                }),
+              ],
+            ]);
+            const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+            const lane = yield* makeRecordingLaneService(botThreadId);
+            const harness = yield* makeReactorRoutingHarness({
+              settings: {
+                ...DEFAULT_SERVER_SETTINGS,
+                botEnabled: true,
+                botThreadId,
+                botGlobalSupervision: true,
+                botAutoRemediate: true,
+              },
+              shells,
+              laneServiceLayer: lane.layer,
+              pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+              fileSystemLayer: fsLayer,
+              serverConfigBaseDir: baseDir,
+            });
+            return { harness, lane };
+          });
+        const triggerFault = (input: {
+          readonly harness: {
+            readonly domainEvents: Queue.Queue<OrchestrationV2DomainEvent>;
+          };
+        }) =>
+          Effect.gen(function* () {
+            const shell = makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "State guard",
+              status: "completed",
+              latestRunId: RunId.make("run:state-guard"),
+              pullRequests: [failingLink],
+            });
+            yield* Queue.offer(input.harness.domainEvents, {
+              id: EventId.make("evt:state-guard-sync"),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shell, {
+                pullRequests: [failingLink],
+              }),
+            } as OrchestrationV2DomainEvent);
+            yield* TestClock.adjust(0);
+            yield* TestClock.adjust("2 seconds");
+          });
+
+        const corruptDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-state-corrupt-",
+        });
+        const corruptFile = `${corruptDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${corruptDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(corruptFile, "{not-json");
+        const corruptHarness = yield* makeStateHarness(
+          corruptDir,
+          Layer.succeed(FileSystem.FileSystem, fileSystem),
+        );
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* triggerFault(corruptHarness);
+        }).pipe(Effect.provide(corruptHarness.harness.layer));
+        assert.equal(yield* fileSystem.readFileString(corruptFile), "{not-json");
+
+        const unreadableDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-state-unreadable-",
+        });
+        const unreadableFile = `${unreadableDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${unreadableDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(unreadableFile, "sentinel");
+        const unreadableFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          readFileString: (targetPath, options) =>
+            targetPath === unreadableFile
+              ? Effect.die(new Error("transient read failure"))
+              : fileSystem.readFileString(targetPath, options),
+        });
+        const unreadableHarness = yield* makeStateHarness(unreadableDir, unreadableFsLayer);
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* triggerFault(unreadableHarness);
+        }).pipe(Effect.provide(unreadableHarness.harness.layer));
+        assert.equal(yield* fileSystem.readFileString(unreadableFile), "sentinel");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cancels a pending completed-run wake retry when global supervision is turned off before the retry delay elapses",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:completed-retry-cancel");
+        const projectId = ProjectId.make("project:app");
+        const targetThreadId = ThreadId.make("thread:completed-retry-cancel");
+        const runId = RunId.make("run:completed-retry-cancel");
+        const laneThreadId = botLaneThreadIdFor(targetThreadId);
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            targetThreadId,
+            makeThreadShell({
+              id: targetThreadId,
+              projectId,
+              title: "Retry target",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [makePullRequestLink(301, "open")],
+            }),
+          ],
+        ]);
+        let failLaneRead = true;
+        let targetShellReads = 0;
+        const laneReadFailed = yield* Deferred.make<void>();
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          getThreadShell: (threadId) =>
+            Effect.gen(function* () {
+              if (threadId === targetThreadId) {
+                targetShellReads += 1;
+              }
+              if (threadId === laneThreadId && failLaneRead) {
+                failLaneRead = false;
+                yield* Deferred.succeed(laneReadFailed, undefined);
+                return yield* Effect.die(new Error("lane read failed"));
+              }
+              return shells.get(threadId) ?? null;
+            }),
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:completed-retry-cancel"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: targetThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneReadFailed);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* settings.updateSettings({ botGlobalSupervision: false });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          const targetShellReadsBeforeRetryDelay = targetShellReads;
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.equal(targetShellReads, targetShellReadsBeforeRetryDelay);
+          assert.lengthOf(watchCalls, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(escalations.some((entry) => entry.kind === "milestone_ready"));
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "re-checks latest settings after the lane shell batch read before reconciling supervised threads",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:reconcile-stale-settings");
+        const projectId = ProjectId.make("project:app");
+        const targetThreadId = ThreadId.make("thread:reconcile-stale-settings");
+        const laneThreadId = botLaneThreadIdFor(targetThreadId);
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            targetThreadId,
+            makeThreadShell({
+              id: targetThreadId,
+              projectId,
+              title: "Supervised target",
+              status: "completed",
+              pullRequests: [makePullRequestLink(302, "open")],
+            }),
+          ],
+        ]);
+        const laneSnapshotStarted = yield* Deferred.make<void>();
+        const releaseLaneSnapshot = yield* Deferred.make<void>();
+        const workItemsRead = yield* Deferred.make<void>();
+        let laneSnapshotGated = false;
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: false,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          getShellSnapshot: (options) =>
+            Effect.gen(function* () {
+              const requestedIds = options?.threadIds;
+              if (
+                !laneSnapshotGated &&
+                requestedIds !== undefined &&
+                requestedIds.includes(laneThreadId)
+              ) {
+                laneSnapshotGated = true;
+                yield* Deferred.succeed(laneSnapshotStarted, undefined);
+                yield* Deferred.await(releaseLaneSnapshot);
+              }
+              const requested = requestedIds === undefined ? null : new Set(requestedIds);
+              const matching = [...shells.values()].filter(
+                (shell) =>
+                  shell.deletedAt === null && (requested === null || requested.has(shell.id)),
+              );
+              return {
+                schemaVersion: 1,
+                snapshotSequence: 1,
+                threads: matching.filter((shell) => shell.archivedAt === null),
+                archivedThreads: matching.filter((shell) => shell.archivedAt !== null),
+              };
+            }),
+          workItemsLayer: Layer.succeed(
+            WorkItems.WorkItemService,
+            WorkItems.WorkItemService.of({
+              listActiveFull: () => Deferred.succeed(workItemsRead, undefined).pipe(Effect.as([])),
+            } as never),
+          ),
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* settings.updateSettings({ botEnabled: true });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneSnapshotStarted);
+
+          yield* settings.updateSettings({ botEnabled: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(releaseLaneSnapshot, undefined);
+          yield* Deferred.await(workItemsRead);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(watchCalls, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(escalations, 0);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
 
 describe("BotWatchReactor supervision lane model and inbox sync", () => {
   it.effect(
@@ -12458,7 +17250,8 @@ describe("BotWatchReactor supervision lane policy", () => {
               id: workerThreadId,
               projectId,
               title: "Fix CI",
-              status: "running",
+              status: "failed",
+              latestRunId: RunId.make("run:failed"),
             }),
           ],
           laneServiceLayer,
@@ -16237,6 +21030,7 @@ function makeSupervisionRunEvent(input: {
   readonly type: "run.created" | "run.updated";
   readonly threadId: ThreadId;
   readonly runId: RunId;
+  readonly ordinal?: number;
   readonly status: OrchestrationV2Run["status"];
   readonly userMessageId?: MessageId;
   readonly suffix: string;
@@ -16251,7 +21045,7 @@ function makeSupervisionRunEvent(input: {
     payload: {
       id: input.runId,
       threadId: input.threadId,
-      ordinal: PositiveInt.make(1),
+      ordinal: PositiveInt.make(input.ordinal ?? 1),
       providerInstanceId: CODEX_INSTANCE_ID,
       modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
       providerThreadId: null,
@@ -19089,6 +23883,14699 @@ describe("Bot Wave 2 supervision regressions", () => {
           );
           assert.lengthOf(resets, 1);
         }).pipe(Effect.provide(resetFixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("Bot Wave 3 supervision regressions", () => {
+  interface PersistedReconcileStateShape {
+    readonly prFaults: ReadonlyArray<{
+      readonly prKey: string;
+      readonly faultSignature: string;
+      readonly lastAction: string;
+      readonly escalatedCount: number;
+      readonly blockerEscalated: boolean;
+      readonly headSha: string | null;
+      readonly fingerprint?: string;
+      readonly lastEscalatedAtMs?: number;
+    }>;
+    readonly deliveryExceptions?: ReadonlyArray<string>;
+    readonly failedRunWakeKeys?: ReadonlyArray<string>;
+  }
+
+  const readPersistedState = (fileSystem: FileSystem.FileSystem, stateFile: string) =>
+    fileSystem
+      .readFileString(stateFile)
+      .pipe(Effect.map((raw) => JSON.parse(raw) as PersistedReconcileStateShape));
+
+  const makeDeliveryExceptionItem = (threadId: ThreadId): WorkItem => {
+    const base = makeDeliveryWorkItem({
+      id: "item-delivery-exception",
+      threadId,
+      provider: "meituan",
+    });
+    return {
+      ...base,
+      delivery: {
+        ...base.delivery!,
+        evidence: {
+          ...base.delivery!.evidence,
+          anomaly: "Sync reported an exception",
+        },
+      },
+    } as unknown as WorkItem;
+  };
+
+  const makeDeliveryExceptionWorkItemsLayer = (items: ReadonlyArray<WorkItem>) =>
+    Layer.succeed(
+      WorkItems.WorkItemService,
+      WorkItems.WorkItemService.of({
+        get: (id: WorkItemId) => {
+          const found = items.find((item) => String(item.id) === String(id));
+          return found === undefined
+            ? Effect.fail(
+                new WorkItemError({
+                  code: "not_found",
+                  message: `Work item ${String(id)} was not found.`,
+                }),
+              )
+            : Effect.succeed(found);
+        },
+        listActiveDeliveries: () => Effect.succeed(items),
+        listActiveFull: () => Effect.succeed(items),
+      } as never),
+    );
+
+  it.effect(
+    "does not persist blockerEscalated when router dispatch fails and re-delivers after recovery",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-router-dispatch-fail-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:router-dispatch-fail");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:router-dispatch-fail");
+        const watchedFailingLink = makePullRequestLink(601, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-601",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Dispatch fail worker",
+              status: "completed",
+              latestRunId: RunId.make("run:dispatch-fail-0"),
+              pullRequests: [watchedFailingLink],
+            }),
+          ],
+        ]);
+        const prKey = threadPullRequestKeyOf(watchedFailingLink);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(workerThreadId),
+                prKey,
+                prUrl: String(watchedFailingLink.url),
+                headSha: "sha-601",
+                faultSignature: "failing",
+                fingerprint: `${String(watchedFailingLink.url)}\0sha-601\0failing`,
+                lastRunId: "run:dispatch-fail-seeded",
+                lastAction: "lane_wake",
+                escalatedCount: 2,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        let failRouterDispatch = true;
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+          failDispatch: (command) =>
+            failRouterDispatch &&
+            command.type === "message.dispatch" &&
+            command.threadId === botThreadId,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const runCompleted = (index: number) =>
+            Effect.gen(function* () {
+              const runId = RunId.make(`run:dispatch-fail-${index}`);
+              shells.set(
+                workerThreadId,
+                makeThreadShell({
+                  id: workerThreadId,
+                  projectId,
+                  title: "Dispatch fail worker",
+                  status: "completed",
+                  latestRunId: runId,
+                  pullRequests: [watchedFailingLink],
+                }),
+              );
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:dispatch-fail-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId: workerThreadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+              yield* TestClock.adjust("2 seconds");
+              yield* Effect.yieldNow;
+            });
+
+          yield* runCompleted(1);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.equal(yield* Queue.size(stateTracking.writes), 0);
+          let persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.lastAction, "lane_wake");
+          assert.equal(persisted.prFaults[0]?.escalatedCount, 2);
+          assert.isFalse(persisted.prFaults[0]?.blockerEscalated);
+
+          failRouterDispatch = false;
+          yield* runCompleted(2);
+          yield* stateTracking.waitWritten;
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(persisted.prFaults[0]?.lastAction, "blocker");
+          assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+          assert.equal(persisted.prFaults[0]?.escalatedCount, 2);
+          assert.equal(yield* Queue.size(harness.wakes), 1);
+          const wake = yield* Queue.take(harness.wakes);
+          assert.include(wake.text, "acme/app#601");
+          assert.include(wake.text, "still unhealthy after auto-remediation retries");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  const coalesceInvalidationScenarios = [
+    "explicit_unwatch",
+    "healthy",
+    "merged",
+    "human_message",
+    "new_run",
+  ] as const;
+
+  it.effect.each(coalesceInvalidationScenarios)(
+    "cancels a pending PR fault wake during the 2s coalesce window on %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: `bot-coalesce-invalidate-${scenario}-`,
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make(`bot:coalesce-invalidate-${scenario}`);
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make(`thread:coalesce-invalidate-${scenario}`);
+        const prNumber = 610 + coalesceInvalidationScenarios.indexOf(scenario);
+        const failingLink = makePullRequestLink(prNumber, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: `sha-${prNumber}`,
+        });
+        const runId = RunId.make(`run:coalesce-invalidate-${scenario}`);
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Coalesce invalidate",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make(`milestone:coalesce-invalidate-${scenario}`),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          const pushSynced = (link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              const shell = shellWith(link);
+              shells.set(threadId, shell);
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:coalesce-invalidate-${scenario}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+            });
+
+          if (scenario === "explicit_unwatch") {
+            yield* pushSynced(
+              makePullRequestLink(prNumber, "open", {
+                endedWatch: true,
+                checksState: "failing",
+                watchHeadSha: `sha-${prNumber}`,
+              }),
+            );
+          } else if (scenario === "healthy") {
+            yield* pushSynced(
+              makePullRequestLink(prNumber, "open", {
+                watched: true,
+                checksState: "passing",
+                mergeability: "mergeable",
+                reviewDecision: "approved",
+                watchHeadSha: `sha-${prNumber}`,
+              }),
+            );
+          } else if (scenario === "merged") {
+            yield* pushSynced(
+              makePullRequestLink(prNumber, "merged", {
+                watched: true,
+                watchHeadSha: `sha-${prNumber}`,
+              }),
+            );
+          } else if (scenario === "human_message") {
+            yield* Queue.offer(
+              harness.domainEvents,
+              makeUserMessageEvent({
+                id: MessageId.make(`msg:coalesce-invalidate-${scenario}`),
+                threadId,
+                text: "I'll handle this manually",
+              }),
+            );
+            yield* TestClock.adjust(0);
+          } else {
+            const newRunId = RunId.make(`run:coalesce-invalidate-new-${scenario}`);
+            shells.set(
+              threadId,
+              makeThreadShell({
+                id: threadId,
+                projectId,
+                title: "Coalesce invalidate",
+                status: "running",
+                activeRunId: newRunId,
+                latestRunId: newRunId,
+                pullRequests: [failingLink],
+              }),
+            );
+            yield* Queue.offer(
+              harness.domainEvents,
+              makeSupervisionRunEvent({
+                type: "run.created",
+                threadId,
+                runId: newRunId,
+                status: "preparing",
+                suffix: `coalesce-invalidate-${scenario}`,
+              }),
+            );
+            yield* TestClock.adjust(0);
+          }
+
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.equal(yield* Queue.size(stateTracking.writes), 0);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "dedupes delivery_exception wakes, persists them only after delivery, and restores dedupe across restart",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-delivery-exception-dedupe-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:delivery-exception-dedupe");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:delivery-exception-dedupe");
+        const exceptionItem = makeDeliveryExceptionItem(workerThreadId);
+        const dedupeKey = `${String(workerThreadId)}\0item-delivery-exception:1`;
+        const makeShells = () =>
+          new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+            [
+              workerThreadId,
+              makeThreadShell({
+                id: workerThreadId,
+                projectId,
+                title: "Delivery exception worker",
+                status: "completed",
+                latestRunId: RunId.make("run:delivery-exception-0"),
+              }),
+            ],
+          ]);
+
+        const firstShells = makeShells();
+        const firstLane = yield* makeRecordingLaneService(botThreadId);
+        const firstTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const firstHarness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells: firstShells,
+          laneServiceLayer: firstLane.layer,
+          workItemsLayer: makeDeliveryExceptionWorkItemsLayer([exceptionItem]),
+          fileSystemLayer: firstTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishCompleted = (index: number) =>
+            Effect.gen(function* () {
+              const runId = RunId.make(`run:delivery-exception-${index}`);
+              firstShells.set(
+                workerThreadId,
+                makeThreadShell({
+                  id: workerThreadId,
+                  projectId,
+                  title: "Delivery exception worker",
+                  status: "completed",
+                  latestRunId: runId,
+                }),
+              );
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:delivery-exception-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId: workerThreadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+            });
+
+          yield* publishCompleted(1);
+          assert.isFalse(
+            yield* fileSystem.exists(stateFile),
+            "delivery_exception must not be persisted during the coalesce window",
+          );
+          assert.lengthOf(yield* Ref.get(firstLane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("2 seconds");
+          yield* firstTracking.waitWritten;
+          assert.lengthOf(yield* Ref.get(firstLane.dispatchesRef), 1);
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.deepEqual(persisted.deliveryExceptions, [dedupeKey]);
+          assert.lengthOf(persisted.prFaults, 0);
+
+          yield* publishCompleted(2);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(firstLane.dispatchesRef), 1);
+          assert.equal(yield* Queue.size(firstTracking.writes), 0);
+        }).pipe(Effect.provide(firstHarness.layer));
+
+        const secondShells = makeShells();
+        const secondLane = yield* makeRecordingLaneService(botThreadId);
+        const secondTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const secondHarness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells: secondShells,
+          laneServiceLayer: secondLane.layer,
+          workItemsLayer: makeDeliveryExceptionWorkItemsLayer([exceptionItem]),
+          fileSystemLayer: secondTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          const runId = RunId.make("run:delivery-exception-restart");
+          secondShells.set(
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Delivery exception worker",
+              status: "completed",
+              latestRunId: runId,
+            }),
+          );
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:delivery-exception-restart"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: workerThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(secondLane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(secondTracking.writes), 0);
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.deepEqual(persisted.deliveryExceptions, [dedupeKey]);
+        }).pipe(Effect.provide(secondHarness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "reconciles existing faulty supervised threads when botEnabled and botThreadId are enabled in two steps",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:two-step-enable");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:two-step-enable");
+        const watchedFailingLink = makePullRequestLink(630, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-630",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Pre-existing faulty thread",
+              status: "completed",
+              latestRunId: RunId.make("run:two-step"),
+              pullRequests: [watchedFailingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: false,
+            botThreadId: null,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* settings.updateSettings({ botEnabled: true });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* settings.updateSettings({ botThreadId });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#630");
+          assert.include(dispatches[0]?.text ?? "", "CI checks failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "preserves customSummary and customText when a degraded lane forwards to the router",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:degraded-custom");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:degraded-custom");
+        const exceptionItem = makeDeliveryExceptionItem(workerThreadId);
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Delivery exception worker",
+              status: "completed",
+              latestRunId: RunId.make("run:degraded-0"),
+            }),
+          ],
+        ]);
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const lane = yield* makeRecordingLaneService(botThreadId, { dispatchSucceedsRef });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          workItemsLayer: makeDeliveryExceptionWorkItemsLayer([exceptionItem]),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          const runId = RunId.make("run:degraded-1");
+          shells.set(
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Delivery exception worker",
+              status: "completed",
+              latestRunId: runId,
+            }),
+          );
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-custom"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: workerThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.isTrue(
+            (yield* Ref.get(lane.escalationsRef)).some((entry) =>
+              entry.summary.includes("Supervision lane unavailable"),
+            ),
+          );
+          assert.equal(yield* Queue.size(harness.wakes), 1);
+          const wake = yield* Queue.take(harness.wakes);
+          assert.equal(wake.notification?.summary, `Delivery exception for "Ship the app"`);
+          assert.include(wake.text, 'Inspect work item item-delivery-exception ("Ship the app")');
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "blocks a stale delivery_exception lane dispatch before send and does not forward it to the router",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:delivery-exception-verify-before-send");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:delivery-exception-verify-before-send");
+        const exceptionItem = makeDeliveryExceptionItem(workerThreadId);
+        let itemReads = 0;
+        const workItemsLayer = Layer.succeed(
+          WorkItems.WorkItemService,
+          WorkItems.WorkItemService.of({
+            get: (id: WorkItemId) => {
+              itemReads += 1;
+              const item =
+                itemReads >= 2
+                  ? { ...exceptionItem, version: exceptionItem.version + 1 }
+                  : exceptionItem;
+              return String(id) === String(exceptionItem.id)
+                ? Effect.succeed(item)
+                : Effect.fail(
+                    new WorkItemError({
+                      code: "not_found",
+                      message: `Work item ${String(id)} was not found.`,
+                    }),
+                  );
+            },
+            listActiveDeliveries: () => Effect.succeed([exceptionItem]),
+            listActiveFull: () => Effect.succeed([exceptionItem]),
+          } as never),
+        );
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Delivery exception worker",
+              status: "completed",
+              latestRunId: RunId.make("run:delivery-exception-verify-0"),
+            }),
+          ],
+        ]);
+        const dispatchAttemptsRef = yield* Ref.make(0);
+        const lane = yield* makeRecordingLaneService(botThreadId, { dispatchAttemptsRef });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          workItemsLayer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          const runId = RunId.make("run:delivery-exception-verify-1");
+          shells.set(
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Delivery exception worker",
+              status: "completed",
+              latestRunId: runId,
+            }),
+          );
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:delivery-exception-verify"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: workerThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.isFalse(
+            (yield* Ref.get(lane.escalationsRef)).some((entry) =>
+              entry.summary.includes("Supervision lane unavailable"),
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not enqueue a duplicate PR fault wake when headSha is backfilled during the coalesce window",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:headsha-backfill-window");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:headsha-backfill-window");
+        const watchedNullHead = makePullRequestLink(640, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: null,
+        });
+        const watchedBackfilledHead = makePullRequestLink(640, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-640",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Backfill worker",
+              status: "completed",
+              latestRunId: RunId.make("run:backfill-1"),
+              pullRequests: [watchedNullHead],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishCompleted = (runId: RunId, link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              shells.set(
+                threadId,
+                makeThreadShell({
+                  id: threadId,
+                  projectId,
+                  title: "Backfill worker",
+                  status: "completed",
+                  latestRunId: runId,
+                  pullRequests: [link],
+                }),
+              );
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:backfill-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+            });
+
+          yield* publishCompleted(RunId.make("run:backfill-1"), watchedNullHead);
+          yield* publishCompleted(RunId.make("run:backfill-2"), watchedBackfilledHead);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("2 seconds");
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          const text = dispatches[0]?.text ?? "";
+          const lines = text.split("\n");
+          assert.lengthOf(lines, 1);
+          assert.lengthOf(
+            lines.filter((line) => line.includes("acme/app#640")),
+            1,
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cancels the matching grace timer from a pr.watch_wake completed milestone while keeping other PR timers",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:grace-wake-match");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:grace-wake-match");
+        const target = {
+          provider: SourceControlProviderKind.make("github"),
+          origin: TrimmedNonEmptyString.make("https://github.com/acme/app"),
+        } as const;
+        const linkA = makePullRequestLink(651, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-651",
+          target,
+        });
+        const linkB = makePullRequestLink(652, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-652",
+        });
+        const shell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Grace match worker",
+          status: "completed",
+          latestRunId: RunId.make("run:grace-match"),
+          pullRequests: [linkA, linkB],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shell],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:grace-wake-match-sync"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shell, {
+              pullRequests: [linkA, linkB],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 minute");
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:grace-wake-match-completed"),
+            type: "pr.watch_wake",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            pullRequests: [
+              {
+                host: TrimmedNonEmptyString.make("github.com"),
+                repository: TrimmedNonEmptyString.make("acme/app"),
+                number: PositiveInt.make(651),
+              },
+            ],
+            outcome: "completed",
+            summary: "Watched pull request ready",
+            watchEnded: true,
+          } as MilestoneEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          const text = dispatches[0]?.text ?? "";
+          assert.include(text, "acme/app#652");
+          assert.notInclude(text, "acme/app#651");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not persist attention_card dedupe state when manual-mode durable escalation persistence fails",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-manual-durable-fail-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:manual-durable-fail");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:manual-durable-fail");
+        const watchedFailingLink = makePullRequestLink(661, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-661",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Manual durable worker",
+              status: "completed",
+              latestRunId: RunId.make("run:manual-durable-0"),
+              pullRequests: [watchedFailingLink],
+            }),
+          ],
+        ]);
+        const durableSucceedsRef = yield* Ref.make(false);
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableResultRef: durableSucceedsRef,
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishCompleted = (index: number) =>
+            Effect.gen(function* () {
+              const runId = RunId.make(`run:manual-durable-${index}`);
+              shells.set(
+                threadId,
+                makeThreadShell({
+                  id: threadId,
+                  projectId,
+                  title: "Manual durable worker",
+                  status: "completed",
+                  latestRunId: runId,
+                  pullRequests: [watchedFailingLink],
+                }),
+              );
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:manual-durable-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+            });
+
+          yield* publishCompleted(1);
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+          assert.equal(yield* Queue.size(stateTracking.writes), 0);
+
+          yield* Ref.set(durableSucceedsRef, true);
+          yield* publishCompleted(2);
+          yield* stateTracking.waitWritten;
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 2);
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.lastAction, "attention_card");
+          assert.include(persisted.prFaults[0]?.prKey ?? "", "acme/app#661");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "shares alreadyWatched PR identities across threads in BotSweeper while isolating hosts",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-sweeper-watched-shares-",
+        });
+        const botThreadId = ThreadId.make("thread:bot-sweep-identity");
+        const watchedElsewhereId = ThreadId.make("thread:sweep-watched-elsewhere");
+        const localThreadId = ThreadId.make("thread:sweep-local-702");
+        const branchThreadId = ThreadId.make("thread:sweep-branch-gitlab-703");
+        const projectId = ProjectId.make("project:app");
+        const botShell = makeThreadShell({
+          id: botThreadId,
+          projectId: ProjectId.make("project:scratch"),
+          title: "Bot",
+        });
+        const watchedElsewhereShell = makeThreadShell({
+          id: watchedElsewhereId,
+          projectId,
+          title: "Watches github PRs",
+          pullRequests: [
+            makePullRequestLink(702, "open", { watched: true }),
+            makePullRequestLink(703, "open", { watched: true }),
+          ],
+        });
+        const localThreadShell = makeThreadShell({
+          id: localThreadId,
+          projectId,
+          title: "Local link 702",
+          branch: "feat/local-702",
+          pullRequests: [makePullRequestLink(702, "open")],
+        });
+        const branchThreadShell = makeThreadShell({
+          id: branchThreadId,
+          projectId,
+          title: "Branch for gitlab 703",
+          branch: "feat/gitlab-703",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, botShell],
+          [watchedElsewhereId, watchedElsewhereShell],
+          [localThreadId, localThreadShell],
+          [branchThreadId, branchThreadShell],
+        ]);
+        const makeListedPr = (input: {
+          readonly host: string;
+          readonly url: string;
+          readonly number: number;
+          readonly title: string;
+          readonly headBranch: string;
+        }): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("github"),
+          host: TrimmedNonEmptyString.make(input.host),
+          projectId,
+          projectTitle: TrimmedNonEmptyString.make("App"),
+          repository: TrimmedNonEmptyString.make("acme/app"),
+          number: PositiveInt.make(input.number),
+          title: TrimmedNonEmptyString.make(input.title),
+          url: TrimmedNonEmptyString.make(input.url),
+          author: null,
+          headBranch: GitRefName.make(input.headBranch),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(1),
+          deletions: NonNegativeInt.make(0),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          checksState: "passing",
+        });
+        const watchCalls: Array<{
+          readonly threadId: ThreadId;
+          readonly target: {
+            readonly url?: string | undefined;
+            readonly host?: string | undefined;
+            readonly repository?: string | undefined;
+            readonly number?: number | undefined;
+          };
+        }> = [];
+
+        const appProject = {
+          id: projectId,
+          title: "App",
+          workspaceRoot: "/tmp/acme-app",
+          repositoryIdentity: {
+            provider: "github",
+            host: "github.com",
+            owner: "acme",
+            name: "app",
+          },
+        } as unknown as OrchestrationProjectShell;
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.succeed(
+              ManagedProjectFolders.ManagedProjectFolders,
+              ManagedProjectFolders.ManagedProjectFolders.of({
+                namedProjectsRoot: "/projects",
+                scratchRoot: Effect.succeedNone,
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(BotService.BotService, BotService.BotService.of({} as never)),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              BackgroundPolicy.BackgroundPolicy,
+              BackgroundPolicy.BackgroundPolicy.of({
+                shouldRunHostWork: Effect.succeed(true),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionStore.ProjectionStoreV2,
+              ProjectionStore.ProjectionStoreV2.of({
+                getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+                getShellSnapshot: (options?: ProjectionStore.ShellSnapshotOptions) =>
+                  Effect.sync(() => {
+                    const requested =
+                      options?.threadIds === undefined ? null : new Set(options.threadIds);
+                    const matching = [...shells.values()].filter((shell) => {
+                      if (requested !== null && !requested.has(shell.id)) return false;
+                      if (shell.deletedAt !== null || shell.archivedAt !== null) return false;
+                      return true;
+                    });
+                    return {
+                      schemaVersion: 1,
+                      snapshotSequence: 1,
+                      threads: matching,
+                      archivedThreads: [],
+                    };
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectService.ProjectService,
+              ProjectService.ProjectService.of({
+                listShells: () => Effect.succeed([appProject]),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestService.PullRequestService,
+              PullRequestService.PullRequestService.of({
+                withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+                list: () =>
+                  Effect.succeed({
+                    viewers: {},
+                    providers: [],
+                    entries: [
+                      makeListedPr({
+                        host: "github.com",
+                        url: "https://github.com/acme/app/pull/702",
+                        number: 702,
+                        title: "Watched elsewhere PR",
+                        headBranch: "feat/local-702",
+                      }),
+                      makeListedPr({
+                        host: "gitlab.com",
+                        url: "https://gitlab.com/acme/app/pull/703",
+                        number: 703,
+                        title: "Same repo number on another host",
+                        headBranch: "feat/gitlab-703",
+                      }),
+                    ],
+                    errors: [],
+                    truncated: false,
+                    nextCursors: {},
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestWatchService.PullRequestWatchService,
+              PullRequestWatchService.PullRequestWatchService.of({
+                setWatching: (
+                  input: Parameters<
+                    PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+                  >[0],
+                ) =>
+                  Effect.sync(() => {
+                    watchCalls.push({
+                      threadId: input.threadId,
+                      target: {
+                        url: input.target.url,
+                        host: input.target.host,
+                        repository: input.target.repository,
+                        number: input.target.number,
+                      },
+                    });
+                    return { watching: true, wasWatching: false } as never;
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              Orchestrator.OrchestratorV2,
+              Orchestrator.OrchestratorV2.of({
+                streamDomainEvents: Stream.empty,
+                dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ServerEnvironment.ServerEnvironment,
+              ServerEnvironment.ServerEnvironment.of({
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+          yield* TestClock.adjust("10 minutes");
+
+          assert.lengthOf(watchCalls, 1);
+          assert.equal(watchCalls[0]?.threadId, branchThreadId);
+          assert.equal(watchCalls[0]?.target.url, "https://gitlab.com/acme/app/pull/703");
+          assert.equal(watchCalls[0]?.target.host, "gitlab.com");
+          assert.equal(watchCalls[0]?.target.repository, "acme/app");
+          assert.equal(watchCalls[0]?.target.number, 703);
+          assert.isFalse(watchCalls.some((call) => call.threadId === localThreadId));
+
+          yield* TestClock.adjust("10 minutes");
+          assert.lengthOf(watchCalls, 1);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps persisted PR fault count and blocker when checks or mergeability fields go missing mid-transition",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-missing-fault-fields-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:missing-fault-fields");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:missing-fault-fields");
+        const failingLink = makePullRequestLink(670, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-670",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: "sha-670",
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\0sha-670\0failing`,
+                lastRunId: "run:seeded",
+                lastAction: "blocker",
+                escalatedCount: 2,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: true,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Missing fields worker",
+              status: "completed",
+              latestRunId: RunId.make("run:seeded"),
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              const shell = makeThreadShell({
+                id: threadId,
+                projectId,
+                title: "Missing fields worker",
+                status: "completed",
+                latestRunId: RunId.make("run:seeded"),
+                pullRequests: [link],
+              });
+              shells.set(threadId, shell);
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:missing-fields-${++seq}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+            });
+
+          for (const link of [
+            makePullRequestLink(670, "open", {
+              watched: true,
+              checksState: "missing",
+              watchHeadSha: "sha-670",
+            }),
+            makePullRequestLink(670, "open", {
+              watched: true,
+              checksState: null,
+              watchHeadSha: "sha-670",
+            }),
+          ]) {
+            yield* pushSynced(link);
+            const persisted = yield* readPersistedState(fileSystem, stateFile);
+            assert.lengthOf(persisted.prFaults, 1);
+            assert.equal(persisted.prFaults[0]?.escalatedCount, 2);
+            assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+            assert.equal(persisted.prFaults[0]?.lastAction, "blocker");
+            assert.isFalse(
+              (yield* Ref.get(lane.resolvedRef)).some(
+                (entry) =>
+                  entry.kinds?.includes("lane_attention") === true &&
+                  entry.dedupeKeyPrefixes?.some((prefix) =>
+                    prefix.includes("\0pr_fault_blocker\0"),
+                  ) === true,
+              ),
+            );
+          }
+
+          yield* pushSynced(failingLink);
+          yield* TestClock.adjust("2 seconds");
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.escalatedCount, 2);
+          assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a persisted blocker for a conflicting PR when mergeability is missing or unknown mid-transition",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-missing-mergeability-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:missing-mergeability");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:missing-mergeability");
+        const conflictingLink = makePullRequestLink(671, "open", {
+          watched: true,
+          mergeability: "conflicting",
+          watchHeadSha: "sha-671",
+        });
+        const prKey = threadPullRequestKeyOf(conflictingLink);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(conflictingLink.url),
+                headSha: "sha-671",
+                faultSignature: "conflicting",
+                fingerprint: `${String(conflictingLink.url)}\0sha-671\0conflicting`,
+                lastRunId: "run:seeded",
+                lastAction: "blocker",
+                escalatedCount: 2,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: true,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Missing mergeability worker",
+              status: "completed",
+              latestRunId: RunId.make("run:seeded"),
+              pullRequests: [conflictingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              const shell = makeThreadShell({
+                id: threadId,
+                projectId,
+                title: "Missing mergeability worker",
+                status: "completed",
+                latestRunId: RunId.make("run:seeded"),
+                pullRequests: [link],
+              });
+              shells.set(threadId, shell);
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:missing-mergeability-${++seq}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+            });
+
+          for (const link of [
+            makePullRequestLink(671, "open", {
+              watched: true,
+              mergeability: "missing",
+              watchHeadSha: "sha-671",
+            }),
+            makePullRequestLink(671, "open", {
+              watched: true,
+              mergeability: "unknown",
+              watchHeadSha: "sha-671",
+            }),
+          ]) {
+            yield* pushSynced(link);
+            const persisted = yield* readPersistedState(fileSystem, stateFile);
+            assert.lengthOf(persisted.prFaults, 1);
+            assert.equal(persisted.prFaults[0]?.escalatedCount, 2);
+            assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+            assert.equal(persisted.prFaults[0]?.lastAction, "blocker");
+            assert.isFalse(
+              (yield* Ref.get(lane.resolvedRef)).some(
+                (entry) =>
+                  entry.kinds?.includes("lane_attention") === true &&
+                  entry.dedupeKeyPrefixes?.some((prefix) =>
+                    prefix.includes("\0pr_fault_blocker\0"),
+                  ) === true,
+              ),
+            );
+          }
+
+          yield* pushSynced(conflictingLink);
+          yield* TestClock.adjust("2 seconds");
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.escalatedCount, 2);
+          assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
+    "converts a PR fault wake into an attention card when botAutoRemediate is disabled during the coalesce window",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-coalesce-auto-off-pr-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:coalesce-auto-off-pr");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-auto-off-pr");
+        const failingLink = makePullRequestLink(701, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-701",
+        });
+        const runId = RunId.make("run:coalesce-auto-off-pr");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Auto off PR worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-auto-off-pr"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(escalations, 1);
+          assert.equal(escalations[0]?.kind, "lane_attention");
+          assert.include(escalations[0]?.summary ?? "", "acme/app#701");
+          assert.include(escalations[0]?.summary ?? "", "needs attention");
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.lastAction, "attention_card");
+          assert.equal(persisted.prFaults[0]?.escalatedCount, 0);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a failed-run reconciliation wake and records a failed_run card when botAutoRemediate is disabled during the coalesce window",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:coalesce-auto-off-failed");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-auto-off-failed");
+        const runId = RunId.make("run:coalesce-auto-off-failed");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Failed worker",
+              status: "failed",
+              latestRunId: runId,
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* reactor.reconcileWatchedThread(threadId);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(
+            escalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                entry.dedupeKey === `${String(threadId)}\0failed_run\0run:coalesce-auto-off-failed`,
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "converts a lane-circuit PR fault router fallback into an attention card when botAutoRemediate is disabled during the coalesce window",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-coalesce-auto-off-router-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:coalesce-auto-off-router");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-auto-off-router");
+        const failingLink = makePullRequestLink(702, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-702",
+        });
+        const runId = RunId.make("run:coalesce-auto-off-router");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Router fallback worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const watchdogLayer = Layer.succeed(
+          BotWatchdogService.BotWatchdogService,
+          BotWatchdogService.BotWatchdogService.of({
+            start: () => Effect.void,
+            probeOnce: () => Effect.void,
+            handleThreadMilestone: () => Effect.void,
+            getSnapshot: () =>
+              Effect.succeed({
+                enabled: true,
+                tier1IntervalSeconds: PositiveInt.make(45),
+                botTarget: null,
+                targets: [],
+                logs: [],
+                updatedAt: NOW_ISO,
+                tier2Enabled: false,
+              }),
+            performAction: () => Effect.die("unused"),
+            isCircuitOpen: (candidate) => Effect.succeed(isBotLaneThreadId(candidate)),
+            isMuted: () => Effect.succeed(false),
+          }),
+        );
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          watchdogLayer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-auto-off-router"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(
+            escalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                (entry.summary ?? "").includes("acme/app#702") &&
+                (entry.summary ?? "").includes("needs attention"),
+            ),
+          );
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.lastAction, "attention_card");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "lets a new epoch PR fault supersede a pending dispatch from a previous run without being blocked by the stale lock",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-coalesce-epoch-refail-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:coalesce-epoch-refail");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-epoch-refail");
+        const failingLink = makePullRequestLink(704, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-704",
+        });
+        const runA = RunId.make("run:coalesce-epoch-a");
+        const runB = RunId.make("run:coalesce-epoch-b");
+        const shellWith = (runId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Epoch refail worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [failingLink],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(runA)],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-epoch-a"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Epoch PR fault worker",
+              status: "running",
+              activeRunId: runB,
+              latestRunId: runB,
+              pullRequests: [failingLink],
+            }),
+          );
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.created",
+              threadId,
+              runId: runB,
+              status: "preparing",
+              suffix: "coalesce-epoch-b",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          shells.set(threadId, shellWith(runB));
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-epoch-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#704");
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.lastAction, "lane_wake");
+          assert.equal(persisted.prFaults[0]?.escalatedCount, 1);
+          assert.equal(
+            (persisted.prFaults[0] as { readonly lastRunId?: string | null }).lastRunId,
+            String(runB),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([null, "missing"] as const)(
+    "cancels and re-arms a failing grace timer for a PR without reviewDecision (%s) when CI turns passing",
+    (reviewDecision) =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make(`bot-grace-review-null-${String(reviewDecision)}`);
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make(`thread-grace-review-null-${String(reviewDecision)}`);
+        const failingLink = makePullRequestLink(710, "open", {
+          watched: true,
+          checksState: "failing",
+          reviewDecision,
+          watchHeadSha: "sha-710",
+        });
+        const healthyLink = makePullRequestLink(710, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "mergeable",
+          reviewDecision,
+          watchHeadSha: "sha-710",
+        });
+        const runId = RunId.make("run:grace-review-null");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Grace review worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              const shell = makeThreadShell({
+                id: threadId,
+                projectId,
+                title: "Grace review worker",
+                status: "completed",
+                latestRunId: runId,
+                pullRequests: [link],
+              });
+              shells.set(threadId, shell);
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:grace-review-null-${++seq}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+            });
+
+          yield* pushSynced(failingLink);
+          yield* TestClock.adjust("1 minute");
+          yield* pushSynced(healthyLink);
+          yield* TestClock.adjust("10 seconds");
+          yield* pushSynced(failingLink);
+          yield* TestClock.adjust("1 minute");
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#710");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "advances the PR fault epoch when CI turns passing during a pending first dispatch for a PR without reviewDecision",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pending-review-null-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot-pending-review-null");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread-pending-review-null");
+        const failingLink = makePullRequestLink(711, "open", {
+          watched: true,
+          checksState: "failing",
+          reviewDecision: null,
+          watchHeadSha: "sha-711",
+        });
+        const healthyLink = makePullRequestLink(711, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "mergeable",
+          reviewDecision: null,
+          watchHeadSha: "sha-711",
+        });
+        const runA = RunId.make("run:pending-review-null-a");
+        const runB = RunId.make("run:pending-review-null-b");
+        const shellWith = (runId: RunId, link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Pending review-null worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(runA, failingLink)],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pending-review-null-a"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+
+          const healthyShell = shellWith(runA, healthyLink);
+          shells.set(threadId, healthyShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:pending-review-null-healthy"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(healthyShell, {
+              pullRequests: [healthyLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+
+          shells.set(threadId, shellWith(runB, failingLink));
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pending-review-null-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#711");
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.lastAction, "lane_wake");
+          assert.equal(persisted.prFaults[0]?.escalatedCount, 1);
+          assert.equal(
+            (persisted.prFaults[0] as { readonly lastRunId?: string | null }).lastRunId,
+            String(runB),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cancels the matching grace timer from a completed pr.watch_wake even when watchEnded is false",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:grace-wake-not-ended");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:grace-wake-not-ended");
+        const linkA = makePullRequestLink(721, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-721",
+        });
+        const linkB = makePullRequestLink(722, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-722",
+        });
+        const shell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Grace not ended worker",
+          status: "completed",
+          latestRunId: RunId.make("run:grace-not-ended"),
+          pullRequests: [linkA, linkB],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shell],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:grace-not-ended-sync"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shell, {
+              pullRequests: [linkA, linkB],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 minute");
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:grace-not-ended-completed"),
+            type: "pr.watch_wake",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            pullRequests: [
+              {
+                host: TrimmedNonEmptyString.make("github.com"),
+                repository: TrimmedNonEmptyString.make("acme/app"),
+                number: PositiveInt.make(721),
+              },
+            ],
+            outcome: "completed",
+            summary: "Watched pull request ready",
+            watchEnded: false,
+          } as MilestoneEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          const text = dispatches[0]?.text ?? "";
+          assert.include(text, "acme/app#722");
+          assert.notInclude(text, "acme/app#721");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "maps a non-terminal pr.watch_wake failure with target back to the stored link key before arming the grace timer",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:grace-failed-target");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:grace-failed-target");
+        const target = {
+          provider: SourceControlProviderKind.make("github"),
+          origin: TrimmedNonEmptyString.make("https://github.com/acme/app"),
+        } as const;
+        const failingLink = makePullRequestLink(731, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-731",
+          target,
+        });
+        const runId = RunId.make("run:grace-failed-target");
+        const shell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Grace target worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [failingLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shell],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:grace-failed-target"),
+            type: "pr.watch_wake",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            pullRequests: [
+              {
+                host: TrimmedNonEmptyString.make("github.com"),
+                repository: TrimmedNonEmptyString.make("acme/app"),
+                number: PositiveInt.make(731),
+              },
+            ],
+            outcome: "failed",
+            summary: "Watched pull request checks failed",
+            watchEnded: false,
+          } as MilestoneEvent);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#731");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a stale failed-run reconciliation wake when a newer run succeeds and retries after a failed dispatch without writing dedupe",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:failed-run-reconcile-retry");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:failed-run-reconcile-retry");
+        const failedRunId = RunId.make("run:failed-run-reconcile-1");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Failed reconcile worker",
+              status: "failed",
+              latestRunId: failedRunId,
+            }),
+          ],
+        ]);
+        const laneSucceedsRef = yield* Ref.make(true);
+        let failRouterDispatch = false;
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef: laneSucceedsRef,
+        });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          failDispatch: (command) =>
+            failRouterDispatch &&
+            command.type === "message.dispatch" &&
+            command.threadId === botThreadId,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* reactor.reconcileWatchedThread(threadId);
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Failed reconcile worker",
+              status: "completed",
+              latestRunId: RunId.make("run:failed-run-reconcile-success"),
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Failed reconcile worker",
+              status: "failed",
+              latestRunId: failedRunId,
+            }),
+          );
+          yield* Ref.set(laneSucceedsRef, false);
+          failRouterDispatch = true;
+          yield* reactor.reconcileWatchedThread(threadId);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+
+          yield* Ref.set(laneSucceedsRef, true);
+          failRouterDispatch = false;
+          yield* reactor.reconcileWatchedThread(threadId);
+          yield* TestClock.adjust("2 seconds");
+          yield* Effect.yieldNow;
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.include(dispatches[0]?.text ?? "", "Run failed");
+          assert.include(dispatches[0]?.text ?? "", "run:failed-run-reconcile-1");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["pr_recovery", "pr_unlinked", "human_intervention"] as const)(
+    "does not write back a stale manual-mode prFaultEntry and resolves the stale card when %s lands during durable escalation",
+    (scenario) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: `bot-manual-durable-epoch-${scenario}-`,
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make(`bot:manual-durable-epoch-${scenario}`);
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make(`thread:manual-durable-epoch-${scenario}`);
+        const failingLink = makePullRequestLink(741, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-741",
+        });
+        const healthyLink = makePullRequestLink(741, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "mergeable",
+          reviewDecision: "approved",
+          watchHeadSha: "sha-741",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const runId = RunId.make("run:manual-durable-epoch-1");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Manual epoch worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const gateStarted = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGate: { started: gateStarted, release: gateRelease },
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:manual-durable-epoch"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateStarted);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          if (scenario === "pr_recovery" || scenario === "pr_unlinked") {
+            const syncedShell = makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Manual epoch worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: scenario === "pr_recovery" ? [healthyLink] : [],
+            });
+            shells.set(threadId, syncedShell);
+            yield* Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:manual-durable-epoch-${scenario}`),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(syncedShell, {
+                pullRequests: scenario === "pr_recovery" ? [healthyLink] : [],
+              }),
+            } as OrchestrationV2DomainEvent);
+          } else {
+            yield* Queue.offer(
+              harness.domainEvents,
+              makeUserMessageEvent({
+                id: MessageId.make("msg:manual-durable-epoch"),
+                threadId,
+                text: "I'll handle this manually",
+              }),
+            );
+          }
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+
+          yield* Deferred.succeed(gateRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+          assert.equal(yield* Queue.size(stateTracking.writes), 0);
+          const resolutions = yield* Ref.get(lane.resolvedRef);
+          const attentionDedupeKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0failing`;
+          assert.isTrue(
+            resolutions.some(
+              (entry) =>
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKey === attentionDedupeKey,
+            ),
+          );
+          if (scenario === "pr_recovery" || scenario === "pr_unlinked") {
+            assert.isTrue(
+              resolutions.some(
+                (entry) =>
+                  entry.kinds?.includes("lane_attention") === true &&
+                  entry.dedupeKeyPrefixes?.some((prefix) =>
+                    prefix.startsWith(`${String(threadId)}\0pr_fault_attention\0${prKey}\0`),
+                  ) === true,
+              ),
+            );
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "never overwrites a corrupt reconcile state file when persistPrFaultState retries the read after a transient failure",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-state-retry-corrupt-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(stateFile, "{not-json");
+        const botThreadId = ThreadId.make("bot:state-retry-corrupt");
+        const projectId = ProjectId.make("project:app");
+        const workerThreadId = ThreadId.make("thread:state-retry-corrupt");
+        const exceptionItem = makeDeliveryExceptionItem(workerThreadId);
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            workerThreadId,
+            makeThreadShell({
+              id: workerThreadId,
+              projectId,
+              title: "Corrupt retry worker",
+              status: "completed",
+              latestRunId: RunId.make("run:state-retry-corrupt-1"),
+            }),
+          ],
+        ]);
+        const stateReadCount = { count: 0 };
+        const secondRead = yield* Deferred.make<void>();
+        let stateRenamed = false;
+        const flakyFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          readFileString: (targetPath, options) =>
+            Effect.gen(function* () {
+              if (targetPath === stateFile) {
+                stateReadCount.count += 1;
+                if (stateReadCount.count === 1) {
+                  return yield* Effect.die(new Error("transient read failure"));
+                }
+                yield* Deferred.succeed(secondRead, undefined);
+              }
+              return yield* fileSystem.readFileString(targetPath, options);
+            }),
+          rename: (oldPath, newPath) =>
+            fileSystem.rename(oldPath, newPath).pipe(
+              Effect.tap(() =>
+                newPath === stateFile
+                  ? Effect.sync(() => {
+                      stateRenamed = true;
+                    })
+                  : Effect.void,
+              ),
+            ),
+        });
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          workItemsLayer: makeDeliveryExceptionWorkItemsLayer([exceptionItem]),
+          fileSystemLayer: flakyFsLayer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:state-retry-corrupt"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: workerThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: RunId.make("run:state-retry-corrupt-1"),
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(secondRead);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          assert.isTrue(stateReadCount.count >= 2);
+          assert.isFalse(stateRenamed);
+          assert.equal(yield* fileSystem.readFileString(stateFile), "{not-json");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "manual-mode record_attention_card holds a pending fault lock so a concurrent sync cannot self-delete the card",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-manual-concurrent-card-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:manual-concurrent-card");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:manual-concurrent-card");
+        const failingLink = makePullRequestLink(801, "open", { checksState: "failing" });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const runId = RunId.make("run:manual-concurrent-card-1");
+        const shell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Manual concurrent card",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [failingLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shell],
+        ]);
+        const gateStarted = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGate: { started: gateStarted, release: gateRelease },
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:manual-concurrent-card"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateStarted);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          // A second PR sync with the same still-failing link arrives while the durable card is
+          // in flight; it must not bump the epoch and discard the in-flight attention card.
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:manual-concurrent-card-sync"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [failingLink] }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          yield* Deferred.succeed(gateRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+          const attentionDedupeKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0failing`;
+          const resolutions = yield* Ref.get(lane.resolvedRef);
+          assert.isFalse(
+            resolutions.some(
+              (entry) =>
+                entry.kinds?.includes("lane_attention") === true &&
+                (entry.dedupeKey === attentionDedupeKey ||
+                  (entry.dedupeKeyPrefixes?.some((prefix) =>
+                    prefix.includes("\0pr_fault_attention\0"),
+                  ) === true &&
+                    !entry.excludeDedupeKeys?.includes(attentionDedupeKey))),
+            ),
+          );
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          const entry = persisted.prFaults.find((item) => item.prKey === prKey);
+          assert.equal(entry?.lastAction, "attention_card");
+          assert.equal(entry?.faultSignature, "failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "an in-flight attention card from before thread.deleted does not write back fault state",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-deleted-epoch-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:deleted-epoch");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:deleted-epoch");
+        const failingLink = makePullRequestLink(802, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-802",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const runId = RunId.make("run:deleted-epoch-1");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Deleted epoch",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const gateStarted = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGate: { started: gateStarted, release: gateRelease },
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:deleted-epoch"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateStarted);
+
+          const deletedShell = makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Deleted epoch",
+            status: "completed",
+            latestRunId: runId,
+            deletedAt: NOW_UTC,
+            pullRequests: [failingLink],
+          });
+          shells.set(threadId, deletedShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:deleted-epoch"),
+            type: "thread.deleted",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(deletedShell, { deletedAt: NOW_UTC }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+
+          yield* Deferred.succeed(gateRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+          assert.equal(yield* Queue.size(stateTracking.writes), 0);
+          const attentionDedupeKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0failing`;
+          assert.isTrue(
+            (yield* Ref.get(lane.resolvedRef)).some(
+              (entry) =>
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKey === attentionDedupeKey,
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "disabling auto-remediation during the coalesce window does not write a stale card for a recovered failed run",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot-coalesce-recovered-run");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-recovered-run");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Recovered run",
+              status: "failed",
+              latestRunId: RunId.make("run:coalesce-failed-1"),
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          yield* Effect.yieldNow;
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Recovered run",
+              status: "completed",
+              latestRunId: RunId.make("run:coalesce-recovered-2"),
+            }),
+          );
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "disabling auto-remediation during the coalesce window does not write a stale card for a recovered PR",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot-coalesce-recovered-pr");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-recovered-pr");
+        const runId = RunId.make("run:coalesce-pr-1");
+        const failingLink = makePullRequestLink(803, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-803",
+        });
+        const healthyLink = makePullRequestLink(803, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "mergeable",
+          reviewDecision: "approved",
+          watchHeadSha: "sha-803",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Recovered PR",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-recovered-pr"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          const healthyShell = makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Recovered PR",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [healthyLink],
+          });
+          shells.set(threadId, healthyShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:coalesce-recovered-pr"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(healthyShell, {
+              pullRequests: [healthyLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "an old epoch stale card completion neither deletes a newer same-signature card nor clears a newer different-signature card",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-alternating-epochs-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:alternating-epochs");
+        const projectId = ProjectId.make("project:app");
+        const threadOneId = ThreadId.make("thread:alternating-one");
+        const threadTwoId = ThreadId.make("thread:alternating-two");
+        const failingLinkOne = makePullRequestLink(804, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-804",
+        });
+        const prKeyOne = threadPullRequestKeyOf(failingLinkOne);
+        const failingLinkTwo = makePullRequestLink(805, "open", {
+          checksState: "failing",
+        });
+        const conflictingFailingLinkTwo = makePullRequestLink(805, "open", {
+          checksState: "failing",
+          mergeability: "conflicting",
+        });
+        const prKeyTwo = threadPullRequestKeyOf(failingLinkTwo);
+        const runA = RunId.make("run:alternating-a");
+        const runB = RunId.make("run:alternating-b");
+        const runC = RunId.make("run:alternating-c");
+        const runD = RunId.make("run:alternating-d");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadOneId,
+            makeThreadShell({
+              id: threadOneId,
+              projectId,
+              title: "Alternating one",
+              status: "completed",
+              latestRunId: runA,
+              pullRequests: [failingLinkOne],
+            }),
+          ],
+          [
+            threadTwoId,
+            makeThreadShell({
+              id: threadTwoId,
+              projectId,
+              title: "Alternating two",
+              status: "completed",
+              latestRunId: runC,
+              pullRequests: [failingLinkTwo],
+            }),
+          ],
+        ]);
+        const makeGate = () =>
+          Effect.gen(function* () {
+            return {
+              started: yield* Deferred.make<void>(),
+              release: yield* Deferred.make<void>(),
+            };
+          });
+        const gateA = yield* makeGate();
+        const gateB = yield* makeGate();
+        const gateC = yield* makeGate();
+        const gateD = yield* makeGate();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGates: [gateA, gateB, gateC, gateD],
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishCompleted = (threadId: ThreadId, runId: RunId) =>
+            hub.publish({
+              id: MilestoneId.make(`milestone:alternating-${++seq}`),
+              type: "thread.run_settled",
+              occurredAt: NOW_ISO,
+              projectId,
+              threadId,
+              parentThreadId: null,
+              actor: { type: "agent" },
+              isSubagentChild: false,
+              runId,
+              outcome: "completed",
+            });
+
+          // Run A queues a lane wake; turning auto-remediation off degrades it to an attention
+          // card whose durable write is gated.
+          yield* publishCompleted(threadOneId, runA);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateA.started);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          // Run B bumps the epoch and records the newer attention card to completion first.
+          shells.set(
+            threadOneId,
+            makeThreadShell({
+              id: threadOneId,
+              projectId,
+              title: "Alternating one",
+              status: "running",
+              activeRunId: runB,
+              latestRunId: runB,
+              pullRequests: [failingLinkOne],
+            }),
+          );
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId: threadOneId,
+              runId: runB,
+              status: "running",
+              suffix: "alternating-run-b",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          shells.set(
+            threadOneId,
+            makeThreadShell({
+              id: threadOneId,
+              projectId,
+              title: "Alternating one",
+              status: "completed",
+              latestRunId: runB,
+              pullRequests: [failingLinkOne],
+            }),
+          );
+          yield* publishCompleted(threadOneId, runB);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateB.started);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 2);
+
+          yield* Deferred.succeed(gateB.release, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          yield* Deferred.succeed(gateA.release, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const attentionKeyOne = `${String(threadOneId)}\0pr_fault_attention\0${prKeyOne}\0failing`;
+          const resolutionsOne = (yield* Ref.get(lane.resolvedRef)).filter(
+            (entry) =>
+              entry.targetThreadId === threadOneId &&
+              entry.kinds?.includes("lane_attention") === true &&
+              (entry.dedupeKey === attentionKeyOne ||
+                (entry.dedupeKeyPrefixes?.some((prefix) =>
+                  prefix.includes("\0pr_fault_attention\0"),
+                ) === true &&
+                  !entry.excludeDedupeKeys?.includes(attentionKeyOne))),
+          );
+          assert.lengthOf(resolutionsOne, 0);
+          let persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(
+            persisted.prFaults.find((item) => item.prKey === prKeyOne)?.lastAction,
+            "attention_card",
+          );
+
+          // Thread two changes fault signature between runs. Its old epoch must clear only its
+          // exact old dedupe key, never the newer card through the PR prefix.
+          yield* publishCompleted(threadTwoId, runC);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateC.started);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 3);
+
+          shells.set(
+            threadTwoId,
+            makeThreadShell({
+              id: threadTwoId,
+              projectId,
+              title: "Alternating two",
+              status: "running",
+              activeRunId: runD,
+              latestRunId: runD,
+              pullRequests: [failingLinkTwo],
+            }),
+          );
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId: threadTwoId,
+              runId: runD,
+              status: "running",
+              suffix: "alternating-run-d",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          const conflictingShellTwo = makeThreadShell({
+            id: threadTwoId,
+            projectId,
+            title: "Alternating two",
+            status: "completed",
+            latestRunId: runD,
+            pullRequests: [conflictingFailingLinkTwo],
+          });
+          shells.set(threadTwoId, conflictingShellTwo);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:alternating-run-d-sync"),
+            type: "thread.pull-request-synced",
+            threadId: threadTwoId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(conflictingShellTwo, {
+              pullRequests: [conflictingFailingLinkTwo],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Deferred.await(gateD.started);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 4);
+
+          yield* Deferred.succeed(gateD.release, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          yield* Deferred.succeed(gateC.release, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const oldAttentionKeyTwo = `${String(threadTwoId)}\0pr_fault_attention\0${prKeyTwo}\0failing`;
+          const newAttentionKeyTwo = `${String(threadTwoId)}\0pr_fault_attention\0${prKeyTwo}\0conflicting,failing`;
+          const resolutionsTwo = yield* Ref.get(lane.resolvedRef);
+          assert.isTrue(
+            resolutionsTwo.some(
+              (entry) =>
+                entry.targetThreadId === threadTwoId &&
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKey === oldAttentionKeyTwo,
+            ),
+          );
+          assert.isFalse(
+            resolutionsTwo.some(
+              (entry) =>
+                entry.targetThreadId === threadTwoId &&
+                entry.kinds?.includes("lane_attention") === true &&
+                (entry.dedupeKey === newAttentionKeyTwo ||
+                  (entry.dedupeKeyPrefixes?.some((prefix) =>
+                    prefix.includes("\0pr_fault_attention\0"),
+                  ) === true &&
+                    !entry.excludeDedupeKeys?.includes(newAttentionKeyTwo))),
+            ),
+          );
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          const entryTwo = persisted.prFaults.find((item) => item.prKey === prKeyTwo);
+          assert.equal(entryTwo?.lastAction, "attention_card");
+          assert.equal(entryTwo?.faultSignature, "conflicting,failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "FIFO epoch completion keeps the newer same-signature attention card with the real lane service",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-fifo-attention-card-",
+        });
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        const botThreadId = ThreadId.make("bot:fifo-attention");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:fifo-attention");
+        const failingLink = makePullRequestLink(807, "open", {
+          checksState: "failing",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const runA = RunId.make("run:fifo-attention-a");
+        const runB = RunId.make("run:fifo-attention-b");
+        const shellWith = (title: string, runId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title,
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [failingLink],
+          });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: false,
+        };
+        const firstWriteStarted = yield* Deferred.make<void>();
+        const firstWriteRelease = yield* Deferred.make<void>();
+        const secondWriteStarted = yield* Deferred.make<void>();
+        const secondWriteRelease = yield* Deferred.make<void>();
+        const secondWriteFinished = yield* Deferred.make<void>();
+        let inboxWriteCount = 0;
+        const gatedFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          rename: (oldPath, newPath) =>
+            Effect.gen(function* () {
+              if (newPath === inboxStateFile) {
+                inboxWriteCount += 1;
+                if (inboxWriteCount === 1) {
+                  yield* Deferred.succeed(firstWriteStarted, undefined);
+                  yield* Deferred.await(firstWriteRelease);
+                } else if (inboxWriteCount === 2) {
+                  yield* Deferred.succeed(secondWriteStarted, undefined);
+                  yield* Deferred.await(secondWriteRelease);
+                }
+              }
+              yield* fileSystem.rename(oldPath, newPath);
+              if (newPath === inboxStateFile && inboxWriteCount === 2) {
+                yield* Deferred.succeed(secondWriteFinished, undefined);
+              }
+            }),
+        });
+        const secondDurableStarted = yield* Deferred.make<void>();
+        const runUpdatedShellReadStarted = yield* Deferred.make<void>();
+        const runUpdatedShellReadRelease = yield* Deferred.make<void>();
+        let blockRunUpdatedShellRead = false;
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [
+            makeThreadShell({ id: botThreadId, projectId, title: "Router" }),
+            shellWith("FIFO worker", runA),
+          ],
+          laneStoreLayer: makeFastLaneStoreLayer(baseDir),
+          fileSystemLayer: gatedFsLayer,
+        });
+        let durableCalls = 0;
+        const probedLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              recordEscalationDurable: (input) =>
+                Effect.gen(function* () {
+                  durableCalls += 1;
+                  if (durableCalls === 2) {
+                    yield* Deferred.succeed(secondDurableStarted, undefined);
+                  }
+                  return yield* real.recordEscalationDurable(input);
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(laneFixture.layer));
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer: probedLaneLayer,
+          fileSystemLayer: gatedFsLayer,
+          serverConfigBaseDir: baseDir,
+          getThreadShell: (id) => {
+            if (id === threadId && blockRunUpdatedShellRead) {
+              blockRunUpdatedShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(runUpdatedShellReadStarted, undefined);
+                yield* Deferred.await(runUpdatedShellReadRelease);
+                return laneFixture.shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(laneFixture.shells.get(id) ?? null);
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          // Run A starts the first same-signature attention card and holds the lane's write lock.
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:fifo-attention-a"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(firstWriteStarted);
+
+          // Run B bumps the epoch and queues a newer card while run A's write is still in flight.
+          laneFixture.shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "FIFO worker",
+              status: "running",
+              activeRunId: runB,
+              latestRunId: runB,
+              pullRequests: [failingLink],
+            }),
+          );
+          blockRunUpdatedShellRead = true;
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.updated",
+              threadId,
+              runId: runB,
+              status: "running",
+              suffix: "fifo-attention-run-b",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(runUpdatedShellReadStarted);
+          yield* Deferred.succeed(runUpdatedShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          const shellB = shellWith("FIFO worker updated", runB);
+          laneFixture.shells.set(threadId, shellB);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:fifo-attention-sync-b"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shellB, { pullRequests: [failingLink] }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(secondDurableStarted);
+
+          // Run A's stale discard must not resolve run B's card while run B is still recording it.
+          yield* Deferred.succeed(firstWriteRelease, undefined);
+          yield* Deferred.await(secondWriteStarted);
+          yield* Deferred.succeed(secondWriteRelease, undefined);
+          yield* Deferred.await(secondWriteFinished);
+
+          const attentionDedupeKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0failing`;
+          const overview = yield* lane.getRouterOverview();
+          const cards = overview.inboxItems.filter(
+            (item) => item.kind === "lane_attention" && item.targetThreadId === threadId,
+          );
+          assert.lengthOf(cards, 1);
+          assert.include(cards[0]?.summary ?? "", "FIFO worker updated");
+          const persistedInbox = JSON.parse(yield* fileSystem.readFileString(inboxStateFile)) as {
+            readonly entries: ReadonlyArray<{
+              readonly dedupeKey: string;
+              readonly resolvedAtMs: number | null;
+            }>;
+          };
+          const persistedCard = persistedInbox.entries.find(
+            (entry) => entry.dedupeKey === attentionDedupeKey,
+          );
+          assert.isDefined(persistedCard);
+          assert.isNull(persistedCard?.resolvedAtMs ?? null);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "grace timer carries accumulated fault dimensions into the fault handler and keeps unresolved dimensions",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-grace-inherited-dimensions-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:grace-inherited-dims");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:grace-inherited-dims");
+        const failingLink = makePullRequestLink(808, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-808",
+        });
+        const conflictingMissingChecksLink = makePullRequestLink(808, "open", {
+          watched: true,
+          checksState: "missing",
+          mergeability: "conflicting",
+          watchHeadSha: "sha-808",
+        });
+        const mergeableMissingChecksLink = makePullRequestLink(808, "open", {
+          watched: true,
+          checksState: "missing",
+          mergeability: "mergeable",
+          watchHeadSha: "sha-808",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const runId = RunId.make("run:grace-inherited-dims");
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Grace inherited worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              const shell = shellWith(link);
+              shells.set(threadId, shell);
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:grace-inherited-${++seq}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+            });
+
+          yield* pushSynced(failingLink);
+          yield* pushSynced(conflictingMissingChecksLink);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust("1 second");
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(escalations, 1);
+          assert.include(escalations[0]?.summary ?? "", "merge conflicts, CI checks failing");
+          let persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting,failing");
+          assert.equal(persisted.prFaults[0]?.lastAction, "attention_card");
+
+          // Only mergeability recovers; CI state is still missing, so the fault stays unresolved.
+          yield* pushSynced(mergeableMissingChecksLink);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const attentionDedupeKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0conflicting,failing`;
+          assert.isFalse(
+            (yield* Ref.get(lane.resolvedRef)).some(
+              (entry) =>
+                entry.kinds?.includes("lane_attention") === true &&
+                (entry.dedupeKey === attentionDedupeKey ||
+                  (entry.dedupeKeyPrefixes?.some((prefix) =>
+                    prefix.includes(`pr_fault_attention\0${prKey}\0`),
+                  ) === true &&
+                    !entry.excludeDedupeKeys?.includes(attentionDedupeKey))),
+            ),
+          );
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting,failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "grace timer expiry keeps a newly observed conflicting dimension on a failing blocker without recovery evidence",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-grace-blocker-new-dimension-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:grace-blocker-dim");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:grace-blocker-dim");
+        const failingConflictingLink = makePullRequestLink(812, "open", {
+          watched: true,
+          checksState: "failing",
+          mergeability: "conflicting",
+          watchHeadSha: "sha-812",
+        });
+        const recoveredMissingLink = makePullRequestLink(812, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "unknown",
+          watchHeadSha: "sha-812",
+        });
+        const prKey = threadPullRequestKeyOf(failingConflictingLink);
+        const runId = RunId.make("run:grace-blocker-dim");
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingConflictingLink.url),
+                headSha: "sha-812",
+                faultSignature: "failing",
+                fingerprint: `${String(failingConflictingLink.url)}\0sha-812\0failing`,
+                lastRunId: String(runId),
+                lastAction: "blocker",
+                escalatedCount: 2,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: true,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Grace blocker worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingConflictingLink)],
+        ]);
+        const resolveInboxDone = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, { resolveInboxDone });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              const shell = shellWith(link);
+              shells.set(threadId, shell);
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:grace-blocker-dim-${++seq}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+              } as OrchestrationV2DomainEvent);
+            });
+
+          yield* pushSynced(failingConflictingLink);
+          yield* pushSynced(recoveredMissingLink);
+
+          // The domain event stream handles events in order; a sentinel terminal update for an
+          // unrelated PR resolves inbox items, proving both PR syncs were processed before the
+          // clock advances into the grace window without relying on real time.
+          const sentinelLink = makePullRequestLink(999, "merged", { endedWatch: true });
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make(`evt:grace-blocker-sentinel-${++seq}`),
+            type: "thread.pull-request-link-updated",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: sentinelLink,
+          } as OrchestrationV2DomainEvent);
+          yield* Deferred.await(resolveInboxDone);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust("1 second");
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          let persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting");
+          assert.equal(
+            persisted.prFaults[0]?.fingerprint,
+            `${String(failingConflictingLink.url)}\0sha-812\0conflicting`,
+          );
+          assert.equal(persisted.prFaults[0]?.lastAction, "blocker");
+          assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+
+          // The same snapshot lacks recovery evidence for conflicting, so the blocker survives.
+          yield* pushSynced(recoveredMissingLink);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting");
+          assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "clears PR fault dedupe when supervision ends so re-including the thread reports the fault again",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lost-supervision-rearm-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:lost-supervision");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lost-supervision");
+        const failingLink = makePullRequestLink(809, "open", { checksState: "failing" });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const runId = RunId.make("run:lost-supervision");
+        const shell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Lost supervision worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [failingLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shell],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:lost-supervision-initial"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [failingLink] }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* stateTracking.waitWritten;
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+          let persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "failing");
+          assert.equal(persisted.prFaults[0]?.lastAction, "attention_card");
+
+          // Excluding the thread ends its supervision and drops its PR fault dedupe state.
+          yield* settings.updateSettings({ botExcludedThreadIds: [threadId] });
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 0);
+
+          // Re-including it re-reconciles the thread and reports the same fault again.
+          yield* settings.updateSettings({ botExcludedThreadIds: [] });
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 2);
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          const entry = persisted.prFaults.find((item) => item.prKey === prKey);
+          assert.equal(entry?.faultSignature, "failing");
+          assert.equal(entry?.lastAction, "attention_card");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "recordEscalationDurable retries an unchanged input that was not persisted and reports real write success",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-durable-retry-",
+        });
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        let renameAttempts = 0;
+        const flakyFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          rename: (oldPath, newPath) => {
+            if (newPath === inboxStateFile) {
+              renameAttempts += 1;
+              if (renameAttempts === 1) {
+                return Effect.die(new Error("simulated inbox persist failure"));
+              }
+            }
+            return fileSystem.rename(oldPath, newPath);
+          },
+        });
+        const botThreadId = ThreadId.make("bot:durable-retry");
+        const projectId = ProjectId.make("project:app");
+        const targetThreadId = ThreadId.make("thread:durable-retry");
+        const fixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+          },
+          shells: [
+            makeThreadShell({
+              id: botThreadId,
+              projectId,
+              title: "Router",
+              worktreePath: `${baseDir}/scratch/bot`,
+            }),
+            makeThreadShell({
+              id: targetThreadId,
+              projectId,
+              title: "Durable retry",
+              worktreePath: `${baseDir}/project`,
+            }),
+          ],
+          laneStoreLayer: makeFastLaneStoreLayer(baseDir),
+          fileSystemLayer: flakyFsLayer,
+        });
+
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const input = {
+            kind: "lane_attention" as const,
+            targetThreadId,
+            targetTitle: "Durable retry",
+            summary: "Needs attention",
+            detail: "acme/app#806",
+            dedupeKey: `${String(targetThreadId)}\0manual_durable_retry`,
+          };
+          const first = yield* lane.recordEscalationDurable(input);
+          assert.isFalse(first);
+          assert.equal(renameAttempts, 1);
+          assert.isFalse(yield* fileSystem.exists(inboxStateFile));
+
+          const second = yield* lane.recordEscalationDurable(input);
+          assert.isTrue(second);
+          assert.equal(renameAttempts, 2);
+          assert.isTrue(yield* fileSystem.exists(inboxStateFile));
+          const persisted = yield* fileSystem.readFileString(inboxStateFile);
+          assert.include(persisted, "manual_durable_retry");
+
+          const third = yield* lane.recordEscalationDurable(input);
+          assert.isTrue(third);
+          assert.equal(renameAttempts, 2);
+        }).pipe(Effect.provide(fixture.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cold-start global-to-scoped switch loads disk faults and clears pending dispatches and reconcile dedupe",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-cold-lost-supervision-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:cold-lost");
+        const projectId = ProjectId.make("project:app");
+        const diskThreadId = ThreadId.make("thread:cold-disk");
+        const watchedThreadId = ThreadId.make("thread:cold-watched");
+        const diskLink = makePullRequestLink(811, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-811",
+        });
+        const diskPrKey = threadPullRequestKeyOf(diskLink);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(diskThreadId),
+                prKey: diskPrKey,
+                prUrl: String(diskLink.url),
+                headSha: "sha-811",
+                faultSignature: "failing",
+                fingerprint: `${String(diskLink.url)}\0sha-811\0failing`,
+                lastRunId: "run:cold-disk",
+                lastAction: "blocker",
+                escalatedCount: 2,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: true,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const failingLink = makePullRequestLink(812, "open", {
+          checksState: "failing",
+        });
+        const failingPrKey = threadPullRequestKeyOf(failingLink);
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            diskThreadId,
+            makeThreadShell({
+              id: diskThreadId,
+              projectId,
+              title: "Cold disk worker",
+              status: "completed",
+              latestRunId: RunId.make("run:cold-disk"),
+              pullRequests: [diskLink],
+            }),
+          ],
+          [
+            watchedThreadId,
+            makeThreadShell({
+              id: watchedThreadId,
+              projectId,
+              title: "Cold watched worker",
+              status: "completed",
+              latestRunId: RunId.make("run:cold-watched"),
+            }),
+          ],
+        ]);
+        const gateStarted = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGate: { started: gateStarted, release: gateRelease },
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+            botWatchedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          // Cold start: the 15s startup reconcile has not run, so the disk fault is not loaded.
+          yield* settings.updateSettings({
+            botGlobalSupervision: false,
+            botWatchedThreadIds: [],
+          });
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+          let persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 0);
+
+          // Return to global supervision, then arm the watch-reconcile dedupe window.
+          yield* settings.updateSettings({ botGlobalSupervision: true });
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* reactor.reconcileWatchedThread(watchedThreadId, "watch_added");
+
+          // A gated attention card leaves an in-flight pending dispatch for the thread.
+          const failingShell = makeThreadShell({
+            id: watchedThreadId,
+            projectId,
+            title: "Cold watched worker",
+            status: "completed",
+            latestRunId: RunId.make("run:cold-watched"),
+            pullRequests: [failingLink],
+          });
+          shells.set(watchedThreadId, failingShell);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:cold-lost-sync"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: watchedThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: RunId.make("run:cold-watched"),
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateStarted);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          // Dropping to scoped supervision with no watched threads clears the pending dispatch
+          // and the reconcile dedupe window.
+          yield* settings.updateSettings({
+            botGlobalSupervision: false,
+            botWatchedThreadIds: [],
+          });
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          yield* Deferred.succeed(gateRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 0);
+
+          // Re-supervising within the 2s dedupe window reconciles immediately.
+          yield* settings.updateSettings({
+            botGlobalSupervision: false,
+            botWatchedThreadIds: [watchedThreadId],
+          });
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 2);
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          const entry = persisted.prFaults.find((item) => item.prKey === failingPrKey);
+          assert.equal(entry?.faultSignature, "failing");
+          assert.equal(entry?.lastAction, "attention_card");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a merged conflicting+failing blocker signature without re-waking and keeps the blocker after only CI recovers",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-blocker-merged-dimensions-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:blocker-merged-dims");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:blocker-merged-dims");
+        const failingLink = makePullRequestLink(820, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-820",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: "sha-820",
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\0sha-820\0failing`,
+                lastRunId: "run:seeded",
+                lastAction: "blocker",
+                escalatedCount: 2,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: true,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const failingConflictingLink = makePullRequestLink(820, "open", {
+          watched: true,
+          checksState: "failing",
+          mergeability: "conflicting",
+          watchHeadSha: "sha-820",
+        });
+        const passingUnknownMergeabilityLink = makePullRequestLink(820, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "unknown",
+          watchHeadSha: "sha-820",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Blocked merged dims worker",
+              status: "completed",
+              latestRunId: RunId.make("run:seeded"),
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const settleRun = (runId: RunId, link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              const shell = makeThreadShell({
+                id: threadId,
+                projectId,
+                title: "Blocked merged dims worker",
+                status: "completed",
+                latestRunId: runId,
+                pullRequests: [link],
+              });
+              shells.set(threadId, shell);
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:blocker-merged-dims-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+            });
+
+          // A new conflicting dimension merges into the blocker without a new wake.
+          yield* settleRun(RunId.make("run:merged-dims-1"), failingConflictingLink);
+          yield* stateTracking.waitWritten;
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          let persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting,failing");
+          assert.equal(
+            persisted.prFaults[0]?.fingerprint,
+            `${String(failingLink.url)}\0sha-820\0conflicting,failing`,
+          );
+          assert.equal(persisted.prFaults[0]?.lastAction, "blocker");
+          assert.equal(persisted.prFaults[0]?.escalatedCount, 2);
+          assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+          assert.equal(persisted.prFaults[0]?.lastEscalatedAtMs, 1_000);
+
+          // CI passes, but mergeability is unknown, so the conflicting dimension stays unresolved.
+          yield* settleRun(RunId.make("run:merged-dims-2"), passingUnknownMergeabilityLink);
+          yield* TestClock.adjust("2 seconds");
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          assert.isFalse(
+            (yield* Ref.get(lane.resolvedRef)).some(
+              (entry) =>
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.some(
+                  (prefix) =>
+                    prefix.includes("\0pr_fault_blocker\0") && prefix.includes("acme/app#820"),
+                ) === true,
+            ),
+          );
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting,failing");
+          assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+          assert.equal(persisted.prFaults[0]?.lastAction, "blocker");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cleans vanished PR fault records, grace timers, and cards after unlink so a re-linked PR is not blocked",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-vanished-pr-fault-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:vanished-pr-fault");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:vanished-pr-fault");
+        const failingLink = makePullRequestLink(824, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-824",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const runId1 = RunId.make("run:vanished-pr-1");
+        const runId2 = RunId.make("run:vanished-pr-2");
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: "sha-824",
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\0sha-824\0failing`,
+                lastRunId: String(runId1),
+                lastAction: "blocker",
+                escalatedCount: 2,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: true,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const shellWith = (runId: RunId, links: ReadonlyArray<ThreadPullRequestLink>) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Vanished PR worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: links,
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(runId1, [failingLink])],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (
+            shell: OrchestrationV2ThreadShell,
+            links: ReadonlyArray<ThreadPullRequestLink>,
+          ) =>
+            Effect.gen(function* () {
+              shells.set(threadId, shell);
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:vanished-pr-${++seq}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: links }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+            });
+
+          // The watched faulty link arms a grace timer for run 1 while the blocker record exists.
+          yield* pushSynced(shellWith(runId1, [failingLink]), [failingLink]);
+
+          // Unlinking removes the only visible link while the target runs a new run; the vanished
+          // record, grace timer, pending lock, and inbox card must all be cleaned up.
+          yield* pushSynced(shellWith(runId2, []), []);
+          yield* stateTracking.waitWritten;
+          const afterUnlink = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(afterUnlink.prFaults, 0);
+          const blockerPrefix = `${String(threadId)}\0pr_fault_blocker\0${prKey}\0`;
+          assert.isTrue(
+            (yield* Ref.get(lane.resolvedRef)).some(
+              (entry) =>
+                entry.targetThreadId === threadId &&
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.includes(blockerPrefix) === true,
+            ),
+          );
+
+          // Re-linking the same faulty PR starts fresh: the old timer from run 1 is gone, so the
+          // new run 2 timer produces an attention card instead of being blocked by the old blocker.
+          yield* pushSynced(shellWith(runId2, [failingLink]), [failingLink]);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust("1 second");
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+          assert.isTrue(
+            (yield* Ref.get(lane.escalationsRef)).some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                (entry.summary ?? "").includes("acme/app#824"),
+            ),
+          );
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "failing");
+          assert.equal(persisted.prFaults[0]?.lastAction, "attention_card");
+          assert.isFalse(persisted.prFaults[0]?.blockerEscalated);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not let a dropped PR fault wake release a newer pending dispatch reserved in the same epoch",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-lock-token-",
+        });
+        const botThreadId = ThreadId.make("bot:pr-lock-token");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-lock-token");
+        const failingLink = (headSha: string) =>
+          makePullRequestLink(825, "open", {
+            watched: true,
+            checksState: "failing",
+            watchHeadSha: headSha,
+          });
+        const runB = RunId.make("run:pr-lock-failed");
+        const runA = RunId.make("run:pr-lock-wake");
+        const run2 = RunId.make("run:pr-lock-second");
+        const run3 = RunId.make("run:pr-lock-third");
+        const shellWith = (
+          runId: RunId,
+          link: ThreadPullRequestLink,
+          status: "completed" | "failed" = "completed",
+        ) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "PR lock token worker",
+            status,
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(runB, failingLink("sha-1"), "failed")],
+        ]);
+        const gateAStarted = yield* Deferred.make<void>();
+        const gateARelease = yield* Deferred.make<void>();
+        const gateBStarted = yield* Deferred.make<void>();
+        const gateBRelease = yield* Deferred.make<void>();
+        const dispatchEnabled = yield* Ref.make(true);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGates: [
+            { started: gateAStarted, release: gateARelease },
+            { started: gateBStarted, release: gateBRelease },
+          ],
+          dispatchGate: {
+            enabled: dispatchEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishSettled = (runId: RunId, outcome: "completed" | "failed") =>
+            Effect.gen(function* () {
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:pr-lock-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome,
+              });
+              yield* TestClock.adjust(0);
+              yield* Effect.yieldNow;
+              yield* Effect.yieldNow;
+            });
+
+          // Queue a PR fault wake and a plain failed-run lane item in one batch.
+          shells.set(threadId, shellWith(runA, failingLink("sha-1")));
+          yield* publishSettled(runA, "completed");
+          shells.set(threadId, shellWith(runB, failingLink("sha-1"), "failed"));
+          yield* publishSettled(runB, "failed");
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(gateAStarted);
+
+          // The PR wake converts to an attention card and releases its pending lock early.
+          yield* Deferred.succeed(gateARelease, undefined);
+          yield* Deferred.await(dispatchStarted);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          // While the remaining batch item waits on the lane dispatch, a new reservation in the
+          // same epoch is made for the PR's changed head.
+          shells.set(threadId, shellWith(run2, failingLink("sha-2")));
+          yield* publishSettled(run2, "completed");
+          yield* Deferred.await(gateBStarted);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 2);
+
+          // Let the batch finish: the converted wake is dropped and must not release the new lock.
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          // The still-pending same-epoch reservation prevents another attention card for the PR.
+          shells.set(threadId, shellWith(run3, failingLink("sha-3")));
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 2);
+
+          yield* Deferred.succeed(gateBRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips a stale second PR after its epoch is deleted while the first PR attention card is in flight",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-epoch-pre-capture-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-epoch-pre-capture");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-epoch-pre-capture");
+        const failingLinkA = makePullRequestLink(826, "open", { checksState: "failing" });
+        const failingLinkB = makePullRequestLink(827, "open", { checksState: "failing" });
+        const prKeyA = threadPullRequestKeyOf(failingLinkA);
+        const prKeyB = threadPullRequestKeyOf(failingLinkB);
+        const runId = RunId.make("run:pr-epoch-pre-capture-1");
+        const shellWith = (links: ReadonlyArray<ThreadPullRequestLink>) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Pre-capture worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: links,
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith([failingLinkA, failingLinkB])],
+        ]);
+        const gateStarted = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGate: { started: gateStarted, release: gateRelease },
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-epoch-pre-capture"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateStarted);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          // Unlink PR B while PR A's durable attention card is still in flight.
+          const shellWithoutB = shellWith([failingLinkA]);
+          shells.set(threadId, shellWithoutB);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:pr-epoch-pre-capture-unlink-b"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shellWithoutB, {
+              pullRequests: [failingLinkA],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          yield* Deferred.succeed(gateRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(escalations, 1);
+          assert.include(escalations[0]?.summary ?? "", "acme/app#826");
+          assert.notInclude(escalations[0]?.summary ?? "", "acme/app#827");
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.deepEqual(
+            persisted.prFaults.map((entry) => entry.prKey),
+            [prKeyA],
+          );
+          assert.isFalse(persisted.prFaults.some((entry) => entry.prKey === prKeyB));
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "resolves the superseded failing attention card when the same PR switches to a conflicting-only fault",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-fault-signature-switch-",
+        });
+        const botThreadId = ThreadId.make("bot:pr-fault-signature-switch");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-fault-signature-switch");
+        const failingLink = makePullRequestLink(828, "open", { checksState: "failing" });
+        const conflictingLink = makePullRequestLink(828, "open", {
+          checksState: "passing",
+          mergeability: "conflicting",
+        });
+        const runA = RunId.make("run:pr-fault-switch-a");
+        const runB = RunId.make("run:pr-fault-switch-b");
+        const shellWith = (link: ThreadPullRequestLink, runId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Fault switch worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: false,
+        };
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        const inboxWrites = yield* Queue.unbounded<void>();
+        const inboxTrackingLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          rename: (oldPath, newPath) =>
+            fileSystem
+              .rename(oldPath, newPath)
+              .pipe(
+                Effect.tap(() =>
+                  newPath === inboxStateFile
+                    ? Queue.offer(inboxWrites, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+                ),
+              ),
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [
+            makeThreadShell({ id: botThreadId, projectId, title: "Router" }),
+            shellWith(failingLink, runA),
+          ],
+          laneStoreLayer: makeFastLaneStoreLayer(baseDir),
+          fileSystemLayer: inboxTrackingLayer,
+        });
+        const conflictingCleanupResolved = yield* Deferred.make<void>();
+        const probedLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              resolveInboxItems: (input) =>
+                Effect.gen(function* () {
+                  yield* real.resolveInboxItems(input);
+                  if (
+                    input.dedupeKeyPrefixes?.some((prefix) =>
+                      prefix.includes("\0pr_fault_attention\0"),
+                    ) === true &&
+                    input.excludeDedupeKeys?.some((key) => key.endsWith("\0conflicting")) === true
+                  ) {
+                    yield* Deferred.succeed(conflictingCleanupResolved, undefined);
+                  }
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(laneFixture.layer));
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer: probedLaneLayer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const publishCompleted = (runId: RunId) =>
+            hub.publish({
+              id: MilestoneId.make(`milestone:pr-fault-switch-${++seq}`),
+              type: "thread.run_settled",
+              occurredAt: NOW_ISO,
+              projectId,
+              threadId,
+              parentThreadId: null,
+              actor: { type: "agent" },
+              isSubagentChild: false,
+              runId,
+              outcome: "completed",
+            });
+          const laneAttentionCards = () =>
+            Effect.gen(function* () {
+              const overview = yield* lane.getRouterOverview();
+              return overview.inboxItems.filter(
+                (item) => item.kind === "lane_attention" && item.targetThreadId === threadId,
+              );
+            });
+
+          yield* publishCompleted(runA);
+          yield* TestClock.adjust(0);
+          yield* stateTracking.waitWritten;
+          yield* Queue.take(inboxWrites);
+          yield* Effect.yieldNow;
+          let cards = yield* laneAttentionCards();
+          assert.lengthOf(cards, 1);
+          assert.include(cards[0]?.summary ?? "", "CI checks failing");
+
+          laneFixture.shells.set(threadId, shellWith(conflictingLink, runB));
+          yield* publishCompleted(runB);
+          yield* TestClock.adjust(0);
+          yield* stateTracking.waitWritten;
+          yield* Deferred.await(conflictingCleanupResolved);
+          // Wait for the durable card write and the background inbox persist after resolution so
+          // no lane fibers outlive the test.
+          yield* Queue.take(inboxWrites);
+          yield* Queue.take(inboxWrites);
+
+          cards = yield* laneAttentionCards();
+          assert.lengthOf(cards, 1);
+          assert.include(cards[0]?.summary ?? "", "merge conflicts");
+          assert.notInclude(cards[0]?.summary ?? "", "CI checks failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips a second PR whose epoch is bumped by healthy recovery while the first PR attention card is in flight",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-epoch-healthy-recovery-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-epoch-healthy-recovery");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-epoch-healthy-recovery");
+        const failingLinkA = makePullRequestLink(831, "open", { checksState: "failing" });
+        const failingLinkB = makePullRequestLink(832, "open", { checksState: "failing" });
+        const healthyLinkB = makePullRequestLink(832, "open", { checksState: "passing" });
+        const prKeyA = threadPullRequestKeyOf(failingLinkA);
+        const prKeyB = threadPullRequestKeyOf(failingLinkB);
+        const runId = RunId.make("run:pr-epoch-healthy-recovery-1");
+        const shellWith = (links: ReadonlyArray<ThreadPullRequestLink>) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Healthy recovery worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: links,
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith([failingLinkA, failingLinkB])],
+        ]);
+        const gateStarted = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGate: { started: gateStarted, release: gateRelease },
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-epoch-healthy-recovery"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateStarted);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 1);
+
+          // PR B recovers to passing while PR A's durable attention card is still in flight.
+          const recoveredShell = shellWith([failingLinkA, healthyLinkB]);
+          shells.set(threadId, recoveredShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:pr-epoch-healthy-recovery-b"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(recoveredShell, {
+              pullRequests: [failingLinkA, healthyLinkB],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          yield* Deferred.succeed(gateRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* stateTracking.waitWritten;
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.lengthOf(escalations, 1);
+          assert.include(escalations[0]?.summary ?? "", "acme/app#831");
+          assert.notInclude(escalations[0]?.summary ?? "", "acme/app#832");
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.deepEqual(
+            persisted.prFaults.map((entry) => entry.prKey),
+            [prKeyA],
+          );
+          assert.isFalse(persisted.prFaults.some((entry) => entry.prKey === prKeyB));
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "cleans the superseded failing lane-circuit card on signature switch and never lets a stale epoch delete a newer card",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+
+        // Part 1: while lane circuit stays open, switching the same PR from failing to
+        // passing+conflicting writes the new conflicting card and resolves the old failing card.
+        {
+          const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "bot-lane-circuit-card-switch-",
+          });
+          const botThreadId = ThreadId.make("bot:lane-circuit-card-switch");
+          const projectId = ProjectId.make("project:app");
+          const threadId = ThreadId.make("thread:lane-circuit-card-switch");
+          const failingLink = makePullRequestLink(833, "open", { checksState: "failing" });
+          const conflictingLink = makePullRequestLink(833, "open", {
+            checksState: "passing",
+            mergeability: "conflicting",
+          });
+          const prKey = threadPullRequestKeyOf(failingLink);
+          const runA = RunId.make("run:lane-circuit-switch-a");
+          const runB = RunId.make("run:lane-circuit-switch-b");
+          const shellWith = (link: ThreadPullRequestLink, runId: RunId) =>
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Lane circuit switch worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [link],
+            });
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+            [threadId, shellWith(failingLink, runA)],
+          ]);
+          const watchdogLayer = Layer.succeed(
+            BotWatchdogService.BotWatchdogService,
+            BotWatchdogService.BotWatchdogService.of({
+              start: () => Effect.void,
+              probeOnce: () => Effect.void,
+              handleThreadMilestone: () => Effect.void,
+              getSnapshot: () =>
+                Effect.succeed({
+                  enabled: true,
+                  tier1IntervalSeconds: PositiveInt.make(45),
+                  botTarget: null,
+                  targets: [],
+                  logs: [],
+                  updatedAt: NOW_ISO,
+                  tier2Enabled: false,
+                }),
+              performAction: () => Effect.die("unused"),
+              isCircuitOpen: (candidate) => Effect.succeed(isBotLaneThreadId(candidate)),
+              isMuted: () => Effect.succeed(false),
+            }),
+          );
+          const lane = yield* makeRecordingLaneService(botThreadId);
+          const failingKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0failing`;
+          const conflictingKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0conflicting`;
+          const prAttentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+          const failingEscalationRecorded = yield* Deferred.make<void>();
+          const conflictingEscalationRecorded = yield* Deferred.make<void>();
+          const conflictingSuperseded = yield* Deferred.make<void>();
+          const probedLaneLayer = Layer.effect(
+            BotSupervisionLaneService.BotSupervisionLaneService,
+            Effect.gen(function* () {
+              const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+              return BotSupervisionLaneService.BotSupervisionLaneService.of({
+                ...real,
+                recordEscalation: (escalation) =>
+                  Effect.gen(function* () {
+                    yield* real.recordEscalation(escalation);
+                    if (escalation.dedupeKey === failingKey) {
+                      yield* Deferred.succeed(failingEscalationRecorded, undefined);
+                    }
+                    if (escalation.dedupeKey === conflictingKey) {
+                      yield* Deferred.succeed(conflictingEscalationRecorded, undefined);
+                    }
+                  }),
+                resolveInboxItems: (input) =>
+                  Effect.gen(function* () {
+                    yield* real.resolveInboxItems(input);
+                    if (
+                      input.kinds?.includes("lane_attention") === true &&
+                      input.dedupeKeyPrefixes?.includes(prAttentionPrefix) === true &&
+                      input.excludeDedupeKeys?.includes(conflictingKey) === true
+                    ) {
+                      yield* Deferred.succeed(conflictingSuperseded, undefined);
+                    }
+                  }),
+              });
+            }),
+          ).pipe(Layer.provide(lane.layer));
+          const deliveryWriteCleanedUp = yield* Deferred.make<void>();
+          const deliveryTrackingLayer = Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            remove: (targetPath, options) =>
+              fileSystem
+                .remove(targetPath, options)
+                .pipe(
+                  Effect.tap(() =>
+                    targetPath.startsWith(`${baseDir}/bot/t3-write-`)
+                      ? Deferred.succeed(deliveryWriteCleanedUp, undefined).pipe(Effect.asVoid)
+                      : Effect.void,
+                  ),
+                ),
+          });
+          const harness = yield* makeReactorRoutingHarness({
+            settings: {
+              ...DEFAULT_SERVER_SETTINGS,
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            },
+            shells,
+            laneServiceLayer: probedLaneLayer,
+            watchdogLayer,
+            fileSystemLayer: deliveryTrackingLayer,
+            serverConfigBaseDir: baseDir,
+          });
+
+          yield* Effect.gen(function* () {
+            const hub = yield* MilestoneHub.MilestoneHub;
+            const reactor = yield* BotWatchReactor.BotWatchReactor;
+            yield* reactor.start();
+            yield* TestClock.adjust(0);
+            let seq = 0;
+            const publishCompleted = (runId: RunId) =>
+              hub.publish({
+                id: MilestoneId.make(`milestone:lane-circuit-switch-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+
+            yield* publishCompleted(runA);
+            yield* TestClock.adjust(0);
+            yield* Deferred.await(failingEscalationRecorded);
+            assert.isTrue(
+              (yield* Ref.get(lane.escalationsRef)).some((entry) => entry.dedupeKey === failingKey),
+            );
+            // Let the router wake flush, persist its entry, and release the pending fault lock.
+            yield* TestClock.adjust("2 seconds");
+            yield* Deferred.await(deliveryWriteCleanedUp);
+            yield* TestClock.adjust(0);
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+
+            shells.set(threadId, shellWith(conflictingLink, runB));
+            yield* publishCompleted(runB);
+            yield* TestClock.adjust(0);
+            yield* Deferred.await(conflictingEscalationRecorded);
+            yield* Deferred.await(conflictingSuperseded);
+            const escalations = yield* Ref.get(lane.escalationsRef);
+            assert.isTrue(escalations.some((entry) => entry.dedupeKey === conflictingKey));
+            const resolutions = yield* Ref.get(lane.resolvedRef);
+            assert.isTrue(
+              resolutions.some(
+                (entry) =>
+                  entry.kinds?.includes("lane_attention") === true &&
+                  entry.dedupeKeyPrefixes?.includes(prAttentionPrefix) === true &&
+                  entry.excludeDedupeKeys?.includes(conflictingKey) === true,
+              ),
+            );
+          }).pipe(Effect.provide(harness.layer));
+        }
+
+        // Part 2: a stale record_attention_card epoch whose saveAttentionCardEntry persist is
+        // still in flight must not resolve the card written by the newer conflicting epoch.
+        {
+          const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "bot-stale-epoch-attention-save-",
+          });
+          const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+          const botThreadId = ThreadId.make("bot:stale-epoch-attention-save");
+          const projectId = ProjectId.make("project:app");
+          const threadId = ThreadId.make("thread:stale-epoch-attention-save");
+          const failingLink = makePullRequestLink(834, "open", { checksState: "failing" });
+          const healthyLink = makePullRequestLink(834, "open", { checksState: "passing" });
+          const conflictingLink = makePullRequestLink(834, "open", {
+            checksState: "passing",
+            mergeability: "conflicting",
+          });
+          const prKey = threadPullRequestKeyOf(failingLink);
+          const failingKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0failing`;
+          const conflictingKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0conflicting`;
+          const prAttentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+          const runA = RunId.make("run:stale-save-a");
+          const runB = RunId.make("run:stale-save-b");
+          const shellWith = (link: ThreadPullRequestLink, runId: RunId) =>
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Stale save worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [link],
+            });
+          const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+            [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+            [threadId, shellWith(failingLink, runA)],
+          ]);
+          const stateWriteStarted = yield* Deferred.make<void>();
+          const stateWriteRelease = yield* Deferred.make<void>();
+          const stateWriteCleanups = yield* Queue.unbounded<void>();
+          let stateRenameAttempts = 0;
+          const gatedFsLayer = Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            rename: (oldPath, newPath) =>
+              Effect.gen(function* () {
+                if (newPath !== stateFile) {
+                  yield* fileSystem.rename(oldPath, newPath);
+                  return;
+                }
+                stateRenameAttempts += 1;
+                if (stateRenameAttempts === 1) {
+                  yield* Deferred.succeed(stateWriteStarted, undefined);
+                  yield* Deferred.await(stateWriteRelease);
+                }
+                yield* fileSystem.rename(oldPath, newPath);
+              }),
+            remove: (targetPath, options) =>
+              fileSystem
+                .remove(targetPath, options)
+                .pipe(
+                  Effect.tap(() =>
+                    targetPath.startsWith(`${baseDir}/bot/t3-write-`)
+                      ? Queue.offer(stateWriteCleanups, undefined).pipe(Effect.asVoid)
+                      : Effect.void,
+                  ),
+                ),
+          });
+          const lane = yield* makeRecordingLaneService(botThreadId);
+          const healthyCleared = yield* Deferred.make<void>();
+          const conflictingRecorded = yield* Deferred.make<void>();
+          const conflictingSuperseded = yield* Deferred.make<void>();
+          const probedLaneLayer = Layer.effect(
+            BotSupervisionLaneService.BotSupervisionLaneService,
+            Effect.gen(function* () {
+              const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+              return BotSupervisionLaneService.BotSupervisionLaneService.of({
+                ...real,
+                recordEscalationDurable: (escalation) =>
+                  Effect.gen(function* () {
+                    const recorded = yield* real.recordEscalationDurable(escalation);
+                    if (escalation.dedupeKey === conflictingKey) {
+                      yield* Deferred.succeed(conflictingRecorded, undefined);
+                    }
+                    return recorded;
+                  }),
+                resolveInboxItems: (input) =>
+                  Effect.gen(function* () {
+                    yield* real.resolveInboxItems(input);
+                    if (
+                      input.kinds?.includes("lane_attention") === true &&
+                      input.dedupeKeyPrefixes?.includes(
+                        `${String(threadId)}\0pr_fault_attention\0${prKey}\0`,
+                      ) === true &&
+                      input.dedupeKeyPrefixes?.includes(
+                        `${String(threadId)}\0pr_fault_blocker\0${prKey}\0`,
+                      ) === true
+                    ) {
+                      yield* Deferred.succeed(healthyCleared, undefined);
+                    }
+                    if (
+                      input.kinds?.includes("lane_attention") === true &&
+                      input.dedupeKeyPrefixes?.includes(prAttentionPrefix) === true &&
+                      input.excludeDedupeKeys?.includes(conflictingKey) === true
+                    ) {
+                      yield* Deferred.succeed(conflictingSuperseded, undefined);
+                    }
+                  }),
+              });
+            }),
+          ).pipe(Layer.provide(lane.layer));
+          const harness = yield* makeReactorRoutingHarness({
+            settings: {
+              ...DEFAULT_SERVER_SETTINGS,
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: false,
+            },
+            shells,
+            laneServiceLayer: probedLaneLayer,
+            fileSystemLayer: gatedFsLayer,
+            serverConfigBaseDir: baseDir,
+          });
+
+          yield* Effect.gen(function* () {
+            const hub = yield* MilestoneHub.MilestoneHub;
+            const reactor = yield* BotWatchReactor.BotWatchReactor;
+            yield* reactor.start();
+            yield* TestClock.adjust(0);
+            let seq = 0;
+            const publishCompleted = (runId: RunId) =>
+              hub.publish({
+                id: MilestoneId.make(`milestone:stale-epoch-attention-save-${++seq}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId,
+                outcome: "completed",
+              });
+
+            // Old epoch records the failing card, then parks in saveAttentionCardEntry persist.
+            yield* publishCompleted(runA);
+            yield* TestClock.adjust(0);
+            yield* Deferred.await(stateWriteStarted);
+            assert.isTrue(
+              (yield* Ref.get(lane.escalationsRef)).some((entry) => entry.dedupeKey === failingKey),
+            );
+
+            // A healthy sync bumps the epoch to a new generation and blocks on the persist mutex.
+            const healthyShell = shellWith(healthyLink, runA);
+            shells.set(threadId, healthyShell);
+            yield* Queue.offer(harness.domainEvents, {
+              id: EventId.make("evt:stale-epoch-attention-save-healthy"),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(healthyShell, {
+                pullRequests: [healthyLink],
+              }),
+            } as OrchestrationV2DomainEvent);
+            yield* Deferred.await(healthyCleared);
+
+            // New epoch writes the conflicting card while the old epoch still waits on persist.
+            const conflictingShell = shellWith(conflictingLink, runB);
+            shells.set(threadId, conflictingShell);
+            yield* reactor.reconcileWatchedThread(threadId, "mcp_watch");
+            yield* Deferred.await(conflictingRecorded);
+            assert.isTrue(
+              (yield* Ref.get(lane.escalationsRef)).some(
+                (entry) => entry.dedupeKey === conflictingKey,
+              ),
+            );
+
+            yield* Deferred.succeed(stateWriteRelease, undefined);
+            // The old epoch write, the healthy clear write, and the new epoch write drain in order.
+            for (let i = 0; i < 3; i++) {
+              yield* Queue.take(stateWriteCleanups);
+            }
+            yield* Deferred.await(conflictingSuperseded);
+            assert.isTrue(
+              (yield* Ref.get(lane.resolvedRef)).some(
+                (entry) =>
+                  entry.kinds?.includes("lane_attention") === true &&
+                  entry.dedupeKeyPrefixes?.includes(prAttentionPrefix) === true &&
+                  entry.excludeDedupeKeys?.includes(conflictingKey) === true,
+              ),
+            );
+
+            const resolutions = yield* Ref.get(lane.resolvedRef);
+            assert.isFalse(
+              resolutions.some(
+                (entry) =>
+                  entry.kinds?.includes("lane_attention") === true &&
+                  entry.dedupeKeyPrefixes?.includes(prAttentionPrefix) === true &&
+                  entry.excludeDedupeKeys?.includes(failingKey) === true &&
+                  entry.excludeDedupeKeys?.includes(conflictingKey) !== true,
+              ),
+            );
+            const persisted = yield* readPersistedState(fileSystem, stateFile);
+            assert.equal(
+              persisted.prFaults.find((entry) => entry.prKey === prKey)?.faultSignature,
+              "conflicting",
+            );
+          }).pipe(Effect.provide(harness.layer));
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips a stale old batch for a PR whose fault signature changed mid-batch instead of overwriting the newer card",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-batch-stale-signature-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-batch-stale-signature");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-batch-stale-signature");
+        const linkA = makePullRequestLink(851, "open", { checksState: "failing" });
+        const linkBFailing = makePullRequestLink(852, "open", { checksState: "failing" });
+        const linkBConflicting = makePullRequestLink(852, "open", {
+          checksState: "passing",
+          mergeability: "conflicting",
+        });
+        const prKeyA = threadPullRequestKeyOf(linkA);
+        const prKeyB = threadPullRequestKeyOf(linkBFailing);
+        const attentionPrefixA = `${String(threadId)}\0pr_fault_attention\0${prKeyA}\0`;
+        const failingKeyA = `${attentionPrefixA}failing`;
+        const failingKeyB = `${String(threadId)}\0pr_fault_attention\0${prKeyB}\0failing`;
+        const conflictingKeyB = `${String(threadId)}\0pr_fault_attention\0${prKeyB}\0conflicting`;
+        const attentionPrefixB = `${String(threadId)}\0pr_fault_attention\0${prKeyB}\0`;
+        const runA = RunId.make("run:batch-stale-a");
+        const runB = RunId.make("run:batch-stale-b");
+        const shellWith = (linkB: ThreadPullRequestLink, runId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Batch stale worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [linkA, linkB],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(linkBFailing, runA)],
+        ]);
+        const gateAStarted = yield* Deferred.make<void>();
+        const gateARelease = yield* Deferred.make<void>();
+        const aCleanupResolved = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGates: [{ started: gateAStarted, release: gateARelease }],
+        });
+        const probedLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              resolveInboxItems: (resolution) =>
+                Effect.gen(function* () {
+                  yield* real.resolveInboxItems(resolution);
+                  if (resolution.dedupeKeyPrefixes?.includes(attentionPrefixA) === true) {
+                    yield* Deferred.succeed(aCleanupResolved, undefined);
+                  }
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(lane.layer));
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: probedLaneLayer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:batch-stale-1"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(gateAStarted);
+          assert.isTrue(
+            (yield* Ref.get(lane.escalationsRef)).some((entry) => entry.dedupeKey === failingKeyA),
+          );
+
+          // B switches from failing to passing+conflicting while A's card write is still parked.
+          shells.set(threadId, shellWith(linkBConflicting, runB));
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          assert.isTrue(
+            (yield* Ref.get(lane.escalationsRef)).some(
+              (entry) => entry.dedupeKey === conflictingKeyB,
+            ),
+          );
+          yield* stateTracking.waitWritten;
+
+          yield* Deferred.succeed(gateARelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* stateTracking.waitWritten;
+          yield* Deferred.await(aCleanupResolved);
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(escalations.some((entry) => entry.dedupeKey === failingKeyA));
+          assert.isTrue(escalations.some((entry) => entry.dedupeKey === conflictingKeyB));
+          assert.isFalse(escalations.some((entry) => entry.dedupeKey === failingKeyB));
+          const bResolutions = (yield* Ref.get(lane.resolvedRef)).filter(
+            (entry) =>
+              entry.kinds?.includes("lane_attention") === true &&
+              entry.dedupeKeyPrefixes?.includes(attentionPrefixB) === true,
+          );
+          assert.isTrue(
+            bResolutions.some(
+              (entry) => entry.excludeDedupeKeys?.includes(conflictingKeyB) === true,
+            ),
+          );
+          assert.isFalse(
+            bResolutions.some((entry) => entry.excludeDedupeKeys?.includes(failingKeyB) === true),
+          );
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(
+            persisted.prFaults.find((entry) => entry.prKey === prKeyA)?.faultSignature,
+            "failing",
+          );
+          assert.equal(
+            persisted.prFaults.find((entry) => entry.prKey === prKeyB)?.faultSignature,
+            "conflicting",
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "clears a lane-circuit attention card written before a dropped router dispatch once the PR recovers",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-circuit-drop-clear-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:lane-circuit-drop-clear");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-circuit-drop-clear");
+        const failingLink = makePullRequestLink(861, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-861",
+        });
+        const healthyLink = makePullRequestLink(861, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "mergeable",
+          reviewDecision: "approved",
+          watchHeadSha: "sha-861",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const prAttentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+        const attentionDedupeKey = `${prAttentionPrefix}failing`;
+        const runId = RunId.make("run:lane-circuit-drop-clear");
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Lane circuit drop worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+        ]);
+        const watchdogLayer = Layer.succeed(
+          BotWatchdogService.BotWatchdogService,
+          BotWatchdogService.BotWatchdogService.of({
+            start: () => Effect.void,
+            probeOnce: () => Effect.void,
+            handleThreadMilestone: () => Effect.void,
+            getSnapshot: () =>
+              Effect.succeed({
+                enabled: true,
+                tier1IntervalSeconds: PositiveInt.make(45),
+                botTarget: null,
+                targets: [],
+                logs: [],
+                updatedAt: NOW_ISO,
+                tier2Enabled: false,
+              }),
+            performAction: () => Effect.die("unused"),
+            isCircuitOpen: (candidate) => Effect.succeed(isBotLaneThreadId(candidate)),
+            isMuted: () => Effect.succeed(false),
+          }),
+        );
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          listUnresolvedInboxDedupeKeys: () => Effect.succeed([attentionDedupeKey]),
+        });
+        const dispatchFailed = yield* Deferred.make<void>();
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          watchdogLayer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+          failDispatch: (command) =>
+            command.type === "message.dispatch" && command.threadId === botThreadId,
+          onDispatchFailure: () => Deferred.succeed(dispatchFailed, undefined).pipe(Effect.asVoid),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-circuit-drop-clear"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          assert.isTrue(
+            (yield* Ref.get(lane.escalationsRef)).some(
+              (entry) => entry.dedupeKey === attentionDedupeKey,
+            ),
+          );
+          // The router dispatch drops at the end of the coalesce window without persisting.
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(dispatchFailed);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+          const hasHealthyResolve = (
+            entries: ReadonlyArray<BotSupervisionLaneService.BotSupervisionResolveInboxInput>,
+          ) =>
+            entries.some(
+              (entry) =>
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKey === attentionDedupeKey,
+            );
+          assert.isFalse(hasHealthyResolve(yield* Ref.get(lane.resolvedRef)));
+
+          shells.set(threadId, shellWith(healthyLink));
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          assert.isTrue(hasHealthyResolve(yield* Ref.get(lane.resolvedRef)));
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "pre-captures a later PR's fault batch before clearing a healthy PR so the stale batch cannot overwrite the newer signature",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-precapture-order-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-precapture-order");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-precapture-order");
+        const linkAHealthy = makePullRequestLink(871, "open", { checksState: "passing" });
+        const linkBFailing = makePullRequestLink(872, "open", { checksState: "failing" });
+        const linkBConflicting = makePullRequestLink(872, "open", {
+          checksState: "passing",
+          mergeability: "conflicting",
+        });
+        const prKeyA = threadPullRequestKeyOf(linkAHealthy);
+        const prKeyB = threadPullRequestKeyOf(linkBFailing);
+        const attentionPrefixA = `${String(threadId)}\0pr_fault_attention\0${prKeyA}\0`;
+        const blockerPrefixA = `${String(threadId)}\0pr_fault_blocker\0${prKeyA}\0`;
+        const failingKeyB = `${String(threadId)}\0pr_fault_attention\0${prKeyB}\0failing`;
+        const conflictingKeyB = `${String(threadId)}\0pr_fault_attention\0${prKeyB}\0conflicting`;
+        const attentionPrefixB = `${String(threadId)}\0pr_fault_attention\0${prKeyB}\0`;
+        const runA = RunId.make("run:precapture-a");
+        const runB = RunId.make("run:precapture-b");
+        const shellWith = (linkB: ThreadPullRequestLink, runId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Pre-capture order worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [linkAHealthy, linkB],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(linkBFailing, runA)],
+        ]);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey: prKeyA,
+                prUrl: String(linkAHealthy.url),
+                headSha: null,
+                faultSignature: "failing",
+                fingerprint: `${String(linkAHealthy.url)}\0no-head\0failing`,
+                lastRunId: null,
+                lastAction: "attention_card",
+                escalatedCount: 0,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const clearStarted = yield* Deferred.make<void>();
+        const clearRelease = yield* Deferred.make<void>();
+        const conflictingRecorded = yield* Deferred.make<void>();
+        let gated = false;
+        const probedLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              recordEscalationDurable: (escalation) =>
+                Effect.gen(function* () {
+                  const recorded = yield* real.recordEscalationDurable(escalation);
+                  if (escalation.dedupeKey === conflictingKeyB) {
+                    yield* Deferred.succeed(conflictingRecorded, undefined);
+                  }
+                  return recorded;
+                }),
+              resolveInboxItems: (input) =>
+                Effect.gen(function* () {
+                  if (
+                    !gated &&
+                    input.kinds?.includes("lane_attention") === true &&
+                    input.dedupeKeyPrefixes?.includes(attentionPrefixA) === true &&
+                    input.dedupeKeyPrefixes?.includes(blockerPrefixA) === true &&
+                    input.excludeDedupeKeys === undefined
+                  ) {
+                    gated = true;
+                    yield* Deferred.succeed(clearStarted, undefined);
+                    yield* Deferred.await(clearRelease);
+                  }
+                  yield* real.resolveInboxItems(input);
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(lane.layer));
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: probedLaneLayer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          const firstReconcile = yield* reactor
+            .reconcileWatchedThread(threadId, "startup")
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(clearStarted);
+
+          // While A's healthy clear is parked, B switches to passing+conflicting and a newer
+          // batch persists the conflicting card.
+          shells.set(threadId, shellWith(linkBConflicting, runB));
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:precapture-order-1"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(conflictingRecorded);
+          yield* stateTracking.waitWritten;
+
+          yield* Deferred.succeed(clearRelease, undefined);
+          yield* Fiber.join(firstReconcile);
+          yield* stateTracking.waitWritten;
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(escalations.some((entry) => entry.dedupeKey === conflictingKeyB));
+          assert.isFalse(escalations.some((entry) => entry.dedupeKey === failingKeyB));
+          const bResolutions = (yield* Ref.get(lane.resolvedRef)).filter(
+            (entry) =>
+              entry.kinds?.includes("lane_attention") === true &&
+              entry.dedupeKeyPrefixes?.includes(attentionPrefixB) === true,
+          );
+          assert.isFalse(
+            bResolutions.some((entry) => entry.excludeDedupeKeys?.includes(failingKeyB) === true),
+          );
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(persisted.prFaults[0]?.prKey, prKeyB);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "invalidates a pending failing PR wake when the signature switches during the coalesce window",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-pending-signature-switch-",
+        });
+        const botThreadId = ThreadId.make("bot:pr-pending-signature-switch");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-pending-signature-switch");
+        const failingLink = makePullRequestLink(881, "open", { checksState: "failing" });
+        const conflictingLink = makePullRequestLink(881, "open", {
+          checksState: "passing",
+          mergeability: "conflicting",
+        });
+        const runA = RunId.make("run:pr-pending-switch-a");
+        const runB = RunId.make("run:pr-pending-switch-b");
+        const shellWith = (link: ThreadPullRequestLink, runId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Pending signature switch worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink, runA)],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pending-signature-switch-a"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+
+          // While the failing wake is reserved inside the 2-second coalesce window, the PR
+          // switches to a conflicting-only signature and a new reconcile runs synchronously.
+          shells.set(threadId, shellWith(conflictingLink, runB));
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          yield* TestClock.adjust("2 seconds");
+          yield* stateTracking.waitWritten;
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.include(dispatches[0]?.text ?? "", "merge conflicts");
+          assert.notInclude(dispatches[0]?.text ?? "", "CI checks failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "clears a manual attention card left in memory by a failed durable write once the PR recovers",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-attention-durable-fail-",
+        });
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-attention-durable-fail");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-attention-durable-fail");
+        const failingLink = makePullRequestLink(882, "open", { checksState: "failing" });
+        const healthyLink = makePullRequestLink(882, "open", {
+          checksState: "passing",
+          mergeability: "mergeable",
+          reviewDecision: "approved",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const attentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+        const attentionDedupeKey = `${attentionPrefix}failing`;
+        const runId = RunId.make("run:pr-attention-durable-fail");
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Durable fail worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: false,
+        };
+        let failedOnce = false;
+        const renameFailed = yield* Deferred.make<void>();
+        const failingFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          rename: (oldPath, newPath) =>
+            Effect.gen(function* () {
+              if (!failedOnce && newPath === inboxStateFile) {
+                failedOnce = true;
+                yield* Deferred.succeed(renameFailed, undefined);
+                return yield* Effect.fail(new Error("simulated inbox persist failure") as never);
+              }
+              yield* fileSystem.rename(oldPath, newPath);
+            }),
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+        ]);
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [shells.get(botThreadId)!, shellWith(failingLink)],
+          fileSystemLayer: failingFsLayer,
+        });
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells,
+          laneServiceLayer: laneFixture.layer,
+          fileSystemLayer: failingFsLayer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-attention-durable-fail"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(renameFailed);
+          assert.isTrue(failedOnce);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+
+          const unresolved = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(unresolved, [attentionDedupeKey]);
+
+          shells.set(threadId, shellWith(healthyLink));
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          const afterRecovery = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(afterRecovery, []);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "clears a persisted lane-circuit attention card after a reactor restart once the PR recovers",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-restart-card-clear-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-restart-card-clear");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-restart-card-clear");
+        const failingLink = makePullRequestLink(883, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-883",
+        });
+        const healthyLink = makePullRequestLink(883, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "mergeable",
+          reviewDecision: "approved",
+          watchHeadSha: "sha-883",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const attentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+        const attentionDedupeKey = `${attentionPrefix}failing`;
+        const runId = RunId.make("run:pr-restart-card-clear");
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Restart card worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        const makeWatchdogLayer = () =>
+          Layer.succeed(
+            BotWatchdogService.BotWatchdogService,
+            BotWatchdogService.BotWatchdogService.of({
+              start: () => Effect.void,
+              probeOnce: () => Effect.void,
+              handleThreadMilestone: () => Effect.void,
+              getSnapshot: () =>
+                Effect.succeed({
+                  enabled: true,
+                  tier1IntervalSeconds: PositiveInt.make(45),
+                  botTarget: null,
+                  targets: [],
+                  logs: [],
+                  updatedAt: NOW_ISO,
+                  tier2Enabled: false,
+                }),
+              performAction: () => Effect.die("unused"),
+              isCircuitOpen: (candidate) => Effect.succeed(isBotLaneThreadId(candidate)),
+              isMuted: () => Effect.succeed(false),
+            }),
+          );
+        const firstShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+        ]);
+        const inboxWritten = yield* Deferred.make<void>();
+        const inboxTrackingLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          rename: (oldPath, newPath) =>
+            fileSystem
+              .rename(oldPath, newPath)
+              .pipe(
+                Effect.tap(() =>
+                  newPath === inboxStateFile
+                    ? Deferred.succeed(inboxWritten, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+                ),
+              ),
+        });
+        const trackedLaneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [firstShells.get(botThreadId)!, shellWith(failingLink)],
+          fileSystemLayer: inboxTrackingLayer,
+        });
+        const dispatchFailed = yield* Deferred.make<void>();
+        const firstTrackedHarness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: firstShells,
+          laneServiceLayer: trackedLaneFixture.layer,
+          watchdogLayer: makeWatchdogLayer(),
+          fileSystemLayer: inboxTrackingLayer,
+          serverConfigBaseDir: baseDir,
+          failDispatch: (command) =>
+            command.type === "message.dispatch" && command.threadId === botThreadId,
+          onDispatchFailure: () => Deferred.succeed(dispatchFailed, undefined).pipe(Effect.asVoid),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-restart-card-clear-1"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(inboxWritten);
+          const unresolved = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(unresolved, [attentionDedupeKey]);
+          // The router dispatch fails at the end of the coalesce window, so no fault entry persists.
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(dispatchFailed);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+        }).pipe(Effect.provide(firstTrackedHarness.layer));
+
+        const secondShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+        ]);
+        const secondLaneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [secondShells.get(botThreadId)!, shellWith(failingLink)],
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+        const secondHarness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: secondShells,
+          laneServiceLayer: secondLaneFixture.layer,
+          watchdogLayer: makeWatchdogLayer(),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+          const restored = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(restored, [attentionDedupeKey]);
+          const overview = yield* lane.getRouterOverview();
+          assert.isTrue(
+            overview.inboxItems.some(
+              (item) => item.kind === "lane_attention" && item.targetThreadId === threadId,
+            ),
+          );
+
+          secondShells.set(threadId, shellWith(healthyLink));
+          secondLaneFixture.shells.set(threadId, shellWith(healthyLink));
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          const afterRecovery = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(afterRecovery, []);
+          const clearedOverview = yield* lane.getRouterOverview();
+          assert.isFalse(
+            clearedOverview.inboxItems.some(
+              (item) => item.kind === "lane_attention" && item.targetThreadId === threadId,
+            ),
+          );
+        }).pipe(Effect.provide(secondHarness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a pending PR wake when the same raw fault snapshot re-syncs while historical dimensions are retained",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-same-raw-resync-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-same-raw-resync");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-same-raw-resync");
+        const link = makePullRequestLink(891, "open", {
+          checksState: "missing",
+          mergeability: "conflicting",
+        });
+        const prKey = threadPullRequestKeyOf(link);
+        const run2 = RunId.make("run:pr-same-raw-resync-2");
+        const shell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Same raw resync worker",
+          status: "completed",
+          latestRunId: run2,
+          pullRequests: [link],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shell],
+        ]);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(link.url),
+                headSha: null,
+                faultSignature: "conflicting,failing",
+                fingerprint: `${String(link.url)}\0no-head\0conflicting,failing`,
+                lastRunId: "run:pr-same-raw-resync-1",
+                lastAction: "lane_wake",
+                escalatedCount: 1,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:same-raw-resync-run2"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: run2,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+
+          // A same-snapshot sync within the coalesce window must compare raw signatures, so the
+          // retained conflicting,failing historical dimensions do not bump the pending wake's epoch.
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+
+          yield* TestClock.adjust("2 seconds");
+          yield* stateTracking.waitWritten;
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.include(dispatches[0]?.text ?? "", "merge conflicts");
+          assert.include(dispatches[0]?.text ?? "", "CI checks failing");
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(persisted.prFaults[0]?.lastAction, "lane_wake");
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting,failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a widened blocker card when only one fault dimension recovers with the real lane service",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-blocker-widened-card-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-blocker-widened");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-blocker-widened");
+        const failingLink = makePullRequestLink(892, "open", {
+          checksState: "failing",
+          mergeability: "unknown",
+        });
+        const widenedLink = makePullRequestLink(892, "open", {
+          checksState: "failing",
+          mergeability: "conflicting",
+        });
+        const partialRecoveryLink = makePullRequestLink(892, "open", {
+          checksState: "passing",
+          mergeability: "unknown",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const blockerPrefix = `${String(threadId)}\0pr_fault_blocker\0${prKey}\0`;
+        const blockerDedupeKey = `${blockerPrefix}failing`;
+        const runId = RunId.make("run:pr-blocker-widened");
+        const shellWithoutPr = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Widened blocker worker",
+          status: "completed",
+          latestRunId: runId,
+        });
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Widened blocker worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWithoutPr],
+        ]);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: null,
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\0no-head\0failing`,
+                lastRunId: "run:pr-blocker-widened-seed",
+                lastAction: "blocker",
+                escalatedCount: 2,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: true,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [shells.get(botThreadId)!, shellWithoutPr],
+          laneStoreLayer: makeFastLaneStoreLayer(baseDir),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+        const stateTracking = yield* makeStateWriteTrackingLayer(fileSystem);
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells,
+          laneServiceLayer: laneFixture.layer,
+          fileSystemLayer: stateTracking.layer,
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+
+          yield* lane.recordEscalation({
+            kind: "lane_attention",
+            targetThreadId: threadId,
+            targetTitle: "Widened blocker worker",
+            summary: "Pull request acme/app#892 needs human intervention",
+            detail: "acme/app#892",
+            dedupeKey: blockerDedupeKey,
+          });
+          assert.deepEqual(
+            yield* lane.listUnresolvedInboxDedupeKeys({
+              targetThreadId: threadId,
+              kinds: ["lane_attention"],
+              dedupeKeyPrefixes: [blockerPrefix],
+            }),
+            [blockerDedupeKey],
+          );
+
+          // A newly conflicting fault widens the persisted blocker signature but keeps the card.
+          shells.set(threadId, shellWith(widenedLink));
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          yield* stateTracking.waitWritten;
+          let persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting,failing");
+          assert.isTrue(persisted.prFaults[0]?.blockerEscalated);
+
+          // Passing checks no longer prove the widened conflicting dimension recovered (unknown),
+          // so the pre-existing failing blocker card must stay unresolved.
+          shells.set(threadId, shellWith(partialRecoveryLink));
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          const unresolved = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [blockerPrefix],
+          });
+          assert.deepEqual(unresolved, [blockerDedupeKey]);
+          persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.equal(persisted.prFaults[0]?.faultSignature, "conflicting,failing");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "clears an orphaned persisted lane-circuit attention card when its PR is unlinked after a restart",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-restart-unlink-card-clear-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-restart-unlink");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-restart-unlink");
+        const failingLink = makePullRequestLink(893, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-893",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const attentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+        const attentionDedupeKey = `${attentionPrefix}failing`;
+        const runId = RunId.make("run:pr-restart-unlink");
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Restart unlink worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shellWithoutPr = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Restart unlink worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [],
+        });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        const makeWatchdogLayer = () =>
+          Layer.succeed(
+            BotWatchdogService.BotWatchdogService,
+            BotWatchdogService.BotWatchdogService.of({
+              start: () => Effect.void,
+              probeOnce: () => Effect.void,
+              handleThreadMilestone: () => Effect.void,
+              getSnapshot: () =>
+                Effect.succeed({
+                  enabled: true,
+                  tier1IntervalSeconds: PositiveInt.make(45),
+                  botTarget: null,
+                  targets: [],
+                  logs: [],
+                  updatedAt: NOW_ISO,
+                  tier2Enabled: false,
+                }),
+              performAction: () => Effect.die("unused"),
+              isCircuitOpen: (candidate) => Effect.succeed(isBotLaneThreadId(candidate)),
+              isMuted: () => Effect.succeed(false),
+            }),
+          );
+        const firstShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+        ]);
+        const inboxWritten = yield* Deferred.make<void>();
+        const inboxTrackingLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          rename: (oldPath, newPath) =>
+            fileSystem
+              .rename(oldPath, newPath)
+              .pipe(
+                Effect.tap(() =>
+                  newPath === inboxStateFile
+                    ? Deferred.succeed(inboxWritten, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+                ),
+              ),
+        });
+        const trackedLaneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [firstShells.get(botThreadId)!, shellWith(failingLink)],
+          fileSystemLayer: inboxTrackingLayer,
+        });
+        const dispatchFailed = yield* Deferred.make<void>();
+        const firstHarness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: firstShells,
+          laneServiceLayer: trackedLaneFixture.layer,
+          watchdogLayer: makeWatchdogLayer(),
+          fileSystemLayer: inboxTrackingLayer,
+          serverConfigBaseDir: baseDir,
+          failDispatch: (command) =>
+            command.type === "message.dispatch" && command.threadId === botThreadId,
+          onDispatchFailure: () => Deferred.succeed(dispatchFailed, undefined).pipe(Effect.asVoid),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-restart-unlink-1"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(inboxWritten);
+          const unresolved = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(unresolved, [attentionDedupeKey]);
+          // The router dispatch fails at the end of the coalesce window, so no fault entry persists.
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(dispatchFailed);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+        }).pipe(Effect.provide(firstHarness.layer));
+
+        const secondShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWithoutPr],
+        ]);
+        const secondLaneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [secondShells.get(botThreadId)!, shellWithoutPr],
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+        const cardResolved = yield* Deferred.make<void>();
+        const probedSecondLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              resolveInboxItems: (input) =>
+                Effect.gen(function* () {
+                  yield* real.resolveInboxItems(input);
+                  if (
+                    input.dedupeKey === undefined &&
+                    input.kinds?.includes("lane_attention") === true &&
+                    input.dedupeKeyPrefixes?.includes(attentionPrefix) === true
+                  ) {
+                    yield* Deferred.succeed(cardResolved, undefined);
+                  }
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(secondLaneFixture.layer));
+        const secondHarness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: secondShells,
+          laneServiceLayer: probedSecondLaneLayer,
+          watchdogLayer: makeWatchdogLayer(),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          assert.isFalse(yield* fileSystem.exists(stateFile));
+          const restored = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(restored, [attentionDedupeKey]);
+          const overview = yield* lane.getRouterOverview();
+          assert.isTrue(
+            overview.inboxItems.some(
+              (item) => item.kind === "lane_attention" && item.targetThreadId === threadId,
+            ),
+          );
+
+          yield* Queue.offer(secondHarness.domainEvents, {
+            id: EventId.make("evt:pr-restart-unlink"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shellWithoutPr, { pullRequests: [] }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(cardResolved);
+
+          const afterUnlink = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(afterUnlink, []);
+          const clearedOverview = yield* lane.getRouterOverview();
+          assert.isFalse(
+            clearedOverview.inboxItems.some(
+              (item) => item.kind === "lane_attention" && item.targetThreadId === threadId,
+            ),
+          );
+        }).pipe(Effect.provide(secondHarness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps an orphan conflicting PR card when a failing grace timer is canceled by passing checks with unknown mergeability",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-conflicting-orphan-grace-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-conflicting-orphan-grace");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-conflicting-orphan-grace");
+        const failingLink = makePullRequestLink(901, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-901",
+        });
+        const recoveredLink = makePullRequestLink(901, "open", {
+          watched: true,
+          checksState: "passing",
+          mergeability: "unknown",
+          watchHeadSha: "sha-901",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        const attentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+        const failingCardKey = `${attentionPrefix}failing`;
+        const conflictingCardKey = `${attentionPrefix}conflicting`;
+        const runId = RunId.make("run:pr-conflicting-orphan-grace");
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Orphan conflicting worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        yield* fileSystem.makeDirectory(`${baseDir}/scratch/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          inboxStateFile,
+          JSON.stringify({
+            version: 1,
+            entries: [
+              {
+                id: "bot-router-inbox:orphan-conflicting",
+                kind: "lane_attention",
+                dedupeKey: conflictingCardKey,
+                targetThreadId: String(threadId),
+                targetTitle: "Orphan conflicting worker",
+                laneThreadId: String(botLaneThreadIdFor(threadId)),
+                summary:
+                  'Pull request acme/app#901 needs attention on "Orphan conflicting worker": merge conflicts',
+                detail: "acme/app#901",
+                requestId: null,
+                createdAtMs: 1_000,
+                resolvedAtMs: null,
+                updatedSeq: 1,
+              },
+              {
+                id: "bot-router-inbox:orphan-failing",
+                kind: "lane_attention",
+                dedupeKey: failingCardKey,
+                targetThreadId: String(threadId),
+                targetTitle: "Orphan conflicting worker",
+                laneThreadId: String(botLaneThreadIdFor(threadId)),
+                summary:
+                  'Pull request acme/app#901 needs attention on "Orphan conflicting worker": CI checks failing',
+                detail: "acme/app#901",
+                requestId: null,
+                createdAtMs: 1_000,
+                resolvedAtMs: null,
+                updatedSeq: 2,
+              },
+            ],
+          }),
+        );
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [
+            makeThreadShell({ id: botThreadId, projectId, title: "Router" }),
+            shellWith(failingLink),
+          ],
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+        const failingCardResolved = yield* Deferred.make<void>();
+        const startupReconciled = yield* Deferred.make<void>();
+        const wakeDelivered = yield* Deferred.make<void>();
+        let dispatchToLaneCalls = 0;
+        let startupListCalls = 0;
+        const probedLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              dispatchToLane: (input) =>
+                Effect.gen(function* () {
+                  dispatchToLaneCalls += 1;
+                  const delivered = yield* real.dispatchToLane(input);
+                  yield* Deferred.succeed(wakeDelivered, undefined);
+                  return delivered;
+                }),
+              resolveInboxItems: (input) =>
+                Effect.gen(function* () {
+                  yield* real.resolveInboxItems(input);
+                  if (
+                    input.kinds?.includes("lane_attention") === true &&
+                    input.targetThreadId === threadId &&
+                    (input.dedupeKey === failingCardKey ||
+                      input.dedupeKeyPrefixes?.some((prefix) => prefix.includes(prKey)) === true)
+                  ) {
+                    yield* Deferred.succeed(failingCardResolved, undefined);
+                  }
+                }),
+              listUnresolvedInboxDedupeKeys: (input) =>
+                Effect.gen(function* () {
+                  const keys = yield* real.listUnresolvedInboxDedupeKeys(input);
+                  if (input.targetThreadId === threadId) {
+                    const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                    if (nowMs >= WATCHDOG_NOW_MS + 15_000) {
+                      startupListCalls += 1;
+                      if (startupListCalls >= 2) {
+                        yield* Deferred.succeed(startupReconciled, undefined);
+                      }
+                    }
+                  }
+                  return keys;
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(laneFixture.layer));
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer: probedLaneLayer,
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (shell: OrchestrationV2ThreadShell, link: ThreadPullRequestLink) =>
+            Queue.offer(harness.domainEvents, {
+              id: EventId.make(`evt:pr-conflicting-orphan-grace-${++seq}`),
+              type: "thread.pull-request-synced",
+              threadId,
+              occurredAt: NOW_UTC,
+              payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+            } as OrchestrationV2DomainEvent).pipe(Effect.andThen(TestClock.adjust(0)));
+
+          const failingShell = shellWith(failingLink);
+          yield* pushSynced(failingShell, failingLink);
+
+          const recoveredShell = shellWith(recoveredLink);
+          laneFixture.shells.set(threadId, recoveredShell);
+          yield* pushSynced(recoveredShell, recoveredLink);
+          yield* Deferred.await(failingCardResolved);
+
+          const remaining = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(remaining, [conflictingCardKey]);
+
+          // Let startup reconcile finish at 15s while the shell is healthy, then create a fresh
+          // failing grace timer at 30s. It must expire at 150s rather than the original 120s.
+          yield* TestClock.adjust("15 seconds");
+          yield* Deferred.await(startupReconciled);
+          yield* TestClock.adjust("15 seconds");
+          laneFixture.shells.set(
+            botLaneThreadIdFor(threadId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(threadId),
+              projectId,
+              title: "Lane: Orphan conflicting worker",
+            }),
+          );
+          const failingShellAgain = shellWith(failingLink);
+          laneFixture.shells.set(threadId, failingShellAgain);
+          yield* pushSynced(failingShellAgain, failingLink);
+
+          yield* TestClock.adjust("95 seconds");
+          yield* TestClock.adjust(0);
+          assert.equal(dispatchToLaneCalls, 0);
+          assert.lengthOf(laneFixture.dispatches, 0);
+
+          yield* TestClock.adjust("30 seconds");
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(wakeDelivered);
+          assert.equal(dispatchToLaneCalls, 1);
+          assert.isTrue(
+            laneFixture.dispatches.some(
+              (dispatch) =>
+                dispatch.threadId === botLaneThreadIdFor(threadId) &&
+                dispatch.text.includes("acme/app#901"),
+            ),
+          );
+          const afterDispatch = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(afterDispatch, [conflictingCardKey]);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "startup reconcile clears an orphan pr_fault_attention card persisted for a thread with no linked pull requests",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-startup-orphan-card-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        const botThreadId = ThreadId.make("bot:pr-startup-orphan-card");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-startup-orphan-card");
+        const orphanLink = makePullRequestLink(902, "open", { checksState: "failing" });
+        const prKey = threadPullRequestKeyOf(orphanLink);
+        const attentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+        const attentionKey = `${attentionPrefix}failing`;
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        yield* fileSystem.makeDirectory(`${baseDir}/scratch/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          inboxStateFile,
+          JSON.stringify({
+            version: 1,
+            entries: [
+              {
+                id: "bot-router-inbox:orphan-pr-attention",
+                kind: "lane_attention",
+                dedupeKey: attentionKey,
+                targetThreadId: String(threadId),
+                targetTitle: "Unlinked worker",
+                laneThreadId: String(botLaneThreadIdFor(threadId)),
+                summary:
+                  'Pull request acme/app#902 needs attention on "Unlinked worker": CI checks failing',
+                detail: "acme/app#902",
+                requestId: null,
+                createdAtMs: 1_000,
+                resolvedAtMs: null,
+                updatedSeq: 1,
+              },
+            ],
+          }),
+        );
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [
+            makeThreadShell({ id: botThreadId, projectId, title: "Router" }),
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Unlinked worker",
+              status: "completed",
+              pullRequests: [],
+            }),
+          ],
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+        const orphanCardResolved = yield* Deferred.make<void>();
+        const probedLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              resolveInboxItems: (input) =>
+                Effect.gen(function* () {
+                  yield* real.resolveInboxItems(input);
+                  if (
+                    input.targetThreadId === threadId &&
+                    input.kinds?.includes("lane_attention") === true &&
+                    (input.dedupeKey === attentionKey ||
+                      input.dedupeKeyPrefixes?.some((prefix) => prefix.includes(prKey)) === true)
+                  ) {
+                    yield* Deferred.succeed(orphanCardResolved, undefined);
+                  }
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(laneFixture.layer));
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer: probedLaneLayer,
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          const before = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(before, [attentionKey]);
+
+          yield* TestClock.adjust("15 seconds");
+          yield* Deferred.await(orphanCardResolved);
+
+          const after = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(after, []);
+          const overview = yield* lane.getRouterOverview();
+          assert.isFalse(
+            overview.inboxItems.some(
+              (item) => item.kind === "lane_attention" && item.targetThreadId === threadId,
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+  it.effect(
+    "startup reconcile clears terminal PR faults using the merged lane snapshot without recreating faults",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-startup-merged-terminal-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:pr-startup-merged-terminal");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-startup-merged-terminal");
+        const staleLink = makePullRequestLink(905, "open", {
+          watched: true,
+          checksState: "failing",
+        });
+        const mergedLink = makePullRequestLink(905, "merged", {
+          watched: true,
+          syncedAt: IsoDateTime.make("2026-08-20T00:00:05.000Z"),
+        });
+        const prKey = threadPullRequestKeyOf(staleLink);
+        const runId = RunId.make("run:pr-startup-merged-terminal");
+        const targetShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Startup merged terminal worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [staleLink],
+        });
+        const laneShell = makeThreadShell({
+          id: botLaneThreadIdFor(threadId),
+          projectId,
+          title: "Lane: Startup merged terminal worker",
+          status: "running",
+          activeRunId: RunId.make("run:lane-startup-merged-terminal"),
+          pullRequests: [mergedLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShell],
+          [botLaneThreadIdFor(threadId), laneShell],
+        ]);
+        const startupFinished = yield* Deferred.make<void>();
+        let listCalls = 0;
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          listUnresolvedInboxDedupeKeys: () =>
+            Effect.gen(function* () {
+              listCalls += 1;
+              if (listCalls >= 2) {
+                yield* Deferred.succeed(startupFinished, undefined).pipe(Effect.ignore);
+              }
+              return [] as ReadonlyArray<string>;
+            }),
+        });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("15 seconds");
+          yield* Deferred.await(startupFinished);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          const resolutions = yield* Ref.get(lane.resolvedRef);
+          assert.isTrue(
+            resolutions.some(
+              (entry) =>
+                entry.targetThreadId === threadId &&
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.some((prefix) =>
+                  prefix.startsWith(`${String(threadId)}\0pr_fault_attention\0${prKey}\0`),
+                ) === true,
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+
+        const manualStartupFinished = yield* Deferred.make<void>();
+        let manualListCalls = 0;
+        const manualLane = yield* makeRecordingLaneService(botThreadId, {
+          listUnresolvedInboxDedupeKeys: () =>
+            Effect.gen(function* () {
+              manualListCalls += 1;
+              if (manualListCalls >= 2) {
+                yield* Deferred.succeed(manualStartupFinished, undefined).pipe(Effect.ignore);
+              }
+              return [] as ReadonlyArray<string>;
+            }),
+        });
+        const manualHarness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: manualLane.layer,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("15 seconds");
+          yield* Deferred.await(manualStartupFinished);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+
+          const manualEscalations = yield* Ref.get(manualLane.escalationsRef);
+          assert.isFalse(manualEscalations.some((entry) => entry.kind === "lane_attention"));
+          assert.lengthOf(yield* Ref.get(manualLane.dispatchesRef), 0);
+        }).pipe(Effect.provide(manualHarness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not clear an unresolved pr_fault_attention card when a completed run records milestone_ready",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-milestone-keeps-card-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:pr-milestone-keeps-card");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-milestone-keeps-card");
+        const runId = RunId.make("run:pr-milestone-keeps-card");
+        const draftLink = makePullRequestLink(904, "open", {
+          isDraft: true,
+          checksState: "passing",
+          mergeability: "unknown",
+        });
+        const prKey = threadPullRequestKeyOf(draftLink);
+        const attentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+        const attentionKey = `${attentionPrefix}conflicting`;
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.makeDirectory(`${baseDir}/scratch/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: draftLink.url,
+                headSha: "sha-904",
+                faultSignature: "conflicting",
+                fingerprint: `${draftLink.url}\u0000sha-904\u0000conflicting`,
+                lastRunId: String(runId),
+                lastAction: "lane_wake",
+                escalatedCount: 0,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+          }),
+        );
+        yield* fileSystem.writeFileString(
+          inboxStateFile,
+          JSON.stringify({
+            version: 1,
+            entries: [
+              {
+                id: "bot-router-inbox:unresolved-conflicting",
+                kind: "lane_attention",
+                dedupeKey: attentionKey,
+                targetThreadId: String(threadId),
+                targetTitle: "Draft worker",
+                laneThreadId: String(botLaneThreadIdFor(threadId)),
+                summary:
+                  'Pull request acme/app#904 needs attention on "Draft worker": merge conflicts',
+                detail: "acme/app#904",
+                requestId: null,
+                createdAtMs: 1_000,
+                resolvedAtMs: null,
+                updatedSeq: 1,
+              },
+            ],
+          }),
+        );
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [
+            makeThreadShell({ id: botThreadId, projectId, title: "Router" }),
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Draft worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [draftLink],
+            }),
+          ],
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+        const milestoneRecorded = yield* Deferred.make<void>();
+        const laneResolutions: Array<BotSupervisionLaneService.BotSupervisionResolveInboxInput> =
+          [];
+        const probedLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              resolveInboxItems: (input) =>
+                Effect.gen(function* () {
+                  laneResolutions.push(input);
+                  yield* real.resolveInboxItems(input);
+                }),
+              recordEscalation: (escalation) =>
+                Effect.gen(function* () {
+                  yield* real.recordEscalation(escalation);
+                  if (
+                    escalation.kind === "milestone_ready" &&
+                    escalation.targetThreadId === threadId
+                  ) {
+                    yield* Deferred.succeed(milestoneRecorded, undefined).pipe(Effect.ignore);
+                  }
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(laneFixture.layer));
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer: probedLaneLayer,
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-milestone-keeps-card"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(milestoneRecorded);
+
+          const remaining = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(remaining, [attentionKey]);
+          assert.isFalse(
+            laneResolutions.some(
+              (entry) =>
+                entry.targetThreadId === threadId &&
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.some((prefix) =>
+                  prefix.startsWith(`${String(threadId)}\0pr_fault_attention\0`),
+                ) === true,
+            ),
+          );
+          assert.isTrue(
+            laneResolutions.some(
+              (entry) =>
+                entry.targetThreadId === threadId &&
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.includes(`${String(threadId)}\0pr_attention\0`) === true,
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "delivers a lane-only PR fault through merged links after the grace timer and coalesce validation",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-lane-only-fault");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-lane-only-fault");
+        const runId = RunId.make("run:pr-lane-only-fault");
+        const laneLink = makePullRequestLink(906, "open", {
+          watched: true,
+          checksState: "failing",
+        });
+        const targetShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Lane-only fault worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [],
+        });
+        const laneShell = makeThreadShell({
+          id: botLaneThreadIdFor(threadId),
+          projectId,
+          title: "Lane: Lane-only fault worker",
+          pullRequests: [laneLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShell],
+          [botLaneThreadIdFor(threadId), laneShell],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:pr-lane-only-fault-sync"),
+            type: "thread.pull-request-synced",
+            threadId: botLaneThreadIdFor(threadId),
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(laneShell, { pullRequests: [laneLink] }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+
+          yield* TestClock.adjust("95 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("30 seconds");
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#906");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "reconciles watched threads and completed-run wakes from merged lane links without recreating merged PR fault cards",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-nonstartup-merged-links");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-nonstartup-merged-links");
+        const runId = RunId.make("run:pr-nonstartup-merged-links");
+        const staleLink = makePullRequestLink(907, "open", {
+          watched: true,
+          checksState: "failing",
+        });
+        const mergedLink = makePullRequestLink(907, "merged", {
+          watched: true,
+          syncedAt: IsoDateTime.make("2026-08-20T00:00:05.000Z"),
+        });
+        const targetShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Merged lane worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [staleLink],
+        });
+        const laneShell = makeThreadShell({
+          id: botLaneThreadIdFor(threadId),
+          projectId,
+          title: "Lane: Merged lane worker",
+          pullRequests: [mergedLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShell],
+          [botLaneThreadIdFor(threadId), laneShell],
+        ]);
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: false,
+        };
+        const reconcileLane = yield* makeRecordingLaneService(botThreadId);
+        const reconcileHarness = yield* makeReactorRoutingHarness({
+          settings,
+          shells,
+          laneServiceLayer: reconcileLane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+
+          const escalations = yield* Ref.get(reconcileLane.escalationsRef);
+          assert.isFalse(escalations.some((entry) => entry.kind === "lane_attention"));
+          const resolutions = yield* Ref.get(reconcileLane.resolvedRef);
+          assert.isTrue(
+            resolutions.some(
+              (entry) =>
+                entry.targetThreadId === threadId &&
+                entry.kinds?.includes("lane_attention") === true &&
+                entry.dedupeKeyPrefixes?.some((prefix) =>
+                  prefix.startsWith(`${String(threadId)}\0pr_fault_attention\0`),
+                ) === true,
+            ),
+          );
+        }).pipe(Effect.provide(reconcileHarness.layer));
+
+        const archivedLaneShell = makeThreadShell({
+          id: botLaneThreadIdFor(threadId),
+          projectId,
+          title: "Lane: Merged lane worker",
+          archivedAt: NOW_UTC,
+          pullRequests: [mergedLink],
+        });
+        const wakeShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShell],
+          [botLaneThreadIdFor(threadId), archivedLaneShell],
+        ]);
+        const cleared = yield* Deferred.make<void>();
+        const wakeLane = yield* makeRecordingLaneService(botThreadId, {
+          resolveInboxDone: cleared,
+        });
+        const wakeHarness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: wakeShells,
+          laneServiceLayer: wakeLane.layer,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-nonstartup-merged-links"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(cleared);
+
+          const escalations = yield* Ref.get(wakeLane.escalationsRef);
+          assert.isFalse(escalations.some((entry) => entry.kind === "lane_attention"));
+        }).pipe(Effect.provide(wakeHarness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps persisted PR faults and cards when startup cannot read the batch lane snapshot",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-startup-lane-read-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:pr-startup-lane-read");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-startup-lane-read");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:pr-startup-lane-read");
+        const stalePassingLink = makePullRequestLink(908, "open", {
+          watched: true,
+          checksState: "passing",
+        });
+        const freshFailingLink = makePullRequestLink(908, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-908",
+          syncedAt: IsoDateTime.make("2026-08-20T00:00:05.000Z"),
+        });
+        const prKey = threadPullRequestKeyOf(freshFailingLink);
+        const attentionPrefix = `${String(threadId)}\0pr_fault_attention\0${prKey}\0`;
+        const attentionKey = `${attentionPrefix}failing`;
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const inboxStateFile = `${baseDir}/scratch/bot/router-inbox-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.makeDirectory(`${baseDir}/scratch/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: freshFailingLink.url,
+                headSha: "sha-908",
+                faultSignature: "failing",
+                fingerprint: `${freshFailingLink.url}\u0000sha-908\u0000failing`,
+                lastRunId: String(runId),
+                lastAction: "attention_card",
+                escalatedCount: 0,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+          }),
+        );
+        yield* fileSystem.writeFileString(
+          inboxStateFile,
+          JSON.stringify({
+            version: 1,
+            entries: [
+              {
+                id: "bot-router-inbox:startup-lane-read-attention",
+                kind: "lane_attention",
+                dedupeKey: attentionKey,
+                targetThreadId: String(threadId),
+                targetTitle: "Startup lane read worker",
+                laneThreadId: String(laneThreadId),
+                summary:
+                  'Pull request acme/app#908 needs attention on "Startup lane read worker": CI checks failing',
+                detail: "acme/app#908",
+                requestId: null,
+                createdAtMs: 1_000,
+                resolvedAtMs: null,
+                updatedSeq: 1,
+              },
+            ],
+          }),
+        );
+        const targetShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Startup lane read worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [stalePassingLink],
+        });
+        const laneShell = makeThreadShell({
+          id: laneThreadId,
+          projectId,
+          title: "Lane: Startup lane read worker",
+          pullRequests: [freshFailingLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShell],
+          [laneThreadId, laneShell],
+        ]);
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [shells.get(botThreadId)!, targetShell, laneShell],
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+        const laneSnapshotFailed = yield* Deferred.make<void>();
+        const snapshotReader = makeReactorShellSnapshotReader(shells);
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells,
+          laneServiceLayer: laneFixture.layer,
+          getShellSnapshot: (options) =>
+            options?.threadIds?.includes(laneThreadId) === true
+              ? Deferred.succeed(laneSnapshotFailed, undefined).pipe(
+                  Effect.andThen(Effect.fail(new Error("projection unavailable") as never)),
+                )
+              : snapshotReader(options),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("15 seconds");
+          yield* Deferred.await(laneSnapshotFailed);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+
+          const persisted = yield* fileSystem.readFileString(stateFile);
+          assert.include(persisted, String(threadId));
+          assert.include(persisted, '"faultSignature":"failing"');
+          const unresolved = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [attentionPrefix],
+          });
+          assert.deepEqual(unresolved, [attentionKey]);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retries a lane-only PR fault wake after the grace timer hits one lane read failure",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-lane-read-retry");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-lane-read-retry");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:pr-lane-read-retry");
+        const laneLink = makePullRequestLink(909, "open", {
+          watched: true,
+          checksState: "failing",
+        });
+        const targetShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Lane read retry worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [],
+        });
+        const laneShell = makeThreadShell({
+          id: laneThreadId,
+          projectId,
+          title: "Lane: Lane read retry worker",
+          pullRequests: [laneLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShell],
+          [laneThreadId, laneShell],
+        ]);
+        const laneReadFailed = yield* Deferred.make<void>();
+        let failNextLaneRead = false;
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) =>
+            id === laneThreadId && failNextLaneRead
+              ? Effect.gen(function* () {
+                  failNextLaneRead = false;
+                  yield* Deferred.succeed(laneReadFailed, undefined).pipe(Effect.ignore);
+                  return yield* Effect.fail(new Error("lane projection unavailable") as never);
+                })
+              : Effect.succeed(shells.get(id) ?? null),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:pr-lane-read-retry-sync"),
+            type: "thread.pull-request-synced",
+            threadId: laneThreadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(laneShell, { pullRequests: [laneLink] }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+
+          yield* TestClock.adjust("95 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          failNextLaneRead = true;
+          yield* TestClock.adjust("30 seconds");
+          yield* Deferred.await(laneReadFailed);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("125 seconds");
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#909");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps settled and archived watched threads whose lane shell still has an open PR on startup and lifecycle events",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:prune-lane-open-pr");
+        const projectId = ProjectId.make("project:app");
+        const settledId = ThreadId.make("thread:prune-lane-settled");
+        const archivedId = ThreadId.make("thread:prune-lane-archived");
+        const openLaneLink = makePullRequestLink(911, "open");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            settledId,
+            makeThreadShell({
+              id: settledId,
+              projectId,
+              title: "Settled lane PR",
+              settledAt: NOW_UTC,
+              settledOverride: "settled",
+            }),
+          ],
+          [
+            archivedId,
+            makeThreadShell({
+              id: archivedId,
+              projectId,
+              title: "Archived lane PR",
+              archivedAt: NOW_UTC,
+            }),
+          ],
+          [
+            botLaneThreadIdFor(settledId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(settledId),
+              projectId,
+              title: "Lane: Settled lane PR",
+              pullRequests: [openLaneLink],
+            }),
+          ],
+          [
+            botLaneThreadIdFor(archivedId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(archivedId),
+              projectId,
+              title: "Lane: Archived lane PR",
+              pullRequests: [openLaneLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [settledId, archivedId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("15 seconds");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.deepEqual((yield* settings.getSettings).botWatchedThreadIds, [
+            settledId,
+            archivedId,
+          ]);
+
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:prune-lane-open-settled"),
+            type: "thread.settled",
+            threadId: settledId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shells.get(settledId)!, {
+              settledAt: NOW_UTC,
+              settledOverride: "settled",
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:prune-lane-open-archived"),
+            type: "thread.archived",
+            threadId: archivedId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shells.get(archivedId)!, {
+              archivedAt: NOW_UTC,
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.deepEqual((yield* settings.getSettings).botWatchedThreadIds, [
+            settledId,
+            archivedId,
+          ]);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps unresolved PR fault cards on supervision lane milestone reports and router instructions",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-fault-card-cleanup-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:pr-fault-card-cleanup");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-fault-card-cleanup");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:pr-fault-card-cleanup");
+        const link = makePullRequestLink(912, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-912",
+        });
+        const prKey = threadPullRequestKeyOf(link);
+        const attentionKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0failing`;
+        const blockerKey = `${String(threadId)}\0pr_fault_blocker\0${prKey}\0failing`;
+        const staleKey = `${String(threadId)}\0pr_attention\0other`;
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        };
+        const botShell = makeThreadShell({ id: botThreadId, projectId, title: "Router" });
+        const targetShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "PR fault card worker",
+          status: "completed",
+          latestRunId: runId,
+        });
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [botShell, targetShell],
+          laneStoreLayer: makeFastLaneStoreLayer(baseDir),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+
+        yield* Effect.gen(function* () {
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          for (const dedupeKey of [attentionKey, blockerKey, staleKey]) {
+            yield* lane.recordEscalation({
+              kind: "lane_attention",
+              targetThreadId: threadId,
+              targetTitle: targetShell.title,
+              summary: "card",
+              detail: "acme/app#912",
+              dedupeKey,
+            });
+          }
+          const result = yield* lane.escalateFromLane({
+            laneThreadId,
+            kind: "milestone_ready",
+            summary: "Ready",
+            sourceRunId: runId,
+          });
+          assert.isTrue(result.escalated);
+          const unresolved = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [`${String(threadId)}\0`],
+          });
+          assert.includeMembers([...unresolved], [attentionKey, blockerKey]);
+          assert.notInclude(unresolved, staleKey);
+        }).pipe(Effect.provide(laneFixture.layer));
+
+        const instructionBaseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-pr-fault-card-cleanup-instruction-",
+        });
+        const instructionLaneFixture = makeSupervisionLaneTestLayer({
+          baseDir: instructionBaseDir,
+          settings,
+          shells: [botShell, targetShell],
+          laneStoreLayer: makeFastLaneStoreLayer(instructionBaseDir),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        });
+        const instructionHandled = yield* Deferred.make<void>();
+        const probedLaneLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              resolveInboxItems: (input) =>
+                Effect.gen(function* () {
+                  yield* real.resolveInboxItems(input);
+                  if (
+                    input.targetThreadId === threadId &&
+                    input.kinds?.includes("lane_attention") === true
+                  ) {
+                    yield* Deferred.succeed(instructionHandled, undefined).pipe(Effect.ignore);
+                  }
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(instructionLaneFixture.layer));
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, botShell],
+          [threadId, targetShell],
+        ]);
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells,
+          laneServiceLayer: probedLaneLayer,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          for (const dedupeKey of [attentionKey, blockerKey, staleKey]) {
+            yield* lane.recordEscalation({
+              kind: "lane_attention",
+              targetThreadId: threadId,
+              targetTitle: targetShell.title,
+              summary: "card",
+              detail: "acme/app#912",
+              dedupeKey,
+            });
+          }
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeUserMessageEvent({
+              id: MessageId.make("msg:pr-fault-card-cleanup-instruction"),
+              threadId,
+              text: "Please fix the failing checks",
+              createdBy: "agent",
+              senderThreadId: botThreadId,
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(instructionHandled);
+          const unresolved = yield* lane.listUnresolvedInboxDedupeKeys({
+            targetThreadId: threadId,
+            kinds: ["lane_attention"],
+            dedupeKeyPrefixes: [`${String(threadId)}\0`],
+          });
+          assert.includeMembers([...unresolved], [attentionKey, blockerKey]);
+          assert.notInclude(unresolved, staleKey);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retries a completed-run PR fault wake after a lane read failure without losing retry-after-run eligibility",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-lane-retry-after-run");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-lane-retry-after-run");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runA = RunId.make("run:pr-lane-retry-after-run-a");
+        const runB = RunId.make("run:pr-lane-retry-after-run-b");
+        const laneLink = makePullRequestLink(913, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-913",
+        });
+        const targetShellWith = (latestRunId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Retry-after-run worker",
+            status: "completed",
+            latestRunId,
+            pullRequests: [],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShellWith(runA)],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Retry-after-run worker",
+              pullRequests: [laneLink],
+            }),
+          ],
+        ]);
+        let failNextLaneRead = false;
+        const laneReadFailed = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) =>
+            id === laneThreadId && failNextLaneRead
+              ? Effect.gen(function* () {
+                  failNextLaneRead = false;
+                  yield* Deferred.succeed(laneReadFailed, undefined).pipe(Effect.ignore);
+                  return yield* Effect.fail(new Error("lane projection unavailable") as never);
+                })
+              : Effect.succeed(shells.get(id) ?? null),
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-lane-retry-after-run-a"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          shells.set(threadId, targetShellWith(runB));
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-lane-retry-after-run-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+
+          failNextLaneRead = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(laneReadFailed);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 2);
+          assert.equal(dispatches[1]?.targetThreadId, threadId);
+          assert.include(dispatches[1]?.text ?? "", "acme/app#913");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "stops lane read retries after two failures and dispatches a later PR fault once the lane recovers",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-lane-retry-limit");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-lane-retry-limit");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:pr-lane-retry-limit");
+        const laneLink = makePullRequestLink(914, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-914",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Retry limit worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Retry limit worker",
+              pullRequests: [laneLink],
+            }),
+          ],
+        ]);
+        let failLaneReadsRemaining = 0;
+        let laneReadAttempts = 0;
+        const laneReadFailures = yield* Queue.unbounded<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id !== laneThreadId) return Effect.succeed(shells.get(id) ?? null);
+            return Effect.gen(function* () {
+              laneReadAttempts += 1;
+              if (failLaneReadsRemaining > 0) {
+                failLaneReadsRemaining -= 1;
+                yield* Queue.offer(laneReadFailures, undefined);
+                return yield* Effect.fail(new Error("lane projection unavailable") as never);
+              }
+              return shells.get(id) ?? null;
+            });
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-lane-retry-limit"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+
+          failLaneReadsRemaining = 3;
+          yield* TestClock.adjust("2 seconds");
+          yield* Queue.take(laneReadFailures);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* Queue.take(laneReadFailures);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(failLaneReadsRemaining, 1);
+
+          yield* TestClock.adjust("2 minutes");
+          yield* Queue.take(laneReadFailures);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(failLaneReadsRemaining, 0);
+
+          const laneReadsAtLimit = laneReadAttempts;
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.equal(laneReadAttempts, laneReadsAtLimit);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          const freshLink = makePullRequestLink(914, "open", {
+            watched: true,
+            checksState: "failing",
+            watchHeadSha: "sha-914-b",
+          });
+          const updatedLaneShell = makeThreadShell({
+            id: laneThreadId,
+            projectId,
+            title: "Lane: Retry limit worker",
+            pullRequests: [freshLink],
+          });
+          shells.set(laneThreadId, updatedLaneShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:pr-lane-retry-limit-sync"),
+            type: "thread.pull-request-synced",
+            threadId: laneThreadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(updatedLaneShell, {
+              pullRequests: [freshLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#914");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "retries deliverCompletedRunWake after a transient lane shell read failure and keeps allowRetryAfterRun semantics",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-completed-run-retry-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        const botThreadId = ThreadId.make("bot:completed-run-retry");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:completed-run-retry");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:completed-run-retry");
+        const failingLink = makePullRequestLink(920, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-920",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: "sha-920",
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\u0000sha-920\u0000failing`,
+                lastRunId: "run:previous",
+                lastAction: "lane_wake",
+                escalatedCount: 1,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+          }),
+        );
+        const targetShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Completed retry worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [],
+        });
+        const laneShell = makeThreadShell({
+          id: laneThreadId,
+          projectId,
+          title: "Lane: Completed retry worker",
+          pullRequests: [failingLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShell],
+          [laneThreadId, laneShell],
+        ]);
+        let failLaneReadsRemaining = 1;
+        let laneReadAttempts = 0;
+        const laneReadFailed = yield* Deferred.make<void>();
+        const laneReadRecovered = yield* Deferred.make<void>();
+        const stateRead = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id !== laneThreadId) return Effect.succeed(shells.get(id) ?? null);
+            return Effect.gen(function* () {
+              laneReadAttempts += 1;
+              if (failLaneReadsRemaining > 0) {
+                failLaneReadsRemaining -= 1;
+                yield* Deferred.succeed(laneReadFailed, undefined);
+                return yield* Effect.fail(new Error("lane projection unavailable") as never);
+              }
+              yield* Deferred.succeed(laneReadRecovered, undefined).pipe(Effect.ignore);
+              return shells.get(id) ?? null;
+            });
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            readFileString: (filePath, options) =>
+              fileSystem
+                .readFileString(filePath, options)
+                .pipe(
+                  Effect.tap(() =>
+                    filePath.endsWith("supervision-reconcile-state.json")
+                      ? Deferred.succeed(stateRead, undefined).pipe(Effect.ignore)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:completed-run-retry"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneReadFailed);
+          assert.equal(laneReadAttempts, 1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneReadRecovered);
+          assert.equal(laneReadAttempts, 2);
+          yield* Deferred.await(stateRead);
+          yield* TestClock.adjust(0);
+
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#920");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("stops deliverCompletedRunWake lane read retries at the limit", () =>
+    Effect.gen(function* () {
+      const botThreadId = ThreadId.make("bot:completed-run-retry-limit");
+      const projectId = ProjectId.make("project:app");
+      const threadId = ThreadId.make("thread:completed-run-retry-limit");
+      const laneThreadId = botLaneThreadIdFor(threadId);
+      const runId = RunId.make("run:completed-run-retry-limit");
+      const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+        [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+        [
+          threadId,
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Completed retry limit worker",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [],
+          }),
+        ],
+      ]);
+      let laneReadAttempts = 0;
+      const laneReadFailures = yield* Queue.unbounded<void>();
+      const lane = yield* makeRecordingLaneService(botThreadId);
+      const harness = yield* makeReactorRoutingHarness({
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [threadId],
+          botExcludedThreadIds: [],
+        },
+        shells,
+        laneServiceLayer: lane.layer,
+        getThreadShell: (id) => {
+          if (id !== laneThreadId) return Effect.succeed(shells.get(id) ?? null);
+          return Effect.gen(function* () {
+            laneReadAttempts += 1;
+            yield* Queue.offer(laneReadFailures, undefined);
+            return yield* Effect.fail(new Error("lane projection unavailable") as never);
+          });
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const hub = yield* MilestoneHub.MilestoneHub;
+        const reactor = yield* BotWatchReactor.BotWatchReactor;
+        yield* reactor.start();
+        yield* TestClock.adjust(0);
+        yield* hub.publish({
+          id: MilestoneId.make("milestone:completed-run-retry-limit"),
+          type: "thread.run_settled",
+          occurredAt: NOW_ISO,
+          projectId,
+          threadId,
+          parentThreadId: null,
+          actor: { type: "agent" },
+          isSubagentChild: false,
+          runId,
+          outcome: "completed",
+        });
+        yield* TestClock.adjust(0);
+        yield* Queue.take(laneReadFailures);
+        assert.equal(laneReadAttempts, 1);
+
+        for (const expectedAttempts of [2, 3]) {
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* Queue.take(laneReadFailures);
+          assert.equal(laneReadAttempts, expectedAttempts);
+        }
+
+        yield* TestClock.adjust("1 minute");
+        yield* TestClock.adjust(0);
+        assert.equal(laneReadAttempts, 3);
+        assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a newer run's completed-wake retry when a stale retry reads old shell A and its lane read fails",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:completed-run-retry-epoch");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:completed-run-retry-epoch");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runA = RunId.make("run:completed-run-retry-epoch-a");
+        const runB = RunId.make("run:completed-run-retry-epoch-b");
+        const healthyLink = makePullRequestLink(922, "open");
+        const targetShellWith = (latestRunId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Epoch retry worker",
+            status: "completed",
+            latestRunId,
+            pullRequests: [],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShellWith(runA)],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Epoch retry worker",
+              pullRequests: [healthyLink],
+            }),
+          ],
+        ]);
+        let failLaneReadsRemaining = 0;
+        const laneReadFailures = yield* Queue.unbounded<void>();
+        const laneReadRecovered = yield* Deferred.make<void>();
+        let blockStaleLaneRead = false;
+        const staleLaneReadStarted = yield* Deferred.make<void>();
+        const staleLaneReadRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id === laneThreadId) {
+              return Effect.gen(function* () {
+                if (failLaneReadsRemaining > 0) {
+                  failLaneReadsRemaining -= 1;
+                  yield* Queue.offer(laneReadFailures, undefined);
+                  return yield* Effect.fail(new Error("lane projection unavailable") as never);
+                }
+                if (blockStaleLaneRead) {
+                  blockStaleLaneRead = false;
+                  yield* Deferred.succeed(staleLaneReadStarted, undefined);
+                  yield* Deferred.await(staleLaneReadRelease);
+                  return yield* Effect.fail(
+                    new Error("stale lane projection unavailable") as never,
+                  );
+                }
+                yield* Deferred.succeed(laneReadRecovered, undefined).pipe(Effect.ignore);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          failLaneReadsRemaining = 1;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:completed-run-retry-epoch-a"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Queue.take(laneReadFailures);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          // Restrict only the stale retry's lane projection read so Run A reads shell A first.
+          blockStaleLaneRead = true;
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(staleLaneReadStarted);
+
+          shells.set(threadId, targetShellWith(runB));
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:completed-run-retry-epoch-run-b"),
+            type: "run.created",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: {
+              id: runB,
+              threadId,
+              ordinal: PositiveInt.make(2),
+              providerInstanceId: CODEX_INSTANCE_ID,
+              modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("msg:completed-run-retry-epoch-b"),
+              rootNodeId: NodeId.make("node:completed-run-retry-epoch-b"),
+              activeAttemptId: null,
+              status: "preparing",
+              requestedAt: NOW_UTC,
+              startedAt: null,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+
+          failLaneReadsRemaining = 1;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:completed-run-retry-epoch-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Queue.take(laneReadFailures);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* Deferred.succeed(staleLaneReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneReadRecovered);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "stops degraded completed-run wake retries at the limit when the lane keeps rejecting dispatches",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:degraded-completed-retry-limit");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:degraded-completed-retry-limit");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:degraded-completed-retry-limit");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Degraded retry limit worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Degraded retry limit worker",
+            }),
+          ],
+        ]);
+        let failTargetReads = false;
+        let targetReadAttempts = 0;
+        const targetReadFailures = yield* Queue.unbounded<void>();
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const dispatchAttemptsRef = yield* Ref.make(0);
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchAttemptsRef,
+        });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id !== threadId) return Effect.succeed(shells.get(id) ?? null);
+            return Effect.gen(function* () {
+              targetReadAttempts += 1;
+              if (failTargetReads) {
+                yield* Queue.offer(targetReadFailures, undefined);
+                return yield* Effect.fail(new Error("target projection unavailable") as never);
+              }
+              return shells.get(id) ?? null;
+            });
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-completed-retry-limit"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          assert.equal(targetReadAttempts, 2);
+
+          failTargetReads = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Queue.take(targetReadFailures);
+          yield* Queue.take(targetReadFailures);
+          yield* TestClock.adjust(0);
+          assert.equal(targetReadAttempts, 4);
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+
+          failTargetReads = false;
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          assert.equal(targetReadAttempts, 6);
+          failTargetReads = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Queue.take(targetReadFailures);
+          yield* Queue.take(targetReadFailures);
+          yield* TestClock.adjust(0);
+          assert.equal(targetReadAttempts, 8);
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 2);
+
+          failTargetReads = false;
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          assert.equal(targetReadAttempts, 10);
+          failTargetReads = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Queue.take(targetReadFailures);
+          yield* Queue.take(targetReadFailures);
+          yield* TestClock.adjust(0);
+          assert.equal(targetReadAttempts, 12);
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 3);
+
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.equal(targetReadAttempts, 12);
+          assert.equal(yield* Queue.size(targetReadFailures), 0);
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 3);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not let an older degraded completed-run failure interrupt a newer run's retry",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:degraded-old-run-epoch");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:degraded-old-run-epoch");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runA = RunId.make("run:degraded-old-run-epoch-a");
+        const runB = RunId.make("run:degraded-old-run-epoch-b");
+        const targetShellWith = (latestRunId: RunId) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Old run epoch worker",
+            status: "completed",
+            latestRunId,
+            pullRequests: [],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, targetShellWith(runA)],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Old run epoch worker",
+            }),
+          ],
+        ]);
+        let failLaneReadsRemaining = 0;
+        const laneReadFailures = yield* Queue.unbounded<void>();
+        let failTargetReads = false;
+        const targetReadFailures = yield* Queue.unbounded<void>();
+        const dispatchEnabled = yield* Ref.make(true);
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const dispatchAttemptsRef = yield* Ref.make(0);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchAttemptsRef,
+          dispatchGate: {
+            enabled: dispatchEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id === laneThreadId) {
+              return Effect.gen(function* () {
+                if (failLaneReadsRemaining > 0) {
+                  failLaneReadsRemaining -= 1;
+                  yield* Queue.offer(laneReadFailures, undefined);
+                  return yield* Effect.fail(new Error("lane projection unavailable") as never);
+                }
+                return shells.get(id) ?? null;
+              });
+            }
+            if (id === threadId) {
+              return Effect.gen(function* () {
+                if (failTargetReads) {
+                  yield* Queue.offer(targetReadFailures, undefined);
+                  return yield* Effect.fail(new Error("target projection unavailable") as never);
+                }
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-old-run-epoch-a"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+          yield* Ref.set(dispatchEnabled, false);
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+
+          shells.set(threadId, targetShellWith(runB));
+          failLaneReadsRemaining = 1;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-old-run-epoch-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Queue.take(laneReadFailures);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          failTargetReads = true;
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Queue.take(targetReadFailures);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+
+          failTargetReads = false;
+          yield* Ref.set(dispatchSucceedsRef, true);
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 2);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", String(runB));
+          assert.notInclude(dispatches[0]?.text ?? "", String(runA));
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "prunes deleted watched threads even when the target shell read fails and clears their fault state",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-deleted-shell-read-fail-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        const botThreadId = ThreadId.make("bot:deleted-shell-read-fail");
+        const projectId = ProjectId.make("project:app");
+        const deletedId = ThreadId.make("thread:deleted-shell-read-fail");
+        const failingLink = makePullRequestLink(921, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-921",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(deletedId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: "sha-921",
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\u0000sha-921\u0000failing`,
+                lastRunId: null,
+                lastAction: "attention_card",
+                escalatedCount: 0,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+          }),
+        );
+        const deletedShell = makeThreadShell({
+          id: deletedId,
+          projectId,
+          title: "Deleted read failure worker",
+          deletedAt: NOW_UTC,
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+        ]);
+        let deletedShellReadAttempts = 0;
+        let stateRenamed = false;
+        const statePersisted = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [deletedId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id === deletedId) {
+              return Effect.gen(function* () {
+                deletedShellReadAttempts += 1;
+                return yield* Effect.fail(new Error("projection unavailable") as never);
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            open: (targetPath, options) => {
+              if (options?.flag === "r" && stateRenamed) {
+                return Effect.succeed({
+                  sync: Deferred.succeed(statePersisted, undefined).pipe(Effect.asVoid),
+                } as never);
+              }
+              return fileSystem.open(targetPath, options);
+            },
+            rename: (oldPath, newPath) =>
+              fileSystem.rename(oldPath, newPath).pipe(
+                Effect.tap(() => {
+                  if (newPath.endsWith("supervision-reconcile-state.json")) stateRenamed = true;
+                  return Effect.void;
+                }),
+              ),
+          }),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const pruned = yield* Deferred.make<void>();
+          const changes = yield* settings.subscribeChanges;
+          yield* changes.pipe(
+            Stream.runForEach((next) =>
+              next.botWatchedThreadIds.length === 0
+                ? Deferred.succeed(pruned, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+            ),
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:deleted-shell-read-fail"),
+            type: "thread.deleted",
+            threadId: deletedId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(deletedShell, { deletedAt: NOW_UTC }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(statePersisted);
+          yield* Deferred.await(pruned);
+
+          assert.deepEqual((yield* settings.getSettings).botWatchedThreadIds, []);
+          assert.equal(deletedShellReadAttempts, 0);
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps PR fault records and cards when a live sync cannot read the lane shell", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "bot-pr-sync-lane-read-fail-",
+      });
+      const botThreadId = ThreadId.make("bot:pr-sync-lane-read-fail");
+      const projectId = ProjectId.make("project:app");
+      const threadId = ThreadId.make("thread:pr-sync-lane-read-fail");
+      const laneThreadId = botLaneThreadIdFor(threadId);
+      const failingLink = makePullRequestLink(915, "open", {
+        watched: true,
+        checksState: "failing",
+        watchHeadSha: "sha-915",
+      });
+      const stalePassingLink = makePullRequestLink(915, "open", {
+        watched: true,
+        checksState: "passing",
+        watchHeadSha: "sha-915",
+        syncedAt: IsoDateTime.make("2026-08-20T00:00:05.000Z"),
+      });
+      const prKey = threadPullRequestKeyOf(failingLink);
+      const attentionKey = `${String(threadId)}\0pr_fault_attention\0${prKey}\0failing`;
+      const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+      yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+      yield* fileSystem.writeFileString(
+        stateFile,
+        JSON.stringify({
+          version: 1,
+          prFaults: [
+            {
+              threadId: String(threadId),
+              prKey,
+              prUrl: String(failingLink.url),
+              headSha: "sha-915",
+              faultSignature: "failing",
+              fingerprint: `${String(failingLink.url)}\u0000sha-915\u0000failing`,
+              lastRunId: "run:seeded",
+              lastAction: "attention_card",
+              escalatedCount: 0,
+              lastEscalatedAtMs: 1_000,
+              blockerEscalated: false,
+            },
+          ],
+        }),
+      );
+      const targetShell = makeThreadShell({
+        id: threadId,
+        projectId,
+        title: "Sync lane read failure worker",
+        status: "completed",
+        latestRunId: RunId.make("run:seeded"),
+        pullRequests: [stalePassingLink],
+      });
+      const laneShell = makeThreadShell({
+        id: laneThreadId,
+        projectId,
+        title: "Lane: Sync lane read failure worker",
+        pullRequests: [failingLink],
+      });
+      const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+        [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+        [threadId, targetShell],
+        [laneThreadId, laneShell],
+      ]);
+      let failNextLaneRead = true;
+      const laneReadFailed = yield* Deferred.make<void>();
+      const lane = yield* makeRecordingLaneService(botThreadId, {
+        listUnresolvedInboxDedupeKeys: () => Effect.succeed([attentionKey]),
+      });
+      const harness = yield* makeReactorRoutingHarness({
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+        },
+        shells,
+        laneServiceLayer: lane.layer,
+        getThreadShell: (id) =>
+          id === laneThreadId && failNextLaneRead
+            ? Effect.gen(function* () {
+                failNextLaneRead = false;
+                yield* Deferred.succeed(laneReadFailed, undefined).pipe(Effect.ignore);
+                return yield* Effect.fail(new Error("lane projection unavailable") as never);
+              })
+            : Effect.succeed(shells.get(id) ?? null),
+        fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+        serverConfigBaseDir: baseDir,
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* BotWatchReactor.BotWatchReactor;
+        yield* reactor.start();
+        yield* TestClock.adjust(0);
+        yield* Queue.offer(harness.domainEvents, {
+          id: EventId.make("evt:pr-sync-lane-read-fail"),
+          type: "thread.pull-request-synced",
+          threadId,
+          occurredAt: NOW_UTC,
+          payload: makeSupervisionAppThreadPayload(targetShell, {
+            pullRequests: [stalePassingLink],
+          }),
+        } as OrchestrationV2DomainEvent);
+        yield* TestClock.adjust(0);
+        yield* Deferred.await(laneReadFailed);
+        yield* TestClock.adjust(0);
+
+        const persisted = yield* readPersistedState(fileSystem, stateFile);
+        assert.lengthOf(persisted.prFaults, 1);
+        assert.equal(persisted.prFaults[0]?.prKey, prKey);
+        assert.equal(persisted.prFaults[0]?.faultSignature, "failing");
+        const resolved = yield* Ref.get(lane.resolvedRef);
+        assert.isFalse(
+          resolved.some(
+            (entry) =>
+              entry.targetThreadId === threadId &&
+              entry.kinds?.includes("lane_attention") === true &&
+              (entry.dedupeKey?.includes("\0pr_fault_attention\0") === true ||
+                entry.dedupeKeyPrefixes?.some((prefix) =>
+                  prefix.startsWith(`${String(threadId)}\0pr_fault_attention\0`),
+                ) === true),
+          ),
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "auto-watches a lane-only open PR on the lane thread while keeping fault cards on the target thread",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:pr-lane-only-watch");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:pr-lane-only-watch");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:pr-lane-only-watch");
+        const laneLink = makePullRequestLink(916, "open", {
+          checksState: "failing",
+          watchHeadSha: "sha-916",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Lane-only watch worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Lane-only watch worker",
+              pullRequests: [laneLink],
+            }),
+          ],
+        ]);
+        const watchCalls: Array<RecordedPullRequestWatchCall> = [];
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: false,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          pullRequestWatchLayer: makeRecordedPullRequestWatchLayer(watchCalls),
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:pr-lane-only-watch"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(watchCalls, 1);
+          assert.equal(watchCalls[0]?.threadId, laneThreadId);
+          assert.equal(watchCalls[0]?.target.url, String(laneLink.url));
+          assert.isTrue(watchCalls[0]?.requireExistingLink);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(
+            escalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                (entry.summary ?? "").includes("acme/app#916"),
+            ),
+          );
+          assert.isFalse(escalations.some((entry) => entry.targetThreadId === laneThreadId));
+
+          watchCalls.length = 0;
+          yield* reactor.reconcileWatchedThread(threadId, "startup");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(watchCalls, 1);
+          assert.equal(watchCalls[0]?.threadId, laneThreadId);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "prunes deleted watched threads despite orphan lane PRs or lane read failures and fails closed on live candidates",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-startup-prune-deleted-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        const botThreadId = ThreadId.make("bot:startup-prune-deleted");
+        const projectId = ProjectId.make("project:app");
+        const deletedId = ThreadId.make("thread:startup-prune-deleted-watched");
+        const liveSettledId = ThreadId.make("thread:startup-prune-live-settled");
+        const orphanLaneLink = makePullRequestLink(917, "open");
+        const liveLink = makePullRequestLink(918, "merged", {
+          syncedAt: IsoDateTime.make("2026-08-20T00:00:05.000Z"),
+        });
+        const faultEntry = (threadId: ThreadId, link: ThreadPullRequestLink) => ({
+          threadId: String(threadId),
+          prKey: threadPullRequestKeyOf(link),
+          prUrl: String(link.url),
+          headSha: null,
+          faultSignature: "failing",
+          fingerprint: `${String(link.url)}\u0000no-head\u0000failing`,
+          lastRunId: null,
+          lastAction: "attention_card",
+          escalatedCount: 0,
+          lastEscalatedAtMs: 1_000,
+          blockerEscalated: false,
+        });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [faultEntry(deletedId, orphanLaneLink), faultEntry(liveSettledId, liveLink)],
+          }),
+        );
+        const deletedShell = makeThreadShell({
+          id: deletedId,
+          projectId,
+          title: "Deleted worker",
+          deletedAt: NOW_UTC,
+        });
+        const liveSettledShell = makeThreadShell({
+          id: liveSettledId,
+          projectId,
+          title: "Live settled worker",
+          settledAt: NOW_UTC,
+          settledOverride: "settled",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [deletedId, deletedShell],
+          [
+            botLaneThreadIdFor(deletedId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(deletedId),
+              projectId,
+              title: "Lane: Deleted worker",
+              pullRequests: [orphanLaneLink],
+            }),
+          ],
+          [liveSettledId, liveSettledShell],
+          [
+            botLaneThreadIdFor(liveSettledId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(liveSettledId),
+              projectId,
+              title: "Lane: Live settled worker",
+              pullRequests: [liveLink],
+            }),
+          ],
+        ]);
+        const laneSnapshotFailed = yield* Deferred.make<void>();
+        const statePersisted = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [deletedId, liveSettledId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getShellSnapshot: (options) => {
+            if (options?.threadIds?.includes(botLaneThreadIdFor(liveSettledId)) === true) {
+              return Deferred.succeed(laneSnapshotFailed, undefined).pipe(
+                Effect.andThen(Effect.fail(new Error("projection unavailable") as never)),
+              );
+            }
+            if (options?.threadIds !== undefined) {
+              const requested = new Set(options.threadIds);
+              return Effect.sync(() => {
+                const matching = [...shells.values()].filter((shell) => requested.has(shell.id));
+                return {
+                  schemaVersion: 1,
+                  snapshotSequence: 1,
+                  threads: matching.filter((shell) => shell.archivedAt === null),
+                  archivedThreads: matching.filter((shell) => shell.archivedAt !== null),
+                };
+              });
+            }
+            return makeReactorShellSnapshotReader(shells)(options);
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            rename: (oldPath, newPath) =>
+              fileSystem
+                .rename(oldPath, newPath)
+                .pipe(
+                  Effect.tap(() =>
+                    newPath.endsWith("supervision-reconcile-state.json")
+                      ? Deferred.succeed(statePersisted, undefined).pipe(Effect.ignore)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("15 seconds");
+          yield* Deferred.await(laneSnapshotFailed);
+          yield* Deferred.await(statePersisted);
+          yield* TestClock.adjust(0);
+
+          assert.deepEqual((yield* settings.getSettings).botWatchedThreadIds, [liveSettledId]);
+          const persisted = yield* readPersistedState(fileSystem, stateFile);
+          assert.lengthOf(persisted.prFaults, 1);
+          assert.equal(
+            (persisted.prFaults[0] as { readonly threadId?: string }).threadId,
+            String(liveSettledId),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "prunes settled and archived watched threads when the lane snapshot reports a newer merged PR",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:startup-prune-stale-open");
+        const projectId = ProjectId.make("project:app");
+        const settledId = ThreadId.make("thread:startup-prune-stale-settled");
+        const archivedId = ThreadId.make("thread:startup-prune-stale-archived");
+        const staleOpenLink = makePullRequestLink(919, "open", {
+          syncedAt: IsoDateTime.make("2026-08-20T00:00:00.000Z"),
+        });
+        const mergedLink = makePullRequestLink(919, "merged", {
+          syncedAt: IsoDateTime.make("2026-08-20T00:00:05.000Z"),
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            settledId,
+            makeThreadShell({
+              id: settledId,
+              projectId,
+              title: "Stale open settled",
+              settledAt: NOW_UTC,
+              settledOverride: "settled",
+              pullRequests: [staleOpenLink],
+            }),
+          ],
+          [
+            archivedId,
+            makeThreadShell({
+              id: archivedId,
+              projectId,
+              title: "Stale open archived",
+              archivedAt: NOW_UTC,
+              pullRequests: [staleOpenLink],
+            }),
+          ],
+          [
+            botLaneThreadIdFor(settledId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(settledId),
+              projectId,
+              title: "Lane: Stale open settled",
+              pullRequests: [mergedLink],
+            }),
+          ],
+          [
+            botLaneThreadIdFor(archivedId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(archivedId),
+              projectId,
+              title: "Lane: Stale open archived",
+              pullRequests: [mergedLink],
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [settledId, archivedId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("15 seconds");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.deepEqual((yield* settings.getSettings).botWatchedThreadIds, []);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not clear a newly supervised thread's PR faults when batch lane reads skipped it",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-active-reconcile-excluded-lane-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        const botThreadId = ThreadId.make("bot:active-reconcile-excluded-lane");
+        const projectId = ProjectId.make("project:app");
+        const healthyThreadId = ThreadId.make("thread:active-reconcile-healthy");
+        const excludedThreadId = ThreadId.make("thread:active-reconcile-excluded");
+        const healthyLaneThreadId = botLaneThreadIdFor(healthyThreadId);
+        const excludedLaneThreadId = botLaneThreadIdFor(excludedThreadId);
+        const excludedRunId = RunId.make("run:active-reconcile-excluded");
+        const faultyLink = makePullRequestLink(923, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-923",
+        });
+        const prKey = threadPullRequestKeyOf(faultyLink);
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(excludedThreadId),
+                prKey,
+                prUrl: String(faultyLink.url),
+                headSha: "sha-923",
+                faultSignature: "failing",
+                fingerprint: `${String(faultyLink.url)}\u0000sha-923\u0000failing`,
+                lastRunId: String(excludedRunId),
+                lastAction: "lane_wake",
+                escalatedCount: 1,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+          }),
+        );
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            healthyThreadId,
+            makeThreadShell({
+              id: healthyThreadId,
+              projectId,
+              title: "Healthy supervised",
+              status: "completed",
+              latestRunId: RunId.make("run:active-reconcile-healthy"),
+              pullRequests: [],
+            }),
+          ],
+          [
+            excludedThreadId,
+            makeThreadShell({
+              id: excludedThreadId,
+              projectId,
+              title: "Temporarily excluded target",
+              status: "completed",
+              latestRunId: excludedRunId,
+              pullRequests: [],
+            }),
+          ],
+          [
+            healthyLaneThreadId,
+            makeThreadShell({
+              id: healthyLaneThreadId,
+              projectId,
+              title: "Lane: Healthy supervised",
+              pullRequests: [],
+            }),
+          ],
+          [
+            excludedLaneThreadId,
+            makeThreadShell({
+              id: excludedLaneThreadId,
+              projectId,
+              title: "Lane: Temporarily excluded target",
+              pullRequests: [faultyLink],
+            }),
+          ],
+        ]);
+        let gateLaneReads = true;
+        const laneReadStarted = yield* Deferred.make<void>();
+        const laneReadRelease = yield* Deferred.make<void>();
+        const readSnapshot = makeReactorShellSnapshotReader(shells);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [healthyThreadId, excludedThreadId],
+            botExcludedThreadIds: [excludedThreadId],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getShellSnapshot: (options) =>
+            Effect.gen(function* () {
+              if (gateLaneReads && options?.threadIds?.includes(healthyLaneThreadId) === true) {
+                gateLaneReads = false;
+                yield* Deferred.succeed(laneReadStarted, undefined);
+                yield* Deferred.await(laneReadRelease);
+              }
+              return yield* readSnapshot(options);
+            }),
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* settings.updateSettings({ botGlobalSupervision: true });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneReadStarted);
+
+          yield* settings.updateSettings({ botExcludedThreadIds: [] });
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(laneReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          const persisted = JSON.parse(yield* fileSystem.readFileString(stateFile)) as {
+            readonly prFaults: ReadonlyArray<{
+              readonly threadId: string;
+              readonly prKey: string;
+            }>;
+          };
+          assert.isTrue(
+            persisted.prFaults.some(
+              (entry) => entry.threadId === String(excludedThreadId) && entry.prKey === prKey,
+            ),
+          );
+          const resolved = yield* Ref.get(lane.resolvedRef);
+          assert.isFalse(
+            resolved.some(
+              (resolution) =>
+                resolution.targetThreadId === excludedThreadId &&
+                (resolution.dedupeKeyPrefixes ?? []).some((prefix) =>
+                  prefix.startsWith(`${String(excludedThreadId)}\0pr_fault_attention\0`),
+                ),
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a completed-run wake when botEnabled is disabled while its lane shell read is blocked",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:completed-run-disable-lane-read");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:completed-run-disable-lane-read");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:completed-run-disable-lane-read");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Disable during lane read",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Disable during lane read",
+            }),
+          ],
+        ]);
+        let blockLaneShellRead = true;
+        const laneShellReadStarted = yield* Deferred.make<void>();
+        const laneShellReadRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: false,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === laneThreadId && blockLaneShellRead) {
+              blockLaneShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(laneShellReadStarted, undefined);
+                yield* Deferred.await(laneShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:completed-run-disable-lane-read"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneShellReadStarted);
+
+          yield* settings.updateSettings({ botEnabled: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(laneShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) => entry.kind === "milestone_ready" || entry.kind === "lane_attention",
+            ),
+          );
+          assert.lengthOf(routerCommands, 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips degraded lane fallback when botEnabled is disabled while lane dispatch fails",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:lane-fallback-disabled");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-fallback-disabled");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:lane-fallback-disabled");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Disable during lane failure",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Disable during lane failure",
+            }),
+          ],
+        ]);
+        const dispatchEnabled = yield* Ref.make(true);
+        const dispatchSucceedsRef = yield* Ref.make(true);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchGate: {
+            enabled: dispatchEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-fallback-disabled"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+
+          yield* settings.updateSettings({ botEnabled: false });
+          yield* TestClock.adjust(0);
+          yield* Ref.set(dispatchSucceedsRef, false);
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) => entry.kind === "milestone_ready" || entry.kind === "lane_attention",
+            ),
+          );
+          assert.lengthOf(routerCommands, 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "discards a PR fault grace timer when the PR is explicitly unwatched during its lane shell read",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-grace-unwatch-race-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:grace-unwatch-race");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:grace-unwatch-race");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:grace-unwatch-race");
+        const failingLink = makePullRequestLink(931, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-931",
+        });
+        const endedLink = makePullRequestLink(931, "open", {
+          endedWatch: true,
+          checksState: "failing",
+          watchHeadSha: "sha-931",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: "sha-931",
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\u0000sha-931\u0000failing`,
+                lastRunId: null,
+                lastAction: "attention_card",
+                escalatedCount: 0,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Grace unwatch race",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Grace unwatch race",
+            }),
+          ],
+        ]);
+        let blockGraceLaneRead = false;
+        const graceLaneReadStarted = yield* Deferred.make<void>();
+        const graceLaneReadRelease = yield* Deferred.make<void>();
+        const unwatchPersisted = yield* Deferred.make<void>();
+        let armUnwatchPersistSignal = false;
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id === laneThreadId && blockGraceLaneRead) {
+              blockGraceLaneRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(graceLaneReadStarted, undefined);
+                yield* Deferred.await(graceLaneReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            rename: (oldPath, newPath) =>
+              fileSystem
+                .rename(oldPath, newPath)
+                .pipe(
+                  Effect.tap(() =>
+                    armUnwatchPersistSignal && newPath.endsWith("supervision-reconcile-state.json")
+                      ? Deferred.succeed(unwatchPersisted, undefined).pipe(Effect.ignore)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let seq = 0;
+          const pushSynced = (link: ThreadPullRequestLink) =>
+            Effect.gen(function* () {
+              const shell = shellWith(link);
+              shells.set(threadId, shell);
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:grace-unwatch-race-${++seq}`),
+                type: "thread.pull-request-synced",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, { pullRequests: [link] }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+              yield* TestClock.adjust(0);
+            });
+
+          blockGraceLaneRead = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:grace-unwatch-race"),
+            type: "pr.watch_wake",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            pullRequests: [
+              {
+                host: TrimmedNonEmptyString.make("github.com"),
+                repository: TrimmedNonEmptyString.make("acme/app"),
+                number: PositiveInt.make(931),
+              },
+            ],
+            outcome: "failed",
+            summary: "CI is failing",
+            watchEnded: false,
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(graceLaneReadStarted);
+
+          armUnwatchPersistSignal = true;
+          yield* pushSynced(endedLink);
+          yield* Deferred.await(unwatchPersisted);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(graceLaneReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const persisted = JSON.parse(yield* fileSystem.readFileString(stateFile)) as {
+            readonly prFaults: ReadonlyArray<unknown>;
+          };
+          assert.lengthOf(persisted.prFaults, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) =>
+                entry.targetThreadId === threadId && (entry.summary ?? "").includes("acme/app#931"),
+            ),
+          );
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "skips degraded lane fallback when the target is excluded while lane dispatch fails",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:lane-fallback-excluded");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-fallback-excluded");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:lane-fallback-excluded");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Exclude during lane failure",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Exclude during lane failure",
+            }),
+          ],
+        ]);
+        const dispatchEnabled = yield* Ref.make(true);
+        const dispatchSucceedsRef = yield* Ref.make(true);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchGate: {
+            enabled: dispatchEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-fallback-excluded"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+
+          yield* settings.updateSettings({ botExcludedThreadIds: [threadId] });
+          yield* TestClock.adjust(0);
+          yield* Ref.set(dispatchSucceedsRef, false);
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) => entry.kind === "lane_attention" || entry.kind === "milestone_ready",
+            ),
+          );
+          assert.lengthOf(routerCommands, 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "invalidates PR fault grace timers when bot supervision is disabled during their lane shell read",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-grace-disable-race-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({ version: 1, prFaults: [], deliveryExceptions: [] }),
+        );
+        const botThreadId = ThreadId.make("bot:grace-disable-race");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:grace-disable-race");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:grace-disable-race");
+        const failingLink = makePullRequestLink(932, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-932",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Grace disable race",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Grace disable race",
+            }),
+          ],
+        ]);
+        let blockGraceLaneRead = false;
+        const graceLaneReadStarted = yield* Deferred.make<void>();
+        const graceLaneReadRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id === laneThreadId && blockGraceLaneRead) {
+              blockGraceLaneRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(graceLaneReadStarted, undefined);
+                yield* Deferred.await(graceLaneReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, fileSystem),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          blockGraceLaneRead = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:grace-disable-race"),
+            type: "pr.watch_wake",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            pullRequests: [
+              {
+                host: TrimmedNonEmptyString.make("github.com"),
+                repository: TrimmedNonEmptyString.make("acme/app"),
+                number: PositiveInt.make(932),
+              },
+            ],
+            outcome: "failed",
+            summary: "CI is failing",
+            watchEnded: false,
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(graceLaneReadStarted);
+
+          yield* settings.updateSettings({ botEnabled: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(graceLaneReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const persisted = JSON.parse(yield* fileSystem.readFileString(stateFile)) as {
+            readonly prFaults: ReadonlyArray<unknown>;
+          };
+          assert.lengthOf(persisted.prFaults, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) => entry.kind === "lane_attention" || entry.kind === "milestone_ready",
+            ),
+          );
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps endedWatch cleanup on completed-run wake when the target PR is unwatched during its lane read",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-completed-run-unwatch-race-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        const botThreadId = ThreadId.make("bot:completed-run-unwatch-race");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:completed-run-unwatch-race");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:completed-run-unwatch-race");
+        const failingLink = makePullRequestLink(933, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-933",
+        });
+        const endedLink = makePullRequestLink(933, "open", {
+          endedWatch: true,
+          checksState: "failing",
+          watchHeadSha: "sha-933",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: "sha-933",
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\u0000sha-933\u0000failing`,
+                lastRunId: String(runId),
+                lastAction: "attention_card",
+                escalatedCount: 0,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Completed run unwatch race",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Completed run unwatch race",
+            }),
+          ],
+        ]);
+        let blockLaneRead = false;
+        const laneReadStarted = yield* Deferred.make<void>();
+        const laneReadRelease = yield* Deferred.make<void>();
+        const unwatchPersisted = yield* Deferred.make<void>();
+        let armUnwatchPersistSignal = false;
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: false,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id === laneThreadId && blockLaneRead) {
+              blockLaneRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(laneReadStarted, undefined);
+                yield* Deferred.await(laneReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            rename: (oldPath, newPath) =>
+              fileSystem
+                .rename(oldPath, newPath)
+                .pipe(
+                  Effect.tap(() =>
+                    armUnwatchPersistSignal && newPath.endsWith("supervision-reconcile-state.json")
+                      ? Deferred.succeed(unwatchPersisted, undefined).pipe(Effect.ignore)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          blockLaneRead = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:completed-run-unwatch-race"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneReadStarted);
+
+          armUnwatchPersistSignal = true;
+          const endedShell = shellWith(endedLink);
+          shells.set(threadId, endedShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:completed-run-unwatch-race"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(endedShell, { pullRequests: [endedLink] }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(unwatchPersisted);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(laneReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const persisted = JSON.parse(yield* fileSystem.readFileString(stateFile)) as {
+            readonly prFaults: ReadonlyArray<unknown>;
+          };
+          assert.lengthOf(persisted.prFaults, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) =>
+                entry.targetThreadId === threadId &&
+                (entry.kind === "lane_attention" || (entry.summary ?? "").includes("acme/app#933")),
+            ),
+          );
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "fails closed on degraded lane batches when supervision is disabled during the target read or the target read fails",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:lane-fallback-target-read-disabled");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-fallback-target-read-disabled");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:lane-fallback-target-read-disabled");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Disable during degraded target read",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Disable during degraded target read",
+            }),
+          ],
+        ]);
+        const dispatchEnabled = yield* Ref.make(true);
+        const dispatchSucceedsRef = yield* Ref.make(true);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        let blockTargetRead = false;
+        const targetReadStarted = yield* Deferred.make<void>();
+        const targetReadRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchGate: {
+            enabled: dispatchEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === threadId && blockTargetRead) {
+              blockTargetRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(targetReadStarted, undefined);
+                yield* Deferred.await(targetReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-fallback-target-read-disabled"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+
+          blockTargetRead = true;
+          yield* Ref.set(dispatchSucceedsRef, false);
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(targetReadStarted);
+
+          yield* settings.updateSettings({ botEnabled: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(targetReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) => entry.kind === "milestone_ready" || entry.kind === "lane_attention",
+            ),
+          );
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+
+        const fallbackBotThreadId = ThreadId.make("bot:pr-fallback-target-read-fail");
+        const fallbackThreadId = ThreadId.make("thread:pr-fallback-target-read-fail");
+        const fallbackLaneThreadId = botLaneThreadIdFor(fallbackThreadId);
+        const fallbackRunId = RunId.make("run:pr-fallback-target-read-fail");
+        const failingLink = makePullRequestLink(935, "open", {
+          checksState: "failing",
+          watchHeadSha: "sha-935",
+        });
+        const fallbackShell = makeThreadShell({
+          id: fallbackThreadId,
+          projectId,
+          title: "PR fallback target read failure worker",
+          status: "completed",
+          latestRunId: fallbackRunId,
+          pullRequests: [failingLink],
+        });
+        const fallbackShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            fallbackBotThreadId,
+            makeThreadShell({ id: fallbackBotThreadId, projectId, title: "Router" }),
+          ],
+          [fallbackThreadId, fallbackShell],
+          [
+            fallbackLaneThreadId,
+            makeThreadShell({
+              id: fallbackLaneThreadId,
+              projectId,
+              title: "Lane: PR fallback target read failure worker",
+            }),
+          ],
+        ]);
+        const fallbackDispatchEnabled = yield* Ref.make(true);
+        const fallbackDispatchSucceedsRef = yield* Ref.make(true);
+        const fallbackDispatchStarted = yield* Deferred.make<void>();
+        const fallbackDispatchRelease = yield* Deferred.make<void>();
+        let failTargetRead = false;
+        let targetReadCount = 0;
+        let armRetryReadSignal = false;
+        const retryTargetRead = yield* Deferred.make<void>();
+        const fallbackLane = yield* makeRecordingLaneService(fallbackBotThreadId, {
+          dispatchSucceedsRef: fallbackDispatchSucceedsRef,
+          dispatchGate: {
+            enabled: fallbackDispatchEnabled,
+            started: fallbackDispatchStarted,
+            release: fallbackDispatchRelease,
+          },
+        });
+        const fallbackRouterCommands: Array<OrchestrationV2Command> = [];
+        const fallbackHarness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId: fallbackBotThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells: fallbackShells,
+          laneServiceLayer: fallbackLane.layer,
+          onCommand: (command) => {
+            fallbackRouterCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === fallbackThreadId) {
+              targetReadCount += 1;
+              if (armRetryReadSignal) {
+                armRetryReadSignal = false;
+                return Deferred.succeed(retryTargetRead, undefined).pipe(
+                  Effect.as(fallbackShells.get(id) ?? null),
+                );
+              }
+              if (failTargetRead) {
+                failTargetRead = false;
+                return Effect.fail(new Error("target projection unavailable") as never);
+              }
+            }
+            return Effect.succeed(fallbackShells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(fallbackShells),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* Queue.offer(fallbackHarness.domainEvents, {
+            id: EventId.make("evt:pr-fallback-target-read-fail"),
+            type: "thread.pull-request-synced",
+            threadId: fallbackThreadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(fallbackShell, {
+              pullRequests: [failingLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(fallbackDispatchStarted);
+
+          failTargetRead = true;
+          yield* Ref.set(fallbackDispatchSucceedsRef, false);
+          yield* Deferred.succeed(fallbackDispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          assert.lengthOf(fallbackRouterCommands, 0);
+          assert.equal(yield* Queue.size(fallbackHarness.wakes), 0);
+          const fallbackEscalations = yield* Ref.get(fallbackLane.escalationsRef);
+          assert.isFalse(
+            fallbackEscalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" ||
+                entry.kind === "milestone_ready" ||
+                entry.kind === "watchdog_circuit_open",
+            ),
+          );
+          assert.lengthOf(yield* Ref.get(fallbackLane.dispatchesRef), 0);
+
+          const readsBeforeRetry = targetReadCount;
+          armRetryReadSignal = true;
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(retryTargetRead);
+          assert.isAbove(targetReadCount, readsBeforeRetry);
+        }).pipe(Effect.provide(fallbackHarness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a stale completed lane item during degradation without cancelling the router's newer queued wake",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:degraded-stale-completed");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:degraded-stale-completed");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const run1 = RunId.make("run:degraded-stale-1");
+        const run2 = RunId.make("run:degraded-stale-2");
+        const failedRun = RunId.make("run:degraded-failed");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Stale completed lane item worker",
+              status: "completed",
+              latestRunId: run1,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Stale completed lane item worker",
+            }),
+          ],
+        ]);
+        const queuedRuns = [
+          {
+            id: RunId.make("run:router-queued-2"),
+            userMessageId: MessageId.make("msg:router-queued-2"),
+            status: "queued" as const,
+          },
+        ];
+        const queuedMessages = [
+          {
+            id: MessageId.make("msg:router-queued-2"),
+            notification: {
+              source: {
+                kind: "monitor" as const,
+                completedRuns: [{ threadId, runId: run2 }],
+              },
+              outcome: "completed" as const,
+              summary: "Run completed",
+            },
+          },
+        ];
+        const runQueries: ThreadId[] = [];
+        const getThreadRecords = (
+          recordThreadId: ThreadId,
+          fields: ReadonlyArray<string>,
+          filter?: { readonly messageIds?: ReadonlyArray<MessageId> },
+        ) => {
+          if (recordThreadId !== botThreadId) {
+            return Effect.succeed({ runs: [], messages: [] });
+          }
+          runQueries.push(recordThreadId);
+          if (fields.includes("runs")) return Effect.succeed({ runs: queuedRuns });
+          if (fields.includes("messages")) {
+            const ids = new Set(filter?.messageIds ?? []);
+            return Effect.succeed({
+              messages: queuedMessages.filter((message) => ids.has(message.id)),
+            });
+          }
+          return Effect.succeed({});
+        };
+        const dispatchEnabled = yield* Ref.make(true);
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchGate: {
+            enabled: dispatchEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadRecords: getThreadRecords as never,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-stale-1"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: run1,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-pr"),
+            type: "pr.watch_wake",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            pullRequests: [
+              {
+                host: TrimmedNonEmptyString.make("github.com"),
+                repository: TrimmedNonEmptyString.make("acme/app"),
+                number: PositiveInt.make(94),
+              },
+            ],
+            outcome: "updated",
+            summary: "CI finished with a new update",
+            watchEnded: true,
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Stale completed lane item worker",
+              status: "failed",
+              latestRunId: failedRun,
+              pullRequests: [],
+            }),
+          );
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const cancellations = routerCommands.filter(
+            (command) => command.type === "queued-run.cancel",
+          );
+          assert.lengthOf(cancellations, 0);
+          assert.lengthOf(runQueries, 0);
+          const routerWakes = routerCommands.filter(
+            (
+              command,
+            ): command is Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> =>
+              command.type === "message.dispatch",
+          );
+          assert.lengthOf(routerWakes, 1);
+          assert.include(routerWakes[0]?.text ?? "", "acme/app#94");
+          assert.include(routerWakes[0]?.text ?? "", "watch ended");
+          assert.notInclude(routerWakes[0]?.text ?? "", String(run1));
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) => entry.kind === "milestone_ready" && entry.targetThreadId === threadId,
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a completed lane item superseded by a new run during degraded fallback without writing a stale milestone card",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:degraded-completed-new-run");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:degraded-completed-new-run");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const run1 = RunId.make("run:degraded-completed-new-run:ordinal:1");
+        const run2 = RunId.make("run:degraded-completed-new-run:ordinal:2");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Lagging projection worker",
+              status: "completed",
+              latestRunId: run1,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Lagging projection worker",
+            }),
+          ],
+        ]);
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const dispatchEnabled = yield* Ref.make(true);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchGate: {
+            enabled: dispatchEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-completed-new-run"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: run1,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.created",
+              threadId,
+              runId: run2,
+              ordinal: 2,
+              status: "preparing",
+              suffix: "degraded-completed-new-run",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(escalations.some((entry) => entry.kind === "milestone_ready"));
+          assert.isFalse(
+            escalations.some((entry) => entry.summary.includes("Supervision lane unavailable")),
+          );
+          assert.lengthOf(
+            routerCommands.filter(
+              (command) => command.type === "message.dispatch" && command.threadId === botThreadId,
+            ),
+            0,
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a stale failed-run lane item when a newer run starts before the coalesce flush without degrading a valid PR update",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:coalesce-newer-run");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-newer-run");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const run1 = RunId.make("run:coalesce-newer-1");
+        const run2 = RunId.make("run:coalesce-newer-2");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Coalesce worker",
+              status: "failed",
+              latestRunId: run1,
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({ id: laneThreadId, projectId, title: "Lane: Coalesce worker" }),
+          ],
+        ]);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchGate: {
+            enabled: yield* Ref.make(true),
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-failed-run"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: run1,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-pr-watch"),
+            type: "pr.watch_wake",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            pullRequests: [
+              {
+                host: TrimmedNonEmptyString.make("github.com"),
+                repository: TrimmedNonEmptyString.make("acme/app"),
+                number: PositiveInt.make(95),
+              },
+            ],
+            outcome: "updated",
+            summary: "CI update arrived",
+            watchEnded: true,
+          });
+          yield* TestClock.adjust(0);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Coalesce worker",
+              status: "running",
+              activeRunId: run2,
+              latestRunId: run2,
+            }),
+          );
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:coalesce-run-2"),
+            type: "run.created",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: {
+              id: run2,
+              threadId,
+              ordinal: PositiveInt.make(2),
+              providerInstanceId: CODEX_INSTANCE_ID,
+              modelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+              providerThreadId: null,
+              userMessageId: MessageId.make("msg:coalesce-run-2"),
+              rootNodeId: NodeId.make("node:coalesce-run-2"),
+              activeAttemptId: null,
+              status: "running",
+              requestedAt: NOW_UTC,
+              startedAt: NOW_UTC,
+              completedAt: null,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#95");
+          assert.include(dispatches[0]?.text ?? "", "CI update arrived");
+          assert.notInclude(dispatches[0]?.text ?? "", String(run1));
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.lengthOf(routerCommands, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                (entry.summary ?? "").includes("Supervision lane unavailable"),
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "re-reads the latest target shell in reconcileWatchedThread when a watched PR is unwatched during the lane read",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-watch-reconcile-unwatch-race-",
+        });
+        const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+        yield* fileSystem.makeDirectory(`${baseDir}/bot`, { recursive: true });
+        const botThreadId = ThreadId.make("bot:watch-reconcile-unwatch-race");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:watch-reconcile-unwatch-race");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:watch-reconcile-unwatch-race");
+        const failingLink = makePullRequestLink(934, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-934",
+        });
+        const endedLink = makePullRequestLink(934, "open", {
+          endedWatch: true,
+          checksState: "failing",
+          watchHeadSha: "sha-934",
+        });
+        const prKey = threadPullRequestKeyOf(failingLink);
+        yield* fileSystem.writeFileString(
+          stateFile,
+          JSON.stringify({
+            version: 1,
+            prFaults: [
+              {
+                threadId: String(threadId),
+                prKey,
+                prUrl: String(failingLink.url),
+                headSha: "sha-934",
+                faultSignature: "failing",
+                fingerprint: `${String(failingLink.url)}\u0000sha-934\u0000failing`,
+                lastRunId: String(runId),
+                lastAction: "attention_card",
+                escalatedCount: 0,
+                lastEscalatedAtMs: 1_000,
+                blockerEscalated: false,
+              },
+            ],
+            deliveryExceptions: [],
+          }),
+        );
+        const shellWith = (link: ThreadPullRequestLink) =>
+          makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Watch reconcile unwatch race",
+            status: "completed",
+            latestRunId: runId,
+            pullRequests: [link],
+          });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, shellWith(failingLink)],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Watch reconcile unwatch race",
+            }),
+          ],
+        ]);
+        let blockLaneRead = false;
+        const laneReadStarted = yield* Deferred.make<void>();
+        const laneReadRelease = yield* Deferred.make<void>();
+        const unwatchPersisted = yield* Deferred.make<void>();
+        let armUnwatchPersistSignal = false;
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: false,
+            botWatchedThreadIds: [],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id === laneThreadId && blockLaneRead) {
+              blockLaneRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(laneReadStarted, undefined);
+                yield* Deferred.await(laneReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          fileSystemLayer: Layer.succeed(FileSystem.FileSystem, {
+            ...fileSystem,
+            rename: (oldPath, newPath) =>
+              fileSystem
+                .rename(oldPath, newPath)
+                .pipe(
+                  Effect.tap(() =>
+                    armUnwatchPersistSignal && newPath.endsWith("supervision-reconcile-state.json")
+                      ? Deferred.succeed(unwatchPersisted, undefined).pipe(Effect.ignore)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+          serverConfigBaseDir: baseDir,
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          blockLaneRead = true;
+          yield* settings.updateSettings({ botWatchedThreadIds: [threadId] });
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneReadStarted);
+
+          armUnwatchPersistSignal = true;
+          const endedShell = shellWith(endedLink);
+          shells.set(threadId, endedShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:watch-reconcile-unwatch-race"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(endedShell, { pullRequests: [endedLink] }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(unwatchPersisted);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(laneReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("1 second");
+
+          const persisted = JSON.parse(yield* fileSystem.readFileString(stateFile)) as {
+            readonly prFaults: ReadonlyArray<unknown>;
+          };
+          assert.lengthOf(persisted.prFaults, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isFalse(
+            escalations.some(
+              (entry) =>
+                entry.targetThreadId === threadId &&
+                (entry.kind === "lane_attention" || (entry.summary ?? "").includes("acme/app#934")),
+            ),
+          );
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a completed run's retry when delayed run events for the same or an older run arrive",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:completed-run-delayed-run-event");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:completed-run-delayed-run-event");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runA = RunId.make("run:completed-run-delayed-a");
+        const runB = RunId.make("run:completed-run-delayed-b");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Delayed run event worker",
+              status: "completed",
+              latestRunId: runB,
+              pullRequests: [],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Delayed run event worker",
+            }),
+          ],
+        ]);
+        let failLaneReadsRemaining = 1;
+        const laneReadFailures = yield* Queue.unbounded<void>();
+        const laneReadRecovered = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id !== laneThreadId) return Effect.succeed(shells.get(id) ?? null);
+            return Effect.gen(function* () {
+              if (failLaneReadsRemaining > 0) {
+                failLaneReadsRemaining -= 1;
+                yield* Queue.offer(laneReadFailures, undefined);
+                return yield* Effect.fail(new Error("lane projection unavailable") as never);
+              }
+              yield* Deferred.succeed(laneReadRecovered, undefined).pipe(Effect.ignore);
+              return shells.get(laneThreadId) ?? null;
+            });
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:completed-run-delayed-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* Queue.take(laneReadFailures);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          const delayedEvents: ReadonlyArray<OrchestrationV2DomainEvent> = [
+            {
+              ...makeSupervisionRunEvent({
+                type: "run.created",
+                threadId,
+                runId: runA,
+                status: "preparing",
+                suffix: "delayed-a-created",
+              }),
+              runId: runA,
+            } as OrchestrationV2DomainEvent,
+            {
+              ...makeSupervisionRunEvent({
+                type: "run.updated",
+                threadId,
+                runId: runA,
+                status: "running",
+                suffix: "delayed-a-running",
+              }),
+              runId: runA,
+            } as OrchestrationV2DomainEvent,
+            {
+              ...makeSupervisionRunEvent({
+                type: "run.created",
+                threadId,
+                runId: runB,
+                status: "preparing",
+                suffix: "delayed-b-created",
+              }),
+              runId: runB,
+            } as OrchestrationV2DomainEvent,
+            {
+              ...makeSupervisionRunEvent({
+                type: "run.updated",
+                threadId,
+                runId: runB,
+                status: "running",
+                suffix: "delayed-b-running",
+              }),
+              runId: runB,
+            } as OrchestrationV2DomainEvent,
+          ];
+          for (const event of delayedEvents) {
+            yield* Queue.offer(harness.domainEvents, event);
+            yield* TestClock.adjust(0);
+            yield* TestClock.adjust(0);
+          }
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(laneReadRecovered);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.deepEqual(dispatches[0]?.completedRun, { threadId, runId: runB });
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not dispatch auto-remediation when botAutoRemediate is disabled during a lane shell read in the lane wake batch",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:lane-batch-auto-remediate-flip");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-batch-auto-remediate-flip");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:lane-batch-auto-remediate-flip");
+        const failingLink = makePullRequestLink(937, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-937",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Auto remediate flip worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Auto remediate flip worker",
+            }),
+          ],
+        ]);
+        let blockLaneShellRead = false;
+        const laneShellReadStarted = yield* Deferred.make<void>();
+        const laneShellReadRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === laneThreadId && blockLaneShellRead) {
+              blockLaneShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(laneShellReadStarted, undefined);
+                yield* Deferred.await(laneShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-batch-auto-remediate-flip"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          blockLaneShellRead = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(laneShellReadStarted);
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(laneShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.lengthOf(routerCommands, 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(
+            escalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                (entry.summary ?? "").includes("acme/app#937") &&
+                (entry.summary ?? "").includes("needs attention"),
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps a reactivated watched thread when a delayed thread.settled event arrives", () =>
+    Effect.gen(function* () {
+      const botThreadId = ThreadId.make("bot:delayed-settled-reactivated");
+      const projectId = ProjectId.make("project:app");
+      const threadId = ThreadId.make("thread:delayed-settled-reactivated");
+      const laneThreadId = botLaneThreadIdFor(threadId);
+      const activeShell = makeThreadShell({
+        id: threadId,
+        projectId,
+        title: "Reactivated worker",
+      });
+      const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+        [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+        [threadId, activeShell],
+        [
+          laneThreadId,
+          makeThreadShell({ id: laneThreadId, projectId, title: "Lane: Reactivated worker" }),
+        ],
+      ]);
+      let laneReadCount = 0;
+      let armTargetRead = false;
+      const targetReread = yield* Deferred.make<void>();
+      const lane = yield* makeRecordingLaneService(botThreadId);
+      const harness = yield* makeReactorRoutingHarness({
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [threadId],
+          botExcludedThreadIds: [],
+        },
+        shells,
+        laneServiceLayer: lane.layer,
+        getThreadShell: (id) => {
+          if (id === laneThreadId) laneReadCount += 1;
+          if (id === threadId && armTargetRead) {
+            armTargetRead = false;
+            return Deferred.succeed(targetReread, undefined).pipe(
+              Effect.as(shells.get(id) ?? null),
+            );
+          }
+          return Effect.succeed(shells.get(id) ?? null);
+        },
+        getShellSnapshot: makeReactorShellSnapshotReader(shells),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* BotWatchReactor.BotWatchReactor;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* reactor.start();
+        yield* TestClock.adjust(0);
+
+        armTargetRead = true;
+        yield* Queue.offer(harness.domainEvents, {
+          id: EventId.make("evt:delayed-settled-reactivated"),
+          type: "thread.settled",
+          threadId,
+          occurredAt: NOW_UTC,
+          payload: makeSupervisionAppThreadPayload(activeShell, {
+            settledAt: NOW_UTC,
+            settledOverride: "settled",
+          }),
+        } as OrchestrationV2DomainEvent);
+        yield* TestClock.adjust(0);
+        yield* Deferred.await(targetReread);
+        yield* TestClock.adjust(0);
+
+        const current = yield* settings.getSettings;
+        assert.include(current.botWatchedThreadIds, threadId);
+        assert.equal(laneReadCount, 0);
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not let a delayed old run.created event cancel a newer completed run's PR fault wake",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:delayed-run-event-pr-fault");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:delayed-run-event-pr-fault");
+        const runA = RunId.make("run:delayed-run-event-pr-fault-a");
+        const runB = RunId.make("run:delayed-run-event-pr-fault-b");
+        const failingLink = makePullRequestLink(938, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-938",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Delayed run event PR worker",
+              status: "completed",
+              latestRunId: runB,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const dispatchGateEnabled = yield* Ref.make(true);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const delayedShellReadStarted = yield* Deferred.make<void>();
+        const delayedShellReadRelease = yield* Deferred.make<void>();
+        let blockDelayedEventShellRead = false;
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchGate: {
+            enabled: dispatchGateEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === threadId && blockDelayedEventShellRead) {
+              blockDelayedEventShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(delayedShellReadStarted, undefined);
+                yield* Deferred.await(delayedShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:delayed-run-event-pr-fault"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+
+          blockDelayedEventShellRead = true;
+          yield* Queue.offer(harness.domainEvents, {
+            ...makeSupervisionRunEvent({
+              type: "run.created",
+              threadId,
+              runId: runA,
+              status: "preparing",
+              suffix: "delayed-old-run-created",
+            }),
+            runId: runA,
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(delayedShellReadStarted);
+          yield* Deferred.succeed(delayedShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+
+          const dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.include(dispatches[0]?.text ?? "", "acme/app#938");
+          assert.lengthOf(routerCommands, 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "converts a degraded PR fault wake into an attention card when botAutoRemediate is disabled before degraded routing",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:degraded-auto-remediate-off");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:degraded-auto-remediate-off");
+        const failingLink = makePullRequestLink(939, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-939",
+        });
+        const runId = RunId.make("run:degraded-auto-remediate-off");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Degraded auto off worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const dispatchStarted = yield* Deferred.make<void>();
+        const dispatchRelease = yield* Deferred.make<void>();
+        const dispatchEnabled = yield* Ref.make(true);
+        const attentionResolved = yield* Deferred.make<void>();
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          resolveInboxDone: attentionResolved,
+          dispatchGate: {
+            enabled: dispatchEnabled,
+            started: dispatchStarted,
+            release: dispatchRelease,
+          },
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-auto-remediate-off"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(dispatchStarted);
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(dispatchRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(attentionResolved);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          const escalations = yield* Ref.get(lane.escalationsRef);
+          assert.isTrue(
+            escalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                (entry.summary ?? "").includes("acme/app#939") &&
+                (entry.summary ?? "").includes("needs attention"),
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "revalidates router wake batches after the router shell read and commits only dispatched items",
+    () =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("project:app");
+        const runScenario = (kind: "auto-off" | "exclude") =>
+          Effect.gen(function* () {
+            const botThreadId = ThreadId.make(`bot:mixed-router-${kind}`);
+            const prThreadId = ThreadId.make(`thread:mixed-pr-${kind}`);
+            const normalThreadId = ThreadId.make(`thread:mixed-normal-${kind}`);
+            const prNumber = kind === "auto-off" ? 941 : 942;
+            const failingLink = makePullRequestLink(prNumber, "open", {
+              watched: true,
+              checksState: "failing",
+              watchHeadSha: `sha-${prNumber}`,
+            });
+            const prRunId = RunId.make(`run:mixed-pr-${kind}`);
+            const normalRunId = RunId.make(`run:mixed-normal-${kind}`);
+            const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+              [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+              [
+                prThreadId,
+                makeThreadShell({
+                  id: prThreadId,
+                  projectId,
+                  title: "PR fault worker",
+                  status: "completed",
+                  latestRunId: prRunId,
+                  pullRequests: [failingLink],
+                }),
+              ],
+              [
+                normalThreadId,
+                makeThreadShell({
+                  id: normalThreadId,
+                  projectId,
+                  title: "Normal worker",
+                  status: "completed",
+                  latestRunId: normalRunId,
+                }),
+              ],
+              [
+                botLaneThreadIdFor(normalThreadId),
+                makeThreadShell({
+                  id: botLaneThreadIdFor(normalThreadId),
+                  projectId,
+                  title: "Lane: Normal worker",
+                }),
+              ],
+            ]);
+            const escalationsRef = yield* Ref.make<
+              ReadonlyArray<BotSupervisionLaneService.BotSupervisionRecordEscalationInput>
+            >([]);
+            const laneServiceLayer = makeLaneMock({
+              bypassRef: yield* Ref.make(0),
+              dispatchesRef: yield* Ref.make<
+                ReadonlyArray<BotSupervisionLaneService.BotSupervisionLaneDispatchInput>
+              >([]),
+              escalationsRef,
+              resolvedRef: yield* Ref.make<
+                ReadonlyArray<BotSupervisionLaneService.BotSupervisionResolveInboxInput>
+              >([]),
+              botThreadId,
+            });
+            const watchdogLayer = Layer.succeed(
+              BotWatchdogService.BotWatchdogService,
+              BotWatchdogService.BotWatchdogService.of({
+                start: () => Effect.void,
+                probeOnce: () => Effect.void,
+                handleThreadMilestone: () => Effect.void,
+                getSnapshot: () =>
+                  Effect.succeed({
+                    enabled: true,
+                    tier1IntervalSeconds: PositiveInt.make(45),
+                    botTarget: null,
+                    targets: [],
+                    logs: [],
+                    updatedAt: NOW_ISO,
+                    tier2Enabled: false,
+                  }),
+                performAction: () => Effect.die("unused"),
+                isCircuitOpen: (candidate: ThreadId) =>
+                  Effect.succeed(isBotLaneThreadId(candidate)),
+                isMuted: () => Effect.succeed(false),
+              }),
+            );
+            const routerShellReadStarted = yield* Deferred.make<void>();
+            const routerShellReadRelease = yield* Deferred.make<void>();
+            let blockRouterShellRead = false;
+            const routerCommands: Array<OrchestrationV2Command> = [];
+            const harness = yield* makeReactorRoutingHarness({
+              settings: {
+                ...DEFAULT_SERVER_SETTINGS,
+                botEnabled: true,
+                botThreadId,
+                botGlobalSupervision: true,
+                botAutoRemediate: true,
+              },
+              shells,
+              laneServiceLayer,
+              watchdogLayer,
+              onCommand: (command) => {
+                routerCommands.push(command);
+              },
+              getThreadShell: (id) => {
+                if (id === botThreadId && blockRouterShellRead) {
+                  blockRouterShellRead = false;
+                  return Effect.gen(function* () {
+                    yield* Deferred.succeed(routerShellReadStarted, undefined);
+                    yield* Deferred.await(routerShellReadRelease);
+                    return shells.get(id) ?? null;
+                  });
+                }
+                return Effect.succeed(shells.get(id) ?? null);
+              },
+              getShellSnapshot: makeReactorShellSnapshotReader(shells),
+            });
+            yield* Effect.gen(function* () {
+              const hub = yield* MilestoneHub.MilestoneHub;
+              const reactor = yield* BotWatchReactor.BotWatchReactor;
+              const settings = yield* ServerSettings.ServerSettingsService;
+              yield* reactor.start();
+              yield* TestClock.adjust(0);
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:mixed-pr-${kind}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId: prThreadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId: prRunId,
+                outcome: "completed",
+              });
+              yield* hub.publish({
+                id: MilestoneId.make(`milestone:mixed-normal-${kind}`),
+                type: "thread.run_settled",
+                occurredAt: NOW_ISO,
+                projectId,
+                threadId: normalThreadId,
+                parentThreadId: null,
+                actor: { type: "agent" },
+                isSubagentChild: false,
+                runId: normalRunId,
+                outcome: "completed",
+              });
+              yield* TestClock.adjust(0);
+              blockRouterShellRead = true;
+              yield* TestClock.adjust("2 seconds");
+              yield* Deferred.await(routerShellReadStarted);
+              yield* settings.updateSettings(
+                kind === "auto-off"
+                  ? { botAutoRemediate: false }
+                  : { botExcludedThreadIds: [normalThreadId] },
+              );
+              yield* TestClock.adjust(0);
+              yield* Deferred.succeed(routerShellReadRelease, undefined);
+              yield* TestClock.adjust(0);
+              yield* TestClock.adjust(0);
+
+              const escalations = yield* Ref.get(escalationsRef);
+              const wake = yield* Queue.take(harness.wakes);
+              assert.equal(yield* Queue.size(harness.wakes), 0);
+              assert.lengthOf(routerCommands, 1);
+              if (kind === "auto-off") {
+                assert.isTrue(
+                  escalations.some(
+                    (entry) =>
+                      entry.kind === "lane_attention" &&
+                      entry.targetThreadId === prThreadId &&
+                      (entry.summary ?? "").includes(`acme/app#${prNumber}`) &&
+                      (entry.summary ?? "").includes("needs attention"),
+                  ),
+                );
+                assert.include(wake.text, "Normal worker");
+                assert.notInclude(wake.text, "PR fault worker");
+                // The skipped PR fault item records an attention card instead of committing its
+                // lane wake, so re-enabling auto-remediation and replaying the same run still
+                // produces a repair wake.
+                yield* settings.updateSettings({ botAutoRemediate: true });
+                yield* hub.publish({
+                  id: MilestoneId.make(`milestone:mixed-pr-replay-${kind}`),
+                  type: "thread.run_settled",
+                  occurredAt: NOW_ISO,
+                  projectId,
+                  threadId: prThreadId,
+                  parentThreadId: null,
+                  actor: { type: "agent" },
+                  isSubagentChild: false,
+                  runId: prRunId,
+                  outcome: "completed",
+                });
+                yield* TestClock.adjust(0);
+                yield* TestClock.adjust("2 seconds");
+                yield* TestClock.adjust(0);
+                yield* TestClock.adjust(0);
+                const replayWake = yield* Queue.take(harness.wakes);
+                assert.include(replayWake.text, "PR fault worker");
+                assert.include(replayWake.text, `acme/app#${prNumber}`);
+              } else {
+                assert.isFalse(
+                  escalations.some(
+                    (entry) =>
+                      entry.kind === "lane_attention" &&
+                      entry.targetThreadId === prThreadId &&
+                      (entry.summary ?? "").includes("needs attention"),
+                  ),
+                );
+                assert.include(wake.text, "PR fault worker");
+                assert.notInclude(wake.text, "Normal worker");
+              }
+            }).pipe(Effect.provide(harness.layer));
+          });
+        yield* runScenario("auto-off");
+        yield* runScenario("exclude");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "rejects a lane dispatch before launch when botAutoRemediate is disabled and degrades to an attention card",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-final-remediate-off-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:lane-final-remediate-off");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-final-remediate-off");
+        const runId = RunId.make("run:lane-final-remediate-off");
+        const failingLink = makePullRequestLink(943, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-943",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Lane final worker",
+              status: "completed",
+              latestRunId: runId,
+              pullRequests: [failingLink],
+            }),
+          ],
+        ]);
+        const syncStarted = yield* Deferred.make<void>();
+        const syncRelease = yield* Deferred.make<void>();
+        let armSyncGate = false;
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- pauses lane sync to flip botAutoRemediate before the final launch check.
+        const laneStoreLayer = Layer.mock(BotLaneStateStore.BotLaneStateStore)({
+          lanePathFor: (targetId) => Effect.succeed(`${baseDir}/lanes/${String(targetId)}.md`),
+          syncLane: (syncInput) =>
+            Effect.gen(function* () {
+              if (armSyncGate && syncInput.threadId === threadId) {
+                armSyncGate = false;
+                yield* Deferred.succeed(syncStarted, undefined);
+                yield* Deferred.await(syncRelease);
+              }
+              return {
+                threadId: syncInput.threadId,
+                path: `${baseDir}/lanes/${String(syncInput.threadId)}.md`,
+                exists: false,
+                content: null,
+                updatedAt: null,
+              };
+            }),
+          buildRecoveryAnchor: () => Effect.succeed(null),
+        });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [threadId],
+          botExcludedThreadIds: [],
+        };
+        const settingsLayer = ServerSettings.layerTest(settings);
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [...shells.values()],
+          laneStoreLayer,
+          settingsLayer,
+        });
+        for (const [id, shell] of shells) laneFixture.shells.set(id, shell);
+        const attentionRecorded = yield* Deferred.make<void>();
+        const recordedEscalations: Array<BotSupervisionLaneService.BotSupervisionRecordEscalationInput> =
+          [];
+        const laneServiceLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              recordEscalationDurable: (input) =>
+                Effect.gen(function* () {
+                  const recorded = yield* real.recordEscalationDurable(input);
+                  if (input.kind === "lane_attention" && input.targetThreadId === threadId) {
+                    recordedEscalations.push(input);
+                    yield* Deferred.succeed(attentionRecorded, undefined).pipe(Effect.ignore);
+                  }
+                  return recorded;
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(laneFixture.layer));
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer,
+          settingsLayer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          armSyncGate = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-final-remediate-off"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(syncStarted);
+
+          yield* settingsService.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(syncRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(attentionRecorded);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(laneFixture.launchCalls, 0);
+          assert.lengthOf(laneFixture.dispatches, 0);
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.isTrue(
+            recordedEscalations.some(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                (entry.summary ?? "").includes("acme/app#943") &&
+                (entry.summary ?? "").includes("needs attention"),
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps pending wakes, retries, PR fault records, attention cards, and watches when a delayed thread.settled arrives after reactivation",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:delayed-settled-preserve");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:delayed-settled-preserve");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runA = RunId.make("run:delayed-settled-preserve-a");
+        const runB = RunId.make("run:delayed-settled-preserve-b");
+        const runC = RunId.make("run:delayed-settled-preserve-c");
+        const failingLink = makePullRequestLink(944, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-944",
+        });
+        const initialShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Reactivated worker",
+          status: "failed",
+          latestRunId: runA,
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, initialShell],
+          [
+            laneThreadId,
+            makeThreadShell({ id: laneThreadId, projectId, title: "Lane: Reactivated worker" }),
+          ],
+        ]);
+        let failLaneRead = false;
+        let armSettledShellRead = false;
+        const settledShellReadStarted = yield* Deferred.make<void>();
+        const settledShellReadRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: false,
+            botAutoRemediate: true,
+            botWatchedThreadIds: [threadId],
+            botExcludedThreadIds: [],
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getThreadShell: (id) => {
+            if (id === laneThreadId && failLaneRead) {
+              return Effect.fail(new Error("lane projection unavailable") as never);
+            }
+            if (id === threadId && armSettledShellRead) {
+              armSettledShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(settledShellReadStarted, undefined);
+                yield* Deferred.await(settledShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          let eventSeq = 0;
+          const publishSettled = (runId: RunId, outcome: "completed" | "failed") =>
+            hub.publish({
+              id: MilestoneId.make(`milestone:delayed-settled-preserve-${++eventSeq}`),
+              type: "thread.run_settled",
+              occurredAt: NOW_ISO,
+              projectId,
+              threadId,
+              parentThreadId: null,
+              actor: { type: "agent" },
+              isSubagentChild: false,
+              runId,
+              outcome,
+            });
+          const deliverDelayedSettled = (shell: OrchestrationV2ThreadShell) =>
+            Effect.gen(function* () {
+              yield* Queue.offer(harness.domainEvents, {
+                id: EventId.make(`evt:delayed-settled-preserve-${++eventSeq}`),
+                type: "thread.settled",
+                threadId,
+                occurredAt: NOW_UTC,
+                payload: makeSupervisionAppThreadPayload(shell, {
+                  settledAt: NOW_UTC,
+                  settledOverride: "settled",
+                }),
+              } as OrchestrationV2DomainEvent);
+              yield* TestClock.adjust(0);
+              yield* TestClock.adjust(0);
+            });
+
+          yield* publishSettled(runA, "failed");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          yield* deliverDelayedSettled(initialShell);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          let dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 1);
+          assert.equal(dispatches[0]?.targetThreadId, threadId);
+
+          failLaneRead = true;
+          const shellB = makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Reactivated worker",
+            status: "completed",
+            latestRunId: runB,
+          });
+          shells.set(threadId, shellB);
+          yield* publishSettled(runB, "completed");
+          yield* TestClock.adjust(0);
+          yield* deliverDelayedSettled(shellB);
+          failLaneRead = false;
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          dispatches = yield* Ref.get(lane.dispatchesRef);
+          assert.lengthOf(dispatches, 2);
+          assert.equal(dispatches[1]?.targetThreadId, threadId);
+          assert.equal(dispatches[1]?.completedRun?.runId, runB);
+
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          const shellC = makeThreadShell({
+            id: threadId,
+            projectId,
+            title: "Reactivated worker",
+            status: "completed",
+            latestRunId: runC,
+            pullRequests: [failingLink],
+          });
+          shells.set(threadId, shellC);
+          yield* publishSettled(runC, "completed");
+          yield* TestClock.adjust(0);
+          const attentionCardCount = (
+            entries: ReadonlyArray<BotSupervisionLaneService.BotSupervisionRecordEscalationInput>,
+          ) =>
+            entries.filter(
+              (entry) =>
+                entry.kind === "lane_attention" &&
+                entry.targetThreadId === threadId &&
+                (entry.summary ?? "").includes("acme/app#944") &&
+                (entry.summary ?? "").includes("needs attention"),
+            ).length;
+          assert.equal(attentionCardCount(yield* Ref.get(lane.escalationsRef)), 1);
+          const resolvedBeforeDelayedSettled = yield* Ref.get(lane.resolvedRef);
+
+          armSettledShellRead = true;
+          yield* deliverDelayedSettled(shellC);
+          yield* Deferred.await(settledShellReadStarted);
+          yield* Deferred.succeed(settledShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          const current = yield* settings.getSettings;
+          assert.include(current.botWatchedThreadIds, threadId);
+          const resolvedAfterDelayedSettled = yield* Ref.get(lane.resolvedRef);
+          assert.deepEqual(resolvedAfterDelayedSettled, resolvedBeforeDelayedSettled);
+          assert.equal(attentionCardCount(yield* Ref.get(lane.escalationsRef)), 1);
+
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make(`evt:delayed-settled-preserve-pr-sync-${++eventSeq}`),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(shellC, {
+              pullRequests: [failingLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 minutes");
+          yield* TestClock.adjust(0);
+          assert.equal(attentionCardCount(yield* Ref.get(lane.escalationsRef)), 1);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "builds the final failed-run lane prompt with the auto-remediation state read just before launch",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-failed-auto-off-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:lane-failed-auto-off");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-failed-auto-off");
+        const runId = RunId.make("run:lane-failed-auto-off");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Failed worker",
+              status: "failed",
+              latestRunId: runId,
+            }),
+          ],
+        ]);
+        const anchorStarted = yield* Deferred.make<void>();
+        const anchorRelease = yield* Deferred.make<void>();
+        let armAnchorGate = false;
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- pauses lane creation to flip botAutoRemediate before the final prompt check.
+        const laneStoreLayer = Layer.mock(BotLaneStateStore.BotLaneStateStore)({
+          lanePathFor: (targetId) => Effect.succeed(`${baseDir}/lanes/${String(targetId)}.md`),
+          syncLane: (syncInput) =>
+            Effect.succeed({
+              threadId: syncInput.threadId,
+              path: `${baseDir}/lanes/${String(syncInput.threadId)}.md`,
+              exists: false,
+              content: null,
+              updatedAt: null,
+            }),
+          buildRecoveryAnchor: () =>
+            Effect.gen(function* () {
+              if (armAnchorGate) {
+                armAnchorGate = false;
+                yield* Deferred.succeed(anchorStarted, undefined);
+                yield* Deferred.await(anchorRelease);
+              }
+              return null;
+            }),
+        });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [threadId],
+          botExcludedThreadIds: [],
+        };
+        const settingsLayer = ServerSettings.layerTest(settings);
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [...shells.values()],
+          laneStoreLayer,
+          settingsLayer,
+        });
+        for (const [id, shell] of shells) laneFixture.shells.set(id, shell);
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer: laneFixture.layer,
+          settingsLayer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          armAnchorGate = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-failed-auto-off"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(anchorStarted);
+
+          yield* settingsService.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(anchorRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(routerCommands, 0);
+          assert.lengthOf(laneFixture.dispatches, 0);
+          assert.lengthOf(laneFixture.launchCalls, 1);
+          const text = laneFixture.launchCalls[0]?.initialMessage?.text ?? "";
+          assert.include(text, "Remediation is disabled");
+          assert.include(text, "Summarize the root cause and wait for the user's confirmation");
+          assert.include(text, "Verify this one thread's outcome and summarize it only.");
+          assert.notInclude(text, "drive the coding thread");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a failed run dispatch when a delayed older run.created event arrives while the recovery anchor is building",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-failed-run-delayed-old-created-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:failed-run-delayed-old-created");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:failed-run-delayed-old-created");
+        const runA = RunId.make(`run:thread:${encodeURIComponent(String(threadId))}:ordinal:1`);
+        const runB = RunId.make(`run:thread:${encodeURIComponent(String(threadId))}:ordinal:2`);
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Delayed old created worker",
+              status: "failed",
+              latestRunId: runB,
+            }),
+          ],
+        ]);
+        const anchorStarted = yield* Deferred.make<void>();
+        const anchorRelease = yield* Deferred.make<void>();
+        let armAnchorGate = false;
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- pauses lane creation to deliver a delayed old run.created event before launch.
+        const laneStoreLayer = Layer.mock(BotLaneStateStore.BotLaneStateStore)({
+          lanePathFor: (targetId) => Effect.succeed(`${baseDir}/lanes/${String(targetId)}.md`),
+          syncLane: (syncInput) =>
+            Effect.succeed({
+              threadId: syncInput.threadId,
+              path: `${baseDir}/lanes/${String(syncInput.threadId)}.md`,
+              exists: false,
+              content: null,
+              updatedAt: null,
+            }),
+          buildRecoveryAnchor: () =>
+            Effect.gen(function* () {
+              if (armAnchorGate) {
+                armAnchorGate = false;
+                yield* Deferred.succeed(anchorStarted, undefined);
+                yield* Deferred.await(anchorRelease);
+              }
+              return null;
+            }),
+        });
+        const delayedShellReadStarted = yield* Deferred.make<void>();
+        const delayedShellReadRelease = yield* Deferred.make<void>();
+        const delayedEventHandled = yield* Deferred.make<void>();
+        let delayedShellReadPhase = 0;
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [threadId],
+          botExcludedThreadIds: [],
+        };
+        const settingsLayer = ServerSettings.layerTest(settings);
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [...shells.values()],
+          laneStoreLayer,
+          settingsLayer,
+        });
+        for (const [id, shell] of shells) laneFixture.shells.set(id, shell);
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer: laneFixture.layer,
+          settingsLayer,
+          getThreadShell: (id) => {
+            if (id === threadId && delayedShellReadPhase === 1) {
+              delayedShellReadPhase = 2;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(delayedShellReadStarted, undefined);
+                yield* Deferred.await(delayedShellReadRelease);
+                return laneFixture.shells.get(id) ?? null;
+              });
+            }
+            if (id === threadId && delayedShellReadPhase === 2) {
+              delayedShellReadPhase = 3;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(delayedEventHandled, undefined);
+                return laneFixture.shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(laneFixture.shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          armAnchorGate = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:failed-run-delayed-old-created-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(anchorStarted);
+
+          delayedShellReadPhase = 1;
+          yield* Queue.offer(
+            harness.domainEvents,
+            makeSupervisionRunEvent({
+              type: "run.created",
+              threadId,
+              runId: runA,
+              ordinal: 1,
+              status: "preparing",
+              suffix: "failed-run-delayed-old-created-a",
+            }),
+          );
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(delayedShellReadStarted);
+          yield* Deferred.succeed(delayedShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(delayedEventHandled);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(anchorRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(laneFixture.launchCalls, 1);
+          const text = laneFixture.launchCalls[0]?.initialMessage?.text ?? "";
+          assert.include(text, "Run failed");
+          assert.include(text, String(runB));
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "rejects an existing-lane ensure or dispatch with zero side effects when the target is settled or auto-remediation is disabled",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-existing-eligibility-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const runScenario = (kind: "settled" | "auto-off") =>
+          Effect.gen(function* () {
+            const botThreadId = ThreadId.make(`bot:lane-existing-eligibility-${kind}`);
+            const projectId = ProjectId.make("project:app");
+            const target = ThreadId.make(`thread:lane-existing-eligibility-${kind}`);
+            const laneThreadId = botLaneThreadIdFor(target);
+            const shells = [
+              makeThreadShell({
+                id: botThreadId,
+                projectId,
+                title: "Router",
+                worktreePath: `${baseDir}/scratch/bot`,
+                providerInstanceId: CLAUDE_INSTANCE_ID,
+                modelSlug: "claude-sonnet-4-6",
+              }),
+              makeThreadShell({
+                id: target,
+                projectId,
+                title: "Watch target",
+                status: "running",
+                ...(kind === "settled"
+                  ? { settledAt: NOW_UTC, settledOverride: "settled" as const }
+                  : {}),
+              }),
+              makeThreadShell({
+                id: laneThreadId,
+                projectId,
+                title: "Lane: Old title",
+                status: "idle",
+                archivedAt: NOW_UTC,
+                settledAt: NOW_UTC,
+                settledOverride: "settled",
+                providerInstanceId: CODEX_INSTANCE_ID,
+                modelSlug: "gpt-5.4",
+              }),
+            ];
+            let syncLaneCalls = 0;
+            // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- counts syncLane side effects for the eligibility gate.
+            const laneStoreLayer = Layer.mock(BotLaneStateStore.BotLaneStateStore)({
+              lanePathFor: (targetId) => Effect.succeed(`${baseDir}/lanes/${String(targetId)}.md`),
+              syncLane: (syncInput) =>
+                Effect.sync(() => {
+                  syncLaneCalls += 1;
+                  return {
+                    threadId: syncInput.threadId,
+                    path: `${baseDir}/lanes/${String(syncInput.threadId)}.md`,
+                    exists: false,
+                    content: null,
+                    updatedAt: null,
+                  };
+                }),
+              buildRecoveryAnchor: () => Effect.succeed(null),
+            });
+            const fixture = makeSupervisionLaneTestLayer({
+              baseDir,
+              settings: {
+                ...DEFAULT_SERVER_SETTINGS,
+                botEnabled: true,
+                botThreadId,
+                botGlobalSupervision: true,
+                botWatchedThreadIds: [],
+                botExcludedThreadIds: [],
+                botAutoRemediate: kind !== "auto-off",
+                botLaneModelSelection: {
+                  instanceId: CLAUDE_INSTANCE_ID,
+                  model: "claude-sonnet-4-6",
+                },
+              },
+              shells,
+              providers: [
+                makeProvider(CODEX_INSTANCE_ID, "gpt-5.4"),
+                makeProvider(CLAUDE_INSTANCE_ID, "claude-sonnet-4-6"),
+              ],
+              laneStoreLayer,
+              recordsByThread: new Map([
+                [
+                  laneThreadId,
+                  {
+                    runs: [
+                      makeSupervisionRun({
+                        threadId: laneThreadId,
+                        id: `run:failed:${kind}`,
+                        ordinal: 1,
+                        status: "failed",
+                        providerInstanceId: CODEX_INSTANCE_ID,
+                      }),
+                      makeSupervisionRun({
+                        threadId: laneThreadId,
+                        id: `run:queued:${kind}`,
+                        ordinal: 2,
+                        status: "queued",
+                        providerInstanceId: CODEX_INSTANCE_ID,
+                        queueHeld: true,
+                      }),
+                    ],
+                  },
+                ],
+              ]),
+            });
+            yield* Effect.gen(function* () {
+              const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+              if (kind === "settled") {
+                const ensured = yield* Effect.result(lane.ensureLane({ targetThreadId: target }));
+                assert.isTrue(Result.isFailure(ensured));
+                assert.equal(
+                  Result.isFailure(ensured) ? ensured.failure.reason : null,
+                  "unavailable",
+                );
+              }
+              const delivered = yield* lane.dispatchToLane({
+                targetThreadId: target,
+                text: "remediate",
+                summary: "remediate",
+                outcome: "failed",
+                requiresAutoRemediate: true,
+              });
+              assert.isFalse(delivered);
+              assert.equal(syncLaneCalls, 0);
+              assert.deepEqual(fixture.commands, []);
+              assert.lengthOf(fixture.dispatches, 0);
+              assert.lengthOf(fixture.launchCalls, 0);
+            }).pipe(Effect.provide(fixture.layer));
+          });
+        yield* runScenario("settled");
+        yield* runScenario("auto-off");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "rejects a stale PR fault lane launch when CI turns passing while the recovery anchor is being built",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-pr-recover-anchor-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:lane-pr-recover-anchor");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-pr-recover-anchor");
+        const runId = RunId.make("run:lane-pr-recover-anchor");
+        const failingLink = makePullRequestLink(945, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-945",
+        });
+        const passingLink = makePullRequestLink(945, "open", {
+          watched: true,
+          checksState: "passing",
+          watchHeadSha: "sha-945",
+        });
+        const failingShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "PR recovery worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [failingLink],
+        });
+        const passingShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "PR recovery worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [passingLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, failingShell],
+        ]);
+        const anchorStarted = yield* Deferred.make<void>();
+        const anchorRelease = yield* Deferred.make<void>();
+        let armAnchorGate = false;
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- pauses lane creation so CI can recover before the final launch gate.
+        const laneStoreLayer = Layer.mock(BotLaneStateStore.BotLaneStateStore)({
+          lanePathFor: (targetId) => Effect.succeed(`${baseDir}/lanes/${String(targetId)}.md`),
+          syncLane: (syncInput) =>
+            Effect.succeed({
+              threadId: syncInput.threadId,
+              path: `${baseDir}/lanes/${String(syncInput.threadId)}.md`,
+              exists: false,
+              content: null,
+              updatedAt: null,
+            }),
+          buildRecoveryAnchor: () =>
+            Effect.gen(function* () {
+              if (armAnchorGate) {
+                armAnchorGate = false;
+                yield* Deferred.succeed(anchorStarted, undefined);
+                yield* Deferred.await(anchorRelease);
+              }
+              return null;
+            }),
+        });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [threadId],
+          botExcludedThreadIds: [],
+        };
+        const settingsLayer = ServerSettings.layerTest(settings);
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [...shells.values()],
+          laneStoreLayer,
+          settingsLayer,
+        });
+        const escalationInputs: Array<BotSupervisionLaneService.BotSupervisionRecordEscalationInput> =
+          [];
+        const laneServiceLayer = Layer.effect(
+          BotSupervisionLaneService.BotSupervisionLaneService,
+          Effect.gen(function* () {
+            const real = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+            return BotSupervisionLaneService.BotSupervisionLaneService.of({
+              ...real,
+              recordEscalation: (input) =>
+                Effect.sync(() => {
+                  escalationInputs.push(input);
+                }).pipe(Effect.andThen(real.recordEscalation(input))),
+              recordEscalationDurable: (input) =>
+                Effect.sync(() => {
+                  escalationInputs.push(input);
+                }).pipe(Effect.andThen(real.recordEscalationDurable(input))),
+            });
+          }),
+        ).pipe(Layer.provide(laneFixture.layer));
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer,
+          settingsLayer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          armAnchorGate = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-pr-recover-anchor"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(anchorStarted);
+
+          laneFixture.shells.set(threadId, passingShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:lane-pr-recover-anchor-passing"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(passingShell, {
+              pullRequests: [passingLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(anchorRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(laneFixture.launchCalls, 0);
+          assert.lengthOf(laneFixture.dispatches, 0);
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.lengthOf(escalationInputs, 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops an invalidated router target from a mixed batch when it settles while a PR attention card write is blocked",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:router-invalidation-mixed");
+        const projectId = ProjectId.make("project:app");
+        const prThreadId = ThreadId.make("thread:router-invalidation-pr");
+        const normalThreadId = ThreadId.make("thread:router-invalidation-normal");
+        const prRunId = RunId.make("run:router-invalidation-pr");
+        const normalRunId = RunId.make("run:router-invalidation-normal");
+        const failingLink = makePullRequestLink(946, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-946",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            prThreadId,
+            makeThreadShell({
+              id: prThreadId,
+              projectId,
+              title: "PR fault worker",
+              status: "completed",
+              latestRunId: prRunId,
+              pullRequests: [failingLink],
+            }),
+          ],
+          [
+            normalThreadId,
+            makeThreadShell({
+              id: normalThreadId,
+              projectId,
+              title: "Normal worker",
+              status: "completed",
+              latestRunId: normalRunId,
+            }),
+          ],
+          [
+            botLaneThreadIdFor(normalThreadId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(normalThreadId),
+              projectId,
+              title: "Lane: Normal worker",
+            }),
+          ],
+        ]);
+        const cardWriteStarted = yield* Deferred.make<void>();
+        const cardWriteRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGate: {
+            started: cardWriteStarted,
+            release: cardWriteRelease,
+          },
+        });
+        const watchdogLayer = Layer.succeed(
+          BotWatchdogService.BotWatchdogService,
+          BotWatchdogService.BotWatchdogService.of({
+            start: () => Effect.void,
+            probeOnce: () => Effect.void,
+            handleThreadMilestone: () => Effect.void,
+            getSnapshot: () =>
+              Effect.succeed({
+                enabled: true,
+                tier1IntervalSeconds: PositiveInt.make(45),
+                botTarget: null,
+                targets: [],
+                logs: [],
+                updatedAt: NOW_ISO,
+                tier2Enabled: false,
+              }),
+            performAction: () => Effect.die("unused"),
+            isCircuitOpen: (candidate: ThreadId) => Effect.succeed(isBotLaneThreadId(candidate)),
+            isMuted: () => Effect.succeed(false),
+          }),
+        );
+        const routerShellReadStarted = yield* Deferred.make<void>();
+        const routerShellReadRelease = yield* Deferred.make<void>();
+        let blockRouterShellRead = false;
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          watchdogLayer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === botThreadId && blockRouterShellRead) {
+              blockRouterShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(routerShellReadStarted, undefined);
+                yield* Deferred.await(routerShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:router-invalidation-pr"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: prThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: prRunId,
+            outcome: "completed",
+          });
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:router-invalidation-normal"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: normalThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: normalRunId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          blockRouterShellRead = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(routerShellReadStarted);
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* Deferred.succeed(routerShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(cardWriteStarted);
+
+          const settledShell = makeThreadShell({
+            id: normalThreadId,
+            projectId,
+            title: "Normal worker",
+            status: "completed",
+            latestRunId: normalRunId,
+            settledAt: NOW_UTC,
+            settledOverride: "settled",
+          });
+          shells.set(normalThreadId, settledShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:router-invalidation-normal-settled"),
+            type: "thread.settled",
+            threadId: normalThreadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(settledShell, {
+              settledAt: NOW_UTC,
+              settledOverride: "settled",
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(cardWriteRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a settled normal target from a mixed router flush when botAutoRemediate turns off before the flush starts",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:coalesce-flush-mixed");
+        const projectId = ProjectId.make("project:app");
+        const prThreadId = ThreadId.make("thread:coalesce-flush-mixed-pr");
+        const normalThreadId = ThreadId.make("thread:coalesce-flush-mixed-normal");
+        const prRunId = RunId.make("run:coalesce-flush-mixed-pr");
+        const normalRunId = RunId.make("run:coalesce-flush-mixed-normal");
+        const failingLink = makePullRequestLink(947, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-947",
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            prThreadId,
+            makeThreadShell({
+              id: prThreadId,
+              projectId,
+              title: "PR fault worker",
+              status: "completed",
+              latestRunId: prRunId,
+              pullRequests: [failingLink],
+            }),
+          ],
+          [
+            normalThreadId,
+            makeThreadShell({
+              id: normalThreadId,
+              projectId,
+              title: "Normal worker",
+              status: "completed",
+              latestRunId: normalRunId,
+            }),
+          ],
+          [
+            botLaneThreadIdFor(normalThreadId),
+            makeThreadShell({
+              id: botLaneThreadIdFor(normalThreadId),
+              projectId,
+              title: "Lane: Normal worker",
+            }),
+          ],
+        ]);
+        const cardWriteStarted = yield* Deferred.make<void>();
+        const cardWriteRelease = yield* Deferred.make<void>();
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          recordEscalationDurableGate: {
+            started: cardWriteStarted,
+            release: cardWriteRelease,
+          },
+        });
+        const watchdogLayer = Layer.succeed(
+          BotWatchdogService.BotWatchdogService,
+          BotWatchdogService.BotWatchdogService.of({
+            start: () => Effect.void,
+            probeOnce: () => Effect.void,
+            handleThreadMilestone: () => Effect.void,
+            getSnapshot: () =>
+              Effect.succeed({
+                enabled: true,
+                tier1IntervalSeconds: PositiveInt.make(45),
+                botTarget: null,
+                targets: [],
+                logs: [],
+                updatedAt: NOW_ISO,
+                tier2Enabled: false,
+              }),
+            performAction: () => Effect.die("unused"),
+            isCircuitOpen: (candidate: ThreadId) => Effect.succeed(isBotLaneThreadId(candidate)),
+            isMuted: () => Effect.succeed(false),
+          }),
+        );
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          watchdogLayer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-flush-mixed-pr"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: prThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: prRunId,
+            outcome: "completed",
+          });
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-flush-mixed-normal"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: normalThreadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: normalRunId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* settings.updateSettings({ botAutoRemediate: false });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(cardWriteStarted);
+
+          const settledShell = makeThreadShell({
+            id: normalThreadId,
+            projectId,
+            title: "Normal worker",
+            status: "completed",
+            latestRunId: normalRunId,
+            settledAt: NOW_UTC,
+            settledOverride: "settled",
+          });
+          shells.set(normalThreadId, settledShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:coalesce-flush-mixed-normal-settled"),
+            type: "thread.settled",
+            threadId: normalThreadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(settledShell, {
+              settledAt: NOW_UTC,
+              settledOverride: "settled",
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(cardWriteRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a stale router PR fault wake whose epoch advances while the router batch validation is blocked",
+    () =>
+      Effect.gen(function* () {
+        const botThreadId = ThreadId.make("bot:router-epoch-final");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:router-epoch-final");
+        const runId = RunId.make("run:router-epoch-final");
+        const failingLink = makePullRequestLink(948, "open", {
+          watched: true,
+          checksState: "failing",
+          watchHeadSha: "sha-948",
+        });
+        const passingLink = makePullRequestLink(948, "open", {
+          watched: true,
+          checksState: "passing",
+          watchHeadSha: "sha-948",
+        });
+        const failingShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "PR epoch worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [failingLink],
+        });
+        const passingShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "PR epoch worker",
+          status: "completed",
+          latestRunId: runId,
+          pullRequests: [passingLink],
+        });
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [threadId, failingShell],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const watchdogLayer = Layer.succeed(
+          BotWatchdogService.BotWatchdogService,
+          BotWatchdogService.BotWatchdogService.of({
+            start: () => Effect.void,
+            probeOnce: () => Effect.void,
+            handleThreadMilestone: () => Effect.void,
+            getSnapshot: () =>
+              Effect.succeed({
+                enabled: true,
+                tier1IntervalSeconds: PositiveInt.make(45),
+                botTarget: null,
+                targets: [],
+                logs: [],
+                updatedAt: NOW_ISO,
+                tier2Enabled: false,
+              }),
+            performAction: () => Effect.die("unused"),
+            isCircuitOpen: (candidate: ThreadId) => Effect.succeed(isBotLaneThreadId(candidate)),
+            isMuted: () => Effect.succeed(false),
+          }),
+        );
+        const routerShellReadStarted = yield* Deferred.make<void>();
+        const routerShellReadRelease = yield* Deferred.make<void>();
+        let blockRouterShellRead = false;
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          watchdogLayer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === botThreadId && blockRouterShellRead) {
+              blockRouterShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(routerShellReadStarted, undefined);
+                yield* Deferred.await(routerShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:router-epoch-final"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          blockRouterShellRead = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(routerShellReadStarted);
+
+          shells.set(threadId, passingShell);
+          yield* Queue.offer(harness.domainEvents, {
+            id: EventId.make("evt:router-epoch-final-passing"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: NOW_UTC,
+            payload: makeSupervisionAppThreadPayload(passingShell, {
+              pullRequests: [passingLink],
+            }),
+          } as OrchestrationV2DomainEvent);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(routerShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "blocks a failed-run remediation lane launch when a new run completes while the recovery anchor is being built",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-failed-run-recover-anchor-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:lane-failed-run-recover-anchor");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:lane-failed-run-recover-anchor");
+        const runA = RunId.make("run:lane-failed-run-a");
+        const runB = RunId.make("run:lane-failed-run-b");
+        const failedShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Failed recovery worker",
+          status: "failed",
+          latestRunId: runA,
+        });
+        const completedShell = makeThreadShell({
+          id: threadId,
+          projectId,
+          title: "Failed recovery worker",
+          status: "completed",
+          latestRunId: runB,
+        });
+        const anchorStarted = yield* Deferred.make<void>();
+        const anchorRelease = yield* Deferred.make<void>();
+        let armAnchorGate = false;
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- pauses lane creation so a new run can complete before the final launch gate.
+        const laneStoreLayer = Layer.mock(BotLaneStateStore.BotLaneStateStore)({
+          lanePathFor: (targetId) => Effect.succeed(`${baseDir}/lanes/${String(targetId)}.md`),
+          syncLane: (syncInput) =>
+            Effect.succeed({
+              threadId: syncInput.threadId,
+              path: `${baseDir}/lanes/${String(syncInput.threadId)}.md`,
+              exists: false,
+              content: null,
+              updatedAt: null,
+            }),
+          buildRecoveryAnchor: () =>
+            Effect.gen(function* () {
+              if (armAnchorGate) {
+                armAnchorGate = false;
+                yield* Deferred.succeed(anchorStarted, undefined);
+                yield* Deferred.await(anchorRelease);
+              }
+              return null;
+            }),
+        });
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [threadId],
+          botExcludedThreadIds: [],
+        };
+        const settingsLayer = ServerSettings.layerTest(settings);
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          shells: [makeThreadShell({ id: botThreadId, projectId, title: "Router" }), failedShell],
+          laneStoreLayer,
+          settingsLayer,
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells: laneFixture.shells,
+          laneServiceLayer: laneFixture.layer,
+          settingsLayer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          armAnchorGate = true;
+          yield* reactor.reconcileWatchedThread(threadId);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(anchorStarted);
+
+          laneFixture.shells.set(threadId, completedShell);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-failed-run-recover-anchor-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(anchorRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(laneFixture.launchCalls, 0);
+          assert.lengthOf(laneFixture.dispatches, 0);
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "queues a follow-up on a running existing supervision lane without degrading to the router",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-running-queue-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:lane-running-queue");
+        const projectId = ProjectId.make("project:app");
+        const target = ThreadId.make("thread:lane-running-queue");
+        const laneThreadId = botLaneThreadIdFor(target);
+        const targetRunId = RunId.make("run:lane-running-target");
+        const laneActiveRunId = RunId.make("run:lane-running-active");
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+          botLaneModelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+        };
+        const settingsLayer = ServerSettings.layerTest(settings);
+        const laneDispatched = yield* Deferred.make<void>();
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          settingsLayer,
+          onLaneEvent: (event) =>
+            event === "dispatch"
+              ? Deferred.succeed(laneDispatched, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          shells: [
+            makeThreadShell({
+              id: botThreadId,
+              projectId,
+              title: "Router",
+              worktreePath: `${baseDir}/scratch/bot`,
+            }),
+            makeThreadShell({
+              id: target,
+              projectId,
+              title: "Fix",
+              status: "completed",
+              latestRunId: targetRunId,
+            }),
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Fix",
+              status: "running",
+              activeRunId: laneActiveRunId,
+              activityRunStatus: "running",
+              providerInstanceId: CODEX_INSTANCE_ID,
+              modelSlug: "gpt-5.4",
+            }),
+          ],
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          settingsLayer,
+          shells: laneFixture.shells,
+          laneServiceLayer: laneFixture.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:lane-running-queue"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId: target,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: targetRunId,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(laneDispatched);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(laneFixture.launchCalls, 0);
+          assert.lengthOf(laneFixture.commands, 0);
+          assert.lengthOf(laneFixture.dispatches, 1);
+          const dispatch = laneFixture.dispatches[0]!;
+          assert.equal(dispatch.threadId, laneThreadId);
+          assert.equal(dispatch.mode, "queue");
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const overview = yield* lane.getRouterOverview();
+          assert.isFalse(
+            overview.inboxItems.some(
+              (item) =>
+                item.kind === "lane_attention" &&
+                item.summary.includes("Supervision lane unavailable"),
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a degraded failed-run fix forwarded to the router when a new run settles during the router shell read",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:degraded-run-changed");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:degraded-run-changed");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runA = RunId.make("run:degraded-run-changed-a");
+        const runB = RunId.make("run:degraded-run-changed-b");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Degraded run change worker",
+              status: "failed",
+              latestRunId: runA,
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Degraded run change worker",
+            }),
+          ],
+        ]);
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const dispatchAttemptsRef = yield* Ref.make(0);
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchAttemptsRef,
+        });
+        const routerShellReadStarted = yield* Deferred.make<void>();
+        const routerShellReadRelease = yield* Deferred.make<void>();
+        let blockRouterShellRead = false;
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === botThreadId && blockRouterShellRead) {
+              blockRouterShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(routerShellReadStarted, undefined);
+                yield* Deferred.await(routerShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* reactor.reconcileWatchedThread(threadId);
+          yield* TestClock.adjust(0);
+          blockRouterShellRead = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(routerShellReadStarted);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:degraded-run-changed-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(routerShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not re-dispatch a live failed run when the 15-second startup reconcile runs",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:failed-run-startup-dedupe");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:failed-run-startup-dedupe");
+        const runId = RunId.make("run:failed-run-startup-dedupe");
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: false,
+          botAutoRemediate: true,
+          botWatchedThreadIds: [threadId],
+          botExcludedThreadIds: [],
+        };
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Startup dedupe worker",
+              status: "failed",
+              latestRunId: runId,
+            }),
+          ],
+        ]);
+        const lane = yield* makeRecordingLaneService(botThreadId);
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          shells,
+          laneServiceLayer: lane.layer,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:failed-run-startup-dedupe"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          yield* TestClock.adjust("15 seconds");
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("does not re-dispatch a persisted failed run after restart and startup reconcile", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "bot-failed-run-restart-dedupe-",
+      });
+      const stateFile = `${baseDir}/bot/supervision-reconcile-state.json`;
+      const botThreadId = ThreadId.make("bot:failed-run-restart-dedupe");
+      const projectId = ProjectId.make("project:app");
+      const threadId = ThreadId.make("thread:failed-run-restart-dedupe");
+      const runId = RunId.make("run:1");
+      const dedupeKey = `${String(threadId)}\0failed_run\0${String(runId)}`;
+      const controlThreadId = ThreadId.make("thread:failed-run-restart-control");
+      const controlRunId = RunId.make("run:control:1");
+      const controlDedupeKey = `${String(controlThreadId)}\0failed_run\0${String(controlRunId)}`;
+      const settings: ServerSettingsType = {
+        ...DEFAULT_SERVER_SETTINGS,
+        botEnabled: true,
+        botThreadId,
+        botGlobalSupervision: false,
+        botAutoRemediate: true,
+        botWatchedThreadIds: [threadId],
+        botExcludedThreadIds: [],
+      };
+      const makeShells = () =>
+        new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Restart dedupe worker",
+              status: "failed",
+              latestRunId: runId,
+            }),
+          ],
+        ]);
+
+      const firstShells = makeShells();
+      const firstLane = yield* makeRecordingLaneService(botThreadId);
+      const firstRead = yield* Deferred.make<void>();
+      const firstPersisted = yield* Deferred.make<void>();
+      const firstTracking = yield* makeStateWriteTrackingLayer(
+        fileSystem,
+        firstPersisted,
+        firstRead,
+      );
+      const firstHarness = yield* makeReactorRoutingHarness({
+        settings,
+        shells: firstShells,
+        laneServiceLayer: firstLane.layer,
+        fileSystemLayer: firstTracking.layer,
+        serverConfigBaseDir: baseDir,
+        getShellSnapshot: makeReactorShellSnapshotReader(firstShells),
+      });
+
+      yield* Effect.gen(function* () {
+        const hub = yield* MilestoneHub.MilestoneHub;
+        const reactor = yield* BotWatchReactor.BotWatchReactor;
+        yield* reactor.start();
+        yield* TestClock.adjust(0);
+        yield* hub.publish({
+          id: MilestoneId.make("milestone:failed-run-restart-dedupe"),
+          type: "thread.run_settled",
+          occurredAt: NOW_ISO,
+          projectId,
+          threadId,
+          parentThreadId: null,
+          actor: { type: "agent" },
+          isSubagentChild: false,
+          runId,
+          outcome: "failed",
+        });
+        yield* TestClock.adjust(0);
+        yield* Deferred.await(firstRead);
+        yield* TestClock.adjust(0);
+        yield* TestClock.adjust("2 seconds");
+        yield* Deferred.await(firstPersisted);
+        assert.lengthOf(yield* Ref.get(firstLane.dispatchesRef), 1);
+        const persisted = yield* readPersistedState(fileSystem, stateFile);
+        assert.deepEqual(persisted.failedRunWakeKeys, [dedupeKey]);
+      }).pipe(Effect.provide(firstHarness.layer));
+
+      const secondShells = makeShells();
+      secondShells.set(
+        controlThreadId,
+        makeThreadShell({
+          id: controlThreadId,
+          projectId,
+          title: "Restart control worker",
+          status: "failed",
+          latestRunId: controlRunId,
+        }),
+      );
+      const secondLane = yield* makeRecordingLaneService(botThreadId);
+      const secondRead = yield* Deferred.make<void>();
+      const secondPersisted = yield* Deferred.make<void>();
+      const secondTracking = yield* makeStateWriteTrackingLayer(
+        fileSystem,
+        secondPersisted,
+        secondRead,
+      );
+      const secondHarness = yield* makeReactorRoutingHarness({
+        settings: { ...settings, botWatchedThreadIds: [threadId, controlThreadId] },
+        shells: secondShells,
+        laneServiceLayer: secondLane.layer,
+        fileSystemLayer: secondTracking.layer,
+        serverConfigBaseDir: baseDir,
+        getShellSnapshot: makeReactorShellSnapshotReader(secondShells),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* BotWatchReactor.BotWatchReactor;
+        yield* reactor.start();
+        yield* TestClock.adjust(0);
+        yield* TestClock.adjust("15 seconds");
+        yield* Deferred.await(secondRead);
+        yield* TestClock.adjust(0);
+        yield* TestClock.adjust("2 seconds");
+        yield* Deferred.await(secondPersisted);
+        yield* TestClock.adjust(0);
+        const dispatches = yield* Ref.get(secondLane.dispatchesRef);
+        assert.lengthOf(dispatches, 1);
+        assert.equal(dispatches[0]?.targetThreadId, controlThreadId);
+        assert.lengthOf(yield* Ref.get(secondLane.escalationsRef), 0);
+        assert.equal(yield* Queue.size(secondTracking.writes), 1);
+        const persisted = yield* readPersistedState(fileSystem, stateFile);
+        assert.deepEqual(persisted.failedRunWakeKeys, [dedupeKey, controlDedupeKey]);
+      }).pipe(Effect.provide(secondHarness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not re-dispatch a delayed live failed run already delivered by reconciliation",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:failed-run-reverse-dedupe");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:failed-run-reverse-dedupe");
+        const runId = RunId.make("run:failed-run-reverse-dedupe");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Reverse dedupe worker",
+              status: "failed",
+              latestRunId: runId,
+            }),
+          ],
+        ]);
+        const dispatchAttemptsRef = yield* Ref.make(0);
+        const lane = yield* makeRecordingLaneService(botThreadId, { dispatchAttemptsRef });
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* reactor.reconcileWatchedThread(threadId);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:failed-run-reverse-dedupe"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a live failed-run fix degraded to the router when a new run starts during the router shell read",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:live-degraded-run-changed");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:live-degraded-run-changed");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runA = RunId.make("run:live-degraded-run-changed-a");
+        const runB = RunId.make("run:live-degraded-run-changed-b");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Live degraded run change worker",
+              status: "failed",
+              latestRunId: runA,
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Live degraded run change worker",
+            }),
+          ],
+        ]);
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const dispatchAttemptsRef = yield* Ref.make(0);
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchAttemptsRef,
+        });
+        const routerShellReadStarted = yield* Deferred.make<void>();
+        const routerShellReadRelease = yield* Deferred.make<void>();
+        let blockRouterShellRead = false;
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === botThreadId && blockRouterShellRead) {
+              blockRouterShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(routerShellReadStarted, undefined);
+                yield* Deferred.await(routerShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          blockRouterShellRead = true;
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:live-degraded-run-changed-a"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runA,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(routerShellReadStarted);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:live-degraded-run-changed-b"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: runB,
+            outcome: "completed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Live degraded run change worker",
+              status: "failed",
+              latestRunId: runB,
+            }),
+          );
+
+          yield* Deferred.succeed(routerShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "drops a degraded failed-run router wake when the target settles during the final shell read",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:degraded-settled");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:degraded-settled");
+        const runId = RunId.make("run:degraded-settled");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Degraded settle worker",
+              status: "failed",
+              latestRunId: runId,
+            }),
+          ],
+        ]);
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const dispatchAttemptsRef = yield* Ref.make(0);
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchAttemptsRef,
+        });
+        const finalShellReadStarted = yield* Deferred.make<void>();
+        const finalShellReadRelease = yield* Deferred.make<void>();
+        let targetShellReads = 0;
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === threadId) {
+              targetShellReads += 1;
+              if (targetShellReads === 4) {
+                return Effect.gen(function* () {
+                  yield* Deferred.succeed(finalShellReadStarted, undefined);
+                  yield* Deferred.await(finalShellReadRelease);
+                  return shells.get(id) ?? null;
+                });
+              }
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* reactor.reconcileWatchedThread(threadId);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(finalShellReadStarted);
+
+          shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Degraded settle worker",
+              status: "failed",
+              latestRunId: runId,
+              settledAt: NOW_UTC,
+            }),
+          );
+          yield* Deferred.succeed(finalShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.lengthOf(yield* Ref.get(lane.escalationsRef), 0);
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "delivers only the latest failed run to the healthy lane when two live failures coalesce in the same window",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "bot-lane-coalesce-two-failures-",
+        });
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:coalesce-two-failures");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:coalesce-two-failures");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const run1 = RunId.make("run:coalesce-two-failures-1");
+        const run2 = RunId.make("run:coalesce-two-failures-2");
+        const laneActiveRunId = RunId.make("run:coalesce-two-failures-lane-active");
+        const settings: ServerSettingsType = {
+          ...DEFAULT_SERVER_SETTINGS,
+          botEnabled: true,
+          botThreadId,
+          botGlobalSupervision: true,
+          botAutoRemediate: true,
+          botLaneModelSelection: { instanceId: CODEX_INSTANCE_ID, model: "gpt-5.4" },
+        };
+        const settingsLayer = ServerSettings.layerTest(settings);
+        const laneDispatched = yield* Deferred.make<void>();
+        const laneFixture = makeSupervisionLaneTestLayer({
+          baseDir,
+          settings,
+          settingsLayer,
+          onLaneEvent: (event) =>
+            event === "dispatch"
+              ? Deferred.succeed(laneDispatched, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+          shells: [
+            makeThreadShell({
+              id: botThreadId,
+              projectId,
+              title: "Router",
+              worktreePath: `${baseDir}/scratch/bot`,
+            }),
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Coalesce failures worker",
+              status: "failed",
+              latestRunId: run1,
+            }),
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Coalesce failures worker",
+              status: "running",
+              activeRunId: laneActiveRunId,
+              activityRunStatus: "running",
+              providerInstanceId: CODEX_INSTANCE_ID,
+              modelSlug: "gpt-5.4",
+            }),
+          ],
+        });
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings,
+          settingsLayer,
+          shells: laneFixture.shells,
+          laneServiceLayer: laneFixture.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(laneFixture.shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-two-failures-1"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: run1,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+
+          laneFixture.shells.set(
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Coalesce failures worker",
+              status: "failed",
+              latestRunId: run2,
+            }),
+          );
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:coalesce-two-failures-2"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId: run2,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(laneDispatched);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.lengthOf(laneFixture.launchCalls, 0);
+          assert.lengthOf(laneFixture.dispatches, 1);
+          const dispatch = laneFixture.dispatches[0]!;
+          assert.equal(dispatch.threadId, laneThreadId);
+          assert.include(dispatch.text, `runId: ${String(run2)}`);
+          assert.notInclude(dispatch.text, String(run1));
+          assert.lengthOf(routerCommands, 0);
+          assert.equal(yield* Queue.size(harness.wakes), 0);
+          const lane = yield* BotSupervisionLaneService.BotSupervisionLaneService;
+          const overview = yield* lane.getRouterOverview();
+          assert.isFalse(
+            overview.inboxItems.some(
+              (item) =>
+                item.kind === "lane_attention" &&
+                item.summary.includes("Supervision lane unavailable"),
+            ),
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "keeps a degraded failed-run router wake when the same run settles again during the router shell read",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(WATCHDOG_NOW_MS);
+        const botThreadId = ThreadId.make("bot:late-same-run-degraded");
+        const projectId = ProjectId.make("project:app");
+        const threadId = ThreadId.make("thread:late-same-run-degraded");
+        const laneThreadId = botLaneThreadIdFor(threadId);
+        const runId = RunId.make("run:late-same-run-degraded");
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [botThreadId, makeThreadShell({ id: botThreadId, projectId, title: "Router" })],
+          [
+            threadId,
+            makeThreadShell({
+              id: threadId,
+              projectId,
+              title: "Late same-run degraded worker",
+              status: "failed",
+              latestRunId: runId,
+            }),
+          ],
+          [
+            laneThreadId,
+            makeThreadShell({
+              id: laneThreadId,
+              projectId,
+              title: "Lane: Late same-run degraded worker",
+            }),
+          ],
+        ]);
+        const dispatchSucceedsRef = yield* Ref.make(false);
+        const dispatchAttemptsRef = yield* Ref.make(0);
+        const lane = yield* makeRecordingLaneService(botThreadId, {
+          dispatchSucceedsRef,
+          dispatchAttemptsRef,
+        });
+        const routerShellReadStarted = yield* Deferred.make<void>();
+        const routerShellReadRelease = yield* Deferred.make<void>();
+        let blockRouterShellRead = false;
+        const routerCommands: Array<OrchestrationV2Command> = [];
+        const harness = yield* makeReactorRoutingHarness({
+          settings: {
+            ...DEFAULT_SERVER_SETTINGS,
+            botEnabled: true,
+            botThreadId,
+            botGlobalSupervision: true,
+            botAutoRemediate: true,
+          },
+          shells,
+          laneServiceLayer: lane.layer,
+          onCommand: (command) => {
+            routerCommands.push(command);
+          },
+          getThreadShell: (id) => {
+            if (id === botThreadId && blockRouterShellRead) {
+              blockRouterShellRead = false;
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(routerShellReadStarted, undefined);
+                yield* Deferred.await(routerShellReadRelease);
+                return shells.get(id) ?? null;
+              });
+            }
+            return Effect.succeed(shells.get(id) ?? null);
+          },
+          getShellSnapshot: makeReactorShellSnapshotReader(shells),
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* MilestoneHub.MilestoneHub;
+          const reactor = yield* BotWatchReactor.BotWatchReactor;
+          yield* reactor.start();
+          yield* TestClock.adjust(0);
+          yield* reactor.reconcileWatchedThread(threadId);
+          yield* TestClock.adjust(0);
+          blockRouterShellRead = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust(0);
+          yield* Deferred.await(routerShellReadStarted);
+
+          yield* hub.publish({
+            id: MilestoneId.make("milestone:late-same-run-degraded"),
+            type: "thread.run_settled",
+            occurredAt: NOW_ISO,
+            projectId,
+            threadId,
+            parentThreadId: null,
+            actor: { type: "agent" },
+            isSubagentChild: false,
+            runId,
+            outcome: "failed",
+          });
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          yield* Deferred.succeed(routerShellReadRelease, undefined);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+          yield* TestClock.adjust(0);
+
+          assert.equal(yield* Ref.get(dispatchAttemptsRef), 1);
+          assert.lengthOf(yield* Ref.get(lane.dispatchesRef), 0);
+          assert.lengthOf(routerCommands, 1);
+          assert.equal(routerCommands[0]?.type, "message.dispatch");
+          assert.include(
+            (
+              routerCommands[0] as Extract<
+                OrchestrationV2Command,
+                { readonly type: "message.dispatch" }
+              >
+            ).text,
+            `runId: ${String(runId)}`,
+          );
+        }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

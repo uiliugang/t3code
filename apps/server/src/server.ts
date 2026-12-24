@@ -554,6 +554,10 @@ const layerPullRequestService = PullRequestService.layer.pipe(
   Layer.provide(layerMeituanExternalStatusCache),
 );
 
+const layerPullRequestWatchService = PullRequestWatchService.layer.pipe(
+  Layer.provide(layerPullRequestService),
+);
+
 // Both read the one registry, so a standalone tracker connected in Settings is the same
 // instance the listing reads through.
 const layerIssueService = Layer.merge(IssueService.layer, IssueTrackerConnections.layer).pipe(
@@ -962,6 +966,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provideMerge(BotWatchReactor.layer),
     Layer.provide(BotService.layer),
     Layer.provide(layerBotWatchdogServices),
+    Layer.provide(layerPullRequestWatchService),
+    Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(RuntimeLayer.layerEventSink),
     Layer.provide(IdAllocator.layer),
@@ -975,7 +981,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(BotSweeper.layer),
     Layer.provide(BotService.layer),
     Layer.provide(layerBotWatchdogServices),
-    Layer.provide(PullRequestWatchService.layer),
+    Layer.provide(layerPullRequestWatchService),
     Layer.provide(layerPullRequestService),
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(layerServerEnvironment),

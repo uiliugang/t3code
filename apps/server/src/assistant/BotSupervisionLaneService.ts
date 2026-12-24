@@ -86,6 +86,7 @@ import * as WorkItems from "../work-items/WorkItemService.ts";
 import { BotIssueTriageService, canonicalizeIssueUrl } from "./BotIssueTriageService.ts";
 import { BotLaneStateStore } from "./BotLaneStateStore.ts";
 import { deriveDeliveryAttention } from "./botDeliveryDerivation.ts";
+import { isSettledThreadShell, prFaultCardDedupeKeyPrefixes } from "./botSupervisionReconcile.ts";
 import { resolveBotModelSelection, resolveRuntimeModeForProvider } from "./BotService.ts";
 import { resolveBotWorkspaceDir } from "./botCharter.ts";
 
@@ -181,11 +182,16 @@ interface InboxEntry {
 export interface BotSupervisionLaneDispatchInput {
   readonly targetThreadId: ThreadId;
   readonly text: string;
+  readonly formatEventText?: ((autoRemediate: boolean, targetTitle?: string) => string) | undefined;
   readonly summary: string;
+  readonly formatSummary?: ((targetTitle: string) => string) | undefined;
   readonly outcome: "failed" | "updated" | "completed";
-  /** Defaults to `settings.botAutoRemediate`; an explicit value mirrors the caller's settings read. */
+  /** Effective auto-remediation requires `settings.botAutoRemediate` and this explicit allow. */
   readonly autoRemediate?: boolean | undefined;
+  readonly requiresAutoRemediate?: boolean | undefined;
   readonly completedRun?: { readonly threadId: ThreadId; readonly runId: RunId } | undefined;
+  readonly isStillValid?: ((freshTarget: OrchestrationV2ThreadShell) => boolean) | undefined;
+  readonly verifyBeforeSend?: (() => Effect.Effect<boolean>) | undefined;
 }
 
 export interface BotSupervisionRecordEscalationInput {
@@ -240,7 +246,9 @@ export class BotSupervisionLaneService extends Context.Service<
   BotSupervisionLaneService,
   {
     readonly ensureLane: (
-      input: BotLaneEnsureInput,
+      input: BotLaneEnsureInput & {
+        readonly verifyBeforeSend?: (() => Effect.Effect<boolean>) | undefined;
+      },
     ) => Effect.Effect<BotLaneEnsureResult, BotLaneEnsureError>;
     /** Returns whether the event was actually delivered to the lane (creation included). */
     readonly dispatchToLane: (input: BotSupervisionLaneDispatchInput) => Effect.Effect<boolean>;
@@ -252,7 +260,20 @@ export class BotSupervisionLaneService extends Context.Service<
       readonly summary: string;
     }) => Effect.Effect<void>;
     readonly recordEscalation: (input: BotSupervisionRecordEscalationInput) => Effect.Effect<void>;
+    /**
+     * Records an escalation and synchronously persists the inbox, returning whether the disk
+     * write succeeded. Callers that keep their own dedupe state must only persist it on `true`.
+     */
+    readonly recordEscalationDurable: (
+      input: BotSupervisionRecordEscalationInput,
+    ) => Effect.Effect<boolean>;
     readonly resolveInboxItems: (input: BotSupervisionResolveInboxInput) => Effect.Effect<void>;
+    /** Lists dedupe keys of unresolved inbox entries matching the target thread, kinds, and prefixes. */
+    readonly listUnresolvedInboxDedupeKeys: (input: {
+      readonly targetThreadId: ThreadId;
+      readonly kinds?: ReadonlyArray<BotRouterInboxItemKind> | undefined;
+      readonly dedupeKeyPrefixes?: ReadonlyArray<string> | undefined;
+    }) => Effect.Effect<ReadonlyArray<string>>;
     readonly dismissInboxItem: (itemId: string) => Effect.Effect<BotRouterDismissInboxItemResult>;
     readonly dismissInboxItems: (
       itemIds: ReadonlyArray<string>,
@@ -288,6 +309,18 @@ function isSettledTarget(
     shell.settledOverride === "settled" ||
     (shell.settledOverride !== "active" && shell.settledAt !== null)
   );
+}
+
+function sameLaneModelSelection(
+  left: ModelSelection | null | undefined,
+  right: ModelSelection | null | undefined,
+): boolean {
+  const normalizedLeft = left ?? null;
+  const normalizedRight = right ?? null;
+  if (normalizedLeft === null || normalizedRight === null) {
+    return normalizedLeft === normalizedRight;
+  }
+  return modelSelectionsEqual(normalizedLeft, normalizedRight);
 }
 
 function detailMatchesTerminalPullRequestRefs(
@@ -368,6 +401,7 @@ const make = Effect.gen(function* () {
   // synchronous steps so streamDomainEvents and overview reads never stall behind lane launches.
   const serviceScope = yield* Effect.scope;
   const laneEnsureMutex = yield* Semaphore.make(1);
+  const pendingPreStartHoldResume = new Set<ThreadId>();
   const inboxLoadMutex = yield* Semaphore.make(1);
   const inboxPersistMutex = yield* Semaphore.make(1);
   const lanes = new Map<ThreadId, LaneState>();
@@ -378,6 +412,7 @@ const make = Effect.gen(function* () {
   let inboxPersistDirty = false;
   let inboxPersistRunning = false;
   let inboxMutationSeq = 0;
+  let inboxPersistedSeq = 0;
   let totalBypassedEventCount = 0;
   let totalEscalatedEventCount = 0;
   const pendingLaneSyncs = new Map<ThreadId, ThreadId>();
@@ -450,6 +485,7 @@ const make = Effect.gen(function* () {
         for (const entry of entries) {
           inboxMutationSeq = Math.max(inboxMutationSeq, entry.updatedSeq);
         }
+        inboxPersistedSeq = inboxMutationSeq;
         inboxLoaded = true;
       }),
     );
@@ -457,9 +493,10 @@ const make = Effect.gen(function* () {
 
   const persistInboxNow = Effect.fnUntraced(function* () {
     yield* loadInbox();
-    yield* inboxPersistMutex.withPermit(
+    return yield* inboxPersistMutex.withPermit(
       Effect.gen(function* () {
         const filePath = yield* inboxStatePath();
+        const snapshotSeq = inboxMutationSeq;
         const entries: Array<PersistedInboxEntry> = inbox
           .filter(
             (entry) =>
@@ -483,18 +520,25 @@ const make = Effect.gen(function* () {
             ...(entry.issueCreate === undefined ? {} : { issueCreate: entry.issueCreate }),
             ...(entry.watchdog === undefined ? {} : { watchdog: entry.watchdog }),
           }));
-        yield* writeFileStringAtomically({
+        const written = yield* writeFileStringAtomically({
           filePath,
           contents: `${encodeInboxState({ version: INBOX_STATE_VERSION, entries })}\n`,
         }).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(Path.Path, path),
+          Effect.as(true),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.interrupt
-              : Effect.logWarning("Bot router inbox state write failed", { filePath, cause }),
+              : Effect.logWarning("Bot router inbox state write failed", { filePath, cause }).pipe(
+                  Effect.as(false),
+                ),
           ),
         );
+        if (written) {
+          inboxPersistedSeq = Math.max(inboxPersistedSeq, snapshotSeq);
+        }
+        return written;
       }),
     );
   });
@@ -951,8 +995,9 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     prefix: string,
     build: (commandId: CommandId) => OrchestrationV2ServerCommand,
+    id?: string,
   ) {
-    const suffix = yield* randomId();
+    const suffix = id ?? (yield* randomId());
     return yield* threadManagement.dispatch(build(CommandId.make(`${prefix}:${suffix}`))).pipe(
       Effect.as(true),
       Effect.catchCause((cause) =>
@@ -1074,6 +1119,56 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new BotLaneEnsureError({ reason: "launch_failed", cause })));
   });
 
+  const assertLaneEligible = Effect.fnUntraced(function* (input: {
+    readonly targetThreadId: ThreadId;
+    readonly requiresAutoRemediate?: boolean | undefined;
+    readonly isStillValid?: ((freshTarget: OrchestrationV2ThreadShell) => boolean) | undefined;
+    readonly verifyBeforeSend?: (() => Effect.Effect<boolean>) | undefined;
+  }) {
+    if (input.verifyBeforeSend !== undefined) {
+      const stillValid = yield* input.verifyBeforeSend();
+      if (!stillValid) {
+        return yield* new BotLaneEnsureError({ reason: "unavailable" });
+      }
+    }
+    const freshTarget = yield* readLaneShell(input.targetThreadId);
+    if (freshTarget === null || freshTarget.deletedAt !== null) {
+      return yield* new BotLaneEnsureError({ reason: "not_found" });
+    }
+    if (freshTarget.archivedAt !== null || isSettledThreadShell(freshTarget)) {
+      return yield* new BotLaneEnsureError({ reason: "unavailable" });
+    }
+    const latestSettings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((cause) => new BotLaneEnsureError({ reason: "launch_failed", cause })),
+    );
+    if (!latestSettings.botEnabled || latestSettings.botThreadId === null) {
+      return yield* new BotLaneEnsureError({ reason: "disabled" });
+    }
+    if (!isSupervisedTarget(freshTarget, latestSettings)) {
+      return yield* new BotLaneEnsureError({ reason: "not_supervised" });
+    }
+    if (input.requiresAutoRemediate === true && !latestSettings.botAutoRemediate) {
+      return yield* new BotLaneEnsureError({ reason: "disabled" });
+    }
+    if (input.isStillValid !== undefined && !input.isStillValid(freshTarget)) {
+      return yield* new BotLaneEnsureError({ reason: "unavailable" });
+    }
+    return { freshTarget, latestSettings };
+  });
+
+  const resumeHeldLaneQueue = Effect.fnUntraced(function* (laneThreadId: ThreadId, id?: string) {
+    return yield* dispatchThreadCommand(
+      laneThreadId,
+      "bot-lane-queue-resume",
+      (commandId) => ({
+        type: "queue.resume",
+        commandId,
+        threadId: laneThreadId,
+      }),
+      id,
+    );
+  });
+
   const alignExistingLaneModel = Effect.fnUntraced(function* (input: {
     readonly laneShell: OrchestrationV2ThreadShell;
     readonly botShell: OrchestrationV2ThreadShell;
@@ -1081,6 +1176,9 @@ const make = Effect.gen(function* () {
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly projectId: ProjectId;
     readonly now: number;
+    readonly assertBeforeWrite?:
+      | (() => Effect.Effect<{ readonly latestSettings: ServerSettings }, BotLaneEnsureError>)
+      | undefined;
   }) {
     const { laneShell, botShell, settings, providers, projectId, now } = input;
     const healthySelection: ModelSelection | null = resolveBotModelSelection({
@@ -1090,93 +1188,136 @@ const make = Effect.gen(function* () {
       now,
       preferredSelection: settings.botLaneModelSelection ?? botShell.modelSelection,
     });
-    if (
-      healthySelection === null ||
-      laneShell.activeRunId !== null ||
-      (laneShell.activityRunStatus ?? null) !== null
-    )
-      return;
+    if (healthySelection === null) return { ok: false, shouldResumeHeldQueue: false };
+    if (laneShell.activeRunId !== null || (laneShell.activityRunStatus ?? null) !== null) {
+      return { ok: true, shouldResumeHeldQueue: false };
+    }
     const needsModelSwitch = !modelSelectionsEqual(laneShell.modelSelection, healthySelection);
     let modelSwitched = false;
     if (needsModelSwitch) {
-      modelSwitched = yield* dispatchThreadCommand(laneShell.id, "bot-lane-model", (commandId) => ({
-        type: modelSelectionCommandType(
-          laneShell.providerInstanceId as ProviderInstanceId,
-          healthySelection,
-        ),
-        commandId,
-        threadId: laneShell.id,
-        modelSelection: healthySelection,
-      }));
-      if (!modelSwitched) return;
-      const targetRuntimeMode = resolveRuntimeModeForProvider(
-        laneShell.runtimeMode,
-        providers,
-        healthySelection,
+      const modelCommandId = yield* randomId();
+      if (input.assertBeforeWrite !== undefined) {
+        yield* input.assertBeforeWrite();
+      }
+      modelSwitched = yield* dispatchThreadCommand(
+        laneShell.id,
+        "bot-lane-model",
+        (commandId) => ({
+          type: modelSelectionCommandType(
+            laneShell.providerInstanceId as ProviderInstanceId,
+            healthySelection,
+          ),
+          commandId,
+          threadId: laneShell.id,
+          modelSelection: healthySelection,
+        }),
+        modelCommandId,
       );
-      if (targetRuntimeMode !== laneShell.runtimeMode) {
-        yield* dispatchThreadCommand(laneShell.id, "bot-lane-runtime-mode", (commandId) => ({
+      if (!modelSwitched) return { ok: false, shouldResumeHeldQueue: false };
+    }
+    const runRecords =
+      typeof projections.getThreadRecords === "function"
+        ? yield* projections
+            .getThreadRecords(laneShell.id, ["runs"], {
+              runStatuses: ["queued"],
+              includeLatestExecutedRun: true,
+            })
+            .pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const hasHeldQueuedRun =
+      runRecords !== null &&
+      runRecords.runs.some((run) => run.status === "queued" && run.queueHeld === true);
+    const latestExecuted = runRecords === null ? null : latestExecutedRun(runRecords.runs);
+    const targetRuntimeMode = resolveRuntimeModeForProvider(
+      laneShell.runtimeMode,
+      providers,
+      healthySelection,
+    );
+    if (
+      modelSwitched &&
+      runRecords === null &&
+      laneShell.latestRunId === null &&
+      laneShell.providerInstanceId !== healthySelection.instanceId
+    ) {
+      pendingPreStartHoldResume.add(laneShell.id);
+    }
+    if (targetRuntimeMode !== laneShell.runtimeMode) {
+      const runtimeModeCommandId = yield* randomId();
+      if (input.assertBeforeWrite !== undefined) {
+        yield* input.assertBeforeWrite();
+      }
+      const runtimeModeSwitched = yield* dispatchThreadCommand(
+        laneShell.id,
+        "bot-lane-runtime-mode",
+        (commandId) => ({
           type: "thread.runtime-mode.set",
           commandId,
           threadId: laneShell.id,
           runtimeMode: targetRuntimeMode,
-        }));
-      }
-    }
-    if (typeof projections.getThreadRecords === "function") {
-      const runRecords = yield* projections
-        .getThreadRecords(laneShell.id, ["runs"], {
-          runStatuses: ["queued"],
-          includeLatestExecutedRun: true,
-        })
-        .pipe(Effect.orElseSucceed(() => null));
-      const hasHeldQueuedRun =
-        runRecords !== null &&
-        runRecords.runs.some((run) => run.status === "queued" && run.queueHeld === true);
-      if (hasHeldQueuedRun) {
-        const latestExecuted = latestExecutedRun(runRecords.runs);
-        const canResumeFailureHold =
-          latestExecuted?.status === "failed" &&
-          (modelSwitched || latestExecuted.providerInstanceId !== healthySelection.instanceId);
-        const canResumePreStartProviderHold =
-          latestExecuted === null &&
+        }),
+        runtimeModeCommandId,
+      );
+      if (!runtimeModeSwitched) {
+        if (
           modelSwitched &&
-          laneShell.providerInstanceId !== healthySelection.instanceId;
-        if (canResumeFailureHold || canResumePreStartProviderHold) {
-          yield* dispatchThreadCommand(laneShell.id, "bot-lane-queue-resume", (commandId) => ({
-            type: "queue.resume",
-            commandId,
-            threadId: laneShell.id,
-          }));
+          hasHeldQueuedRun &&
+          latestExecuted === null &&
+          laneShell.providerInstanceId !== healthySelection.instanceId
+        ) {
+          pendingPreStartHoldResume.add(laneShell.id);
         }
+        return { ok: false, shouldResumeHeldQueue: false };
       }
     }
+    if (runRecords === null) {
+      return { ok: true, shouldResumeHeldQueue: false };
+    }
+    if (!hasHeldQueuedRun || latestExecuted !== null) {
+      pendingPreStartHoldResume.delete(laneShell.id);
+    }
+    if (!hasHeldQueuedRun) {
+      return { ok: true, shouldResumeHeldQueue: false };
+    }
+    const canResumeFailureHold =
+      latestExecuted?.status === "failed" &&
+      (modelSwitched || latestExecuted.providerInstanceId !== healthySelection.instanceId);
+    const canResumePreStartProviderHold =
+      latestExecuted === null &&
+      (pendingPreStartHoldResume.has(laneShell.id) ||
+        (modelSwitched && laneShell.providerInstanceId !== healthySelection.instanceId));
+    if (canResumePreStartProviderHold) {
+      pendingPreStartHoldResume.add(laneShell.id);
+    }
+    return {
+      ok: true,
+      shouldResumeHeldQueue: canResumeFailureHold || canResumePreStartProviderHold,
+    };
   });
 
   const ensureLaneInternal = Effect.fn("BotSupervisionLaneService.ensureLaneInternal")(function* (
     input: BotLaneEnsureInput & {
-      readonly sendPromptIfExisting?: boolean;
-      readonly autoRemediate?: boolean;
+      readonly sendPromptIfExisting?: boolean | undefined;
+      readonly autoRemediate?: boolean | undefined;
+      readonly requiresAutoRemediate?: boolean | undefined;
+      readonly isStillValid?: ((freshTarget: OrchestrationV2ThreadShell) => boolean) | undefined;
+      readonly verifyBeforeSend?: (() => Effect.Effect<boolean>) | undefined;
+      readonly buildPrompt?: ((autoRemediate: boolean, targetTitle: string) => string) | undefined;
     },
   ) {
     return yield* laneEnsureMutex.withPermit(
       Effect.gen(function* () {
-        const settings = yield* serverSettings.getSettings.pipe(
-          Effect.mapError((cause) => new BotLaneEnsureError({ reason: "launch_failed", cause })),
-        );
-        if (!settings.botEnabled) {
-          return yield* new BotLaneEnsureError({ reason: "disabled" });
-        }
-        const botThreadId = settings.botThreadId;
+        const initialEligible = yield* assertLaneEligible({
+          targetThreadId: input.targetThreadId,
+          requiresAutoRemediate: input.requiresAutoRemediate,
+          isStillValid: input.isStillValid,
+          ...(input.verifyBeforeSend === undefined
+            ? {}
+            : { verifyBeforeSend: input.verifyBeforeSend }),
+        });
+        const targetShell = initialEligible.freshTarget;
+        const botThreadId = initialEligible.latestSettings.botThreadId;
         if (botThreadId === null) {
-          return yield* new BotLaneEnsureError({ reason: "not_supervised" });
-        }
-        const targetShell = yield* readLaneShell(input.targetThreadId);
-        if (targetShell === null || targetShell.deletedAt !== null) {
-          return yield* new BotLaneEnsureError({ reason: "not_found" });
-        }
-        if (!isSupervisedTarget(targetShell, settings)) {
-          return yield* new BotLaneEnsureError({ reason: "not_supervised" });
+          return yield* new BotLaneEnsureError({ reason: "disabled" });
         }
         const botShell = yield* readLaneShell(botThreadId);
         if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) {
@@ -1215,46 +1356,65 @@ const make = Effect.gen(function* () {
         const providers = yield* providerRegistry.getProviders.pipe(
           Effect.mapError((cause) => new BotLaneEnsureError({ reason: "launch_failed", cause })),
         );
-        const { settings: projectSettings } = resolveProjectSettings(settings, workspace.projectId);
 
         if (!exists) {
+          const now = yield* nowMs();
+          const launchId = yield* randomId();
+          const anchor = yield* laneStore
+            .buildRecoveryAnchor(input.targetThreadId)
+            .pipe(Effect.orElseSucceed(() => null));
+
+          const finalEligible = yield* assertLaneEligible({
+            targetThreadId: input.targetThreadId,
+            requiresAutoRemediate: input.requiresAutoRemediate,
+            isStillValid: input.isStillValid,
+            ...(input.verifyBeforeSend === undefined
+              ? {}
+              : { verifyBeforeSend: input.verifyBeforeSend }),
+          });
+          const freshTarget = finalEligible.freshTarget;
+          const finalSettings = finalEligible.latestSettings;
+          const finalAutoRemediate =
+            finalSettings.botAutoRemediate && (input.autoRemediate ?? true);
+          const prompt =
+            input.buildPrompt === undefined
+              ? input.prompt
+              : input.buildPrompt(finalAutoRemediate, freshTarget.title);
           const modelSelection = resolveBotModelSelection({
-            settings,
+            settings: finalSettings,
             providers,
             projectId: workspace.projectId,
-            now: yield* nowMs(),
-            preferredSelection: settings.botLaneModelSelection ?? botShell.modelSelection,
+            now,
+            preferredSelection: finalSettings.botLaneModelSelection ?? botShell.modelSelection,
           });
           if (modelSelection === null) {
             return yield* new BotLaneEnsureError({ reason: "unavailable" });
           }
+          const { settings: projectSettings } = resolveProjectSettings(
+            finalSettings,
+            workspace.projectId,
+          );
           const runtimeMode = resolveRuntimeModeForProvider(
             projectSettings.defaultRuntimeMode,
             providers,
             modelSelection,
           );
-          const anchor = yield* laneStore
-            .buildRecoveryAnchor(input.targetThreadId)
-            .pipe(Effect.orElseSucceed(() => null));
           // A prompt never replaces the charter: the lane must keep its binding, scope, and
           // recovery anchor before the first instruction it receives.
           const intro = laneIntro({
             targetThreadId: input.targetThreadId,
-            targetTitle: targetShell.title,
+            targetTitle: freshTarget.title,
             anchor,
-            autoRemediate: input.autoRemediate ?? settings.botAutoRemediate,
+            autoRemediate: finalAutoRemediate,
           });
           const text =
-            input.prompt === undefined
-              ? intro
-              : [intro, "", "## Instruction", "", input.prompt].join("\n");
-          const launchId = yield* randomId();
+            prompt === undefined ? intro : [intro, "", "## Instruction", "", prompt].join("\n");
           yield* threadLaunch
             .launch({
               commandId: CommandId.make(`bot-lane-launch:${launchId}`),
               threadId: laneThreadId,
               projectId: workspace.projectId,
-              title: `Lane: ${targetShell.title}`.slice(0, 200),
+              title: `Lane: ${freshTarget.title}`.slice(0, 200),
               titleRenamed: true,
               modelSelection,
               runtimeMode,
@@ -1273,6 +1433,7 @@ const make = Effect.gen(function* () {
                 (cause) => new BotLaneEnsureError({ reason: "launch_failed", cause }),
               ),
             );
+          pendingPreStartHoldResume.delete(laneThreadId);
           yield* dispatchThreadCommand(laneThreadId, "bot-lane-auto-settle", (commandId) => ({
             type: "thread.auto-settle.set",
             commandId,
@@ -1285,52 +1446,142 @@ const make = Effect.gen(function* () {
             laneThreadId,
             created: true,
             lanePath,
-          } satisfies BotLaneEnsureResult;
+            alignedModelSelection: finalSettings.botLaneModelSelection,
+          } satisfies BotLaneEnsureResult & {
+            readonly alignedModelSelection: ModelSelection | null;
+          };
         }
 
+        const assertCurrentEligible = () =>
+          assertLaneEligible({
+            targetThreadId: input.targetThreadId,
+            requiresAutoRemediate: input.requiresAutoRemediate,
+            isStillValid: input.isStillValid,
+            ...(input.verifyBeforeSend === undefined
+              ? {}
+              : { verifyBeforeSend: input.verifyBeforeSend }),
+          });
         if (laneShell.archivedAt !== null) {
-          yield* dispatchThreadCommand(laneThreadId, "bot-lane-unarchive", (commandId) => ({
-            type: "thread.unarchive",
-            commandId,
-            threadId: laneThreadId,
-          }));
+          const unarchiveId = yield* randomId();
+          yield* assertCurrentEligible();
+          yield* dispatchThreadCommand(
+            laneThreadId,
+            "bot-lane-unarchive",
+            (commandId) => ({
+              type: "thread.unarchive",
+              commandId,
+              threadId: laneThreadId,
+            }),
+            unarchiveId,
+          );
         }
         if (laneShell.settledOverride === "settled") {
-          yield* dispatchThreadCommand(laneThreadId, "bot-lane-unsettle", (commandId) => ({
-            type: "thread.unsettle",
-            commandId,
-            threadId: laneThreadId,
-            reason: "user",
-          }));
+          const unsettleId = yield* randomId();
+          yield* assertCurrentEligible();
+          yield* dispatchThreadCommand(
+            laneThreadId,
+            "bot-lane-unsettle",
+            (commandId) => ({
+              type: "thread.unsettle",
+              commandId,
+              threadId: laneThreadId,
+              reason: "user",
+            }),
+            unsettleId,
+          );
         }
-        const expectedTitle = `Lane: ${targetShell.title}`.slice(0, 200);
+        const titleId = yield* randomId();
+        const eligibleForTitle = yield* assertCurrentEligible();
+        const expectedTitle = `Lane: ${eligibleForTitle.freshTarget.title}`.slice(0, 200);
         if (laneShell.title !== expectedTitle) {
-          yield* dispatchThreadCommand(laneThreadId, "bot-lane-title", (commandId) => ({
-            type: "thread.metadata.update",
-            commandId,
-            threadId: laneThreadId,
-            title: expectedTitle,
-          }));
+          yield* dispatchThreadCommand(
+            laneThreadId,
+            "bot-lane-title",
+            (commandId) => ({
+              type: "thread.metadata.update",
+              commandId,
+              threadId: laneThreadId,
+              title: expectedTitle,
+            }),
+            titleId,
+          );
         }
 
-        yield* alignExistingLaneModel({
+        const now = yield* nowMs();
+        const eligibleForFirstAlign = yield* assertCurrentEligible();
+        const firstAlign = yield* alignExistingLaneModel({
           laneShell,
           botShell,
-          settings,
+          settings: eligibleForFirstAlign.latestSettings,
           providers,
           projectId: workspace.projectId,
-          now: yield* nowMs(),
+          now,
+          assertBeforeWrite: assertCurrentEligible,
         });
+        if (!firstAlign.ok) {
+          return yield* new BotLaneEnsureError({ reason: "unavailable" });
+        }
+        let shouldResumeHeldQueue = firstAlign.shouldResumeHeldQueue;
+        let alignedModelSelection = eligibleForFirstAlign.latestSettings.botLaneModelSelection;
+        const afterAlignSettings = (yield* assertCurrentEligible()).latestSettings;
+        if (
+          !sameLaneModelSelection(afterAlignSettings.botLaneModelSelection, alignedModelSelection)
+        ) {
+          const refreshedLaneShell = (yield* readLaneShell(laneThreadId)) ?? laneShell;
+          const eligibleForRealign = yield* assertCurrentEligible();
+          const realign = yield* alignExistingLaneModel({
+            laneShell: refreshedLaneShell,
+            botShell,
+            settings: eligibleForRealign.latestSettings,
+            providers,
+            projectId: workspace.projectId,
+            now,
+            assertBeforeWrite: assertCurrentEligible,
+          });
+          if (!realign.ok) {
+            return yield* new BotLaneEnsureError({ reason: "unavailable" });
+          }
+          shouldResumeHeldQueue = shouldResumeHeldQueue || realign.shouldResumeHeldQueue;
+          alignedModelSelection = eligibleForRealign.latestSettings.botLaneModelSelection;
+        }
 
-        if (input.prompt !== undefined && input.sendPromptIfExisting !== false) {
-          const sendId = yield* randomId();
+        const resumeId = yield* randomId();
+        if (shouldResumeHeldQueue) {
+          const eligibleForResume = yield* assertCurrentEligible();
+          if (
+            !sameLaneModelSelection(
+              eligibleForResume.latestSettings.botLaneModelSelection,
+              alignedModelSelection,
+            )
+          ) {
+            return yield* new BotLaneEnsureError({ reason: "unavailable" });
+          }
+          const resumed = yield* resumeHeldLaneQueue(laneThreadId, resumeId);
+          if (resumed) {
+            pendingPreStartHoldResume.delete(laneThreadId);
+          }
+        }
+        const sendId = yield* randomId();
+        const finalEligible = yield* assertCurrentEligible();
+        const finalSettings = finalEligible.latestSettings;
+        if (!sameLaneModelSelection(finalSettings.botLaneModelSelection, alignedModelSelection)) {
+          return yield* new BotLaneEnsureError({ reason: "unavailable" });
+        }
+        const freshTarget = finalEligible.freshTarget;
+        const finalAutoRemediate = finalSettings.botAutoRemediate && (input.autoRemediate ?? true);
+        const prompt =
+          input.buildPrompt === undefined
+            ? input.prompt
+            : input.buildPrompt(finalAutoRemediate, freshTarget.title);
+
+        if (prompt !== undefined && input.sendPromptIfExisting !== false) {
           yield* threadManagement
             .sendToThread({
               projectId: workspace.projectId,
               threadId: laneThreadId,
               commandId: CommandId.make(`bot-lane-send:${sendId}`),
               messageId: MessageId.make(`bot-lane-msg:${sendId}`),
-              text: input.prompt,
+              text: prompt,
               attachments: [],
               mode: "queue",
               createdBy: "agent",
@@ -1349,15 +1600,49 @@ const make = Effect.gen(function* () {
           laneThreadId,
           created: false,
           lanePath,
-        } satisfies BotLaneEnsureResult;
+          alignedModelSelection,
+        } satisfies BotLaneEnsureResult & {
+          readonly alignedModelSelection: ModelSelection | null;
+        };
       }),
     );
+  });
+
+  const canResumeAlignedLaneQueue = Effect.fnUntraced(function* (
+    targetThreadId: ThreadId,
+    alignedSelection: ModelSelection | null,
+  ) {
+    const latestTargetShell = yield* projections
+      .getThreadShell(targetThreadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (
+      latestTargetShell === null ||
+      latestTargetShell.deletedAt !== null ||
+      latestTargetShell.archivedAt !== null ||
+      isSettledTarget(latestTargetShell)
+    ) {
+      return false;
+    }
+    const latestSettings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (
+      latestSettings === null ||
+      !latestSettings.botEnabled ||
+      latestSettings.botThreadId === null ||
+      !sameLaneModelSelection(latestSettings.botLaneModelSelection, alignedSelection)
+    ) {
+      return false;
+    }
+    return isSupervisedTarget(latestTargetShell, latestSettings);
   });
 
   const ensureLane: BotSupervisionLaneService["Service"]["ensureLane"] = Effect.fn(
     "BotSupervisionLaneService.ensureLane",
   )(function* (input) {
-    return yield* ensureLaneInternal({ ...input, sendPromptIfExisting: true });
+    const { alignedModelSelection: _alignedModelSelection, ...result } = yield* ensureLaneInternal({
+      ...input,
+      sendPromptIfExisting: true,
+    });
+    return result;
   });
 
   const syncLaneModels: BotSupervisionLaneService["Service"]["syncLaneModels"] = Effect.fn(
@@ -1400,14 +1685,22 @@ const make = Effect.gen(function* () {
           ) {
             return;
           }
-          yield* alignExistingLaneModel({
+          const aligned = yield* alignExistingLaneModel({
             laneShell,
             botShell,
             settings,
             providers,
             projectId: botShell.projectId,
             now,
-          });
+          }).pipe(Effect.orElseSucceed(() => ({ ok: false, shouldResumeHeldQueue: false })));
+          if (aligned.ok && aligned.shouldResumeHeldQueue) {
+            if (yield* canResumeAlignedLaneQueue(targetThreadId, settings.botLaneModelSelection)) {
+              const resumed = yield* resumeHeldLaneQueue(laneShell.id);
+              if (resumed) {
+                pendingPreStartHoldResume.delete(laneShell.id);
+              }
+            }
+          }
           return;
         }
         const snapshot = yield* projections
@@ -1434,14 +1727,22 @@ const make = Effect.gen(function* () {
           ) {
             continue;
           }
-          yield* alignExistingLaneModel({
+          const aligned = yield* alignExistingLaneModel({
             laneShell: shell,
             botShell,
             settings,
             providers,
             projectId: botShell.projectId,
             now,
-          });
+          }).pipe(Effect.orElseSucceed(() => ({ ok: false, shouldResumeHeldQueue: false })));
+          if (aligned.ok && aligned.shouldResumeHeldQueue) {
+            if (yield* canResumeAlignedLaneQueue(targetId, settings.botLaneModelSelection)) {
+              const resumed = yield* resumeHeldLaneQueue(shell.id);
+              if (resumed) {
+                pendingPreStartHoldResume.delete(shell.id);
+              }
+            }
+          }
         }
       }),
     );
@@ -1473,23 +1774,35 @@ const make = Effect.gen(function* () {
 
     const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
     if (settings === null) return false;
-    const autoRemediate = input.autoRemediate ?? settings.botAutoRemediate;
 
-    const eventText = laneEventText({
-      targetThreadId,
-      targetTitle: shell.title,
-      summary: input.summary,
-      outcome: input.outcome,
-      text: input.text,
-      autoRemediate,
-    });
+    const resolvedEventText = (autoRemediate: boolean, targetTitle?: string): string =>
+      input.formatEventText === undefined
+        ? input.text
+        : input.formatEventText(autoRemediate, targetTitle);
+    const resolvedSummary = (targetTitle: string): string =>
+      input.formatSummary === undefined ? input.summary : input.formatSummary(targetTitle);
+
     // A launch delivers the event as its single initial message; an existing lane gets a queued
     // follow-up instead. This keeps lazy creation to exactly one LLM run.
+    let promptedTargetTitle: string | undefined;
     const ensured = yield* ensureLaneInternal({
       targetThreadId,
-      prompt: eventText,
+      buildPrompt: (autoRemediate, targetTitle) => {
+        promptedTargetTitle = targetTitle;
+        return laneEventText({
+          targetThreadId,
+          targetTitle,
+          summary: resolvedSummary(targetTitle),
+          outcome: input.outcome,
+          text: resolvedEventText(autoRemediate, targetTitle),
+          autoRemediate,
+        });
+      },
       sendPromptIfExisting: false,
-      autoRemediate,
+      autoRemediate: input.autoRemediate,
+      requiresAutoRemediate: input.requiresAutoRemediate,
+      isStillValid: input.isStillValid,
+      ...(input.verifyBeforeSend === undefined ? {} : { verifyBeforeSend: input.verifyBeforeSend }),
     }).pipe(
       Effect.catch((error) =>
         Effect.logWarning("Bot supervision lane ensure failed", {
@@ -1502,10 +1815,11 @@ const make = Effect.gen(function* () {
 
     if (ensured.created) {
       // The event rode along with lane creation.
+      const createdTargetTitle = promptedTargetTitle ?? shell.title;
       yield* bumpBypassed({
         targetThreadId,
-        targetTitle: shell.title,
-        summary: input.summary,
+        targetTitle: createdTargetTitle,
+        summary: resolvedSummary(createdTargetTitle),
       });
       yield* resolveInboxItems({
         targetThreadId,
@@ -1515,18 +1829,34 @@ const make = Effect.gen(function* () {
       return true;
     }
 
+    const sendId = yield* randomId();
+    const finalEligible = yield* assertLaneEligible({
+      targetThreadId,
+      requiresAutoRemediate: input.requiresAutoRemediate,
+      isStillValid: input.isStillValid,
+      ...(input.verifyBeforeSend === undefined ? {} : { verifyBeforeSend: input.verifyBeforeSend }),
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (finalEligible === null) return false;
+    const freshTarget = finalEligible.freshTarget;
+    const finalSettings = finalEligible.latestSettings;
+    if (
+      !sameLaneModelSelection(finalSettings.botLaneModelSelection, ensured.alignedModelSelection)
+    ) {
+      return false;
+    }
+    const finalAutoRemediate = finalSettings.botAutoRemediate && (input.autoRemediate ?? true);
+    const finalSummary = resolvedSummary(freshTarget.title);
     // The lane is a persistent session; the recovery anchor is delivered on creation and after
     // compaction/watchdog recovery, never repeated on routine follow-ups.
     const text = dispatchText({
       targetThreadId,
-      targetTitle: shell.title,
-      summary: input.summary,
+      targetTitle: freshTarget.title,
+      summary: finalSummary,
       outcome: input.outcome,
-      text: input.text,
+      text: resolvedEventText(finalAutoRemediate, freshTarget.title),
       anchor: null,
-      autoRemediate,
+      autoRemediate: finalAutoRemediate,
     });
-    const sendId = yield* randomId();
     return yield* threadManagement
       .sendToThread({
         projectId: ensured.projectId,
@@ -1541,7 +1871,7 @@ const make = Effect.gen(function* () {
             ...(input.completedRun === undefined ? {} : { completedRuns: [input.completedRun] }),
           },
           outcome: input.outcome,
-          summary: TrimmedNonEmptyString.make(truncate(input.summary, 280)),
+          summary: TrimmedNonEmptyString.make(truncate(finalSummary, 280)),
         },
         mode: "queue",
         createdBy: "agent",
@@ -1562,8 +1892,8 @@ const make = Effect.gen(function* () {
           delivered
             ? bumpBypassed({
                 targetThreadId,
-                targetTitle: shell.title,
-                summary: input.summary,
+                targetTitle: freshTarget.title,
+                summary: finalSummary,
               }).pipe(
                 Effect.andThen(
                   resolveInboxItems({
@@ -1632,15 +1962,15 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const recordEscalation: BotSupervisionLaneService["Service"]["recordEscalation"] = Effect.fn(
-    "BotSupervisionLaneService.recordEscalation",
-  )(function* (input) {
+  const recordEscalationInMemory = Effect.fnUntraced(function* (
+    input: BotSupervisionRecordEscalationInput,
+  ) {
     const targetThreadId = targetThreadIdOf(input.targetThreadId);
     // Approvals and questions are derived live from pending runtime requests; this call only
     // signals connected clients to refresh the Router overview.
     if (input.kind === "approval" || input.kind === "user_input") {
       yield* notifyOverviewChanged;
-      return;
+      return { kind: "notification_only" as const };
     }
     yield* loadInbox();
     const atMs = yield* nowMs();
@@ -1694,12 +2024,53 @@ const make = Effect.gen(function* () {
       trimInbox();
       return state.laneThreadId;
     });
-    if (syncLaneThreadId === null) return;
+    if (syncLaneThreadId === null) return { kind: "unchanged" as const };
     yield* notifyOverviewChanged;
+    return {
+      kind: "changed" as const,
+      targetThreadId,
+      laneThreadId: syncLaneThreadId,
+    };
+  });
+
+  const recordEscalation: BotSupervisionLaneService["Service"]["recordEscalation"] = Effect.fn(
+    "BotSupervisionLaneService.recordEscalation",
+  )(function* (input) {
+    const result = yield* recordEscalationInMemory(input);
+    if (result.kind !== "changed") return;
     yield* schedulePersistInbox();
     // A milestone or escalation is worth flushing so a later recovery anchor sees it.
-    yield* scheduleLaneSync(targetThreadId, syncLaneThreadId);
+    yield* scheduleLaneSync(result.targetThreadId, result.laneThreadId);
   });
+
+  const recordEscalationDurable: BotSupervisionLaneService["Service"]["recordEscalationDurable"] =
+    Effect.fn("BotSupervisionLaneService.recordEscalationDurable")(function* (input) {
+      const result = yield* recordEscalationInMemory(input);
+      if (result.kind === "notification_only") return true;
+      if (result.kind === "unchanged") {
+        if (inboxPersistedSeq >= inboxMutationSeq) return true;
+        return yield* persistInboxNow().pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Bot router inbox durable persist failed", { cause }).pipe(
+                  Effect.as(false),
+                ),
+          ),
+        );
+      }
+      // A milestone or escalation is worth flushing so a later recovery anchor sees it.
+      yield* scheduleLaneSync(result.targetThreadId, result.laneThreadId);
+      return yield* persistInboxNow().pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Bot router inbox durable persist failed", { cause }).pipe(
+                Effect.as(false),
+              ),
+        ),
+      );
+    });
 
   const rememberLaneEscalation = (key: string, token: string) => {
     lastEscalatedByKey.delete(key);
@@ -1832,6 +2203,7 @@ const make = Effect.gen(function* () {
         yield* resolveInboxItems({
           targetThreadId,
           kinds: ["lane_attention"],
+          excludeDedupeKeyPrefixes: prFaultCardDedupeKeyPrefixes(targetThreadId),
         });
         yield* recordEscalation({
           kind: "milestone_ready",
@@ -1985,6 +2357,22 @@ const make = Effect.gen(function* () {
     yield* notifyOverviewChanged;
     yield* schedulePersistInbox();
   });
+
+  const listUnresolvedInboxDedupeKeys: BotSupervisionLaneService["Service"]["listUnresolvedInboxDedupeKeys"] =
+    Effect.fn("BotSupervisionLaneService.listUnresolvedInboxDedupeKeys")(function* (input) {
+      const targetThreadId = targetThreadIdOf(input.targetThreadId);
+      yield* loadInbox();
+      return inbox
+        .filter(
+          (entry) =>
+            entry.resolvedAtMs === null &&
+            entry.targetThreadId === targetThreadId &&
+            (input.kinds === undefined || input.kinds.includes(entry.kind)) &&
+            (input.dedupeKeyPrefixes === undefined ||
+              input.dedupeKeyPrefixes.some((prefix) => entry.dedupeKey.startsWith(prefix))),
+        )
+        .map((entry) => entry.dedupeKey);
+    });
 
   const dismissInboxItem: BotSupervisionLaneService["Service"]["dismissInboxItem"] = Effect.fn(
     "BotSupervisionLaneService.dismissInboxItem",
@@ -2629,7 +3017,9 @@ const make = Effect.gen(function* () {
     escalateFromLane,
     recordBypassedEvent,
     recordEscalation,
+    recordEscalationDurable,
     resolveInboxItems,
+    listUnresolvedInboxDedupeKeys,
     dismissInboxItem,
     dismissInboxItems,
     getRouterOverview,

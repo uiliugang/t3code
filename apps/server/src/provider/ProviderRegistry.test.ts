@@ -467,6 +467,20 @@ function makeMutableServerSettingsService(
           yield* PubSub.publish(changes, next);
           return next;
         }),
+      updateBotSupervisionLists: (mutate) =>
+        Effect.gen(function* () {
+          const current = yield* Ref.get(settingsRef);
+          const patch = mutate({
+            botWatchedThreadIds: current.botWatchedThreadIds,
+            botExcludedThreadIds: current.botExcludedThreadIds,
+          });
+          if (patch === null) return current;
+          const next = applyServerSettingsPatch(current, patch);
+          encodeServerSettings(next);
+          yield* Ref.set(settingsRef, next);
+          yield* PubSub.publish(changes, next);
+          return next;
+        }),
       updateProviderInstance: (mutation, patch = {}) =>
         Effect.gen(function* () {
           const current = yield* Ref.get(settingsRef);
