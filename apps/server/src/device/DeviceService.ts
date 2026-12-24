@@ -1126,7 +1126,6 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             })),
           ),
         );
-        state = yield* refresh(ready);
         const bootedPlatform = device.platform;
         const status = state.hostStatuses[host.id];
         // Retained entries predate the boot, so only a complete listing confirms the booted device.
