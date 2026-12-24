@@ -147,8 +147,31 @@ const decodeCleanupPreparation = Schema.decodeUnknownEffect(
     }),
   ),
 );
-const decodeCleanupThread = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(OrchestrationV2AppThreadJson),
+// Decode only the fields cleanup and branch protection read, avoiding full thread/PR validation.
+const CleanupThreadSchema = OrchestrationV2AppThreadJson.mapFields(
+  ({ id, projectId, title, branch, worktreePath, lineage, linkOrigin, workspace }) => ({
+    id,
+    projectId,
+    title,
+    branch,
+    worktreePath,
+    archivedAt: Schema.NullOr(Schema.String),
+    deletedAt: Schema.NullOr(Schema.String),
+    lineage,
+    linkOrigin,
+    workspace,
+  }),
+);
+const CleanupBranchProtectionThreadSchema = OrchestrationV2AppThreadJson.mapFields(
+  ({ id, branch, workspace }) => ({
+    id,
+    branch,
+    workspace,
+  }),
+);
+const decodeCleanupThread = Schema.decodeUnknownEffect(Schema.fromJsonString(CleanupThreadSchema));
+const decodeBranchProtectionThread = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(CleanupBranchProtectionThreadSchema),
 );
 const decodeCleanupSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
@@ -6315,7 +6338,9 @@ const make = Effect.gen(function* () {
           const liveThreadIds = new Set<string>(liveThreads.map((thread) => thread.id));
           for (const row of liveRows) {
             if (typeof row.payload_json !== "string") continue;
-            const decoded = yield* decodeCleanupThread(row.payload_json).pipe(Effect.option);
+            const decoded = yield* decodeBranchProtectionThread(row.payload_json).pipe(
+              Effect.option,
+            );
             if (Option.isNone(decoded)) continue;
             const thread = decoded.value;
             liveThreadIds.add(thread.id);
