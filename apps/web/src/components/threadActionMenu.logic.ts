@@ -11,6 +11,7 @@ export type ThreadActionMenuId =
   | "popout"
   | "new-thread-on-branch"
   | "turn-into-project"
+  | "change-scratch-tags"
   | "project-settings"
   | "pin"
   | "unpin"
@@ -140,6 +141,8 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Scratch threads (0 bound repositories) support manual tag assignment. */
+  readonly canChangeScratchTags?: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
   readonly shortcutLabel?: (command: KeybindingCommand) => string | null;
   /** Bot supervision state for eligible top-level non-archived threads. */
@@ -461,6 +464,14 @@ export function buildSidebarThreadMenuItems(
             id: "move-workspace" as const,
             label: t("Move to project…"),
             disabled: state.isRunning,
+          },
+        ]
+      : []),
+    ...(state.canChangeScratchTags
+      ? [
+          {
+            id: "change-scratch-tags" as const,
+            label: resolve(msg("Change tags…")),
           },
         ]
       : []),

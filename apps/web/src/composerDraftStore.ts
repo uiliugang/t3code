@@ -35,6 +35,7 @@ import {
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
   RuntimeMode,
+  TagId,
   ThreadContextRecord,
   EnvironmentContextRecord,
   type ServerProvider,
@@ -493,6 +494,8 @@ const PersistedDraftThreadState = Schema.Struct({
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Explicit per-draft Bot supervision override; absent inherits the environment default. */
   botSupervision: Schema.optionalKey(Schema.Boolean),
+  /** Initial manual scratch tags when a scratch thread is opened from a `#tag +` entry point. */
+  initialScratchTagIds: Schema.optionalKey(Schema.Array(TagId)),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -605,6 +608,8 @@ export interface DraftSessionState {
   worktreeRepositories?: ReadonlyArray<string>;
   /** Explicit Bot supervision for the new thread; absent inherits the environment default. */
   botSupervision?: boolean;
+  /** Initial manual scratch tags when starting a 0-repo draft from `#tag +`. */
+  initialScratchTagIds?: readonly TagId[];
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -689,6 +694,7 @@ interface ComposerDraftStoreState {
       groupTitle?: string | null;
       /** `null` clears the override back to the environment default. */
       botSupervision?: boolean | null;
+      initialScratchTagIds?: readonly TagId[] | null;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -731,6 +737,7 @@ interface ComposerDraftStoreState {
       worktreeRepositories?: ReadonlyArray<string> | null;
       /** `null` clears the override back to the environment default. */
       botSupervision?: boolean | null;
+      initialScratchTagIds?: readonly TagId[] | null;
     },
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
@@ -1833,6 +1840,22 @@ function normalizeSelectedProjectIds(
   return ids.length >= 2 ? ids : undefined;
 }
 
+function tagIdsEqual(
+  left: readonly TagId[] | undefined,
+  right: readonly TagId[] | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((id, index) => id === right[index]);
+}
+
+function normalizeInitialScratchTagIds(
+  value: readonly TagId[] | null | undefined,
+): readonly TagId[] | undefined {
+  const ids = value ? [...new Set(value)] : [];
+  return ids.length > 0 ? ids : undefined;
+}
+
 function createDraftThreadState(
   projectRef: ScopedProjectRef,
   threadId: ThreadId,
@@ -1854,6 +1877,7 @@ function createDraftThreadState(
     selectedProjectIds?: readonly ProjectId[] | null;
     groupTitle?: string | null;
     botSupervision?: boolean | null;
+    initialScratchTagIds?: readonly TagId[] | null;
   },
 ): DraftThreadState {
   const environmentChanged =
@@ -1907,6 +1931,13 @@ function createDraftThreadState(
         ? undefined
         : existingThread?.botSupervision
       : (options.botSupervision ?? undefined);
+  const nextInitialScratchTagIds = nextSelectedProjectIds
+    ? undefined
+    : options?.initialScratchTagIds !== undefined
+      ? normalizeInitialScratchTagIds(options.initialScratchTagIds)
+      : projectChanged
+        ? undefined
+        : existingThread?.initialScratchTagIds;
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1945,6 +1976,7 @@ function createDraftThreadState(
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
     ...(nextBotSupervision !== undefined ? { botSupervision: nextBotSupervision } : {}),
+    ...(nextInitialScratchTagIds ? { initialScratchTagIds: nextInitialScratchTagIds } : {}),
     promotedTo: null,
   };
 }
@@ -2011,6 +2043,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     left.botSupervision === right.botSupervision &&
+    tagIdsEqual(left.initialScratchTagIds, right.initialScratchTagIds) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2175,6 +2208,13 @@ function normalizePersistedDraftThreads(
           : candidateDraftThread.botSupervision === false
             ? false
             : undefined;
+      const initialScratchTagIds = Array.isArray(candidateDraftThread.initialScratchTagIds)
+        ? normalizeInitialScratchTagIds(
+            candidateDraftThread.initialScratchTagIds.flatMap((id) =>
+              typeof id === "string" && id.length > 0 ? [TagId.make(id)] : [],
+            ),
+          )
+        : undefined;
       draftThreadsByThreadKey[threadKey] = {
         threadId,
         environmentId: normalizedEnvironmentId,
@@ -2224,6 +2264,7 @@ function normalizePersistedDraftThreads(
             }
           : {}),
         ...(botSupervision !== undefined ? { botSupervision } : {}),
+        ...(initialScratchTagIds ? { initialScratchTagIds } : {}),
         promotedTo,
       };
     }
@@ -3088,6 +3129,10 @@ function toHydratedDraftThreadState(
     ...(persistedDraftThread.botSupervision !== undefined
       ? { botSupervision: persistedDraftThread.botSupervision }
       : {}),
+    ...(persistedDraftThread.initialScratchTagIds &&
+    persistedDraftThread.initialScratchTagIds.length > 0
+      ? { initialScratchTagIds: persistedDraftThread.initialScratchTagIds }
+      : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
           persistedDraftThread.promotedTo.environmentId as EnvironmentId,
@@ -3377,6 +3422,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ? undefined
                   : existing.botSupervision
                 : (options.botSupervision ?? undefined);
+            const nextInitialScratchTagIds = nextSelectedProjectIds
+              ? undefined
+              : options.initialScratchTagIds !== undefined
+                ? normalizeInitialScratchTagIds(options.initialScratchTagIds)
+                : projectChanged
+                  ? undefined
+                  : existing.initialScratchTagIds;
             const nextDraftThread: DraftThreadState = {
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
@@ -3411,6 +3463,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
               ...(nextBotSupervision !== undefined ? { botSupervision: nextBotSupervision } : {}),
+              ...(nextInitialScratchTagIds
+                ? { initialScratchTagIds: nextInitialScratchTagIds }
+                : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -3438,6 +3493,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 existing.worktreeRepositories,
               ) &&
               nextDraftThread.botSupervision === existing.botSupervision &&
+              tagIdsEqual(nextDraftThread.initialScratchTagIds, existing.initialScratchTagIds) &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;

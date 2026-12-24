@@ -1,0 +1,222 @@
+import "~/index.css";
+import {
+  buildSidebarGroupedSections,
+  computeScratchTagDropUpdate,
+  TAG_GROUP_PREVIEW_COUNT,
+} from "@t3tools/client-runtime/state/sidebar-tag-projection";
+import { deriveMergedTagRegistry } from "@t3tools/client-runtime/state/tags";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  RunId,
+  SourceControlProviderKind,
+  TagId,
+  ThreadId,
+  type TagEntity,
+} from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../test/render";
+import { SidebarTagGroupHeader } from "./sidebar/SidebarTagGroupHeader";
+import { ScratchThreadTagDialog } from "./ScratchThreadTagDialog";
+
+const ENV_A = EnvironmentId.make("env-a");
+const TAG_A = TagId.make("11111111-1111-4111-8111-111111111111");
+const TAG_B = TagId.make("22222222-2222-4222-8222-222222222222");
+const TAG_C = TagId.make("33333333-3333-4333-8333-333333333333");
+const NOW = IsoDateTime.make("2026-12-24T00:00:00.000Z");
+
+const TAGS: TagEntity[] = [
+  {
+    id: TAG_A,
+    name: "Alpha",
+    normalizedName: "alpha",
+    color: "blue",
+    sortOrder: 0,
+    pinnedAt: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    updatedByEnvironmentId: ENV_A,
+    deletedAt: null,
+    mergedIntoTagId: null,
+  },
+  {
+    id: TAG_B,
+    name: "Beta",
+    normalizedName: "beta",
+    color: "emerald",
+    sortOrder: 1,
+    pinnedAt: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    updatedByEnvironmentId: ENV_A,
+    deletedAt: null,
+    mergedIntoTagId: null,
+  },
+  {
+    id: TAG_C,
+    name: "PinnedEmpty",
+    normalizedName: "pinnedempty",
+    color: "amber",
+    sortOrder: 2,
+    pinnedAt: NOW,
+    createdAt: NOW,
+    updatedAt: NOW,
+    updatedByEnvironmentId: ENV_A,
+    deletedAt: null,
+    mergedIntoTagId: null,
+  },
+];
+
+const tagRegistry = deriveMergedTagRegistry([
+  {
+    tags: TAGS,
+    repositoryTags: [
+      {
+        repositoryKey: "repo:shared",
+        tagId: TAG_A,
+        updatedAt: NOW,
+        updatedByEnvironmentId: ENV_A,
+        deletedAt: null,
+      },
+      {
+        repositoryKey: "repo:shared",
+        tagId: TAG_B,
+        updatedAt: NOW,
+        updatedByEnvironmentId: ENV_A,
+        deletedAt: null,
+      },
+    ],
+  },
+]);
+
+describe("Sidebar tag grouping integration", () => {
+  it("dedupes unread/attention counts across multi-homed occurrences, keeps pinned empty tags, and switches to single-home", () => {
+    const project = {
+      environmentId: ENV_A,
+      id: ProjectId.make("p1"),
+      title: "shared-repo",
+      workspaceRoot: "/work/shared",
+      repositoryIdentity: {
+        canonicalKey: "repo:shared",
+        locator: { source: "git-remote" as const, remoteName: "origin", remoteUrl: "repo:shared" },
+        name: "shared-repo",
+        provider: SourceControlProviderKind.make("github"),
+        displayName: "shared-repo",
+        rootPath: "/work/shared",
+      },
+    };
+    const thread = {
+      environmentId: ENV_A,
+      id: ThreadId.make("t1"),
+      projectId: project.id,
+      updatedAt: NOW,
+      latestUserMessageAt: NOW,
+      latestRun: {
+        runId: RunId.make("r1"),
+        status: "completed" as const,
+        requestedAt: NOW,
+        startedAt: NOW,
+        completedAt: NOW,
+        assistantMessageId: null,
+      },
+      runtime: null,
+      hasPendingApprovals: true,
+      hasPendingUserInput: false,
+      pendingSubagentRequest: null,
+      pendingGuestMessageCount: 0,
+      blockedOnThreadWait: false,
+      connectionPhase: "connected" as const,
+      remoteWorking: false,
+      pendingBackgroundTasks: [],
+      lastVisitedAt: null,
+    };
+
+    const multi = buildSidebarGroupedSections({
+      threads: [thread],
+      projects: [project],
+      tagRegistry,
+      groupBy: "tag",
+      membershipMode: "multi",
+      isUnread: () => true,
+    });
+
+    expect(multi.sections.map((section) => section.tagId)).toEqual([TAG_C, TAG_A, TAG_B]);
+    expect(multi.visibleOccurrences).toHaveLength(2);
+    expect(multi.visibleOccurrences[0]!.occurrenceKey).not.toBe(
+      multi.visibleOccurrences[1]!.occurrenceKey,
+    );
+    expect(multi.dedupedUnreadCount).toBe(1);
+    expect(multi.dedupedAttentionCount).toBe(1);
+
+    const single = buildSidebarGroupedSections({
+      threads: [thread],
+      projects: [project],
+      tagRegistry,
+      groupBy: "tag",
+      membershipMode: "single",
+      isUnread: () => true,
+    });
+    expect(single.visibleOccurrences).toHaveLength(1);
+    expect(single.visibleOccurrences[0]!.primaryTagId).toBe(TAG_A);
+    expect(single.visibleOccurrences[0]!.secondaryTagIds).toEqual([TAG_B]);
+    expect(TAG_GROUP_PREVIEW_COUNT).toBe(20);
+  });
+
+  it("applies replace-source semantics on scratch thread drops", () => {
+    expect(computeScratchTagDropUpdate([TAG_A, TAG_B], TAG_A, TAG_C)).toEqual([TAG_C, TAG_B]);
+    expect(computeScratchTagDropUpdate([TAG_A, TAG_B], TAG_A, null)).toEqual([TAG_B]);
+    expect(computeScratchTagDropUpdate([], null, TAG_C)).toEqual([TAG_C]);
+  });
+
+  it("renders tag header with pin, count, status dot, and opens #tagA + entry", async () => {
+    const onNewThread = vi.fn();
+    await using screen = await render(
+      <ul>
+        <SidebarTagGroupHeader
+          groupKey={`tag:${TAG_C}`}
+          kind="tag"
+          tagId={TAG_C}
+          tag={TAGS[2]!}
+          repositoryKey={null}
+          label="PinnedEmpty"
+          pinned
+          collapsed={false}
+          totalCount={0}
+          dot="attention"
+          onToggle={() => {}}
+          onNewThread={onNewThread}
+        />
+      </ul>,
+    );
+
+    await expect.element(page.getByText("#PinnedEmpty")).toBeVisible();
+    await expect.element(page.getByTestId("sidebar-tag-group-count")).toHaveTextContent("0");
+    await expect
+      .element(page.getByTestId("sidebar-tag-group-dot"))
+      .toHaveAttribute("data-dot-kind", "attention");
+    await userEvent.click(page.getByRole("button", { name: "New thread in #PinnedEmpty" }));
+    expect(onNewThread).toHaveBeenCalledWith(TAG_C, null);
+    void screen;
+  });
+
+  it("allows multi-selecting or clearing tags in ScratchThreadTagDialog", async () => {
+    const onSave = vi.fn();
+    await using screen = await render(
+      <ScratchThreadTagDialog
+        open
+        initialTagIds={[TAG_A]}
+        availableTags={TAGS}
+        onOpenChange={() => {}}
+        onSave={onSave}
+      />,
+    );
+
+    await userEvent.click(page.getByRole("option", { name: "#Beta" }));
+    await userEvent.click(page.getByRole("button", { name: "Save tags" }));
+    expect(onSave).toHaveBeenCalledWith([TAG_A, TAG_B]);
+    void screen;
+  });
+});

@@ -19,9 +19,11 @@ import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import {
   DndContext,
+  pointerWithin,
   useSensor,
   useSensors,
   type AutoScrollOptions,
+  type CollisionDetection,
   type DragEndEvent,
   type DragOverEvent,
   type DragStartEvent,
@@ -78,8 +80,15 @@ import {
   AuthSettingsWriteScope,
   type ContextMenuSource,
   type ScopedThreadRef,
+  type TagEntity,
+  type TagId,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  buildSidebarGroupedSections,
+  computeScratchTagDropUpdate,
+} from "@t3tools/client-runtime/state/sidebar-tag-projection";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
@@ -138,6 +147,15 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
+import { useMergedTagRegistry, useTagActions } from "../state/tags";
+import { RepositoryScopePicker } from "./RepositoryScopePicker";
+import { ScratchThreadTagDialog, TagEditDialog } from "./ScratchThreadTagDialog";
+import { SidebarViewOptionsMenu } from "./sidebar/SidebarViewOptionsMenu";
+import {
+  SidebarTagGroupHeader,
+  TAG_GROUP_DROP_PREFIX,
+  tagGroupRowId,
+} from "./sidebar/SidebarTagGroupHeader";
 import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
@@ -234,6 +252,7 @@ import {
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   shouldNavigateAfterThreadPark,
+  resolveThreadLastVisitedAt,
   sidebarListItemId,
   sidebarThreadKeyAtY,
   useSnoozeWakeClock,
@@ -435,6 +454,9 @@ const REVEAL_ROW_CLASS_NAME =
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
 const WORKING_SHELF_EXPANDED_KEY = "t3code:sidebar:working-expanded";
+const COLLAPSED_TAG_GROUPS_KEY = "t3code:sidebar:collapsed-tag-groups";
+const COLLAPSED_TAG_GROUPS_SCHEMA = Schema.Array(Schema.String);
+const EMPTY_COLLAPSED_TAG_GROUPS: readonly string[] = [];
 
 const inboxReturns = createInboxReturnTracker();
 const sortSettled = createMemoizedSettledThreadSorter<EnvironmentThreadShell>();
@@ -516,6 +538,8 @@ function useSidebarThreads(input: {
   readonly folderGroups: readonly SidebarProjectSnapshot[] | null;
   // Keeps folders with no active threads, so a project the user filtered to or pinned can start one.
   readonly keepEmptyFolders: (group: SidebarProjectSnapshot) => boolean;
+  // When true, disables the Working shelf (used for Tag / Repository grouped views).
+  readonly disableWorkingShelf?: boolean;
 }) {
   const {
     projectScopeKey,
@@ -529,11 +553,14 @@ function useSidebarThreads(input: {
     departingThreadKey,
     folderGroups,
     keepEmptyFolders: keepEmpty,
+    disableWorkingShelf = false,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
-  // Folders already separate the work, so boring mode has no Working shelf.
+  // Grouped views already separate active work, so only flat mode shows the Working shelf.
   const workingShelfEnabled =
-    useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
+    useClientSettings((s) => s.sidebarWorkingShelfEnabled) &&
+    folderGroups === null &&
+    !disableWorkingShelf;
   const inboxReturnsVersion = useSyncExternalStore(
     inboxReturns.subscribe,
     inboxReturns.getSnapshot,
@@ -1139,7 +1166,52 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
     },
   });
-  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const sidebarGroupBy = useClientSettings((settings) => settings.sidebarGroupBy);
+  const sidebarTagMembershipMode = useClientSettings(
+    (settings) => settings.sidebarTagMembershipMode,
+  );
+  const isTagGrouped = sidebarGroupBy !== "none";
+  const tagRegistry = useMergedTagRegistry();
+  const { updateTag, deleteTag, setScratchThreadTags } = useTagActions();
+  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const [collapsedTagGroupKeysList, setCollapsedTagGroupKeysList] = useLocalStorage(
+    COLLAPSED_TAG_GROUPS_KEY,
+    EMPTY_COLLAPSED_TAG_GROUPS,
+    COLLAPSED_TAG_GROUPS_SCHEMA,
+  );
+  const collapsedTagGroupKeys = new Set(collapsedTagGroupKeysList);
+  const toggleTagGroup = (groupKey: string) => {
+    setCollapsedTagGroupKeysList((current) =>
+      current.includes(groupKey)
+        ? current.filter((key) => key !== groupKey)
+        : [...current, groupKey],
+    );
+  };
+  const [showAllTagGroupKeys, setShowAllTagGroupKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const toggleTagGroupShowAll = (groupKey: string) => {
+    setShowAllTagGroupKeys((current) => {
+      const next = new Set(current);
+      if (!next.delete(groupKey)) next.add(groupKey);
+      return next;
+    });
+  };
+  const [repoPickerState, setRepoPickerState] = useState<{
+    readonly open: boolean;
+    readonly initialTagFilter: TagId | null;
+  }>({ open: false, initialTagFilter: null });
+  const [scratchTagDialogState, setScratchTagDialogState] = useState<{
+    readonly open: boolean;
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly initialTagIds: ReadonlyArray<TagId>;
+  } | null>(null);
+  const [editingTagState, setEditingTagState] = useState<{
+    readonly open: boolean;
+    readonly tag: TagEntity | null;
+  }>({ open: false, tag: null });
+  const [tagMutationPending, setTagMutationPending] = useState(false);
   const manualProjectOrder = useClientSettings(
     (settings) => settings.sidebarProjectSortOrder === "manual",
   );
@@ -1631,20 +1703,37 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
-    folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
-        ? // An archived project keeps a folder for its active threads, below the rest.
-          [
-            ...scopeGroups.filter((group) => !hiddenBotProjectGroupKeys.has(group.projectKey)),
-            ...projectGroups.filter(
-              (project) => project.archived && !hiddenBotProjectGroupKeys.has(project.projectKey),
-            ),
-          ]
-        : scopedProjectGroups
-      : null,
+    folderGroups: null,
+    disableWorkingShelf: isTagGrouped,
     keepEmptyFolders: (group) =>
       scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
+
+  const groupedProjection = isTagGrouped
+    ? buildSidebarGroupedSections({
+        threads: activeThreads,
+        projects,
+        tagRegistry,
+        groupBy: sidebarGroupBy,
+        membershipMode: sidebarTagMembershipMode,
+        collapsedKeys: collapsedTagGroupKeys,
+        showAllKeys: showAllTagGroupKeys,
+        selectedThreadKey: routeRowThreadKey,
+        isUnread: (thread) => {
+          const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+          return hasUnseenCompletion({
+            ...thread,
+            lastVisitedAt: resolveThreadLastVisitedAt(
+              thread.lastVisitedAt,
+              localLastVisitedAtById[key],
+            ),
+          });
+        },
+        scratchLabel: gt`No project`,
+        resolveMessage: messages,
+      })
+    : null;
+  const activeOccurrenceToThreadKey = groupedProjection?.occurrenceToThreadKey ?? null;
 
   // Ranked across environments as the palette ranks them, so one
   // environment's list does not sit above another's better matches; rows
@@ -1768,7 +1857,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const orderedRowKeys = [
     ...pinnedKeys,
     ...draftIdByRowKey.keys(),
-    ...orderedThreadKeys.slice(pinnedKeys.length),
+    ...(groupedProjection !== null
+      ? [
+          ...groupedProjection.visibleOccurrences.map((entry) => entry.occurrenceKey),
+          ...visibleWorkingThreads.map(threadShellKey),
+          ...visibleSnoozedThreads.map(threadShellKey),
+          ...renderedSettledThreads.map(threadShellKey),
+        ]
+      : orderedThreadKeys.slice(pinnedKeys.length)),
   ];
   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
@@ -2422,8 +2518,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
   const handleThreadDragStart = (event: DragStartEvent) => {
     const activeKey = String(event.active.id);
-    contextDragKeyRef.current = activeKey;
-    const activeSection = sectionByThreadKey.get(activeKey);
+    const activeData = event.active.data.current as
+      | { readonly kind?: string; readonly threadKey?: string }
+      | undefined;
+    const activeThreadKey = activeData?.threadKey ?? activeKey;
+    contextDragKeyRef.current = activeThreadKey;
+    const activeSection = sectionByThreadKey.get(activeThreadKey);
     if (activeSection === undefined) return;
     listMotionRef.current?.suspend();
     const list = threadListRef.current;
@@ -2659,15 +2759,88 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (plan.kind === "none") return null;
     return { target, thread, source, plan };
   };
-  const dndCollisionDetection =
+  const baseDndCollisionDetection =
     draggedKey === undefined
       ? createSidebarCollisionDetection(() => true)
       : createSidebarCollisionDetection((id) => planDrop(draggedKey, id) !== null, {
           items: sidebarListItems,
           activationY: dragActivationY ?? null,
         });
+  const dndCollisionDetection: CollisionDetection = (args) => {
+    if (isTagGrouped) {
+      const pointerHits = pointerWithin(args).filter((hit) =>
+        String(hit.id).startsWith(TAG_GROUP_DROP_PREFIX),
+      );
+      if (pointerHits.length > 0) return pointerHits;
+    }
+    return baseDndCollisionDetection(args);
+  };
   const handleThreadDragEnd = (event: DragEndEvent) => {
-    if (projectFolders !== null) return;
+    const overData = event.over?.data.current as
+      | {
+          readonly kind?: string;
+          readonly groupKey?: string;
+          readonly tagId?: TagId | null;
+          readonly groupKind?: string;
+        }
+      | undefined;
+    if (overData?.kind === "tag-group-drop") {
+      const activeData = event.active.data.current as
+        | {
+            readonly kind?: string;
+            readonly threadKey?: string;
+            readonly sourceTagId?: TagId | null;
+            readonly isScratch?: boolean;
+          }
+        | undefined;
+      const activeThreadKey = activeData?.threadKey ?? String(event.active.id);
+      const draggedThread = threadByKey.get(activeThreadKey);
+      if (!draggedThread) return;
+      const draggedProject = projectByKey.get(
+        `${draggedThread.environmentId}:${draggedThread.projectId}`,
+      );
+      const hasBoundRepo =
+        activeData?.isScratch !== undefined
+          ? !activeData.isScratch
+          : !(
+              draggedProject?.isScratch === true &&
+              (draggedThread.workspace?.bindings.length ?? 0) === 0
+            );
+      if (hasBoundRepo) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: gt`This thread's tags are determined by its bound repositories. Adjust tags in repository settings.`,
+          }),
+        );
+        return;
+      }
+      const currentTagIds =
+        draggedThread.scratchTags?.tagIds ?? draggedThread.source?.scratchTags?.tagIds ?? [];
+      const nextTagIds = computeScratchTagDropUpdate(
+        currentTagIds,
+        activeData?.sourceTagId ?? null,
+        overData.tagId ?? null,
+      );
+      void setScratchThreadTags({
+        environmentId: draggedThread.environmentId,
+        threadId: draggedThread.id,
+        tagIds: nextTagIds,
+        source: "manual",
+      }).then((result) => {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Failed to update tags`,
+              description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+            }),
+          );
+        }
+      });
+      return;
+    }
+    if (isTagGrouped || projectFolders !== null) return;
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
     const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
@@ -3226,6 +3399,84 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
 
+  const handleTagGroupContextMenu = useStableCallback(
+    (
+      target: { readonly kind: string; readonly tag: TagEntity | null },
+      position: { x: number; y: number },
+      source: ContextMenuSource,
+    ) => {
+      const tag = target.tag;
+      if (target.kind !== "tag" || tag === null) return;
+      void (async () => {
+        const api = readLocalApi();
+        if (!api) return;
+        const boundRepoCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
+        const clicked = await settlePromise(() =>
+          api.contextMenu.show(
+            [
+              {
+                id: "toggle-pin",
+                label: tag.pinnedAt ? gt`Unpin tag` : gt`Pin tag`,
+              },
+              {
+                id: "edit",
+                label: gt`Rename & color…`,
+              },
+              {
+                id: "delete",
+                label: gt`Delete tag…`,
+                destructive: true,
+                separatorBefore: true,
+              },
+            ],
+            position,
+            source,
+          ),
+        );
+        if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (clicked.value === "toggle-pin") {
+          const result = await updateTag({
+            id: tag.id,
+            pinnedAt: tag.pinnedAt ? null : new Date().toISOString(),
+          });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt`Failed to update tag`,
+                description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+              }),
+            );
+          }
+          return;
+        }
+        if (clicked.value === "edit") {
+          setEditingTagState({ open: true, tag });
+          return;
+        }
+        if (clicked.value === "delete") {
+          const message =
+            boundRepoCount > 0
+              ? gt`Delete #${{ name: tag.name }}? This will unbind ${{ count: boundRepoCount }} repositories. Threads and code will not be deleted.`
+              : gt`Delete #${{ name: tag.name }}? Threads and code will not be deleted.`;
+          const confirmed = await settlePromise(() =>
+            api.dialogs.confirm(message, { variant: "destructive" }),
+          );
+          if (confirmed._tag === "Failure" || !confirmed.value) return;
+          const result = await deleteTag({ id: tag.id });
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: gt`Failed to delete tag`,
+                description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+              }),
+            );
+          }
+        }
+      })();
+    },
+  );
   const handleThreadContextMenu = useStableCallback(
     (
       threadRef: ScopedThreadRef,
@@ -3307,6 +3558,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ),
                 canMoveWorkspace: thread.workspace === undefined && canMoveThreadWorkspace(thread),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                canChangeScratchTags:
+                  projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.isScratch ===
+                    true && (thread.workspace?.bindings.length ?? 0) === 0,
                 canRename: !fromSearch,
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
@@ -3395,6 +3649,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "unpin":
             attemptUnpin(threadRef);
             return;
+          case "change-scratch-tags": {
+            const rawIds = thread.scratchTags?.tagIds ?? thread.source?.scratchTags?.tagIds ?? [];
+            setScratchTagDialogState({
+              open: true,
+              environmentId: threadRef.environmentId,
+              threadId: threadRef.threadId,
+              initialTagIds: rawIds,
+            });
+            return;
+          }
           case "turn-into-project": {
             const result = await turnThreadIntoProject(threadRef);
             if (result._tag === "Success") {
@@ -3591,7 +3855,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const navigateToRowKey = (targetRowKey: string | null) => {
         if (!targetRowKey) return false;
         const targetDraftId = draftIdByRowKey.get(targetRowKey);
-        const targetThread = threadByKey.get(targetRowKey);
+        const mappedThreadKey = activeOccurrenceToThreadKey?.get(targetRowKey) ?? targetRowKey;
+        const targetThread = threadByKey.get(mappedThreadKey);
         if (targetDraftId === undefined && !targetThread) return false;
         event.preventDefault();
         event.stopPropagation();
@@ -3628,6 +3893,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       window.removeEventListener("keydown", onBubbleKeyDown);
     };
   }, [
+    activeOccurrenceToThreadKey,
     draftIdByRowKey,
     keybindings,
     navigateToDraft,
@@ -3682,14 +3948,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const effectiveEnvironmentId =
     environmentFilterId ??
     (remainingEnvironmentIds?.length === 1 ? remainingEnvironmentIds[0]! : null);
-  const openNewThreadPicker = () =>
-    openCommandPalette(
-      effectiveEnvironmentId !== null
-        ? { open: "new-thread-in", environmentId: effectiveEnvironmentId }
-        : excludedEnvironmentIds.size > 0
-          ? { open: "new-thread-in", excludedEnvironmentIds: [...excludedEnvironmentIds] }
-          : { open: "new-thread-in" },
-    );
+  const openNewThreadPicker = () => setRepoPickerState({ open: true, initialTagFilter: null });
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
@@ -3697,8 +3956,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       scopedProjectGroups:
         excludedEnvironmentIds.size > 0 && visibleScopeGroupsCount === 1
           ? scopeGroups.filter((group) => !hiddenBotProjectGroupKeys.has(group.projectKey))
-          : // The folder sidebar's header button always opens the picker.
-            boringSidebarEnabled
+          : // Grouped sidebars always open the picker from the header button.
+            isTagGrouped
             ? []
             : scopedProjectGroups,
       viewed:
@@ -3824,6 +4083,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     onOpenProjectSettings={openProjectSettings}
                   />
                 }
+                viewOptions={<SidebarViewOptionsMenu />}
                 activeProjectScopeLabel={scopedProjectGroups.length > 0 ? scopedProjectNames : null}
                 onClearProjectScope={
                   scopedProjectGroups.length > 0 ? () => setProjectScopeKeys([]) : undefined
@@ -4035,6 +4295,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
                     // controls.
                     role="presentation"
+                    data-deduped-unread-count={groupedProjection?.dedupedUnreadCount}
+                    data-deduped-attention-count={groupedProjection?.dedupedAttentionCount}
                     className={cn(
                       "relative flex flex-col gap-px",
                       sidebarListItems.length > 0 && "flex-1",
@@ -4056,12 +4318,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const renderThreadRow = (
                         thread: EnvironmentThreadShell,
                         section: SidebarSection,
-                        // The tree row of the project folder this row sits in.
+                        // The tree row of the project folder or tag group this row sits in.
                         folderRow?: string,
+                        occurrence?: {
+                          readonly occurrenceKey: string;
+                          readonly sourceTagId: TagId | null;
+                          readonly isScratch: boolean;
+                          readonly secondaryTagIds: ReadonlyArray<TagId>;
+                        },
                       ) => {
                         const threadKey = scopedThreadKey(
                           scopeThreadRef(thread.environmentId, thread.id),
                         );
+                        const rowKey = occurrence?.occurrenceKey ?? threadKey;
                         const isCard =
                           section === "active" || section === "pinned" || section === "working";
                         const rowVariant = folderRow
@@ -4071,14 +4340,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           : isCard
                             ? "card"
                             : "slim";
+                        const secondaryTags =
+                          occurrence &&
+                          sidebarTagMembershipMode === "single" &&
+                          occurrence.secondaryTagIds.length > 0
+                            ? occurrence.secondaryTagIds.flatMap((id) => {
+                                const tag = tagRegistry.activeTagsById.get(id);
+                                return tag
+                                  ? [{ id: tag.id, name: tag.name, color: tag.color }]
+                                  : [];
+                              })
+                            : undefined;
                         return (
                           <MemoSortableThreadRow
-                            key={threadKey}
-                            sortableId={threadKey}
+                            key={rowKey}
+                            sortableId={rowKey}
+                            rowKey={rowKey}
+                            sourceTagId={occurrence?.sourceTagId ?? null}
+                            isScratch={
+                              occurrence?.isScratch ??
+                              (projectByKey.get(`${thread.environmentId}:${thread.projectId}`)
+                                ?.isScratch === true &&
+                                (thread.workspace?.bindings.length ?? 0) === 0)
+                            }
+                            secondaryTags={secondaryTags}
                             contextDrag={isContextDrag}
                             sortableDisabled={
                               renamingThreadKey === threadKey ||
-                              !draggableThreadKeys.has(threadKey) ||
+                              (!isTagGrouped && !draggableThreadKeys.has(threadKey)) ||
                               optimisticDrop !== null
                             }
                             thread={thread}
@@ -4132,9 +4421,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             }
                             isRouteThread={routeThreadKey === threadKey}
                             readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
-                            jumpLabel={
-                              showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null
-                            }
+                            jumpLabel={showJumpHints ? (jumpLabelByKey.get(rowKey) ?? null) : null}
                             environmentLabel={
                               environmentLabelById.get(thread.environmentId) ?? null
                             }
@@ -4198,10 +4485,78 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       ];
                       for (const item of sidebarListItems) {
                         if (item.kind === "thread") {
-                          // Folders draw active rows in their own place below.
-                          if (projectFolders !== null && item.section === "active") continue;
+                          // Grouped views and folders draw active rows in their own place below.
+                          if (
+                            (groupedProjection !== null || projectFolders !== null) &&
+                            item.section === "active"
+                          )
+                            continue;
                           if (!item.hidden)
                             items.push(renderThreadRow(threadByKey.get(item.key)!, item.section));
+                          continue;
+                        }
+                        if (groupedProjection !== null && item.marker === "active-placeholder") {
+                          for (const section of groupedProjection.sections) {
+                            const groupRow = tagGroupRowId(section.key);
+                            const showMore = !section.collapsed && section.hiddenCount > 0;
+                            items.push(
+                              <SidebarTagGroupHeader
+                                key={`tag-group:${section.key}`}
+                                groupKey={section.key}
+                                kind={section.kind}
+                                tagId={section.tagId}
+                                tag={section.tag}
+                                repositoryKey={section.repositoryKey}
+                                label={section.label}
+                                pinned={section.pinned}
+                                collapsed={section.collapsed}
+                                totalCount={section.totalCount}
+                                dot={section.dot}
+                                onToggle={toggleTagGroup}
+                                onNewThread={(tagId) =>
+                                  setRepoPickerState({ open: true, initialTagFilter: tagId })
+                                }
+                                onContextMenu={handleTagGroupContextMenu}
+                              />,
+                            );
+                            for (const entry of section.visibleEntries) {
+                              items.push(
+                                renderThreadRow(entry.thread, "active", groupRow, {
+                                  occurrenceKey: entry.occurrenceKey,
+                                  sourceTagId: entry.sourceTagId,
+                                  isScratch: entry.repositoryKeys.length === 0,
+                                  secondaryTagIds: entry.secondaryTagIds,
+                                }),
+                              );
+                            }
+                            if (showMore || section.canShowLess) {
+                              items.push(
+                                <li key={`tag-group-more:${section.key}`} className="list-none">
+                                  <button
+                                    type="button"
+                                    data-sidebar-row={`${groupRow}:more`}
+                                    data-sidebar-parent={groupRow}
+                                    onClick={() => toggleTagGroupShowAll(section.key)}
+                                    className={REVEAL_ROW_CLASS_NAME}
+                                  >
+                                    <ChevronDownIcon
+                                      aria-hidden
+                                      className={cn("size-4 shrink-0", !showMore && "rotate-180")}
+                                    />
+                                    {showMore
+                                      ? gt`${plural(
+                                          { count: section.hiddenCount },
+                                          {
+                                            one: part`Show remaining ${{ count: section.hiddenCount }}`,
+                                            other: part`Show remaining ${{ count: section.hiddenCount }}`,
+                                          },
+                                        )}`
+                                      : gt`Show less`}
+                                  </button>
+                                </li>,
+                              );
+                            }
+                          }
                           continue;
                         }
                         if (projectFolders !== null && item.marker === "active-placeholder") {
@@ -4425,6 +4780,75 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           else setShowArchivedView(true);
         }}
         isElectron={isElectron}
+      />
+      <RepositoryScopePicker
+        open={repoPickerState.open}
+        initialTagFilter={repoPickerState.initialTagFilter}
+        onOpenChange={(open) => setRepoPickerState((current) => ({ ...current, open }))}
+        onConfirm={(selection) => {
+          if (isMobile) setOpenMobile(false);
+          void handleNewThread(selection.projectRef, {
+            selectedProjectIds: selection.selectedProjectIds,
+            initialScratchTagIds: selection.initialScratchTagIds,
+          });
+        }}
+      />
+      <ScratchThreadTagDialog
+        open={scratchTagDialogState?.open ?? false}
+        initialTagIds={scratchTagDialogState?.initialTagIds ?? []}
+        saving={tagMutationPending}
+        onOpenChange={(open) => {
+          if (!open) setScratchTagDialogState(null);
+        }}
+        onSave={(tagIds) => {
+          if (!scratchTagDialogState) return;
+          const target = scratchTagDialogState;
+          setTagMutationPending(true);
+          void setScratchThreadTags({
+            environmentId: target.environmentId,
+            threadId: target.threadId,
+            tagIds,
+            source: "manual",
+          }).then((result) => {
+            setTagMutationPending(false);
+            if (result._tag === "Success") {
+              setScratchTagDialogState(null);
+            } else if (!isAtomCommandInterrupted(result)) {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to update tags`,
+                  description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+                }),
+              );
+            }
+          });
+        }}
+      />
+      <TagEditDialog
+        open={editingTagState.open}
+        tag={editingTagState.tag}
+        saving={tagMutationPending}
+        onOpenChange={(open) => setEditingTagState((current) => ({ ...current, open }))}
+        onSave={({ name, color }) => {
+          const targetTag = editingTagState.tag;
+          if (!targetTag) return;
+          setTagMutationPending(true);
+          void updateTag({ id: targetTag.id, name, color }).then((result) => {
+            setTagMutationPending(false);
+            if (result._tag === "Success") {
+              setEditingTagState({ open: false, tag: null });
+            } else if (!isAtomCommandInterrupted(result)) {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to update tag`,
+                  description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+                }),
+              );
+            }
+          });
+        }}
       />
     </SidebarFolderDrop>
   );
