@@ -1316,6 +1316,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
               list: (_input, checkout) =>
                 Effect.sync(() => void listed.push(checkout)).pipe(
                   Effect.as({
+                    providers: [],
                     entries: [],
                     errors: [],
                     truncated: false,
@@ -1760,7 +1761,13 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
               list: (_input, checkout) =>
                 Effect.sync(() => {
                   expect(checkout).toBe("/tasks/backend");
-                  return { entries: [], errors: [], truncated: false, nextCursors: {} } as never;
+                  return {
+                    providers: [],
+                    entries: [],
+                    errors: [],
+                    truncated: false,
+                    nextCursors: {},
+                  } as never;
                 }),
             },
           });
