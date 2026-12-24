@@ -245,8 +245,6 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       in them. Absent on servers from before linking, which clients must not
       offer linking for. */
   peerLinks: Schema.optionalKey(Schema.Boolean),
-  /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
-  threadGroups: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
       a linked environment's calls keep its agent's limits. Another environment
       links to this one only when it is set. */
@@ -380,7 +378,9 @@ export function repositoryIssueKind(identity: RepositoryIdentity | null | undefi
     : identity.issueRepository?.provider;
 }
 
-export function repositoryGroupingKeyOf(identity: RepositoryIdentity): string {
+export function repositoryGroupingKeyOf(
+  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
+): string {
   return identity.origin?.canonicalKey ?? identity.canonicalKey;
 }
 

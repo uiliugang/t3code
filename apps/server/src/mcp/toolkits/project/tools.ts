@@ -17,6 +17,7 @@ import {
   ProjectCreatePayload,
   ProjectUpdatePayload,
   ProjectId,
+  TagId,
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -41,6 +42,9 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as TagService from "../../../tags/TagService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SourceControlRepositoryService from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as BranchIssueService from "../../../sourceControl/BranchIssueService.ts";
@@ -94,7 +98,7 @@ const ProjectReadTool = Tool.make("t3_project_read", {
 const ProjectCreateTool = Tool.make("t3_project_create", {
   ...shared,
   description:
-    "Register folder or `workspaceConfig` roots; omitted `workspaceRoot`: primary sourcePath. `createWorkspaceRootIfMissing` creates folder. No folder/roots: git repo from `title` with README/icon/first commit (`commitError` on failure; project kept). Clone first with `t3_project_clone` if needed.",
+    "Register folder or `workspaceConfig` roots; omitted `workspaceRoot`: first selected sourcePath. `createWorkspaceRootIfMissing` creates folder. No folder/roots: git repo from `title` with README/icon/first commit (`commitError` on failure; project kept). Clone first with `t3_project_clone` if needed.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...ProjectCreatePayload.fields,
@@ -157,6 +161,8 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("worktree"),
     baseRef: Schema.optional(GitRefName),
+    sharedBaseRef: Schema.optional(GitRefName),
+    baseRefByRootId: Schema.optional(Schema.Record(TrimmedNonEmptyString, GitRefName)),
     branch: Schema.optional(GitRefName),
     startFromOrigin: Schema.optional(Schema.Boolean),
     repositories: Schema.optional(
@@ -171,14 +177,32 @@ const ThreadLaunchWorkspaceStrategy = Schema.Union([
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId` or `scratch`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
+    "Top-level thread. Task in `message`. Inherits project, model, modes (cannot exceed yours). Outside a thread: `projectId`, `projectIds`/`repositoryKeys` (peerless multi-repo), or `scratch`/`tagId`. Reuse `clientRequestId` to retry or check via `t3_thread_list`. Follow: `t3_thread_read`/`t3_thread_wait`. Cite `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
+    projectIds: Schema.optional(
+      Schema.Array(ProjectId).check(Schema.isMinLength(1), Schema.isMaxLength(16)).annotate({
+        description: "Single-repo project ids to launch together without a primary root.",
+      }),
+    ),
+    repositoryKeys: Schema.optional(
+      Schema.Array(TrimmedNonEmptyString)
+        .check(Schema.isMinLength(1), Schema.isMaxLength(16))
+        .annotate({
+          description: "Single-repo keys to launch together without a primary root.",
+        }),
+    ),
+    tagId: Schema.optional(
+      TagId.annotate({
+        description:
+          "Tag for a scratch launch (`scratch: true` or no repo target). Ignored when repositories are specified.",
+      }),
+    ),
     scratch: Schema.optional(
       Schema.Boolean.annotate({
         description:
-          "No project: a new Scratch folder. Not with `projectId` or `workspaceStrategy`.",
+          "No project: a new Scratch folder. Not with `projectId`, `projectIds`, `repositoryKeys`, or `workspaceStrategy`.",
       }),
     ),
     title: TrimmedNonEmptyString,
@@ -231,6 +255,9 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     FileSystem.FileSystem,
     ServerConfig.ServerConfig,
     ServerSettings.ServerSettingsService,
+    ServerEnvironment.ServerEnvironment,
+    RepositoryIdentityResolver.RepositoryIdentityResolver,
+    TagService.TagService,
     ProviderRegistry.ProviderRegistry,
     DocumentText.DocumentText,
     Digest.Digest,

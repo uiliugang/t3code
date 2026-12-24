@@ -71,7 +71,6 @@ const decodeWorkspaceConfig = Schema.decodeSync(ProjectWorkspaceConfigInput);
 describe("planProjectCommand", () => {
   it("versions repository configuration under the project lock and rejects stale edits", () => {
     const workspaceConfig = decodeWorkspaceConfig({
-      primaryRootId: "frontend",
       roots: [
         {
           id: "frontend",
@@ -95,7 +94,7 @@ describe("planProjectCommand", () => {
       type: "project.meta.update" as const,
       commandId: CommandId.make("cmd-repositories"),
       projectId,
-      workspaceRoot: "/repos/web",
+      workspaceRoot: "/state/workspaces/projects/project-1",
       workspaceConfig,
       expectedWorkspaceVersion: 0,
     };
@@ -104,7 +103,7 @@ describe("planProjectCommand", () => {
       version: 1,
     });
     const configured = row({
-      workspaceRoot: "/repos/web",
+      workspaceRoot: "/state/workspaces/projects/project-1",
       workspaceConfig: { ...workspaceConfig, version: 1 },
     });
     assert.include(
@@ -115,10 +114,6 @@ describe("planProjectCommand", () => {
       payloadOf(plan({ ...command, expectedWorkspaceVersion: 1 }, { project: configured }))
         .workspaceConfig,
       { ...workspaceConfig, version: 2 },
-    );
-    assert.include(
-      failureOf(plan({ ...command, workspaceRoot: "/wrong" }, { project: row() })).message,
-      "primary repository",
     );
     assert.include(
       failureOf(

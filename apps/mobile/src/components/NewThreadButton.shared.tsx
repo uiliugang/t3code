@@ -1,3 +1,4 @@
+import type { TagId } from "@t3tools/contracts";
 import { useUiTranslation } from "../lib/useUiTranslation";
 import { Pressable, type StyleProp, type ViewStyle } from "react-native";
 
@@ -7,6 +8,9 @@ import { SymbolView } from "./ui/AppSymbol";
 
 export function NewThreadButton(props: {
   readonly onPress: () => void;
+  readonly initialTagFilter?: TagId | null;
+  readonly onOpenWithTag?: (tagId: TagId | null) => void;
+  readonly accessibilityLabel?: string;
   readonly extended?: boolean;
   readonly expanded?: boolean;
   readonly className?: string;
@@ -16,9 +20,15 @@ export function NewThreadButton(props: {
 
   return (
     <Pressable
-      accessibilityLabel={t("New thread")}
+      accessibilityLabel={props.accessibilityLabel ?? t("New thread")}
       accessibilityRole="button"
-      onPress={props.onPress}
+      onPress={() => {
+        if (props.onOpenWithTag) {
+          props.onOpenWithTag(props.initialTagFilter ?? null);
+        } else {
+          props.onPress();
+        }
+      }}
       className={cn(
         "items-center justify-center bg-primary shadow-lg active:opacity-70",
         props.extended

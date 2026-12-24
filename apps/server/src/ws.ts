@@ -14,6 +14,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ManagedWorktrees from "./workspace/ManagedWorktrees.ts";
 import * as WorkspaceCheckout from "./workspace/WorkspaceCheckout.ts";
 import * as WorkspaceAccess from "./workspace/WorkspaceAccess.ts";
+import * as TagService from "./tags/TagService.ts";
 import {
   AgentToolsListError,
   type AssetCreateUrlInput,
@@ -1377,6 +1378,16 @@ const SSH_ENVIRONMENTS_WS_RPC_TAGS = [
 ] as const;
 const SshEnvironmentsWsRpcGroup = pickServerWsRpcGroup(SSH_ENVIRONMENTS_WS_RPC_TAGS);
 
+const TAGS_WS_RPC_TAGS = [
+  WS_METHODS.tagsSubscribe,
+  WS_METHODS.tagsCreate,
+  WS_METHODS.tagsUpdate,
+  WS_METHODS.tagsDelete,
+  WS_METHODS.tagsSetRepositoryTags,
+  WS_METHODS.tagsReorder,
+] as const;
+const TagsWsRpcGroup = pickServerWsRpcGroup(TAGS_WS_RPC_TAGS);
+
 const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
@@ -1387,6 +1398,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...TERMINAL_WS_RPC_TAGS,
   ...ASSETS_CREATE_URL_WS_RPC_TAGS,
   ...SSH_ENVIRONMENTS_WS_RPC_TAGS,
+  ...TAGS_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
@@ -1397,7 +1409,8 @@ type ExtractedWsRpcTag =
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
   | (typeof TERMINAL_WS_RPC_TAGS)[number]
   | (typeof ASSETS_CREATE_URL_WS_RPC_TAGS)[number]
-  | (typeof SSH_ENVIRONMENTS_WS_RPC_TAGS)[number];
+  | (typeof SSH_ENVIRONMENTS_WS_RPC_TAGS)[number]
+  | (typeof TAGS_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
@@ -3590,6 +3603,20 @@ export const layerAssetsCreateUrlWsRpc = (currentSession: EnvironmentAuth.Authen
     }),
   );
 
+const layerTagsWsRpc = TagsWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const tagService = yield* TagService.TagService;
+    return {
+      [WS_METHODS.tagsSubscribe]: () => tagService.changes,
+      [WS_METHODS.tagsCreate]: (input) => tagService.create(input),
+      [WS_METHODS.tagsUpdate]: (input) => tagService.update(input),
+      [WS_METHODS.tagsDelete]: (input) => tagService.delete(input),
+      [WS_METHODS.tagsSetRepositoryTags]: (input) => tagService.setRepositoryTags(input),
+      [WS_METHODS.tagsReorder]: (input) => tagService.reorder(input),
+    };
+  }),
+);
+
 const layerSshEnvironmentsWsRpc = (currentSession: EnvironmentAuth.AuthenticatedSession) =>
   SshEnvironmentsWsRpcGroup.toLayer(
     Effect.gen(function* () {
@@ -3660,6 +3687,7 @@ const layerWsRpc = (
     layerTerminalWsRpc,
     layerAssetsCreateUrlWsRpc(currentSession),
     layerSshEnvironmentsWsRpc(currentSession),
+    layerTagsWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {
         const noiseHttp = makeNoiseHttpBridge(currentSession, router);
@@ -4165,7 +4193,6 @@ const layerWsRpc = (
                         runtimeMode: input.runtimeMode,
                         interactionMode: input.interactionMode,
                         workspaceStrategy,
-                        ...(input.group === undefined ? {} : { group: input.group }),
                         ...(input.initialMessage === undefined
                           ? {}
                           : {
@@ -5639,6 +5666,7 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const tagService = yield* TagService.TagService;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -5667,6 +5695,7 @@ export const layer = Layer.unwrap(
       OtlpEndpointCheck.layer,
       Layer.succeed(PullRequestReviewGuideService.PullRequestReviewGuideService, reviewGuides),
       Layer.succeed(PeerLinks.PeerLinks, peerLinks),
+      Layer.succeed(TagService.TagService, tagService),
       Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
       Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
       Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),

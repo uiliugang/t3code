@@ -1,5 +1,3 @@
-import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
-import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
@@ -63,10 +61,20 @@ import { requestThreadMessageJump } from "../threads/threadMessageJump";
 import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
 import {
   useThreadListProjectFolders,
+  useThreadListTagGroups,
   useThreadList,
   useThreadListSnoozePresets,
 } from "../threads/useThreadList";
-import { createEditableThreadGroupIdsCache } from "../threads/threadList";
+import { useMergedTagRegistry, tagEnvironment } from "../../state/tags";
+import {
+  RepositoryScopePickerSheet,
+  type PickerSubmissionResult,
+} from "../tags/RepositoryScopePickerSheet";
+import { TagEditorSheet } from "../tags/TagEditorSheet";
+import * as Dialog from "../../components/ui/Dialog";
+import { IsoDateTime, type TagEntity, type TagId } from "@t3tools/contracts";
+import type { SidebarGroupBy, SidebarTagMembershipMode } from "@t3tools/contracts/settings";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
@@ -82,7 +90,7 @@ import { showMoreOlderSettled } from "../../state/olderSettledShelf";
 import { useThreadRowLayout, useThreadSwipes } from "../threads/thread-row-layout";
 import {
   renderThreadListProjectFolderRow,
-  ThreadListGroupHeader,
+  renderThreadListTagGroupRow,
   ThreadListPendingRow,
   ThreadListRow,
   ThreadListSettledShelfHeader,
@@ -187,6 +195,12 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly onPickerResolved?: (result: PickerSubmissionResult) => void;
+  readonly sidebarGroupBy?: SidebarGroupBy;
+  readonly sidebarTagMembershipMode?: SidebarTagMembershipMode;
+  readonly tagGroupSortOrder?: "sort_order" | "recent_activity";
+  readonly collapsedTagGroupKeys?: ReadonlySet<string>;
+  readonly onToggleTagGroup?: (groupKey: string) => void;
   /** Pull-to-refresh: retries environments that are not connected, then settles the spinner. */
   readonly onRefresh: () => Promise<void> | void;
 }
@@ -482,19 +496,28 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
-    boringSidebarEnabled,
     boringSidebarMultilineRows,
+    sidebarGroupBy: prefSidebarGroupBy,
+    sidebarTagMembershipMode: prefSidebarTagMembershipMode,
+    tagGroupSortOrder: prefTagGroupSortOrder,
     collapsedProjectFolderKeys,
-    toggledGroupKeys,
-    toggleThreadGroup,
+    collapsedTagGroupKeys: prefCollapsedTagGroupKeys,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    toggleTagGroup: prefToggleTagGroup,
   } = useThreadListShelfPreferences();
-  const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
-  const listedThreadGroups = readListedThreadGroups(props.threads);
-  const [readEditableThreadGroupIds] = useState(createEditableThreadGroupIdsCache);
+  const sidebarGroupBy = props.sidebarGroupBy ?? prefSidebarGroupBy;
+  const sidebarTagMembershipMode = props.sidebarTagMembershipMode ?? prefSidebarTagMembershipMode;
+  const tagGroupSortOrder = props.tagGroupSortOrder ?? prefTagGroupSortOrder;
+  const collapsedTagGroupKeys = props.collapsedTagGroupKeys ?? prefCollapsedTagGroupKeys;
+  const toggleTagGroup = props.onToggleTagGroup ?? prefToggleTagGroup;
+  const tagRegistry = useMergedTagRegistry();
+  const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
+  const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
+  const [pickerTagFilter, setPickerTagFilter] = useState<TagId | null | undefined>(undefined);
+  const [editingTag, setEditingTag] = useState<TagEntity | null>(null);
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -502,11 +525,20 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
-    enabled: boringSidebarEnabled,
+    enabled: false,
     projectScopes,
     threads: props.threads,
     filterScope: v2ScopedProjectGroup,
     collapsedKeys: collapsedProjectFolderKeys,
+    selectedThreadKey,
+  });
+  const { buildGroupedProjection, toggleShowAll: toggleTagGroupShowAll } = useThreadListTagGroups({
+    groupBy: sidebarGroupBy,
+    membershipMode: sidebarTagMembershipMode,
+    tagGroupSortOrder,
+    projects: props.projects,
+    tagRegistry,
+    collapsedKeys: collapsedTagGroupKeys,
     selectedThreadKey,
   });
   const now = useThreadListNow(props.threads);
@@ -524,10 +556,6 @@ export function HomeScreen(props: HomeScreenProps) {
     titleRegenerationEnvironmentIds,
   } = listEnvironments;
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
-  const editableThreadGroupIds = readEditableThreadGroupIds(
-    props.threads,
-    rowPermissionsByEnvironmentId,
-  );
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListSnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
@@ -558,13 +586,13 @@ export function HomeScreen(props: HomeScreenProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled,
+    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
     workingShelfExpanded,
     projectFolders,
+    buildGroupedProjection,
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
-    toggledGroupKeys,
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
@@ -605,14 +633,13 @@ export function HomeScreen(props: HomeScreenProps) {
       onBeforeEnterSelection: () => openSwipeableRef.current?.close(),
     });
   const homeListItems = insertThreadListShelfSpacer(threadListItems);
+  const hasPinnedEmptyTag =
+    sidebarGroupBy === "tag" && tagRegistry.tags.some((tag) => tag.pinnedAt !== null);
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListLayout.settledCount > 0 ||
-    (boringSidebarEnabled &&
-      (props.projects.some((project) => project.pinnedAt != null && project.archivedAt == null) ||
-        v2ScopedProjectGroup !== null ||
-        (threadListLayout.projectFolders?.length ?? 0) > 0));
+    hasPinnedEmptyTag;
   const listPaddingBottom = Math.max(
     noticeClearance,
     Platform.OS === "ios"
@@ -732,29 +759,37 @@ export function HomeScreen(props: HomeScreenProps) {
         />
       );
     }
-    if (item.type === "list-group") {
-      return (
-        <ThreadListGroupHeader
-          heading={item.heading}
-          sharedWakeLabelText={item.sharedWakeLabelText}
-          {...threadGroupHeadingPermissions({
-            heading: item.heading,
-            canOperate: (id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread === true,
-            canTriage: (id) => {
-              const permissions = rowPermissionsByEnvironmentId.get(id);
-              return permissions?.canOperateThread === true || permissions?.triageOnly === true;
+    if (item.type === "list-tag-group" || item.type === "list-tag-group-more") {
+      return renderThreadListTagGroupRow({
+        item,
+        onToggle: toggleTagGroup,
+        onToggleShowAll: toggleTagGroupShowAll,
+        onNewThreadForTag: (tagId) => setPickerTagFilter(tagId),
+        onTogglePinTag: (tag) => {
+          void updateTag({
+            id: tag.id,
+            pinnedAt: tag.pinnedAt === null ? IsoDateTime.make(new Date().toISOString()) : null,
+          });
+        },
+        onEditTag: (tag) => setEditingTag(tag),
+        onDeleteTag: (tag) => {
+          const boundRepoCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
+          Dialog.confirm({
+            title: gt`Delete tag “${{ name: tag.name }}”?`,
+            message:
+              boundRepoCount > 0
+                ? gt`This will unbind ${{ count: boundRepoCount }} repositories. Threads and code will not be deleted.`
+                : gt`Threads and code will not be deleted.`,
+            confirmText: gt`Delete`,
+            cancelText: gt`Cancel`,
+            destructive: true,
+            onConfirm: () => {
+              void deleteTag({ id: tag.id });
             },
-            pinningEnvironmentIds,
-            settlementEnvironmentIds,
-            snoozeEnvironmentIds,
-          })}
-          snoozePresets={resolvedSnoozePresets.get(item.heading.environmentIds[0]!)}
-          snoozePresetSettings={snoozePresetsByEnvironmentId.get(item.heading.environmentIds[0]!)}
-          actions={props.bulkActions}
-          onToggle={toggleThreadGroup}
-          pane={sidebarSurface ? "sidebar" : "screen"}
-        />
-      );
+          });
+        },
+        pane: sidebarSurface ? "sidebar" : "screen",
+      });
     }
     if (item.type === "list-project-folder" || item.type === "list-project-folder-more") {
       return renderThreadListProjectFolderRow({
@@ -806,6 +841,8 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     const thread = item.item.thread;
     const threadKey = scopedThreadKey(thread.environmentId, thread.id);
+    const threadProject =
+      projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null;
     const rowPermissions =
       rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
     return (
@@ -814,6 +851,17 @@ export function HomeScreen(props: HomeScreenProps) {
         rowLayout={rowLayout}
         folderRowsMultiline={boringSidebarMultilineRows}
         pane={sidebarSurface ? "sidebar" : "screen"}
+        isScratchThread={threadProject?.isScratch === true}
+        secondaryTags={
+          sidebarTagMembershipMode === "single" &&
+          item.item.secondaryTagIds !== undefined &&
+          item.item.secondaryTagIds.length > 0
+            ? item.item.secondaryTagIds.flatMap((id) => {
+                const tag = tagRegistry.activeTagsById.get(id);
+                return tag ? [{ id: tag.id, name: tag.name, color: tag.color }] : [];
+              })
+            : undefined
+        }
         selected={threadKey === selectedThreadKey}
         selectionMode={selectionMode}
         multiSelected={selectedThreadKeys.has(threadKey)}
@@ -823,12 +871,6 @@ export function HomeScreen(props: HomeScreenProps) {
         onNewThreadOnBranch={props.onNewThreadOnBranch}
         thread={thread}
         variant={item.item.variant}
-        outline={item.item.outline}
-        groupEnd={item.item.groupEnd}
-        groupActive={item.item.groupActive}
-        canGroupThreads={rowPermissions.canGroupThreads}
-        canEditThreadGroup={thread.group ? editableThreadGroupIds.has(thread.group.id) : undefined}
-        threadGroups={listedThreadGroups}
         hasQueuedMessages={item.hasQueuedMessages}
         snoozed={item.item.snoozed}
         pinned={item.item.pinned}
@@ -908,8 +950,6 @@ export function HomeScreen(props: HomeScreenProps) {
   // extraData changes invalidate every visible row; put reorder support and the minute clock on items to limit updates.
   const v2ExtraData = {
     jumpHintByKey,
-    listedThreadGroups,
-    editableThreadGroupIds,
     snoozeMenuLocale,
     activeNewTask,
     projectByKey,
@@ -935,6 +975,9 @@ export function HomeScreen(props: HomeScreenProps) {
     rowLayout,
     threadSwipes,
     boringSidebarMultilineRows,
+    sidebarGroupBy,
+    sidebarTagMembershipMode,
+    tagRegistry,
   };
 
   // A hidden list gets no layout, so it never reports its rows as laid out.
@@ -1163,6 +1206,43 @@ export function HomeScreen(props: HomeScreenProps) {
         </View>
       </ScreenContent>
       {bottomNotice}
+      {pickerTagFilter !== undefined ? (
+        <RepositoryScopePickerSheet
+          projects={props.projects}
+          tagRegistry={tagRegistry}
+          environments={props.environments.map((env) => ({
+            environmentId: env.environmentId,
+            label: env.label,
+            connected: env.connectionState === "connected",
+          }))}
+          initialTagFilter={pickerTagFilter}
+          initialEnvironmentId={props.selectedEnvironmentId}
+          onClose={() => setPickerTagFilter(undefined)}
+          onResolved={(result) => {
+            if (props.onPickerResolved) {
+              props.onPickerResolved(result);
+            } else {
+              props.onNewThreadInProject(result.project);
+            }
+          }}
+        />
+      ) : null}
+      {editingTag !== null ? (
+        <TagEditorSheet
+          mode="edit"
+          initialTag={editingTag}
+          existingTags={tagRegistry.allTags}
+          onClose={() => setEditingTag(null)}
+          onSubmit={async ({ name, color }) => {
+            const res = await updateTag({
+              id: editingTag.id,
+              name,
+              color,
+            });
+            return res._tag === "Success";
+          }}
+        />
+      ) : null}
     </View>
   );
 }

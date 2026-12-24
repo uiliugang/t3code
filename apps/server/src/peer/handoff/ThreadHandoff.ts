@@ -16,8 +16,8 @@ import {
   type OrchestrationV2ThreadHandoff,
   type OrchestratorMcpImportedMessage,
   type ProjectId,
+  resolveWorkspaceCwd,
   type RuntimeMode,
-  type ThreadGroup,
   type ThreadHandoffOption,
   type ThreadHandoffProjectChoice,
   type ThreadId,
@@ -308,8 +308,7 @@ const make = Effect.gen(function* () {
 
   /** The checkout a move would pack: the thread's working directory, or its project's root. */
   const checkoutPath = (thread: OrchestrationV2AppThread, workspaceRoot: string | undefined) =>
-    thread.workspace?.bindings.find((binding) => binding.rootId === thread.workspace?.primaryRootId)
-      ?.executionPath ??
+    (thread.workspace === undefined ? undefined : resolveWorkspaceCwd(thread.workspace)) ??
     thread.worktreePath ??
     workspaceRoot;
 
@@ -1006,9 +1005,7 @@ const make = Effect.gen(function* () {
         handoff.projectId,
       );
       const cwd =
-        thread.workspace?.bindings.find(
-          (binding) => binding.rootId === thread.workspace?.primaryRootId,
-        )?.executionPath ??
+        (thread.workspace === undefined ? undefined : resolveWorkspaceCwd(thread.workspace)) ??
         thread.worktreePath ??
         project.workspaceRoot;
       const resolved = yield* links
@@ -1243,18 +1240,12 @@ const make = Effect.gen(function* () {
         }),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
       };
-      const importWith = (args: typeof importArgs & { readonly group?: ThreadGroup }) =>
-        forwarding.call(scope, ProjectToolkit.tools.t3_thread_import, handoff.environmentId, args);
-      const group = thread.group;
-      const importThere = group
-        ? importWith({ ...importArgs, group }).pipe(
-            Effect.catchIf(
-              (error) =>
-                refusesArgument(error, "group") && !refusesArgument(error, "subagentBranches"),
-              () => importWith(importArgs),
-            ),
-          )
-        : importWith(importArgs);
+      const importThere = forwarding.call(
+        scope,
+        ProjectToolkit.tools.t3_thread_import,
+        handoff.environmentId,
+        importArgs,
+      );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* setHandoff(

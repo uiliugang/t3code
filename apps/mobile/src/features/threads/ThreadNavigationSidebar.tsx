@@ -1,8 +1,6 @@
 import { formatProjectDisplayName } from "@t3tools/shared/projectPresentation";
 import { useProjectPresentation } from "../../lib/useProjectPresentation";
 import { useUiTranslation } from "../../lib/useUiTranslation";
-import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
-import { threadGroupHeadingPermissions } from "@t3tools/client-runtime/state/thread-list";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
@@ -63,10 +61,18 @@ import { useWorkspaceState } from "../../state/workspace";
 import { useSavedEnvironmentLabels } from "../../state/use-remote-environment-registry";
 import {
   useThreadListProjectFolders,
+  useThreadListTagGroups,
   useThreadList,
   useThreadListSnoozePresets,
 } from "./useThreadList";
-import { createEditableThreadGroupIdsCache } from "./threadList";
+import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
+import { createNewTaskDraft } from "../../state/use-composer-drafts";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { RepositoryScopePickerSheet } from "../tags/RepositoryScopePickerSheet";
+import { TagEditorSheet } from "../tags/TagEditorSheet";
+import * as Dialog from "../../components/ui/Dialog";
+import { IsoDateTime, type TagEntity, type TagId } from "@t3tools/contracts";
+import { uuidv4 } from "../../lib/uuid";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
@@ -92,7 +98,7 @@ import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColu
 import { useThreadRowLayout, useThreadSwipes } from "./thread-row-layout";
 import {
   renderThreadListProjectFolderRow,
-  ThreadListGroupHeader,
+  renderThreadListTagGroupRow,
   ThreadListPendingRow,
   ThreadListRow,
   ThreadListSettledShelfHeader,
@@ -364,19 +370,25 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozedShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
-    boringSidebarEnabled,
     boringSidebarMultilineRows,
+    sidebarGroupBy,
+    sidebarTagMembershipMode,
+    tagGroupSortOrder,
     collapsedProjectFolderKeys,
-    toggledGroupKeys,
-    toggleThreadGroup,
+    collapsedTagGroupKeys,
     toggleSettledShelf,
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    toggleTagGroup,
+    setSidebarGroupBy,
+    setSidebarTagMembershipMode,
   } = useThreadListShelfPreferences();
-  const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
-  const listedThreadGroups = readListedThreadGroups(launchingThreads);
-  const [readEditableThreadGroupIds] = useState(createEditableThreadGroupIdsCache);
+  const tagRegistry = useMergedTagRegistry();
+  const updateTag = useAtomCommand(tagEnvironment.updateTag, { reportFailure: false });
+  const deleteTag = useAtomCommand(tagEnvironment.deleteTag, { reportFailure: false });
+  const [pickerTagFilter, setPickerTagFilter] = useState<TagId | null | undefined>(undefined);
+  const [editingTag, setEditingTag] = useState<TagEntity | null>(null);
   const {
     projectFolders,
     scopeByKey: folderScopeByKey,
@@ -384,11 +396,20 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
-    enabled: boringSidebarEnabled,
+    enabled: false,
     projectScopes,
     threads: launchingThreads,
     filterScope: selectedProjectScope,
     collapsedKeys: collapsedProjectFolderKeys,
+    selectedThreadKey,
+  });
+  const { buildGroupedProjection, toggleShowAll: toggleTagGroupShowAll } = useThreadListTagGroups({
+    groupBy: sidebarGroupBy,
+    membershipMode: sidebarTagMembershipMode,
+    tagGroupSortOrder,
+    projects,
+    tagRegistry,
+    collapsedKeys: collapsedTagGroupKeys,
     selectedThreadKey,
   });
   const now = useThreadListNow(threads);
@@ -405,10 +426,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     titleRegenerationEnvironmentIds,
   } = listEnvironments;
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
-  const editableThreadGroupIds = readEditableThreadGroupIds(
-    launchingThreads,
-    rowPermissionsByEnvironmentId,
-  );
   const { locale: snoozeMenuLocale, presetsByEnvironment: resolvedSnoozePresets } =
     useThreadListSnoozePresets(snoozePresetsByEnvironmentId, now);
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
@@ -439,13 +456,13 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled,
+    workingShelfEnabled: workingShelfEnabled && sidebarGroupBy === "none",
     workingShelfExpanded,
     projectFolders,
+    buildGroupedProjection,
     snoozedShelfExpanded,
     settledShelfExpanded,
     selectedThreadKey,
-    toggledGroupKeys,
   });
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
@@ -586,8 +603,9 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     rowLayout,
     threadSwipes,
     boringSidebarMultilineRows,
-    listedThreadGroups,
-    editableThreadGroupIds,
+    sidebarGroupBy,
+    sidebarTagMembershipMode,
+    tagRegistry,
   };
   const sidebarItemsAreEqual = (previous: SidebarListItem, item: SidebarListItem): boolean => {
     if (previous.type === "list-shelf-spacer" && item.type === "list-shelf-spacer") {
@@ -658,6 +676,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         const thread = item.item.thread;
         const threadKey = scopedThreadKey(thread.environmentId, thread.id);
         const scopeKey = scopedProjectKey(thread.environmentId, thread.projectId);
+        const threadProject = projectByKey.get(scopeKey) ?? null;
         const rowPermissions =
           rowPermissionsByEnvironmentId.get(thread.environmentId) ?? DEFAULT_THREAD_ROW_PERMISSIONS;
         return (
@@ -665,6 +684,17 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             threadSwipes={threadSwipes}
             rowLayout={rowLayout}
             folderRowsMultiline={boringSidebarMultilineRows}
+            isScratchThread={threadProject?.isScratch === true}
+            secondaryTags={
+              sidebarTagMembershipMode === "single" &&
+              item.item.secondaryTagIds !== undefined &&
+              item.item.secondaryTagIds.length > 0
+                ? item.item.secondaryTagIds.flatMap((id) => {
+                    const tag = tagRegistry.activeTagsById.get(id);
+                    return tag ? [{ id: tag.id, name: tag.name, color: tag.color }] : [];
+                  })
+                : undefined
+            }
             selectionMode={selectionMode}
             multiSelected={selectedThreadKeys.has(threadKey)}
             onStartMultiSelect={startSelection}
@@ -672,14 +702,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onNewThreadOnBranch={props.onNewThreadOnBranch}
             thread={thread}
             variant={item.item.variant}
-            outline={item.item.outline}
-            groupEnd={item.item.groupEnd}
-            groupActive={item.item.groupActive}
-            canGroupThreads={rowPermissions.canGroupThreads}
-            canEditThreadGroup={
-              thread.group ? editableThreadGroupIds.has(thread.group.id) : undefined
-            }
-            threadGroups={listedThreadGroups}
             hasQueuedMessages={item.hasQueuedMessages}
             snoozed={item.item.snoozed}
             pinned={item.item.pinned}
@@ -756,29 +778,38 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           />
         );
       }
-      case "list-group":
-        return (
-          <ThreadListGroupHeader
-            heading={item.heading}
-            sharedWakeLabelText={item.sharedWakeLabelText}
-            {...threadGroupHeadingPermissions({
-              heading: item.heading,
-              canOperate: (id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread === true,
-              canTriage: (id) => {
-                const permissions = rowPermissionsByEnvironmentId.get(id);
-                return permissions?.canOperateThread === true || permissions?.triageOnly === true;
+      case "list-tag-group":
+      case "list-tag-group-more":
+        return renderThreadListTagGroupRow({
+          item,
+          onToggle: toggleTagGroup,
+          onToggleShowAll: toggleTagGroupShowAll,
+          onNewThreadForTag: (tagId) => setPickerTagFilter(tagId),
+          onTogglePinTag: (tag) => {
+            void updateTag({
+              id: tag.id,
+              pinnedAt: tag.pinnedAt === null ? IsoDateTime.make(new Date().toISOString()) : null,
+            });
+          },
+          onEditTag: (tag) => setEditingTag(tag),
+          onDeleteTag: (tag) => {
+            const boundRepoCount = tagRegistry.repositoryKeysByTagId.get(tag.id)?.length ?? 0;
+            Dialog.confirm({
+              title: gt`Delete tag “${{ name: tag.name }}”?`,
+              message:
+                boundRepoCount > 0
+                  ? gt`This will unbind ${{ count: boundRepoCount }} repositories. Threads and code will not be deleted.`
+                  : gt`Threads and code will not be deleted.`,
+              confirmText: gt`Delete`,
+              cancelText: gt`Cancel`,
+              destructive: true,
+              onConfirm: () => {
+                void deleteTag({ id: tag.id });
               },
-              pinningEnvironmentIds,
-              settlementEnvironmentIds,
-              snoozeEnvironmentIds,
-            })}
-            snoozePresets={resolvedSnoozePresets.get(item.heading.environmentIds[0]!)}
-            snoozePresetSettings={snoozePresetsByEnvironmentId.get(item.heading.environmentIds[0]!)}
-            actions={threadListActions}
-            onToggle={toggleThreadGroup}
-            pane="sidebar"
-          />
-        );
+            });
+          },
+          pane: "sidebar",
+        });
       case "list-project-folder":
       case "list-project-folder-more":
         return renderThreadListProjectFolderRow({
@@ -856,6 +887,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         hiddenProjectKeys,
         onEnvironmentChange: setSelectedEnvironmentId,
         onProjectsChange: setSelectedProjectKeys,
+        viewOptions: {
+          groupBy: sidebarGroupBy,
+          membershipMode: sidebarTagMembershipMode,
+          onGroupByChange: setSidebarGroupBy,
+          onMembershipModeChange: setSidebarTagMembershipMode,
+        },
       }}
       sidebar={{
         width: props.width,
@@ -905,6 +942,65 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         </View>
       ) : null}
     </View>
+  );
+
+  const tagOverlays = (
+    <>
+      {pickerTagFilter !== undefined ? (
+        <RepositoryScopePickerSheet
+          projects={projects}
+          tagRegistry={tagRegistry}
+          environments={environments.map((env) => ({
+            environmentId: env.environmentId,
+            label: env.label,
+            connected: env.connectionState === "connected",
+          }))}
+          initialTagFilter={pickerTagFilter}
+          initialEnvironmentId={options.selectedEnvironmentId}
+          onClose={() => setPickerTagFilter(undefined)}
+          onResolved={(result) => {
+            const draftId =
+              result.initialScratchTagIds !== null && result.initialScratchTagIds.length > 0
+                ? createNewTaskDraft(
+                    {
+                      environmentId: result.project.environmentId,
+                      projectId: result.project.id,
+                    },
+                    { initialScratchTagIds: result.initialScratchTagIds },
+                  )
+                : undefined;
+            selectDetail({
+              name: "Thread",
+              params: {
+                draft: {
+                  requestId: uuidv4(),
+                  environmentId: String(result.project.environmentId),
+                  projectId: String(result.project.id),
+                  title: result.project.title,
+                  ...(draftId === undefined ? {} : { draftId }),
+                },
+              },
+            });
+          }}
+        />
+      ) : null}
+      {editingTag !== null ? (
+        <TagEditorSheet
+          mode="edit"
+          initialTag={editingTag}
+          existingTags={tagRegistry.allTags}
+          onClose={() => setEditingTag(null)}
+          onSubmit={async ({ name, color }) => {
+            const res = await updateTag({
+              id: editingTag.id,
+              name,
+              color,
+            });
+            return res._tag === "Success";
+          }}
+        />
+      ) : null}
+    </>
   );
 
   if (Platform.OS === "ios") {
@@ -960,6 +1056,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onClearanceChange={setNoticeClearance}
             selectionBar={selectionBar}
           />
+          {tagOverlays}
         </View>
       </>
     );
@@ -1027,6 +1124,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         onClearanceChange={setNoticeClearance}
         selectionBar={selectionBar}
       />
+      {tagOverlays}
     </View>
   );
 }

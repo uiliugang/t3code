@@ -598,7 +598,7 @@ it.layer(layerTest)("ProjectService", (it) => {
       );
 
       const byId = yield* service.getById(projectId);
-      const byWorkspace = yield* service.getByWorkspaceRoot("/work/project/");
+      const byWorkspace = yield* service.getByWorkspaceRoot(updated.workspaceRoot);
       assert.isTrue(Option.isSome(byId));
       assert.isTrue(Option.isSome(byWorkspace));
       assert.equal(Option.getOrThrow(byWorkspace).id, projectId);
@@ -617,12 +617,9 @@ it.layer(layerTest)("ProjectService", (it) => {
       assert.isFalse(reset.autoPull);
       assert.isNull(reset.projectIcon);
       assert.equal(
-        (yield* waitForProject(
-          service,
-          projectId,
-          (project) => project.faviconPath === hydratedCreated.faviconPath,
-        )).faviconPath,
-        hydratedCreated.faviconPath,
+        (yield* waitForProject(service, projectId, (project) => project.faviconPath === null))
+          .faviconPath,
+        null,
       );
       assert.isNull(reset.defaultThreadEnvMode);
       assert.deepEqual(reset.workspaceConfig, updated.workspaceConfig);
@@ -2222,4 +2219,86 @@ it.effect(
         ]);
       }).pipe(Effect.scoped, Effect.provide(layerTestFor(metadata, false, { concurrency: 1 })));
     }),
+);
+
+it.effect(
+  "assigns a managed neutral directory to multi-root projects and reuses matching root sets regardless of order",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* ProjectService.make;
+      const serverConfig = yield* ServerConfig.ServerConfig;
+      const path = yield* Path.Path;
+      const webRoot = {
+        id: WorkspaceRootId.make("web"),
+        alias: "web",
+        sourcePath: "/work/neutral-web",
+        description: "",
+        defaultSelected: true,
+        accessIntent: "write" as const,
+      };
+      const apiRoot = {
+        id: WorkspaceRootId.make("api"),
+        alias: "api",
+        sourcePath: "/work/neutral-api",
+        description: "",
+        defaultSelected: true,
+        accessIntent: "write" as const,
+      };
+      const firstId = ProjectId.make("project:neutral-first");
+      const first = yield* service.create({
+        commandId: CommandId.make("cmd:neutral:first"),
+        projectId: firstId,
+        title: "First",
+        workspaceRoot: "/work/neutral-web",
+        workspaceConfig: { roots: [webRoot, apiRoot] },
+      });
+      const managedBase = path.resolve(serverConfig.stateDir, "workspaces", "projects");
+      assert.equal(path.dirname(first.workspaceRoot), managedBase);
+      assert.isFalse(path.basename(first.workspaceRoot).includes(":"));
+      assert.isUndefined(first.workspaceConfig?.primaryRootId);
+
+      const reused = yield* service.create({
+        commandId: CommandId.make("cmd:neutral:second"),
+        projectId: ProjectId.make("project:neutral-second"),
+        title: "Second",
+        workspaceRoot: "/work/neutral-api",
+        workspaceConfig: { roots: [apiRoot, webRoot] },
+      });
+      assert.equal(reused.id, first.id);
+
+      // Different defaultSelected must not silently reuse the previous project.
+      const diffSelection = yield* service.create({
+        commandId: CommandId.make("cmd:neutral:third"),
+        projectId: ProjectId.make("../../../../tmp/evil-escape"),
+        title: "Third",
+        workspaceRoot: "/work/neutral-web",
+        workspaceConfig: {
+          roots: [webRoot, { ...apiRoot, defaultSelected: false }],
+        },
+      });
+      assert.notEqual(diffSelection.id, first.id);
+      assert.equal(path.dirname(diffSelection.workspaceRoot), managedBase);
+      assert.isFalse(diffSelection.workspaceRoot.includes(".."));
+
+      // Explicit / imported named multi-root project (`reuseMatchingMultiRoot: false`) must NOT reuse or overwrite `first`.
+      const importedDistinct = yield* service.create({
+        commandId: CommandId.make("cmd:neutral:imported"),
+        projectId: ProjectId.make("project:neutral-imported"),
+        title: "Imported Release Combo",
+        workspaceRoot: "/work/neutral-web",
+        reuseMatchingMultiRoot: false,
+        workspaceConfig: { roots: [webRoot, apiRoot] },
+      });
+      assert.notEqual(importedDistinct.id, first.id);
+
+      // Deleting a multi-root project removes its empty managed directory via rmdir.
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(importedDistinct.workspaceRoot, { recursive: true });
+      assert.isTrue(yield* fs.exists(importedDistinct.workspaceRoot));
+      yield* service.delete({
+        commandId: CommandId.make("cmd:neutral:delete-imported"),
+        projectId: importedDistinct.id,
+      });
+      assert.isFalse(yield* fs.exists(importedDistinct.workspaceRoot));
+    }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );

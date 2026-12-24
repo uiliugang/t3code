@@ -6,7 +6,6 @@ import type {
   OrchestrationV2ThreadHistoryPage,
   ProjectId,
   ServerSettings as ServerSettingsValue,
-  ThreadGroup,
 } from "@t3tools/contracts";
 import { canManuallyContinueRun } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -18,9 +17,9 @@ import {
   usageLimitBlockedRun,
 } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
-  isListedThreadLineage,
-  sameThreadGroup,
+  resolveCanonicalTagId,
   standaloneIssueWorkspace,
+  type TagId,
   threadIssueKeysEqual,
   threadRequiresMultipleRoots,
 } from "@t3tools/contracts";
@@ -77,6 +76,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  IsoDateTime,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
   orchestratorMcpQuestionBlocksSend,
@@ -106,7 +106,6 @@ import {
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
@@ -129,7 +128,6 @@ import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import {
   backgroundWorkHoldsCompletion,
-  backgroundWorkNeedsUserAction,
   derivePendingBackgroundWork,
   hasPendingBackgroundSubagent,
   monitorHoldsWakeCompletion,
@@ -232,7 +230,6 @@ import {
 import {
   applyToProjection,
   emptyProjection,
-  isSnoozed,
   threadShellFromProjection,
   ProjectionStoreV2,
   type ProjectionRecordField,
@@ -274,10 +271,12 @@ import {
   isForkableSourceRunStatus,
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
-import { newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ServerConfig from "../config.ts";
+import { isScratchWorkspaceRoot } from "../project/ManagedProjectFolders.ts";
+import * as TagService from "../tags/TagService.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -818,7 +817,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pin.reorder":
     case "thread.active.reorder":
     case "thread.tag.set":
-    case "thread.group.set":
+    case "thread.setScratchTags":
     case "thread.tool-overrides.set":
     case "thread.visit":
     case "thread.mark-unread":
@@ -1968,8 +1967,6 @@ const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subage
       isOrchestrationV2WorkActive(task.status),
   );
 
-const monogramSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
@@ -2006,6 +2003,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const backgroundCompactions = yield* Effect.serviceOption(BackgroundCompactions);
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const tagService = yield* Effect.serviceOption(TagService.TagService);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
@@ -4831,12 +4830,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const project = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
-    // Clients hide groups while the setting is off. A thread one still asks to group starts ungrouped.
-    const group =
-      command.group !== undefined &&
-      (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
-        ? command.group
-        : undefined;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4859,7 +4852,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : {}),
       ...(command.toolOverrides === undefined ? {} : { toolOverrides: command.toolOverrides }),
-      ...(group === undefined ? {} : { group }),
       activeProviderThreadId: null,
       pullRequests: [],
       ...(command.linkOrigin === undefined ? {} : { linkOrigin: command.linkOrigin }),
@@ -5226,7 +5218,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.unpin"
           | "thread.pin.reorder"
           | "thread.tag.set"
-          | "thread.group.set"
+          | "thread.setScratchTags"
           | "thread.tool-overrides.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
@@ -5354,37 +5346,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: `Ambiguous issue unlink for ${command.key} on thread ${command.threadId}; specify the issue URL to select the workspace.`,
         });
       }
-    }
-    if (command.type === "thread.group.set") {
-      // Older clients drop the icon, so the membership check reads only id and name.
-      const sameGroup = (group: ThreadGroup | null | undefined) =>
-        group?.id === thread.group?.id && group?.name === thread.group?.name;
-      // Clients hide groups while the setting is off. This refuses one that still writes.
-      if (!(yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Thread groups is off on this machine. Turn it on in its Settings → Labs.",
-        });
-      }
-      if (command.expectedGroup !== undefined && !sameGroup(command.expectedGroup)) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "The thread group changed. Review its membership and try again.",
-        });
-      }
-      if (
-        command.group?.icon?.kind === "monogram" &&
-        countProjectMonogramGraphemes(command.group.icon.text, monogramSegmenter) > 2
-      ) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: "Group monograms must contain at most two characters.",
-        });
-      }
-      if (sameThreadGroup(command.group, thread.group)) return;
     }
     if (
       command.type === "thread.metadata.update" &&
@@ -5747,10 +5708,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {
                 ...thread.workspaceConfiguration,
                 roots: thread.workspaceConfiguration.roots.map((root) =>
-                  root.id === thread.workspaceConfiguration?.primaryRootId &&
-                  root.sourcePath === repairFrom
-                    ? { ...root, sourcePath: projectRoot }
-                    : root,
+                  root.sourcePath === repairFrom ? { ...root, sourcePath: projectRoot } : root,
                 ),
               }
             : command.worktreePath === null
@@ -5971,55 +5929,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       snoozedUntil = parsedSnoozedUntil.value;
     }
-    let groupSnoozedUntil: DateTime.Utc | null = null;
-    if (
-      command.type === "thread.group.set" &&
-      command.group !== null &&
-      command.group.id !== thread.group?.id &&
-      thread.archivedAt === null &&
-      thread.pinnedAt == null &&
-      thread.settledOverride !== "settled" &&
-      thread.settledAt === null &&
-      (thread.snoozedUntil == null || DateTime.isLessThanOrEqualTo(thread.snoozedUntil, now))
-    ) {
-      // Only listed members count: older subagents still carry their parent's group, and
-      // nothing snoozes them, a side chat or a workflow step.
-      const members = (yield* projectionStore
-        .getShellSnapshot({ location: "active", unsettledOnly: true, groupId: command.group.id })
-        .pipe(mapDispatchError(command))).threads.filter((member) =>
-        isListedThreadLineage(member.lineage),
-      );
-      const nowMs = DateTime.toEpochMillis(now);
-      // As the client shows it: a wait marked for the user after the snooze wakes the member.
-      const asleep = (member: (typeof members)[number]) =>
-        isSnoozed(member, nowMs) &&
-        !(member.pendingBackgroundTasks ?? []).some(
-          (task) =>
-            task.needsUserAction === true &&
-            (member.snoozedAt == null ||
-              task.needsUserActionAt === undefined ||
-              DateTime.toEpochMillis(member.snoozedAt) < Date.parse(task.needsUserActionAt)),
-        );
-      if (members.length > 0 && members.every(asleep)) {
-        const projection = yield* loadSnoozeRecords(command);
-        const shell = yield* projectionStore
-          .getThreadShell(command.threadId)
-          .pipe(mapDispatchError(command));
-        // Unlike a snooze the user picks, a join never hides a card, a guest message or a failure.
-        const needsUser =
-          shell === null ||
-          shell.pendingRuntimeRequest !== null ||
-          (shell.pendingGuestMessageCount ?? 0) > 0 ||
-          backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) ||
-          shell.status === "failed";
-        if (!needsUser && (yield* snoozeBlocker(command, projection)) === null) {
-          groupSnoozedUntil = members.reduce(
-            (latest, member) => DateTime.max(latest, member.snoozedUntil!),
-            members[0]!.snoozedUntil!,
-          );
-        }
-      }
-    }
     let markUnreadVisitedAt: DateTime.Utc | null = null;
     if (command.type === "thread.mark-unread") {
       const shell = yield* projectionStore
@@ -6038,6 +5947,69 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
+    }
+    let canonicalScratchTagIds: ReadonlyArray<TagId> | undefined;
+    if (command.type === "thread.setScratchTags") {
+      if (thread.workspace !== undefined && thread.workspace.resources.length > 0) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: new Error(
+            "InvalidScratchTagTarget: repository-bound threads derive tags from their repositories.",
+          ),
+        });
+      }
+      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
+      const isScratch =
+        Option.isSome(project) &&
+        (project.value.workspaceConfig === undefined ||
+          project.value.workspaceConfig.roots.length === 0) &&
+        Option.isSome(serverConfig) &&
+        (yield* isScratchWorkspaceRoot(
+          project.value.workspaceRoot,
+          serverConfig.value.baseDir,
+          path,
+          fileSystem,
+        ));
+      if (!isScratch) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: new Error(
+            "InvalidScratchTagTarget: only scratch threads without a project accept scratchTags.",
+          ),
+        });
+      }
+      if (command.source === "auto" && thread.scratchTags?.source === "manual") {
+        return;
+      }
+      if (Option.isSome(tagService) && command.tagIds.length > 0) {
+        const tagSnap = yield* tagService.value.snapshot.pipe(mapDispatchError(command));
+        const tagsById = new Map(tagSnap.tags.map((tag) => [tag.id, tag]));
+        const resolved: Array<TagId> = [];
+        const seen = new Set<TagId>();
+        for (const requestedId of command.tagIds) {
+          const canonical = resolveCanonicalTagId(requestedId, tagsById);
+          const target = canonical === null ? undefined : tagsById.get(canonical);
+          if (target === undefined || target.deletedAt !== null) {
+            if (command.source === "manual") {
+              return yield* new OrchestratorCommandRejectedError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: new Error(
+                  `InvalidScratchTagId: Tag '${requestedId}' does not exist or has been deleted.`,
+                ),
+              });
+            }
+            continue;
+          }
+          if (!seen.has(target.id)) {
+            seen.add(target.id);
+            resolved.push(target.id);
+          }
+        }
+        canonicalScratchTagIds = resolved;
+      }
     }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
@@ -6168,19 +6140,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
-        case "thread.group.set":
-          return groupSnoozedUntil === null
-            ? { ...thread, group: command.group }
-            : {
-                ...thread,
-                group: command.group,
-                snoozedUntil: groupSnoozedUntil,
-                limitRecovery: thread.limitRecovery
-                  ? { ...thread.limitRecovery, snooze: false }
-                  : null,
-                snoozedAt: now,
-                updatedAt: now,
-              };
         case "thread.tag.set": {
           const current = thread.tags ?? [];
           return {
@@ -6190,6 +6149,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ? current
                 : [...current, command.tag]
               : current.filter((tag) => tag !== command.tag),
+          };
+        }
+        case "thread.setScratchTags": {
+          if (command.source === "auto" && thread.scratchTags?.source === "manual") {
+            return thread;
+          }
+          const dedupedTagIds = Array.from(new Set(canonicalScratchTagIds ?? command.tagIds));
+          return {
+            ...thread,
+            scratchTags:
+              dedupedTagIds.length === 0 && command.source === "auto"
+                ? null
+                : {
+                    tagIds: dedupedTagIds,
+                    source: command.source,
+                    updatedAt: IsoDateTime.make(DateTime.formatIso(now)),
+                  },
           };
         }
         case "thread.mark-unread": {
@@ -6786,9 +6762,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.active.reorder":
           return "thread.active-reordered" as const;
         case "thread.tag.set":
-          return "thread.tags-updated" as const;
-        // Like a tag, a group is organization and not activity. Older clients decode this event.
-        case "thread.group.set":
+        case "thread.setScratchTags":
           return "thread.tags-updated" as const;
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
@@ -7452,15 +7426,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       workspaceProjection === undefined
         ? false
         : yield* inheritsRunHistoryFrom(workspaceProjection.thread, sourceProjection.thread.id);
-    // A fork the user sees as its own thread stays with its source's group, and an ungrouped
-    // source joins a new one with it. A side chat does not. The source's lock is held here.
-    const groupsFork =
-      command.sideChat !== true &&
-      (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled;
-    const sourceGroup = sourceProjection.thread.group ?? undefined;
-    const madeGroup =
-      groupsFork && sourceGroup === undefined ? newGroupFor(sourceProjection.thread) : undefined;
-    const group = groupsFork ? (sourceGroup ?? madeGroup) : undefined;
     const { targetThread, transfer } = yield* threadForkService
       .plan({
         sourceProjection,
@@ -7487,7 +7452,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.interactionMode === undefined
           ? {}
           : { interactionMode: command.interactionMode }),
-        ...(group === undefined ? {} : { group }),
         createdBy: command.createdBy,
         creationSource: command.creationSource,
         createdAt: now,
@@ -7502,15 +7466,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       payload: targetThread,
     });
-    if (madeGroup !== undefined) {
-      yield* emitEvent({
-        type: "thread.tags-updated",
-        threadId: sourceProjection.thread.id,
-        providerInstanceId: sourceProjection.thread.providerInstanceId,
-        occurredAt: now,
-        payload: { ...sourceProjection.thread, group: madeGroup },
-      });
-    }
     yield* emitEvent({
       type: "context-transfer.created",
       threadId: command.targetThreadId,
@@ -19060,7 +19015,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pin.reorder":
       case "thread.active.reorder":
       case "thread.tag.set":
-      case "thread.group.set":
+      case "thread.setScratchTags":
       case "thread.tool-overrides.set":
       case "thread.mark-unread":
       case "thread.pull-request.link":
@@ -19597,8 +19552,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
           command.type === "queued-run.reorder" ||
-          // A group the thread already has changes nothing; a launch claims its command id this way.
-          command.type === "thread.group.set" ||
+          // Auto scratch-tag writes after manual edits are intentional no-ops.
+          command.type === "thread.setScratchTags" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

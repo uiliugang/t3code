@@ -418,7 +418,6 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_search: tool(["Search", "Searching", "Searched", "thread content"], "thread-search"),
   t3_thread_transfers: tool(["Read", "Reading", "Read", "thread transfers"], "thread-transfers"),
   t3_thread_organize: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
-  t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
   t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
@@ -449,6 +448,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
   ),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
+  t3_tag_list: tool(["List", "Listing", "Listed", "tags"], "project-list"),
+  t3_tag_upsert: tool(["Save", "Saving", "Saved", "a tag"], "project-update"),
+  t3_tag_delete: tool(["Delete", "Deleting", "Deleted", "a tag"], "project-update"),
+  t3_tag_set_repository_tags: tool(["Tag", "Tagging", "Tagged", "a repository"], "project-update"),
+  t3_tag_set_scratch_thread_tags: tool(
+    ["Tag", "Tagging", "Tagged", "a scratch thread"],
+    "project-update",
+  ),
   t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   t3_mcp_server_update: tool(
     ["Set up", "Setting up", "Set up", "an MCP server"],

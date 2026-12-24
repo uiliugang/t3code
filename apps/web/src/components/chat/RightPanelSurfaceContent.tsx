@@ -3,9 +3,10 @@ import { useProjects, useQuietThreadShell } from "../../state/entities";
 import { joinHostPath } from "../files/filePath";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useGT } from "gt-react";
-import type {
-  EditorId,
-  EnvironmentId,
+import {
+  resolveWorkspaceSummaryBinding,
+  type EditorId,
+  type EnvironmentId,
   IssueTrackerKind,
   PreviewAnnotationPayload,
   ProjectId,
@@ -369,11 +370,9 @@ export function RightPanelSurfaceContent(props: {
             workspaceRelativeFilePath(requestedPath, resource.checkoutRoot) !== null,
         ) ??
         workspace?.resources.find(
-          (resource) =>
-            resource.id ===
-            workspace.bindings.find((binding) => binding.rootId === workspace.primaryRootId)
-              ?.resourceId,
-        );
+          (resource) => resource.id === resolveWorkspaceSummaryBinding(workspace)?.resourceId,
+        ) ??
+        workspace?.resources[0];
       const cwd = repository?.checkoutRoot ?? files.workspaceRoot;
       const relative =
         repository && requestedPath

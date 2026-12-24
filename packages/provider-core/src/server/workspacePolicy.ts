@@ -18,7 +18,6 @@ const encodeWorkspaceContext = Schema.encodeSync(
         alias: Schema.String,
         directory: Schema.String,
         context: Schema.String,
-        primary: Schema.Boolean,
       }),
     ),
   ),
@@ -30,7 +29,6 @@ export function workspaceContext(workspace: ThreadWorkspaceRevision): string {
       alias: binding.alias,
       directory: binding.executionPath,
       context: binding.description,
-      primary: binding.rootId === workspace.primaryRootId,
     })),
   );
 }

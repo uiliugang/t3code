@@ -35,9 +35,8 @@ import {
   PastedTextAttachmentSource,
   type PreviewAnnotationPayload,
   RuntimeMode,
+  TagId,
   ThreadContextRecord,
-  ThreadGroup,
-  sameThreadGroup,
   EnvironmentContextRecord,
   type ServerProvider,
   type ScopedProjectRef,
@@ -493,9 +492,10 @@ const PersistedDraftThreadState = Schema.Struct({
     Schema.Struct({ url: Schema.String, branch: Schema.String }),
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
-  group: Schema.optionalKey(ThreadGroup),
   /** Explicit per-draft Bot supervision override; absent inherits the environment default. */
   botSupervision: Schema.optionalKey(Schema.Boolean),
+  /** Initial manual scratch tags when a scratch thread is opened from a `#tag +` entry point. */
+  initialScratchTagIds: Schema.optionalKey(Schema.Array(TagId)),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -606,13 +606,10 @@ export interface DraftSessionState {
    * until the user chooses, which leaves the choice to the server's default.
    */
   worktreeRepositories?: ReadonlyArray<string>;
-  /**
-   * The thread group this draft joins when sent ("New thread in group"). A group draft is its
-   * own draft for the project: it is never the one an ordinary New thread opens.
-   */
-  group?: ThreadGroup;
   /** Explicit Bot supervision for the new thread; absent inherits the environment default. */
   botSupervision?: boolean;
+  /** Initial manual scratch tags when starting a 0-repo draft from `#tag +`. */
+  initialScratchTagIds?: readonly TagId[];
   promotedTo?: ScopedThreadRef | null;
 }
 
@@ -666,11 +663,7 @@ interface ComposerDraftStoreState {
   >;
   stickyActiveProvider: ProviderInstanceId | null;
   getComposerDraft: (target: ComposerThreadTarget) => ComposerThreadDraftState | null;
-  /** The project's ordinary draft, or its draft for the group `groupId`. */
-  getDraftSessionByLogicalProjectKey: (
-    logicalProjectKey: string,
-    groupId?: string,
-  ) => ProjectDraftSession | null;
+  getDraftSessionByLogicalProjectKey: (logicalProjectKey: string) => ProjectDraftSession | null;
   getDraftThreadByProjectRef: (projectRef: ScopedProjectRef) => ProjectDraftSession | null;
   getDraftSessionByProjectRef: (projectRef: ScopedProjectRef) => ProjectDraftSession | null;
   getDraftSession: (draftId: DraftId) => DraftSessionState | null;
@@ -699,10 +692,9 @@ interface ComposerDraftStoreState {
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
       selectedProjectIds?: readonly ProjectId[] | null;
       groupTitle?: string | null;
-      /** Omitted keeps the draft's group. */
-      group?: ThreadGroup | null;
       /** `null` clears the override back to the environment default. */
       botSupervision?: boolean | null;
+      initialScratchTagIds?: readonly TagId[] | null;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -745,6 +737,7 @@ interface ComposerDraftStoreState {
       worktreeRepositories?: ReadonlyArray<string> | null;
       /** `null` clears the override back to the environment default. */
       botSupervision?: boolean | null;
+      initialScratchTagIds?: readonly TagId[] | null;
     },
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
@@ -1665,18 +1658,6 @@ function logicalProjectDraftKey(logicalProjectKey: string): string {
   return logicalProjectKey.trim();
 }
 
-const GROUP_DRAFT_KEY_SEPARATOR = "\ngroup:";
-
-/**
- * The key a project's draft is mapped under. A group draft has its own key, so a logical project
- * keeps one ordinary draft and one draft for each group.
- */
-function draftMappingKey(logicalProjectKey: string, groupId: string | undefined): string {
-  return groupId === undefined
-    ? logicalProjectKey
-    : `${logicalProjectKey}${GROUP_DRAFT_KEY_SEPARATOR}${groupId}`;
-}
-
 export function composerTargetKey(target: ScopedThreadRef | DraftId): string {
   if (typeof target === "string") {
     return target.trim();
@@ -1859,6 +1840,22 @@ function normalizeSelectedProjectIds(
   return ids.length >= 2 ? ids : undefined;
 }
 
+function tagIdsEqual(
+  left: readonly TagId[] | undefined,
+  right: readonly TagId[] | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right || left.length !== right.length) return false;
+  return left.every((id, index) => id === right[index]);
+}
+
+function normalizeInitialScratchTagIds(
+  value: readonly TagId[] | null | undefined,
+): readonly TagId[] | undefined {
+  const ids = value ? [...new Set(value)] : [];
+  return ids.length > 0 ? ids : undefined;
+}
+
 function createDraftThreadState(
   projectRef: ScopedProjectRef,
   threadId: ThreadId,
@@ -1879,8 +1876,8 @@ function createDraftThreadState(
     checkoutPullRequest?: DraftCheckoutPullRequest | null;
     selectedProjectIds?: readonly ProjectId[] | null;
     groupTitle?: string | null;
-    group?: ThreadGroup | null;
     botSupervision?: boolean | null;
+    initialScratchTagIds?: readonly TagId[] | null;
   },
 ): DraftThreadState {
   const environmentChanged =
@@ -1926,7 +1923,6 @@ function createDraftThreadState(
   const checkoutPullRequest = nextSelectedProjectIds
     ? null
     : resolveCheckoutPullRequest(existingThread, options?.checkoutPullRequest, projectChanged);
-  const group = options?.group === undefined ? existingThread?.group : options.group;
   // A same-environment project change (such as materializing an ad-hoc group) keeps the choice;
   // only moving the draft to another machine drops it.
   const nextBotSupervision =
@@ -1935,6 +1931,13 @@ function createDraftThreadState(
         ? undefined
         : existingThread?.botSupervision
       : (options.botSupervision ?? undefined);
+  const nextInitialScratchTagIds = nextSelectedProjectIds
+    ? undefined
+    : options?.initialScratchTagIds !== undefined
+      ? normalizeInitialScratchTagIds(options.initialScratchTagIds)
+      : projectChanged
+        ? undefined
+        : existingThread?.initialScratchTagIds;
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1972,8 +1975,8 @@ function createDraftThreadState(
     ...(!projectChanged && existingThread?.worktreeRepositories !== undefined
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
-    ...(group ? { group } : {}),
     ...(nextBotSupervision !== undefined ? { botSupervision: nextBotSupervision } : {}),
+    ...(nextInitialScratchTagIds ? { initialScratchTagIds: nextInitialScratchTagIds } : {}),
     promotedTo: null,
   };
 }
@@ -2039,8 +2042,8 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.workspaceExplicit === right.workspaceExplicit &&
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
-    sameThreadGroup(left.group, right.group) &&
     left.botSupervision === right.botSupervision &&
+    tagIdsEqual(left.initialScratchTagIds, right.initialScratchTagIds) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2205,6 +2208,13 @@ function normalizePersistedDraftThreads(
           : candidateDraftThread.botSupervision === false
             ? false
             : undefined;
+      const initialScratchTagIds = Array.isArray(candidateDraftThread.initialScratchTagIds)
+        ? normalizeInitialScratchTagIds(
+            candidateDraftThread.initialScratchTagIds.flatMap((id) =>
+              typeof id === "string" && id.length > 0 ? [TagId.make(id)] : [],
+            ),
+          )
+        : undefined;
       draftThreadsByThreadKey[threadKey] = {
         threadId,
         environmentId: normalizedEnvironmentId,
@@ -2253,8 +2263,8 @@ function normalizePersistedDraftThreads(
               ),
             }
           : {}),
-        ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
         ...(botSupervision !== undefined ? { botSupervision } : {}),
+        ...(initialScratchTagIds ? { initialScratchTagIds } : {}),
         promotedTo,
       };
     }
@@ -2274,9 +2284,9 @@ function normalizePersistedDraftThreads(
       const projectRef = parseScopedProjectKey(logicalProjectKey);
       const parsedThreadRef = parseScopedThreadKey(threadKeyOrId);
       const threadKey = normalizeLegacyComposerStorageKey(threadKeyOrId);
+      // Skip legacy thread-group draft keys so they do not overwrite or repair ordinary drafts.
+      if (logicalProjectKey.includes("\ngroup:")) continue;
       logicalProjectDraftThreadKeyByLogicalProjectKey[logicalProjectKey] = threadKey;
-      // A group draft's key is not its logical project key, so it repairs no draft.
-      if (logicalProjectKey.includes(GROUP_DRAFT_KEY_SEPARATOR)) continue;
       const existingDraftThread = draftThreadsByThreadKey[threadKey];
       if (parsedThreadRef) {
         environmentIdByThreadId.set(parsedThreadRef.threadId, parsedThreadRef.environmentId);
@@ -2327,7 +2337,6 @@ function normalizePersistedDraftThreads(
   return { draftThreadsByThreadKey, logicalProjectDraftThreadKeyByLogicalProjectKey };
 }
 
-const isThreadGroup = Schema.is(ThreadGroup);
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
 
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
@@ -3117,9 +3126,12 @@ function toHydratedDraftThreadState(
     ...(persistedDraftThread.worktreeRepositories
       ? { worktreeRepositories: persistedDraftThread.worktreeRepositories }
       : {}),
-    ...(persistedDraftThread.group ? { group: persistedDraftThread.group } : {}),
     ...(persistedDraftThread.botSupervision !== undefined
       ? { botSupervision: persistedDraftThread.botSupervision }
+      : {}),
+    ...(persistedDraftThread.initialScratchTagIds &&
+    persistedDraftThread.initialScratchTagIds.length > 0
+      ? { initialScratchTagIds: persistedDraftThread.initialScratchTagIds }
       : {}),
     promotedTo: persistedDraftThread.promotedTo
       ? scopeThreadRef(
@@ -3148,15 +3160,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         stickyOptionsByModelByProvider: {},
         stickyActiveProvider: null,
         getComposerDraft: (target) => getComposerDraftState(get(), target),
-        getDraftSessionByLogicalProjectKey: (logicalProjectKey, groupId) => {
+        getDraftSessionByLogicalProjectKey: (logicalProjectKey) => {
           const normalizedLogicalProjectKey = logicalProjectDraftKey(logicalProjectKey);
           if (normalizedLogicalProjectKey.length === 0) {
             return null;
           }
           const draftId =
-            get().logicalProjectDraftThreadKeyByLogicalProjectKey[
-              draftMappingKey(normalizedLogicalProjectKey, groupId)
-            ];
+            get().logicalProjectDraftThreadKeyByLogicalProjectKey[normalizedLogicalProjectKey];
           if (!draftId) {
             return null;
           }
@@ -3249,10 +3259,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               existingThread,
               options,
             );
-            const mappingKey = draftMappingKey(
-              normalizedLogicalProjectKey,
-              nextDraftThread.group?.id,
-            );
+            const mappingKey = normalizedLogicalProjectKey;
             const previousThreadKeyForLogicalProject =
               state.logicalProjectDraftThreadKeyByLogicalProjectKey[mappingKey];
             const hasSameLogicalMapping = previousThreadKeyForLogicalProject === draftId;
@@ -3415,6 +3422,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                   ? undefined
                   : existing.botSupervision
                 : (options.botSupervision ?? undefined);
+            const nextInitialScratchTagIds = nextSelectedProjectIds
+              ? undefined
+              : options.initialScratchTagIds !== undefined
+                ? normalizeInitialScratchTagIds(options.initialScratchTagIds)
+                : projectChanged
+                  ? undefined
+                  : existing.initialScratchTagIds;
             const nextDraftThread: DraftThreadState = {
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
@@ -3448,8 +3462,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 : {}),
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
-              ...(existing.group ? { group: existing.group } : {}),
               ...(nextBotSupervision !== undefined ? { botSupervision: nextBotSupervision } : {}),
+              ...(nextInitialScratchTagIds
+                ? { initialScratchTagIds: nextInitialScratchTagIds }
+                : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             const isUnchanged =
@@ -3477,6 +3493,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 existing.worktreeRepositories,
               ) &&
               nextDraftThread.botSupervision === existing.botSupervision &&
+              tagIdsEqual(nextDraftThread.initialScratchTagIds, existing.initialScratchTagIds) &&
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;

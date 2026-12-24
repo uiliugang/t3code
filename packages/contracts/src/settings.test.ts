@@ -139,6 +139,8 @@ describe("built-in preferences", () => {
       proactivePanelsEnabled: true,
       boringSidebarEnabled: true,
       boringSidebarMultilineRows: true,
+      sidebarGroupBy: "tag",
+      sidebarTagMembershipMode: "multi",
       threadPopoutWindowsEnabled: true,
       branchIssuesPlacement: "separate",
       fileTreeLayout: "vertical",
@@ -551,6 +553,50 @@ describe("ClientSettings quit confirmation", () => {
   });
 });
 
+describe("ClientSettings sidebar grouping migration", () => {
+  it("defaults sidebarGroupBy to tag and sidebarTagMembershipMode to multi", () => {
+    const settings = decodeClientSettings({});
+    expect(settings.sidebarGroupBy).toBe("tag");
+    expect(settings.sidebarTagMembershipMode).toBe("multi");
+    expect(Object.keys(ClientSettingsSchema.fields)).toEqual(
+      expect.arrayContaining([
+        "sidebarGroupBy",
+        "sidebarTagMembershipMode",
+        "boringSidebarEnabled",
+      ]),
+    );
+  });
+
+  it("maps legacy boringSidebarEnabled false to sidebarGroupBy none when absent", () => {
+    const legacyOff = decodeClientSettings({ boringSidebarEnabled: false });
+    expect(legacyOff.sidebarGroupBy).toBe("none");
+    expect(decodeClientSettings(encodeClientSettings(legacyOff)).sidebarGroupBy).toBe("none");
+
+    const legacyOn = decodeClientSettings({ boringSidebarEnabled: true });
+    expect(legacyOn.sidebarGroupBy).toBe("tag");
+  });
+
+  it("prefers explicit sidebarGroupBy over legacy boringSidebarEnabled", () => {
+    expect(
+      decodeClientSettings({ boringSidebarEnabled: false, sidebarGroupBy: "tag" }).sidebarGroupBy,
+    ).toBe("tag");
+    expect(
+      decodeClientSettings({ boringSidebarEnabled: false, sidebarGroupBy: "repository" })
+        .sidebarGroupBy,
+    ).toBe("repository");
+  });
+
+  it("round-trips sidebarGroupBy and sidebarTagMembershipMode patches", () => {
+    const patch = {
+      sidebarGroupBy: "repository" as const,
+      sidebarTagMembershipMode: "single" as const,
+    };
+    expect(decodeClientSettingsPatch(patch)).toEqual(patch);
+    const decoded = decodeClientSettings(patch);
+    expect(decodeClientSettings(encodeClientSettings(decoded))).toMatchObject(patch);
+  });
+});
+
 describe("provider enabled defaults", () => {
   it("resolves instance enabled state with explicit false winning", () => {
     const cursor = ProviderDriverKind.make("cursor");
@@ -950,5 +996,14 @@ describe("native subagent defaults and profile routing", () => {
     expect(requiredScopesForServerSettingsPatch({ providerInstanceOrder: order })).toEqual([
       AuthProvidersManageScope,
     ]);
+  });
+
+  it("ignores legacy thread group fields in settings.json payloads", () => {
+    const server = decodeServerSettings({ threadGroupsEnabled: true });
+    expect("threadGroupsEnabled" in server).toBe(false);
+    const client = decodeClientSettings({ sidebarThreadGroupTint: true });
+    expect("sidebarThreadGroupTint" in client).toBe(false);
+    const serverPatch = decodeServerSettingsPatch({ threadGroupsEnabled: true });
+    expect("threadGroupsEnabled" in serverPatch).toBe(false);
   });
 });

@@ -3,21 +3,27 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   type ChatAttachment,
+  EnvironmentId,
   EventId,
   ExecutionResourceId,
   MessageId,
+  ProjectIconColor,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   RepositoryStoreId,
   RunId,
+  TagId,
+  TagName,
   TextGenerationError,
   ThreadId,
   WorkspaceRevisionId,
   WorkspaceRootId,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -27,8 +33,12 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
-import type * as ServerSettings from "../serverSettings.ts";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as TagService from "../tags/TagService.ts";
+import * as TagStore from "../tags/TagStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -1075,5 +1085,315 @@ describe("ThreadTitleRegenerationService", () => {
           assert.equal(yield* currentGitBranch(namedDir), "lg/keep-my-name");
         }).pipe(Effect.provide(harness.layer));
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "classifies scratch threads against the active closed tag set and rejects repo-bound setScratchTags",
+    () =>
+      Effect.gen(function* () {
+        const scratchProjectId = ProjectId.make("project:scratch-tags");
+        const tagA = TagId.make("tag-beidou");
+        const tagB = TagId.make("tag-bank");
+        const tagC = TagId.make("tag-t3code");
+        const inventedTag = TagId.make("tag-invented-by-ai");
+        const layerDatabase = SqlitePersistence.layerMemory;
+        const layerEnv = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getDescriptor: Effect.succeed({
+            environmentId: EnvironmentId.make("env-scratch-test"),
+            label: "test",
+            platform: { os: "darwin", arch: "arm64" },
+            serverVersion: "0.0.0-test",
+            capabilities: { repositoryIdentity: true },
+          }),
+        } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+        let nextByte = 1;
+        const layerRandom = Layer.succeed(
+          SecureRandom.SecureRandom,
+          SecureRandom.make((size) => {
+            const bytes = new Uint8Array(size);
+            bytes.fill(nextByte++ & 0xff);
+            return bytes;
+          }),
+        );
+        const layerTags = TagService.layer.pipe(
+          Layer.provide(TagStore.layer),
+          Layer.provide(layerEnv),
+          Layer.provide(layerRandom),
+          Layer.provide(layerDatabase),
+        );
+        const aiStarted = yield* Deferred.make<void>();
+        const releaseAi = yield* Deferred.make<void>();
+        let callIndex = 0;
+
+        const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+          prefix: "t3-scratch-ai-tagging-",
+        }).pipe(Layer.provide(NodeServices.layer), Layer.orDie);
+        const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+          { name: "scratch-ai-tagging" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          {
+            databaseLayer: layerDatabase,
+            serverConfigLayer: layerServerConfig,
+            runEffectWorker: false,
+            textGeneration: {
+              generateThreadTitle: () => {
+                callIndex += 1;
+                if (callIndex === 2) {
+                  return Deferred.succeed(aiStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseAi)),
+                    Effect.as({
+                      title: "Late AI title",
+                      tagIds: [tagA],
+                    }),
+                  );
+                }
+                return Effect.succeed({
+                  title: "Beidou alert triage",
+                  tagIds: [tagA, inventedTag, tagB, tagC],
+                });
+              },
+            },
+          },
+        );
+        const createdAt = "2026-12-24T00:00:00.000Z";
+        const layer = Layer.mergeAll(
+          layerOrchestrator.pipe(Layer.provideMerge(layerTags)),
+          layerServerConfig,
+          ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+          EffectOutbox.layer.pipe(Layer.provide(layerDatabase)),
+          layerDatabase,
+          NodeServices.layer,
+        );
+
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const path = yield* Path.Path;
+          const scratchRoot = path.resolve(config.baseDir, "scratch");
+          const projects = yield* ProjectStore.ProjectStoreV2;
+          yield* projects
+            .apply({
+              sequence: 0,
+              eventId: EventId.make("created:repo-proj"),
+              aggregateKind: "project",
+              aggregateId: projectId,
+              occurredAt: createdAt,
+              commandId: null,
+              causationEventId: null,
+              correlationId: null,
+              metadata: {},
+              type: "project.created",
+              payload: {
+                projectId,
+                title: "Repo Project",
+                workspaceRoot: "/repo",
+                defaultModelSelection: modelSelection,
+                scripts: [],
+                createdAt,
+                updatedAt: createdAt,
+              },
+            })
+            .pipe(Effect.orDie);
+          yield* projects
+            .apply({
+              sequence: 1,
+              eventId: EventId.make("created:scratch-proj"),
+              aggregateKind: "project",
+              aggregateId: scratchProjectId,
+              occurredAt: createdAt,
+              commandId: null,
+              causationEventId: null,
+              correlationId: null,
+              metadata: {},
+              type: "project.created",
+              payload: {
+                projectId: scratchProjectId,
+                title: "Scratch",
+                workspaceRoot: scratchRoot,
+                defaultModelSelection: modelSelection,
+                scripts: [],
+                createdAt,
+                updatedAt: createdAt,
+              },
+            })
+            .pipe(Effect.orDie);
+
+          const tags = yield* TagService.TagService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const service = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+
+          yield* tags.create({
+            id: tagA,
+            name: TagName.make("北斗"),
+            color: ProjectIconColor.make("blue"),
+          });
+          yield* tags.create({
+            id: tagB,
+            name: TagName.make("银行专线"),
+            color: ProjectIconColor.make("amber"),
+          });
+          yield* tags.create({
+            id: tagC,
+            name: TagName.make("T3code"),
+            color: ProjectIconColor.make("emerald"),
+          });
+
+          // Repo-bound thread rejects setScratchTags with InvalidScratchTagTarget.
+          const repoThreadId = ThreadId.make("thread:repo-reject");
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("cmd:create-repo"),
+            threadId: repoThreadId,
+            projectId,
+            title: "Repo thread",
+            modelSelection,
+            runtimeMode: "auto",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const rejected = yield* Effect.flip(
+            threads.dispatch({
+              type: "thread.setScratchTags",
+              commandId: CommandId.make("cmd:repo-set-scratch-tags"),
+              threadId: repoThreadId,
+              tagIds: [tagA],
+              source: "manual",
+            }),
+          );
+          assert.include(
+            String((rejected as { cause?: unknown }).cause),
+            "InvalidScratchTagTarget",
+          );
+
+          // Scratch thread 1: AI returns [tagA, invented, tagB, tagC] -> filtered to [tagA, tagB].
+          const scratch1 = ThreadId.make("thread:scratch-auto");
+          const req1 = CommandId.make("cmd:scratch-auto-msg");
+          const msg1 = MessageId.make("msg:scratch-auto-msg");
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("cmd:create-scratch-1"),
+            threadId: scratch1,
+            projectId: scratchProjectId,
+            title: "New thread",
+            modelSelection,
+            runtimeMode: "auto",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: req1,
+            threadId: scratch1,
+            messageId: msg1,
+            text: "Investigate Beidou alert",
+            titleSeed: "Investigate Beidou alert",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* service.execute({
+            threadId: scratch1,
+            requestId: req1,
+            kind: { type: "initial", messageId: msg1 },
+          });
+          const afterAuto = yield* threads.getThreadProjection(scratch1);
+          assert.equal(afterAuto.thread.scratchTags?.source, "auto");
+          assert.deepEqual(afterAuto.thread.scratchTags?.tagIds, [tagA, tagB]);
+
+          // Scratch thread 2: manual tag update while AI is in flight must not be overwritten.
+          const scratch2 = ThreadId.make("thread:scratch-race");
+          const req2 = CommandId.make("cmd:scratch-race-msg");
+          const msg2 = MessageId.make("msg:scratch-race-msg");
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("cmd:create-scratch-2"),
+            threadId: scratch2,
+            projectId: scratchProjectId,
+            title: "New thread",
+            modelSelection,
+            runtimeMode: "auto",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: req2,
+            threadId: scratch2,
+            messageId: msg2,
+            text: "Race condition check",
+            titleSeed: "Race condition check",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const aiFiber = yield* Effect.forkChild(
+            service.execute({
+              threadId: scratch2,
+              requestId: req2,
+              kind: { type: "initial", messageId: msg2 },
+            }),
+          );
+          yield* Deferred.await(aiStarted);
+          yield* threads.dispatch({
+            type: "thread.setScratchTags",
+            commandId: CommandId.make("cmd:scratch-manual-override"),
+            threadId: scratch2,
+            tagIds: [tagC],
+            source: "manual",
+          });
+          yield* Deferred.succeed(releaseAi, undefined);
+          yield* Fiber.join(aiFiber);
+
+          const afterRace = yield* threads.getThreadProjection(scratch2);
+          assert.equal(afterRace.thread.scratchTags?.source, "manual");
+          assert.deepEqual(afterRace.thread.scratchTags?.tagIds, [tagC]);
+
+          // Manual clear (`tagIds: []`) preserves `source: "manual"` so late `auto` tagging cannot re-tag it.
+          yield* threads.dispatch({
+            type: "thread.setScratchTags",
+            commandId: CommandId.make("cmd:scratch-manual-clear"),
+            threadId: scratch2,
+            tagIds: [],
+            source: "manual",
+          });
+          yield* threads.dispatch({
+            type: "thread.setScratchTags",
+            commandId: CommandId.make("cmd:scratch-late-auto-after-clear"),
+            threadId: scratch2,
+            tagIds: [tagA],
+            source: "auto",
+          });
+          const afterClear = yield* threads.getThreadProjection(scratch2);
+          assert.equal(afterClear.thread.scratchTags?.source, "manual");
+          assert.deepEqual(afterClear.thread.scratchTags?.tagIds, []);
+
+          // Orchestrator rejects manual scratch tag writes with unknown or deleted tagIds.
+          const invalidManual = yield* Effect.flip(
+            threads.dispatch({
+              type: "thread.setScratchTags",
+              commandId: CommandId.make("cmd:scratch-invalid-tag"),
+              threadId: scratch2,
+              tagIds: [TagId.make("tag:does-not-exist")],
+              source: "manual",
+            }),
+          );
+          assert.include(
+            String((invalidManual as { cause?: unknown }).cause),
+            "InvalidScratchTagId",
+          );
+        }).pipe(Effect.provide(layer));
+      }),
   );
 });

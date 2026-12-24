@@ -17,6 +17,8 @@ import {
   MIN_APPEARANCE_CONTRAST,
   MIN_GLASS_OPACITY,
   MIN_PANEL_ANIMATION_DURATION_MS,
+  type SidebarGroupBy,
+  type SidebarTagMembershipMode,
 } from "@t3tools/contracts/settings";
 import {
   resolveSidebarStageBackdropVariant,
@@ -619,26 +621,79 @@ export function AppearanceSettingsPanel() {
 }
 
 function BoringSidebarRow() {
-  const t = useUiTranslation();
+  const gt = useGT();
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   return (
     <SettingsRow
       {...searchableSetting("boring-sidebar")}
-      description={t(
-        "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
-      )}
+      description={gt`Choose how active threads are grouped in the sidebar. Pinned, Snoozed, and Settled shelves stay in place.`}
       control={
-        <Switch
-          checked={settings.boringSidebarEnabled}
-          onCheckedChange={(checked) => updateSettings({ boringSidebarEnabled: Boolean(checked) })}
-          aria-label={t("Boring sidebar (group by project)")}
-        />
+        <div className="w-full sm:w-40">
+          <Select
+            value={settings.sidebarGroupBy}
+            onValueChange={(value) => {
+              if (value === "tag" || value === "repository" || value === "none") {
+                updateSettings({ sidebarGroupBy: value as SidebarGroupBy });
+              }
+            }}
+          >
+            <SelectTrigger size="sm" className="w-full min-w-0" aria-label={gt`Sidebar grouping`}>
+              <SelectValue>
+                {settings.sidebarGroupBy === "tag"
+                  ? gt`Tag`
+                  : settings.sidebarGroupBy === "repository"
+                    ? gt`Repository`
+                    : gt`Flat list`}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value="tag">{gt`Tag`}</SelectItem>
+              <SelectItem value="repository">{gt`Repository`}</SelectItem>
+              <SelectItem value="none">{gt`Flat list`}</SelectItem>
+            </SelectPopup>
+          </Select>
+        </div>
       }
     >
-      {settings.boringSidebarEnabled ? (
-        <div className="mt-2 mb-2 ps-3">
+      {settings.sidebarGroupBy !== "none" ? (
+        <div className="mt-2 mb-2 space-y-2 ps-3">
+          <SettingsRow
+            className="px-0 py-2 sm:px-0"
+            title={gt`Multiple labels`}
+            description={gt`Show a thread under every matching group, or only its primary group.`}
+            control={
+              <div className="w-full sm:w-40">
+                <Select
+                  value={settings.sidebarTagMembershipMode}
+                  onValueChange={(value) => {
+                    if (value === "multi" || value === "single") {
+                      updateSettings({
+                        sidebarTagMembershipMode: value as SidebarTagMembershipMode,
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    className="w-full min-w-0"
+                    aria-label={gt`Multiple labels mode`}
+                  >
+                    <SelectValue>
+                      {settings.sidebarTagMembershipMode === "multi"
+                        ? gt`Multi-home`
+                        : gt`Single-home`}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    <SelectItem value="multi">{gt`Multi-home`}</SelectItem>
+                    <SelectItem value="single">{gt`Single-home`}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              </div>
+            }
+          />
           <BoringSidebarMultilineRow />
         </div>
       ) : null}

@@ -5,11 +5,13 @@ import {
   CommandId,
   type ChatAttachment,
   type MessageId,
+  MAX_AUTO_SCRATCH_TAGS,
   type OrchestrationMessageContext,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
   type RunId,
   type ServerSettingsError,
+  type TagId,
   TextGenerationError,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -20,13 +22,17 @@ import type * as DateTime from "effect/DateTime";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import { isScratchWorkspaceRoot } from "../project/ManagedProjectFolders.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TagService from "../tags/TagService.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { generateWorktreeBranchName, renameWorktreeBranchForThreads } from "./branchRename.ts";
@@ -58,8 +64,15 @@ export class ThreadTitleRegenerationService extends Context.Service<
 >()("t3/orchestration-v2/ThreadTitleRegenerationService") {}
 
 type Outcome =
-  | { readonly status: "renamed"; readonly title: string }
-  | { readonly status: "unchanged" }
+  | {
+      readonly status: "renamed";
+      readonly title: string;
+      readonly suggestedTagIds?: ReadonlyArray<TagId> | undefined;
+    }
+  | {
+      readonly status: "unchanged";
+      readonly suggestedTagIds?: ReadonlyArray<TagId> | undefined;
+    }
   | { readonly status: "failed"; readonly message: string };
 
 const MAX_FAILURE_MESSAGE_LENGTH = 300;
@@ -96,6 +109,9 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Effect.serviceOption(Path.Path);
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const tagService = yield* Effect.serviceOption(TagService.TagService);
   const gitWorkflow = yield* Effect.serviceOption(GitWorkflow.GitWorkflowService);
   const taskFolders = yield* Effect.serviceOption(TaskFolders.TaskFolders);
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
@@ -376,6 +392,51 @@ const make = Effect.gen(function* () {
         const worktreeExists =
           worktreePath !== null &&
           (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
+        const isScratchProject = (
+          candidateThread: OrchestrationV2AppThread,
+          candidateProject: {
+            readonly workspaceRoot: string;
+            readonly workspaceConfig?: { readonly roots: ReadonlyArray<unknown> } | undefined;
+          },
+        ): Effect.Effect<boolean> => {
+          if (
+            candidateThread.workspace !== undefined &&
+            candidateThread.workspace.resources.length > 0
+          ) {
+            return Effect.succeed(false);
+          }
+          if (
+            candidateProject.workspaceConfig !== undefined &&
+            candidateProject.workspaceConfig.roots.length > 0
+          ) {
+            return Effect.succeed(false);
+          }
+          if (Option.isNone(serverConfig) || Option.isNone(path)) {
+            return Effect.succeed(false);
+          }
+          return isScratchWorkspaceRoot(
+            candidateProject.workspaceRoot,
+            serverConfig.value.baseDir,
+            path.value,
+            fileSystem,
+          );
+        };
+
+        const shouldClassifyTags =
+          input.kind.type === "initial" &&
+          Option.isSome(tagService) &&
+          projection.thread.scratchTags?.source !== "manual" &&
+          (projection.thread.scratchTags === undefined ||
+            projection.thread.scratchTags === null ||
+            projection.thread.scratchTags.tagIds.length === 0) &&
+          (yield* isScratchProject(projection.thread, project.value));
+        const candidateTags = shouldClassifyTags
+          ? yield* tagService.value.listActiveTags.pipe(
+              Effect.map((tags) => tags.map((tag) => ({ id: tag.id, name: tag.name }))),
+              Effect.orElseSucceed(() => []),
+            )
+          : [];
+
         const result = yield* textGeneration.generateThreadTitle({
           cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
           message: context.message,
@@ -383,6 +444,7 @@ const make = Effect.gen(function* () {
           attachments: context.attachments,
           ...(input.kind.type === "regenerate" ? { previousTitle: projection.thread.title } : {}),
           ...(inherited === undefined ? {} : { forkSource: inherited }),
+          ...(candidateTags.length > 0 ? { candidateTags } : {}),
           instructions: settings.threadTitleInstructions,
           modelSelection: settings.textGenerationModelSelection,
           sessionModelSelection: {
@@ -392,10 +454,12 @@ const make = Effect.gen(function* () {
           projectId: projection.thread.projectId,
         });
         const generatedTitle = result.title.trim();
+        const suggestedTagIds =
+          candidateTags.length > 0 && result.tagIds !== undefined ? result.tagIds : undefined;
         return generatedTitle === "New thread" ||
           (input.kind.type === "regenerate" && generatedTitle === projection.thread.title.trim())
-          ? { status: "unchanged" as const }
-          : { status: "renamed" as const, title: result.title };
+          ? { status: "unchanged" as const, suggestedTagIds }
+          : { status: "renamed" as const, title: result.title, suggestedTagIds };
       }).pipe(
         Effect.retry({
           times: input.kind.type === "initial" ? 2 : 0,
@@ -421,6 +485,65 @@ const make = Effect.gen(function* () {
         return;
       }
       yield* complete({ ...input, outcome });
+      const suggestedTagIds = outcome.status === "failed" ? undefined : outcome.suggestedTagIds;
+      if (
+        input.kind.type === "initial" &&
+        suggestedTagIds !== undefined &&
+        suggestedTagIds.length > 0 &&
+        Option.isSome(tagService) &&
+        Option.isSome(serverConfig) &&
+        Option.isSome(path)
+      ) {
+        // Re-check latest thread and tag registry before applying auto tags so manual edits
+        // or binding the thread to a repository always win over a late AI response.
+        yield* Effect.gen(function* () {
+          const latest = yield* threads.getThreadRecords(input.threadId, [], {});
+          if (latest.thread.scratchTags?.source === "manual") return;
+          if (
+            latest.thread.workspace !== undefined &&
+            latest.thread.workspace.resources.length > 0
+          ) {
+            return;
+          }
+          const latestProject = yield* projects.get(latest.thread.projectId);
+          if (Option.isNone(latestProject)) return;
+          if (
+            latestProject.value.workspaceConfig !== undefined &&
+            latestProject.value.workspaceConfig.roots.length > 0
+          ) {
+            return;
+          }
+          if (
+            path.value.resolve(latestProject.value.workspaceRoot) !==
+            path.value.resolve(serverConfig.value.baseDir, "scratch")
+          ) {
+            return;
+          }
+          const activeIds = new Set((yield* tagService.value.listActiveTags).map((tag) => tag.id));
+          const canonical = yield* tagService.value.resolveCanonicalTagIds(suggestedTagIds);
+          const filtered = canonical
+            .filter((id) => activeIds.has(id))
+            .slice(0, MAX_AUTO_SCRATCH_TAGS);
+          if (filtered.length === 0) return;
+          yield* threads.dispatch({
+            type: "thread.setScratchTags",
+            commandId: CommandId.make(`${input.requestId}:scratch-tags`),
+            threadId: input.threadId,
+            tagIds: filtered,
+            source: "auto",
+          });
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Automatic scratch thread tagging failed", {
+                  threadId: input.threadId,
+                  requestId: input.requestId,
+                  cause,
+                }),
+          ),
+        );
+      }
     });
 
     if (input.kind.type !== "initial") {

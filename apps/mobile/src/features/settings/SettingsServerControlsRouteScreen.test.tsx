@@ -190,7 +190,6 @@ function environment(environmentId: string, label: string) {
         capabilities: {
           projectSettingsOverrides: true,
           threadAutoSettlement: true,
-          threadGroups: false,
           meituanIntegration: false,
           sourceControlToolMaintenance: false,
           toolStatusFollowsSettings: false,
@@ -255,27 +254,6 @@ describe("SettingsServerControlsRouteScreen", () => {
       (button) => button.textContent === "Auto-settle merged threads",
     )!;
     expect(autoSettle.disabled).toBe(true);
-  });
-
-  it("toggles thread groups only for machines that support them", async () => {
-    const local = environment("local", "Local");
-    local.serverConfig.environment.capabilities.threadGroups = true;
-    mocks.targets = [local];
-    act(() => root.render(<SettingsThreadsRouteScreen />));
-
-    const threadGroups = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
-      (button) => button.textContent === "Enable thread groups",
-    );
-    expect(threadGroups).toBeDefined();
-
-    await act(async () => {
-      threadGroups!.click();
-    });
-
-    expect(mocks.updateSettings).toHaveBeenCalledWith({
-      environmentId: "local",
-      input: { patch: { threadGroupsEnabled: true } },
-    });
   });
 
   it("toggles background compaction on the Threads page only outside project scope", async () => {

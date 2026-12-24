@@ -1079,15 +1079,6 @@ export function useThreadActions() {
     });
   };
 
-  /** Asks once for a whole group; pass the result to confirmAndUnpinThread for each member. */
-  const requestThreadGroupUnpinConfirmation = (groupName: string) =>
-    requestUnpinConfirmation(
-      [
-        m(msg`Unpin group "${{ name: groupName }}"?`),
-        m(msg("This will move the group's threads out of your pinned section.")),
-      ].join("\n"),
-    );
-
   const confirmAndUnpinThread = async (
     target: ScopedThreadRef,
     confirmation?: ReturnType<typeof requestUnpinConfirmation>,
@@ -1297,7 +1288,6 @@ export function useThreadActions() {
     pinThread,
     unpinThread,
     confirmAndUnpinThread,
-    requestThreadGroupUnpinConfirmation,
     reorderPinnedThread,
     reorderActiveThread,
     markThreadUnread,

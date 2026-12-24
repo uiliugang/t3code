@@ -8,7 +8,7 @@ import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 
-import { effectiveBotName, isMeituanServiceEnabled } from "@t3tools/contracts";
+import { effectiveBotName, isMeituanServiceEnabled, resolveWorkspaceCwd } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -528,7 +528,7 @@ function OpenCommandPaletteDialog(props: {
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const privacyModeEnabled = usePrivacyModeEnabled();
-  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const sidebarGroupBy = useClientSettings((settings) => settings.sidebarGroupBy);
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -736,11 +736,7 @@ function OpenCommandPaletteDialog(props: {
     return true;
   };
   const openProjectNewThread = (projectRef: ScopedProjectRef) => {
-    const group =
-      addProjectDraftId === null
-        ? undefined
-        : useComposerDraftStore.getState().getDraftSession(addProjectDraftId)?.group;
-    return group ? handleNewThread(projectRef, { group }) : handleNewThread(projectRef);
+    return handleNewThread(projectRef);
   };
   const openSyncedProject = async (
     projectRef: ScopedProjectRef,
@@ -1985,9 +1981,7 @@ function OpenCommandPaletteDialog(props: {
           input: {
             instanceId: thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId,
             cwd:
-              thread.workspace?.bindings.find(
-                (binding) => binding.rootId === thread.workspace?.primaryRootId,
-              )?.executionPath ??
+              (thread.workspace ? resolveWorkspaceCwd(thread.workspace) : undefined) ??
               thread.worktreePath ??
               thread.projectWorkspaceRoot ??
               project.workspaceRoot,
@@ -2077,21 +2071,17 @@ function OpenCommandPaletteDialog(props: {
 
   actionItems.push(themeEditorItem);
 
-  if (boringSidebarEnabled !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:toggle-boring-sidebar",
-      title: boringSidebarEnabled ? gt`Turn off boring sidebar` : gt`Turn on boring sidebar`,
-      searchTerms: [
-        "toggle boring sidebar",
-        "group by project",
-        "project folders",
-        gt`Boring sidebar (group by project)`,
-      ],
-      icon: <FolderIcon className={ITEM_ICON_CLASS} />,
-      run: () => updateClientSettings({ boringSidebarEnabled: !boringSidebarEnabled }),
-    });
-  }
+  actionItems.push({
+    kind: "action",
+    value: "action:toggle-sidebar-grouping",
+    title: sidebarGroupBy === "none" ? gt`Group sidebar by tag` : gt`Switch sidebar to flat list`,
+    searchTerms: ["toggle sidebar grouping", "group by tag", "flat list", "boring sidebar"],
+    icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+    run: () =>
+      updateClientSettings({
+        sidebarGroupBy: sidebarGroupBy === "none" ? "tag" : "none",
+      }),
+  });
 
   if (environments.some((environment) => environment.serverConfig !== null)) {
     actionItems.push({

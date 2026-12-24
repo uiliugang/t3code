@@ -217,14 +217,11 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
     FeatureFlags.layer,
   ).pipe(Layer.provideMerge(NodeServices.layer));
 
-  const stageHarness = Layer.mergeAll(
-    ServerSecretStore.layer,
-    ProviderReplayHarness.layerWithRegistry(
-      { name: `wire-benchmark-${input.mode}` },
-      ProviderAdapterRegistry.layerFromAdapters([]),
-      { runEffectWorker: false, databaseLayer: SqlitePersistence.layerMemory },
-    ),
-  ).pipe(Layer.provideMerge(stageRoot));
+  const stageHarness = ProviderReplayHarness.layerWithRegistry(
+    { name: `wire-benchmark-${input.mode}` },
+    ProviderAdapterRegistry.layerFromAdapters([]),
+    { runEffectWorker: false, databaseLayer: SqlitePersistence.layerMemory },
+  ).pipe(Layer.provideMerge(ServerSecretStore.layer), Layer.provideMerge(stageRoot));
 
   const stagePlatform = Layer.mergeAll(
     DesktopTelemetryReceiver.layerTest(),

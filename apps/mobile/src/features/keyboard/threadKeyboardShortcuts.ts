@@ -20,10 +20,21 @@ export function threadJumpIndex(command: HardwareKeyboardCommand) {
 }
 
 function threadJumpItems(items: ReadonlyArray<ThreadShortcutListItem>) {
-  return items.filter(
-    (item): item is ThreadJumpListItem =>
-      item.type === "list-thread" || item.type === "list-pending",
-  );
+  const seenThreadKeys = new Set<string>();
+  const result: Array<ThreadJumpListItem> = [];
+  for (const item of items) {
+    if (item.type === "list-thread") {
+      const entityKey = `${item.item.thread.environmentId}\0${item.item.thread.id}`;
+      if (seenThreadKeys.has(entityKey)) continue;
+      seenThreadKeys.add(entityKey);
+      result.push(item);
+      continue;
+    }
+    if (item.type === "list-pending") {
+      result.push(item);
+    }
+  }
+  return result;
 }
 
 export function threadJumpTarget(

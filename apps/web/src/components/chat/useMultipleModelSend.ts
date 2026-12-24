@@ -27,10 +27,10 @@ import type { ComposerHandleRef } from "../../composerHandleContext";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
 import { applyDraftBotSupervision } from "../../lib/botSupervisionUpdates";
+import { applyDraftScratchTags } from "../../lib/draftScratchTags";
 import type { buildMessageContext } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { threadEnvironment } from "../../state/threads";
-import { draftSendGroup } from "../../lib/draftThreadGroup";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { DEFAULT_INTERACTION_MODE } from "../../types";
@@ -148,9 +148,11 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
         boundAttachmentIds(attachments, attachmentsSnapshot),
       );
       const title = deriveComposerSendTitle(sendSnapshot, m);
-      const draftBotSupervision = draftId
-        ? useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision
+      const draftSession = draftId
+        ? useComposerDraftStore.getState().getDraftSession(draftId)
         : undefined;
+      const draftBotSupervision = draftSession?.botSupervision;
+      const draftInitialScratchTagIds = draftSession?.initialScratchTagIds;
       clearComposerDraftContent(composerDraftTarget);
       if (currentRouteThreadKeyRef.current === routeThreadKey) {
         promptRef.current = "";
@@ -168,11 +170,6 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
           clearedDraftSnapshot &&
         appAtomRegistry.get(fanoutSelectionsAtom) === submittedSelections;
       setThreadError(threadId, null);
-      // Every thread a group draft starts joins the draft's group.
-      const group = draftSendGroup(
-        draftId ? useComposerDraftStore.getState().getDraftSession(draftId)?.group : undefined,
-        environmentId,
-      );
       const starts = Promise.all(
         targets.map(async (target) => {
           const started = await startFanoutThread({
@@ -207,7 +204,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   }),
                 );
               }
-              return startThreadTurn({
+              const result = await startThreadTurn({
                 environmentId,
                 input: {
                   threadId: targetThreadId,
@@ -234,7 +231,6 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                       branch,
                       worktreePath: null,
                       createdAt: createdAt,
-                      ...(group ? { group } : {}),
                     },
                     prepareWorktree: {
                       projectCwd: project.workspaceRoot,
@@ -248,6 +244,19 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                   createdAt: createdAt,
                 },
               });
+              if (
+                result._tag === "Success" &&
+                project.isScratch &&
+                draftInitialScratchTagIds !== undefined &&
+                draftInitialScratchTagIds.length > 0
+              ) {
+                void applyDraftScratchTags(
+                  environmentId,
+                  targetThreadId,
+                  draftInitialScratchTagIds,
+                );
+              }
+              return result;
             },
             openThread: (threadId) =>
               void navigate({

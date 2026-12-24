@@ -46,9 +46,6 @@ export function WorkspaceRepositoriesSettings({ project }: { project: Project })
         },
       ],
   );
-  const [primaryRootId, setPrimaryRootId] = useState(
-    project.workspaceConfig?.primaryRootId ?? roots[0]!.id,
-  );
   const [editingVersion, setEditingVersion] = useState(project.workspaceConfig?.version ?? 0);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -57,6 +54,8 @@ export function WorkspaceRepositoriesSettings({ project }: { project: Project })
     setRoots((current) => current.map((root) => (root.id === id ? { ...root, ...patch } : root)));
   };
   const valid =
+    roots.length >= 1 &&
+    roots.some((root) => root.defaultSelected) &&
     roots.every((root) => root.alias.trim() && root.sourcePath.trim()) &&
     new Set(roots.map((root) => root.alias.trim())).size === roots.length;
   const canSaveRoots =
@@ -69,13 +68,12 @@ export function WorkspaceRepositoriesSettings({ project }: { project: Project })
   const save = async () => {
     if (!canSaveRoots) return;
     setSaving(true);
-    const primary = roots.find((root) => root.id === primaryRootId)!;
     const result = await update({
       environmentId: project.environmentId,
       input: {
         projectId: project.id,
-        workspaceRoot: primary.sourcePath,
-        workspaceConfig: { primaryRootId, roots },
+        ...(roots.length === 1 ? { workspaceRoot: roots[0]!.sourcePath } : {}),
+        workspaceConfig: { roots },
         expectedWorkspaceVersion: editingVersion,
       },
     }).finally(() => {
@@ -109,26 +107,12 @@ export function WorkspaceRepositoriesSettings({ project }: { project: Project })
             className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-3"
           >
             <div className="flex items-center gap-2">
-              <label className="flex items-center gap-2 text-xs">
-                <input
-                  type="radio"
-                  name={`primary-repository-${project.id}`}
-                  checked={root.id === primaryRootId}
-                  onChange={() => {
-                    setPrimaryRootId(root.id);
-                    change(root.id, { defaultSelected: true });
-                  }}
-                />
-                {t("Primary repository")}
-              </label>
               <div className="ml-auto">
                 <Button
                   variant="ghost"
                   size="sm"
                   disabled={
-                    roots.length === 1 ||
-                    root.id === primaryRootId ||
-                    (!canWriteSettings && root.setupScript !== undefined)
+                    roots.length === 1 || (!canWriteSettings && root.setupScript !== undefined)
                   }
                   onClick={() => {
                     setRoots((current) => current.filter((entry) => entry.id !== root.id));

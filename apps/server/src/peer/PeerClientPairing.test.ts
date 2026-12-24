@@ -296,3 +296,116 @@ it.effect("a linked environment from before link pairing is never asked for one"
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+const postPeerTagsSync = (
+  b: ServedPeer,
+  bearer: string | undefined,
+  headers: Record<string, string> = {},
+) =>
+  HttpClient.execute(
+    HttpClientRequest.post(`${b.url}/peer/tags/sync`).pipe(
+      HttpClientRequest.setHeaders({
+        ...(bearer === undefined ? {} : { authorization: `Bearer ${bearer}` }),
+        ...headers,
+      }),
+      HttpClientRequest.setBody(
+        HttpBody.text(JSON.stringify({ tags: [], repositoryTags: [] }), "application/json"),
+      ),
+    ),
+  ).pipe(
+    Effect.map((response) => response.status),
+    Effect.provide(FetchHttpClient.layer),
+  );
+
+it.effect(
+  "POST /peer/tags/sync rejects read-only, fenced, non-link, browser-origin, and policy-blocked callers, and accepts full-access peer links",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveBox();
+        const a = yield* makeLaptop;
+
+        // Read-only peer link is rejected with 403.
+        const readOnlyPeer = yield* b.auth.issueMcpClientSession({
+          label: "Link · ReadOnly",
+          access: "read-only",
+          peerLink: true,
+          client: { deviceType: "bot" },
+        });
+        expect(yield* postPeerTagsSync(b, readOnlyPeer.token)).toBe(403);
+
+        // Fenced (auto) peer link is rejected with 403.
+        yield* linkTo(a.links, b, "auto");
+        expect(yield* postPeerTagsSync(b, yield* linkTokenOf(a))).toBe(403);
+
+        // Non-link full-access agent is rejected with 403.
+        const outsideAgent = yield* b.auth.issueMcpClientSession({
+          label: "Outside agent",
+          access: "full-access",
+          peerLink: false,
+          client: { deviceType: "bot" },
+        });
+        expect(yield* postPeerTagsSync(b, outsideAgent.token)).toBe(403);
+
+        // Full-access peer link succeeds, unless carrying a browser Origin header.
+        yield* linkTo(a.links, b, "full-access");
+        const fullToken = yield* linkTokenOf(a);
+        expect(yield* postPeerTagsSync(b, fullToken, { origin: "https://example.com" })).toBe(403);
+        expect(yield* postPeerTagsSync(b, fullToken)).toBe(200);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "POST /peer/tags/sync rejects full-access peer links when managed policy disables linkedEnvironments",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const policyDisabledBox = yield* servePeer(
+          box,
+          McpHttpServer.toolkitRegistration(NoTools, McpToolAccess.toLayer(NoTools, {})),
+          Layer.empty,
+          undefined,
+          {
+            organization: "Acme",
+            lockedSettings: [],
+            limits: { linkedEnvironments: false },
+          },
+        );
+        const disabledPeerSession = yield* policyDisabledBox.auth.issueMcpClientSession({
+          label: "Link · Full",
+          access: "full-access",
+          peerLink: true,
+          client: { deviceType: "bot" },
+        });
+        expect(yield* postPeerTagsSync(policyDisabledBox, disabledPeerSession.token)).toBe(403);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "POST /peer/tags/sync rejects full-access peer links when managed policy caps maxRuntimeMode below full-access",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const policyCappedBox = yield* servePeer(
+          box,
+          McpHttpServer.toolkitRegistration(NoTools, McpToolAccess.toLayer(NoTools, {})),
+          Layer.empty,
+          undefined,
+          {
+            organization: "Acme",
+            lockedSettings: [],
+            limits: { maxRuntimeMode: "auto" },
+          },
+        );
+        const cappedPeerSession = yield* policyCappedBox.auth.issueMcpClientSession({
+          label: "Link · Full",
+          access: "full-access",
+          peerLink: true,
+          client: { deviceType: "bot" },
+        });
+        expect(yield* postPeerTagsSync(policyCappedBox, cappedPeerSession.token)).toBe(403);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

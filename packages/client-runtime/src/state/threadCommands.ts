@@ -41,7 +41,6 @@ import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
 import {
   type DeleteThreadInput,
   type InterruptThreadTurnInput,
-  type SetThreadGroupInput,
   type StartThreadTurnInput,
   type UpdateThreadMetadataInput,
   archiveThread,
@@ -70,7 +69,6 @@ import {
   revertThreadCheckpoint,
   setThreadInteractionMode,
   setThreadRuntimeMode,
-  setThreadGroup,
   setThreadToolOverrides,
   pinThread,
   reorderPinnedThread,
@@ -166,13 +164,6 @@ function applyMarkUnread(
           ? { snoozedUntil: null, snoozedAt: null }
           : {}),
       };
-}
-
-function applySetGroup(
-  thread: OrchestrationV2ThreadShell,
-  input: Pick<SetThreadGroupInput, "group">,
-): OrchestrationV2ThreadShell {
-  return { ...thread, group: input.group };
 }
 
 // Lists leave archived rows out. Until accepted, a thread with tasks at work stays: the server
@@ -511,12 +502,6 @@ export function createThreadEnvironmentAtoms<R, E>(
       scheduler,
       concurrency,
     }),
-    setGroup: createEnvironmentCommand(runtime, {
-      label: "environment-data:commands:thread:set-group",
-      execute: withShellReceipt(setThreadGroup),
-      scheduler,
-      concurrency,
-    }),
     setToolOverrides: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:set-tool-overrides",
       execute: setThreadToolOverrides,
@@ -722,7 +707,6 @@ export function createThreadEnvironmentAtoms<R, E>(
     unsnooze: rowAction(sent.unsnooze),
     pin: rowAction(sent.pin),
     unpin: rowAction(sent.unpin),
-    setGroup: rowAction(sent.setGroup),
   };
   const triage = createThreadTriageOutbox({
     runtime,
@@ -920,7 +904,6 @@ export function createThreadEnvironmentAtoms<R, E>(
       modelSelection: input.modelSelection,
     })),
     markUnread: early(commands.markUnread, applyMarkUnread),
-    setGroup: early(commands.setGroup, applySetGroup),
     archive: early(commands.archive, applyArchive),
     delete: early(commands.delete, applyDelete),
   };

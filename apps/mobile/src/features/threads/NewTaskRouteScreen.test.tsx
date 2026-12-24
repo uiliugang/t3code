@@ -178,6 +178,19 @@ vi.mock("../../state/entities", () => ({
 vi.mock("../../state/new-thread-project", () => ({
   readNewThreadProject: (project: EnvironmentProject) => harness.readNewThreadProject(project),
 }));
+vi.mock("../../state/tags", () => ({
+  useMergedTagRegistry: () => ({
+    tags: [],
+    allTags: [],
+    tagsById: new Map(),
+    activeTagsById: new Map(),
+    repositoryTags: [],
+    tagIdsByRepositoryKey: new Map(),
+    repositoryKeysByTagId: new Map(),
+    snapshot: { tags: [], repositoryTags: [] },
+  }),
+  setPendingDraftScratchTagIds: vi.fn(),
+}));
 vi.mock("../../state/session", () => ({
   useEnvironmentsWithScope: () =>
     new Set(harness.canOperate ? [environmentId, secondEnvironmentId] : []),
@@ -216,6 +229,7 @@ vi.mock("../sharing/IncomingShareProvider", () => ({
 vi.mock("../layout/workspace/useSelectWorkspaceDetail", () => ({
   useSelectWorkspaceDetail: () => harness.selectDetail,
 }));
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- adding the ../../state/tags mock puts this legacy mocked harness one call over its maxOccurrences cap.
 vi.mock("./new-task-flow-provider", () => ({
   useNewTaskFlow: () => ({
     projectScopes: harness.projectScopes ?? [

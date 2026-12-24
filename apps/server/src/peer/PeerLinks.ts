@@ -34,10 +34,12 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as PubSub from "effect/PubSub";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -172,6 +174,8 @@ export class PeerLinks extends Context.Service<
       environmentId: EnvironmentId,
       expiresAt: DateTime.Utc,
     ) => Effect.Effect<void>;
+    /** Fires when a peer link is established, renewed, or recovers reachability. */
+    readonly linkEvents?: Stream.Stream<EnvironmentId>;
   }
 >()("t3/peer/PeerLinks") {}
 
@@ -307,6 +311,7 @@ const linkLimitsHold = (peer: { readonly capabilities: ExecutionEnvironmentCapab
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const linkEventsPubSub = yield* PubSub.unbounded<EnvironmentId>();
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
@@ -968,6 +973,7 @@ const make = Effect.gen(function* () {
     ) {
       yield* secrets.remove(previous.value.bridge_secret_name).pipe(Effect.ignore);
     }
+    yield* PubSub.publish(linkEventsPubSub, linked.environmentId).pipe(Effect.ignore);
     return { link: linked, alreadyLinked: false };
   });
 
@@ -985,6 +991,38 @@ const make = Effect.gen(function* () {
           WHERE environment_id = ${link.environmentId}
         `.pipe(Effect.ignoreCause({ log: true }), Effect.as({ ...link, label }));
 
+  const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>
+    DateTime.now.pipe(
+      Effect.flatMap((now) =>
+        outcome.error === null
+          ? sql<{ readonly had_error: number }>`
+              SELECT CASE WHEN last_error IS NOT NULL THEN 1 ELSE 0 END AS had_error
+              FROM peer_environment_links
+              WHERE environment_id = ${environmentId}
+            `.pipe(
+              Effect.tap(
+                () =>
+                  sql`
+                  UPDATE peer_environment_links
+                  SET last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
+                  WHERE environment_id = ${environmentId}
+                `,
+              ),
+              Effect.tap((rows) =>
+                rows[0]?.had_error === 1
+                  ? PubSub.publish(linkEventsPubSub, environmentId)
+                  : Effect.void,
+              ),
+            )
+          : sql`
+              UPDATE peer_environment_links SET last_error = ${outcome.error}
+              WHERE environment_id = ${environmentId}
+            `,
+      ),
+      Effect.asVoid,
+      Effect.ignoreCause({ log: true }),
+    );
+
   const statusOf = Effect.fn("PeerLinks.statusOf")(function* (
     link: PeerLink,
     bridgeSecretName: string | null,
@@ -1000,7 +1038,15 @@ const make = Effect.gen(function* () {
       ),
     ).pipe(Effect.timeoutOption(listProbeTimeout(link)), Effect.orElseSucceed(Option.none));
     if (Option.isNone(answered)) return { ...link, status: "unreachable" };
-    return { ...(yield* withLabel(link, answered.value.label)), status: "reachable" };
+    if (link.lastError !== null) {
+      // Transition from errored/unreachable to reachable: clear error and wake peer sync listeners.
+      yield* recordOutcome(link.environmentId, { error: null }).pipe(Effect.ignore);
+    }
+    return {
+      ...(yield* withLabel(link, answered.value.label)),
+      lastError: null,
+      status: "reachable",
+    };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
@@ -1211,24 +1257,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (environmentId, outcome) =>
-    DateTime.now.pipe(
-      Effect.flatMap((now) =>
-        outcome.error === null
-          ? sql`
-              UPDATE peer_environment_links
-              SET last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
-              WHERE environment_id = ${environmentId}
-            `
-          : sql`
-              UPDATE peer_environment_links SET last_error = ${outcome.error}
-              WHERE environment_id = ${environmentId}
-            `,
-      ),
-      Effect.asVoid,
-      Effect.ignoreCause({ log: true }),
-    );
-
   const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (environmentId, expiresAt) =>
     sql`
       UPDATE peer_environment_links SET expires_at = ${DateTime.formatIso(expiresAt)}
@@ -1246,6 +1274,7 @@ const make = Effect.gen(function* () {
     resolve,
     recordOutcome,
     recordExpiry,
+    linkEvents: Stream.fromPubSub(linkEventsPubSub),
   });
 });
 

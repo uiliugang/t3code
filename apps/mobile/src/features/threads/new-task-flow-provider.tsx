@@ -1055,6 +1055,11 @@ export function NewTaskFlowProvider(
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
         ...(draft.botSupervision !== undefined ? { botSupervision: draft.botSupervision } : {}),
+        ...(selectedProject.isScratch === true &&
+        draft.initialScratchTagIds !== undefined &&
+        draft.initialScratchTagIds.length > 0
+          ? { initialScratchTagIds: [...draft.initialScratchTagIds] }
+          : {}),
       },
       createdAt: metadata.createdAt,
     };

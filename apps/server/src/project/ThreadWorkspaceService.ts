@@ -307,9 +307,8 @@ const make = Effect.gen(function* () {
               : {
                   expectedWorkspaceVersion: workspaceConfig.version,
                   workspaceConfig: {
-                    primaryRootId: workspaceConfig.primaryRootId,
                     roots: workspaceConfig.roots.map((root) =>
-                      root.id === workspaceConfig.primaryRootId
+                      root.sourcePath === project.workspaceRoot
                         ? { ...root, sourcePath: directoryTarget.path }
                         : root,
                     ),

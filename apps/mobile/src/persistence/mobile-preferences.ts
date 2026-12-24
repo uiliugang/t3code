@@ -27,7 +27,11 @@ import {
   PullRequestWebTarget,
   type SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
-import { ToolCallVisibility } from "@t3tools/contracts/settings";
+import {
+  type SidebarGroupBy,
+  type SidebarTagMembershipMode,
+  ToolCallVisibility,
+} from "@t3tools/contracts/settings";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import { isMobileFontId, type MobileFontId, type MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
@@ -216,6 +220,10 @@ export interface Preferences {
   readonly workingShelfEnabled?: boolean;
   readonly boringSidebarEnabled?: boolean;
   readonly boringSidebarMultilineRows?: boolean;
+  readonly sidebarGroupBy?: SidebarGroupBy;
+  readonly sidebarTagMembershipMode?: SidebarTagMembershipMode;
+  readonly threadListCollapsedTagGroups?: readonly string[];
+  readonly threadListTagGroupSortOrder?: "sort_order" | "recent_activity";
   /** The kind of question the Workflows tab's Needs you list was last narrowed to. */
   readonly workflowQuestionKind?: string;
   readonly useLastProjectForNewThreads?: boolean;
@@ -228,8 +236,6 @@ export interface Preferences {
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListCollapsedProjectFolders?: readonly string[];
-  /** Thread groups collapsed or expanded away from how their section starts. */
-  readonly threadListToggledGroups?: readonly string[];
   readonly threadListFilters?: ThreadListFilters;
   readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
@@ -344,6 +350,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     workingShelfEnabled?: boolean;
     boringSidebarEnabled?: boolean;
     boringSidebarMultilineRows?: boolean;
+    sidebarGroupBy?: SidebarGroupBy;
+    sidebarTagMembershipMode?: SidebarTagMembershipMode;
+    threadListCollapsedTagGroups?: readonly string[];
+    threadListTagGroupSortOrder?: "sort_order" | "recent_activity";
     workflowQuestionKind?: string;
     useLastProjectForNewThreads?: boolean;
     lastThreadProject?: typeof ThreadProject.Type;
@@ -352,7 +362,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListCollapsedProjectFolders?: readonly string[];
-    threadListToggledGroups?: readonly string[];
     threadListFilters?: ThreadListFilters;
     threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
@@ -591,6 +600,33 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.boringSidebarMultilineRows === "boolean") {
     preferences.boringSidebarMultilineRows = parsed.boringSidebarMultilineRows;
   }
+  if (
+    parsed.sidebarGroupBy === "tag" ||
+    parsed.sidebarGroupBy === "repository" ||
+    parsed.sidebarGroupBy === "none"
+  ) {
+    preferences.sidebarGroupBy = parsed.sidebarGroupBy;
+  } else if (parsed.boringSidebarEnabled === false) {
+    preferences.sidebarGroupBy = "none";
+  }
+  if (parsed.sidebarTagMembershipMode === "multi" || parsed.sidebarTagMembershipMode === "single") {
+    preferences.sidebarTagMembershipMode = parsed.sidebarTagMembershipMode;
+  }
+  if (Array.isArray(parsed.threadListCollapsedTagGroups)) {
+    preferences.threadListCollapsedTagGroups = [
+      ...new Set(
+        parsed.threadListCollapsedTagGroups.filter(
+          (key): key is string => typeof key === "string" && key.length > 0,
+        ),
+      ),
+    ];
+  }
+  if (
+    parsed.threadListTagGroupSortOrder === "sort_order" ||
+    parsed.threadListTagGroupSortOrder === "recent_activity"
+  ) {
+    preferences.threadListTagGroupSortOrder = parsed.threadListTagGroupSortOrder;
+  }
   if (typeof parsed.workflowQuestionKind === "string") {
     preferences.workflowQuestionKind = parsed.workflowQuestionKind;
   }
@@ -627,9 +663,6 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     preferences.threadListCollapsedProjectFolders = uniqueKeys(
       parsed.threadListCollapsedProjectFolders,
     );
-  }
-  if (Array.isArray(parsed.threadListToggledGroups)) {
-    preferences.threadListToggledGroups = uniqueKeys(parsed.threadListToggledGroups);
   }
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;

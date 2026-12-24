@@ -1,4 +1,4 @@
-import type { ThreadRepositoryTarget } from "@t3tools/contracts";
+import { resolveWorkspaceSummaryBinding, type ThreadRepositoryTarget } from "@t3tools/contracts";
 import type { MouseEvent as ReactMouseEvent, ReactNode, Ref } from "react";
 import type { DraftId } from "../composerDraftStore";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
@@ -197,22 +197,21 @@ export function BranchToolbarBranchSelector({
   });
   const threadRef = scopeThreadRef(environmentId, threadId);
   const serverThread = useQuietThreadShell(threadRef);
-  const primaryResource = serverThread?.workspace?.resources.find(
-    (resource) =>
-      resource.id ===
-      serverThread.workspace?.bindings.find(
-        (binding) => binding.rootId === serverThread.workspace?.primaryRootId,
-      )?.resourceId,
-  );
+  const summaryResource = serverThread?.workspace
+    ? (serverThread.workspace.resources.find(
+        (resource) =>
+          resource.id === resolveWorkspaceSummaryBinding(serverThread.workspace!)?.resourceId,
+      ) ?? serverThread.workspace.resources[0])
+    : undefined;
   const repository =
     requestedRepository ??
-    (serverThread?.workspace && primaryResource
+    (serverThread?.workspace && summaryResource
       ? {
-          cwd: primaryResource.checkoutRoot,
+          cwd: summaryResource.checkoutRoot,
           target: {
             threadId,
             workspaceRevisionId: serverThread.workspace.id,
-            resourceId: primaryResource.id,
+            resourceId: summaryResource.id,
           },
         }
       : undefined);

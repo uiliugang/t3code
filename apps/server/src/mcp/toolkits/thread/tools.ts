@@ -21,7 +21,6 @@ import {
   OrchestratorMcpModelSelection,
   OrchestrationV2DispatchCommandResult,
   OrchestrationV2ShellThreadStatus,
-  ThreadGroup,
   ThreadId,
   RunId,
   NonNegativeInt,
@@ -95,23 +94,6 @@ const commandTool = {
     SecureRandom.SecureRandom,
   ],
 };
-// Its own tool, so a machine with Labs → Thread groups off advertises nothing about groups.
-const ThreadGroupTool = Tool.make("t3_thread_group", {
-  ...commandTool,
-  description:
-    'Group/ungroup a thread (default: this thread). `group` needs {id, name, icon?}: shared id groups across projects/machines. Reuse exact id/name/icon from `t3_thread_list`, or new UUID + short name + `icon` {kind:"lucide", name, color} (unused color). Name/icon changes apply per thread: update every member. Use `allProjects` to group ungrouped threads. `ungroup` before switching groups.',
-  parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
-    threadId: Schema.optional(ThreadId),
-    action: Schema.Literals(["group", "ungroup"]),
-    group: Schema.optional(ThreadGroup),
-  }),
-})
-  .annotate(Tool.Title, "Group a thread")
-  .annotate(Tool.Strict, true)
-  .annotate(Tool.Destructive, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileThreadGroupsOff);
-
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
   text: Schema.String,
@@ -525,7 +507,6 @@ export const ThreadToolkit = Toolkit.make(
   BotProposeIssueTool,
   BotLaneEscalateTool,
 
-  ThreadGroupTool,
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,

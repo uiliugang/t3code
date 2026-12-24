@@ -63,6 +63,9 @@ import { WorkspaceListEmptyDetail } from "../layout/workspace/WorkspaceListEmpty
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
+import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
+import { createNewTaskDraft } from "../../state/use-composer-drafts";
+import type { PickerSubmissionResult } from "../tags/RepositoryScopePickerSheet";
 import { homeAddProjectTarget, homeListFilterEnvironments } from "./home-list-filter-menu";
 import { filterMobileNonBotProjects, isMobileBotThread } from "../bot/bot.logic";
 
@@ -167,6 +170,31 @@ export function HomeRouteScreen() {
     [environments],
   );
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const {
+    sidebarGroupBy,
+    sidebarTagMembershipMode,
+    setSidebarGroupBy,
+    setSidebarTagMembershipMode,
+  } = useThreadListShelfPreferences();
+  const handlePickerResolved = (result: PickerSubmissionResult) => {
+    const target = {
+      environmentId: result.project.environmentId,
+      projectId: result.project.id,
+    };
+    const draftId =
+      result.initialScratchTagIds !== null && result.initialScratchTagIds.length > 0
+        ? createNewTaskDraft(target, { initialScratchTagIds: result.initialScratchTagIds })
+        : undefined;
+    selectThreadRoute({
+      draft: {
+        requestId: uuidv4(),
+        environmentId: String(result.project.environmentId),
+        projectId: String(result.project.id),
+        title: result.project.title,
+        ...(draftId === undefined ? {} : { draftId }),
+      },
+    });
+  };
   const {
     options: listOptions,
     setSelectedEnvironmentId,
@@ -324,6 +352,12 @@ export function HomeRouteScreen() {
             hiddenProjectKeys,
             onEnvironmentChange: setSelectedEnvironmentId,
             onProjectsChange: setSelectedProjectKeys,
+            viewOptions: {
+              groupBy: sidebarGroupBy,
+              membershipMode: sidebarTagMembershipMode,
+              onGroupByChange: setSidebarGroupBy,
+              onMembershipModeChange: setSidebarTagMembershipMode,
+            },
           }}
         />
 
@@ -363,6 +397,7 @@ export function HomeRouteScreen() {
               },
             });
           }}
+          onPickerResolved={handlePickerResolved}
           onSelectionChange={setSelection}
           onStartNewTask={startNewTask}
           pendingTasks={pendingTasks}

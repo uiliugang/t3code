@@ -94,6 +94,7 @@ import {
 } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { applyDraftBotSupervision } from "../../lib/botSupervisionUpdates";
+import { applyDraftScratchTags } from "../../lib/draftScratchTags";
 import {
   beginBackgroundDraftSubmissionByRef,
   clearBackgroundDraftSubmissionByRef,
@@ -188,7 +189,6 @@ import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { SessionPhase } from "../../types";
 import type { DraftSessionState } from "../../composerDraftStore";
-import { draftSendGroup } from "../../lib/draftThreadGroup";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import type { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import type { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
@@ -484,7 +484,6 @@ export function useComposerSend(input: ComposerSendInput) {
           projectId,
           title: groupTitle,
           roots: resolved.flattened.roots,
-          primaryRootId: resolved.flattened.primaryRootId,
         }),
       });
       if (createResult._tag === "Failure") {
@@ -1699,6 +1698,10 @@ export function useComposerSend(input: ComposerSendInput) {
       isLocalDraftThread && draftId !== null
         ? useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision
         : undefined;
+    const draftInitialScratchTagIds =
+      isLocalDraftThread && draftId !== null
+        ? useComposerDraftStore.getState().getDraftSession(draftId)?.initialScratchTagIds
+        : undefined;
     const sentDraftThreadRef = isLocalDraftThread
       ? scopeThreadRef(environmentId, threadIdForSend)
       : null;
@@ -1799,7 +1802,6 @@ export function useComposerSend(input: ComposerSendInput) {
     let backgroundDraftOpened = false;
     let turnStartSucceeded = false;
     if (failure === null && turnAttachmentsResult._tag === "Success") {
-      const sendGroup = draftSendGroup(draftThread?.group, environmentId);
       const bootstrap =
         isLocalDraftThread || prepareWorktree
           ? {
@@ -1814,7 +1816,6 @@ export function useComposerSend(input: ComposerSendInput) {
                       branch: resolvedBranch,
                       worktreePath: resolvedWorktreePath,
                       createdAt: activeThread.createdAt,
-                      ...(sendGroup ? { group: sendGroup } : {}),
                     },
                   }
                 : {
@@ -1934,6 +1935,33 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (
+          isLocalDraftThread &&
+          targetProject.isScratch &&
+          draftInitialScratchTagIds !== undefined &&
+          draftInitialScratchTagIds.length > 0
+        ) {
+          void applyDraftScratchTags(
+            environmentId,
+            threadIdForSend,
+            draftInitialScratchTagIds,
+          ).then((tagResult) => {
+            if (
+              tagResult !== null &&
+              tagResult._tag === "Failure" &&
+              !isAtomCommandInterrupted(tagResult)
+            ) {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title: m(msg("Failed to apply tags to scratch thread")),
+                  description:
+                    thrownErrorMessage(squashAtomCommandFailure(tagResult), m) ?? undefined,
+                }),
+              );
+            }
+          });
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

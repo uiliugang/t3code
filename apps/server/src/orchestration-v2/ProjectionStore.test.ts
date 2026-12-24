@@ -4376,28 +4376,28 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
         threadPlan.join("\n"),
       );
     }
+    // Legacy payload_json rows and historical group-change events carrying `$.group` must decode
+    // and replay cleanly without exposing `group`.
+    const legacyGroup = { id: "g1", name: "Old" };
     yield* sql`UPDATE orchestration_v2_projection_threads
-      SET payload_json = json_set(payload_json, '$.group', json_object('id', 'review', 'name', 'Review'))
-      WHERE thread_id IN (${id("root")}, ${id("archived-child")})`;
-    const group = traceSqlStatements();
-    const grouped = yield* store
-      .getShellSnapshot({ location: "active", unsettledOnly: true, groupId: "review" })
-      .pipe(Effect.withTracer(group.tracer));
-    assert.deepEqual(
-      grouped.threads.map((thread) => thread.id),
-      [id("root")],
-    );
-    const plan = yield* queryPlan(
-      group.statements.find((query) => query.includes("AS latest_run_stop_requested")),
-    );
-    assert.isTrue(
-      plan.some(
-        (detail) =>
-          detail.includes("orchestration_v2_projection_threads_active_group_idx") &&
-          detail.includes("<expr>=?"),
-      ),
-      plan.join("\n"),
-    );
+      SET payload_json = json_set(payload_json, '$.group', json(${JSON.stringify(legacyGroup)}))
+      WHERE thread_id = ${id("root")}`;
+    const shellWithLegacyGroup = yield* store.getThreadShell(id("root"));
+    assert.isNotNull(shellWithLegacyGroup);
+    assert.isFalse("group" in shellWithLegacyGroup!);
+    yield* store.apply({
+      id: EventId.make("event:family:legacy-group-noop"),
+      type: "thread.tags-updated",
+      threadId: id("root"),
+      occurredAt: now,
+      payload: {
+        ...payloadOf({ name: "root", worktreePath }),
+        group: legacyGroup,
+      } as unknown as ReturnType<typeof payloadOf>,
+    });
+    const shellAfterReplay = yield* store.getThreadShell(id("root"));
+    assert.isNotNull(shellAfterReplay);
+    assert.isFalse("group" in shellAfterReplay!);
     // A fork keeps its deleted source's root, so the deleted root still names the live tree.
     yield* store.apply({
       id: EventId.make("event:family:root-deleted"),

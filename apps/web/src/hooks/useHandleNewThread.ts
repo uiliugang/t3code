@@ -7,8 +7,8 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type ProjectId,
   type ScopedProjectRef,
+  type TagId,
   type T3ProjectFile,
-  type ThreadGroup,
   type ThreadId,
 } from "@t3tools/contracts";
 import { type AnyRouter, useRouter } from "@tanstack/react-router";
@@ -82,6 +82,7 @@ interface NewThreadWorkspaceOptions {
   startFromOrigin?: boolean;
   selectedProjectIds?: readonly ProjectId[] | null;
   groupTitle?: string | null;
+  initialScratchTagIds?: readonly TagId[] | null;
   workspaceExplicit?: boolean;
 }
 
@@ -95,6 +96,9 @@ function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undef
       ? { selectedProjectIds: options.selectedProjectIds }
       : {}),
     ...(options?.groupTitle !== undefined ? { groupTitle: options.groupTitle } : {}),
+    ...(options?.initialScratchTagIds !== undefined
+      ? { initialScratchTagIds: options.initialScratchTagIds }
+      : {}),
     ...(options?.workspaceExplicit ||
     options?.envMode !== undefined ||
     options?.startFromOrigin !== undefined
@@ -126,14 +130,10 @@ export function createNewThreadHandler(router: AnyRouter) {
       logicalProjectKey?: string;
       selectedProjectIds?: readonly ProjectId[] | null;
       groupTitle?: string | null;
+      initialScratchTagIds?: readonly TagId[] | null;
       replace?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
-      /**
-       * Opens the project's draft for this thread group, which joins the group when sent. It is
-       * never the project's ordinary draft, and an ordinary call never opens or changes it.
-       */
-      group?: ThreadGroup;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
     const projects = readProjects();
@@ -297,8 +297,8 @@ export function createNewThreadHandler(router: AnyRouter) {
     const hasStartFromOriginOption = options?.startFromOrigin !== undefined;
     const hasSelectedProjectIdsOption = options?.selectedProjectIds !== undefined;
     const hasGroupTitleOption = options?.groupTitle !== undefined;
-    const group = options?.group;
-    const storedDraftThread = getDraftSessionByLogicalProjectKey(logicalProjectKey, group?.id);
+    const hasInitialScratchTagIdsOption = options?.initialScratchTagIds !== undefined;
+    const storedDraftThread = getDraftSessionByLogicalProjectKey(logicalProjectKey);
     const storedDraftThreadRef = storedDraftThread
       ? scopeThreadRef(storedDraftThread.environmentId, storedDraftThread.threadId)
       : null;
@@ -332,11 +332,15 @@ export function createNewThreadHandler(router: AnyRouter) {
           hasEnvModeOption ||
           hasStartFromOriginOption ||
           hasSelectedProjectIdsOption ||
-          hasGroupTitleOption;
+          hasGroupTitleOption ||
+          hasInitialScratchTagIdsOption;
         let workspaceContext: NewThreadWorkspaceOptions | null = null;
         let applyProjectFile: ((draftId: DraftId) => void) | null = null;
         if (hasExplicitWorkspaceOption) {
-          workspaceContext = pickExplicitWorkspaceOptions(options);
+          workspaceContext = {
+            ...pickExplicitWorkspaceOptions(options),
+            ...(!hasInitialScratchTagIdsOption ? { initialScratchTagIds: null } : {}),
+          };
         } else if (!isDraftAlreadyOpen) {
           const defaultEnvMode = resolveDefaultEnvMode();
           applyProjectFile = defaultEnvMode.applyProjectFile;
@@ -345,8 +349,11 @@ export function createNewThreadHandler(router: AnyRouter) {
             worktreePath: null,
             envMode: defaultEnvMode.envMode,
             startFromOrigin: startFromOriginFor(defaultEnvMode.envMode),
+            initialScratchTagIds: null,
             workspaceExplicit: false,
           };
+        } else if (emptyStoredDraftThread.initialScratchTagIds !== undefined) {
+          workspaceContext = { initialScratchTagIds: null };
         }
         if (workspaceContext) {
           setDraftThreadContext(emptyStoredDraftThread.draftId, {
@@ -379,8 +386,6 @@ export function createNewThreadHandler(router: AnyRouter) {
             ...workspaceContext,
             ...(!isDraftAlreadyOpen ? { runtimeMode: defaultRuntimeMode } : {}),
             ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
-            // Also takes the group's current name.
-            ...(group ? { group } : {}),
           },
         );
         const opened = {
@@ -409,27 +414,31 @@ export function createNewThreadHandler(router: AnyRouter) {
       latestActiveDraftThread &&
       currentRouteTarget?.kind === "draft" &&
       latestActiveDraftThread.logicalProjectKey === logicalProjectKey &&
-      // An open group draft stays that group's draft; an ordinary draft does not become one.
-      latestActiveDraftThread.group?.id === group?.id &&
       latestActiveDraftThread.promotedTo == null &&
       !hasContent(currentRouteTarget.draftId)
     ) {
+      const explicitOptions = {
+        ...pickExplicitWorkspaceOptions(options),
+        ...(!hasInitialScratchTagIdsOption ? { initialScratchTagIds: null } : {}),
+      };
       if (
         hasBranchOption ||
         hasWorktreePathOption ||
         hasEnvModeOption ||
         hasStartFromOriginOption ||
         hasSelectedProjectIdsOption ||
-        hasGroupTitleOption
+        hasGroupTitleOption ||
+        hasInitialScratchTagIdsOption ||
+        latestActiveDraftThread.initialScratchTagIds !== undefined
       ) {
-        setDraftThreadContext(currentRouteTarget.draftId, pickExplicitWorkspaceOptions(options));
+        setDraftThreadContext(currentRouteTarget.draftId, explicitOptions);
       }
       setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, currentRouteTarget.draftId, {
         threadId: latestActiveDraftThread.threadId,
         createdAt: latestActiveDraftThread.createdAt,
         runtimeMode: latestActiveDraftThread.runtimeMode,
         interactionMode: latestActiveDraftThread.interactionMode,
-        ...pickExplicitWorkspaceOptions(options),
+        ...explicitOptions,
       });
       seedPrompt(currentRouteTarget.draftId);
       return Promise.resolve({
@@ -455,6 +464,9 @@ export function createNewThreadHandler(router: AnyRouter) {
           ? { selectedProjectIds: options.selectedProjectIds }
           : {}),
         ...(options?.groupTitle !== undefined ? { groupTitle: options.groupTitle } : {}),
+        ...(options?.initialScratchTagIds !== undefined
+          ? { initialScratchTagIds: options.initialScratchTagIds }
+          : {}),
         ...(options?.workspaceExplicit ||
         options?.envMode !== undefined ||
         options?.startFromOrigin !== undefined
@@ -462,7 +474,6 @@ export function createNewThreadHandler(router: AnyRouter) {
           : {}),
         runtimeMode: defaultRuntimeMode,
         ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
-        ...(group ? { group } : {}),
       });
       applyStickyState(draftId);
       const modelSelectionOverride = resolveModelSelectionOverride(draftId);

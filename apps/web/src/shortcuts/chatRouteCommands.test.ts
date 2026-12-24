@@ -90,6 +90,7 @@ describe("new thread commands", () => {
   ] as const)("$mode sidebar, $count projects, $command: picker=$picker", (scenario) => {
     using _settings = vi.spyOn(settings, "getClientSettings").mockReturnValue({
       ...DEFAULT_CLIENT_SETTINGS,
+      sidebarGroupBy: scenario.mode === "boring" ? "tag" : "none",
       boringSidebarEnabled: scenario.mode === "boring",
     });
     using _projects = vi
@@ -130,6 +131,7 @@ describe("new thread commands", () => {
   it("starts in the project the sidebar is filtered to without opening the picker", () => {
     using _settings = vi.spyOn(settings, "getClientSettings").mockReturnValue({
       ...DEFAULT_CLIENT_SETTINGS,
+      sidebarGroupBy: "none",
       boringSidebarEnabled: false,
     });
     using _projects = vi
@@ -213,6 +215,7 @@ describe("new thread commands", () => {
     const miniProject = { ...project("mini-app"), environmentId: miniId };
     using _settings = vi.spyOn(settings, "getClientSettings").mockReturnValue({
       ...DEFAULT_CLIENT_SETTINGS,
+      sidebarGroupBy: "none",
       boringSidebarEnabled: false,
     });
     using _projects = vi

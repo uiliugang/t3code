@@ -121,7 +121,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   activeOrderKey: "keep",
   activeOrderAt: "keep",
   tags: "keep",
-  group: "keep",
+  scratchTags: "keep",
   toolOverrides: "keep",
   lastVisitedAt: "null",
   opens: "null",

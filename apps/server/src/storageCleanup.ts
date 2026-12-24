@@ -6119,7 +6119,16 @@ const make = Effect.gen(function* () {
                 threadTitle: thread.title,
               });
             }
-            if (binding?.rootId === thread.workspace.primaryRootId && thread.branch !== null) {
+            const isSingle = thread.workspace.bindings.length === 1;
+            const legacyPrimaryRootId =
+              thread.workspace.containerPath == null
+                ? (thread.workspace.primaryRootId ?? null)
+                : null;
+            if (
+              (isSingle ||
+                (legacyPrimaryRootId !== null && binding?.rootId === legacyPrimaryRootId)) &&
+              thread.branch !== null
+            ) {
               addCandidate({
                 commonDir,
                 sourceCwd,
@@ -6201,7 +6210,8 @@ const make = Effect.gen(function* () {
             readonly branch: string | null;
             readonly workspace?:
               | {
-                  readonly primaryRootId: string;
+                  readonly primaryRootId?: string | null | undefined;
+                  readonly containerPath?: string | null | undefined;
                   readonly resources: ReadonlyArray<{
                     readonly id: string;
                     readonly identity: { readonly commonDir: string };
@@ -6215,25 +6225,32 @@ const make = Effect.gen(function* () {
               | undefined;
           }) {
             if (thread.workspace === undefined) return false;
-            let matchedPrimaryBinding = false;
+            let matchedSummaryBinding = false;
+            const isSingle = thread.workspace.bindings.length === 1;
+            const legacyPrimaryRootId =
+              thread.workspace.containerPath == null
+                ? (thread.workspace.primaryRootId ?? null)
+                : null;
             const resourcesById = new Map(
               thread.workspace.resources.map((resource) => [resource.id, resource]),
             );
             for (const binding of thread.workspace.bindings) {
               const resource = resourcesById.get(binding.resourceId);
               if (!resource) continue;
-              if (binding.rootId === thread.workspace.primaryRootId) {
-                matchedPrimaryBinding = true;
+              const isSummary =
+                isSingle ||
+                (legacyPrimaryRootId !== null && binding.rootId === legacyPrimaryRootId);
+              if (isSummary) {
+                matchedSummaryBinding = true;
               }
               const protectLaunch = binding.launchBranch !== null;
-              const protectPrimary =
-                binding.rootId === thread.workspace.primaryRootId && thread.branch !== null;
-              if (!protectLaunch && !protectPrimary) continue;
+              const protectSummary = isSummary && thread.branch !== null;
+              if (!protectLaunch && !protectSummary) continue;
               const commonDir = yield* resolveCommonDir(resource.identity.commonDir);
               if (protectLaunch) protect(commonDir, binding.launchBranch);
-              if (protectPrimary) protect(commonDir, thread.branch);
+              if (protectSummary) protect(commonDir, thread.branch);
             }
-            return matchedPrimaryBinding;
+            return matchedSummaryBinding;
           });
           for (const thread of liveThreads) {
             const matchedPrimary = yield* protectWorkspaceBranches(thread);
@@ -6696,6 +6713,68 @@ const make = Effect.gen(function* () {
         Effect.logWarning("completed workspace preparation cleanup failed", { cause }),
       ),
     );
+    // Prune empty unreferenced managed multi-root project/session neutral containers via rmdir.
+    yield* Effect.gen(function* () {
+      const projectsDir = path.join(config.stateDir, "workspaces", "projects");
+      const sessionsDir = path.join(config.stateDir, "workspaces", "sessions");
+      const [projectEntries, sessionEntries] = yield* Effect.all([
+        fs.readDirectory(projectsDir).pipe(Effect.orElseSucceed(() => [] as string[])),
+        fs.readDirectory(sessionsDir).pipe(Effect.orElseSucceed(() => [] as string[])),
+      ]);
+      if (projectEntries.length === 0 && sessionEntries.length === 0) return;
+      const referencedRoots = new Set<string>();
+      if (projectEntries.length > 0) {
+        const activeProjects = yield* projectStore.listShells();
+        for (const project of activeProjects) {
+          referencedRoots.add(path.resolve(project.workspaceRoot));
+        }
+      }
+      const referencedContainers = new Set<string>();
+      if (sessionEntries.length > 0) {
+        const [threadSnap, prepRows] = yield* Effect.all([
+          sharedThreadSnapshot,
+          sql<{ readonly containerPath: string | null }>`
+            SELECT json_extract(payload_json, '$.containerPath') AS "containerPath"
+            FROM workspace_preparations
+            WHERE json_valid(payload_json)
+          `.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.orElseSucceed(() => [] as Array<{ readonly containerPath: string | null }>),
+          ),
+        ]);
+        for (const thread of threadSnap.threads) {
+          if (thread.workspace?.containerPath) {
+            referencedContainers.add(path.resolve(thread.workspace.containerPath));
+          }
+        }
+        for (const row of prepRows) {
+          if (typeof row.containerPath === "string" && row.containerPath.length > 0) {
+            referencedContainers.add(path.resolve(row.containerPath));
+          }
+        }
+      }
+      const recentThresholdMs = now - 60_000;
+      for (const [subDir, names, referenced] of [
+        [projectsDir, projectEntries, referencedRoots] as const,
+        [sessionsDir, sessionEntries, referencedContainers] as const,
+      ]) {
+        for (const name of names) {
+          const fullPath = path.resolve(subDir, name);
+          if (path.dirname(fullPath) !== path.resolve(subDir)) continue;
+          if (referenced.has(fullPath)) continue;
+          const stat = yield* fs.lstat(fullPath).pipe(Effect.orElseSucceed(() => null));
+          // Only remove empty directories older than the creation grace window; never delete files or symlinks.
+          if (stat === null || stat.type !== "Directory") continue;
+          if (Option.isSome(stat.mtime) && stat.mtime.value.getTime() > recentThresholdMs) continue;
+          yield* Effect.promise(() =>
+            NodeFSP.rmdir(fullPath).then(
+              () => undefined,
+              () => undefined,
+            ),
+          );
+        }
+      }
+    }).pipe(Effect.ignore);
     const mergedBranches = yield* cleanMergedBranches(
       serverSettings,
       now,

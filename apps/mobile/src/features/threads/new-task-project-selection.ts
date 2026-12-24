@@ -6,6 +6,7 @@ import {
   isRepositoryRootProject,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { repositoryGroupingKeyOf, type EnvironmentId, type ServerConfig } from "@t3tools/contracts";
 import { fileBasename, foldLatinDiacritics } from "@t3tools/shared/path";
@@ -96,6 +97,7 @@ export function listCombinableProjects(input: {
       !input.permittedEnvironments.has(environmentId) ||
       config?.environment.capabilities.multiRepositoryWorkspaces !== true ||
       !isPickableProjectMember(project) ||
+      isMultiRootProject(project) ||
       !project.workspaceRoot.trim() ||
       isScratchProject(project, config.scratchWorkspaceRoot)
     ) {

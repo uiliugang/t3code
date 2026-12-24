@@ -1,5 +1,6 @@
 import {
   CommandId,
+  resolveWorkspaceSummaryBinding,
   ThreadWorkspaceRevision,
   WorkspaceCheckoutError,
   WorkspaceRevisionId,
@@ -158,11 +159,9 @@ const make = Effect.gen(function* () {
                 });
               }
             } else if (!changingCheckout) {
-              const isPrimary = workspace.bindings.some(
-                (binding) =>
-                  binding.rootId === workspace.primaryRootId && binding.resourceId === resource!.id,
-              );
-              if (isPrimary && current.thread.branch !== branch) {
+              const summaryBinding = resolveWorkspaceSummaryBinding(workspace);
+              const updatesSummary = summaryBinding?.resourceId === resource!.id;
+              if (updatesSummary && current.thread.branch !== branch) {
                 yield* threads.dispatch({
                   type: "thread.metadata.update",
                   commandId,
@@ -177,7 +176,6 @@ const make = Effect.gen(function* () {
                 (binding) => binding.resourceId === resource!.id,
               );
               const resolved = yield* resolver.resolve({
-                primaryRootId: bindings[0]!.rootId,
                 roots: bindings.map((binding) => ({
                   id: binding.rootId,
                   alias: binding.alias,
@@ -209,19 +207,20 @@ const make = Effect.gen(function* () {
                   detail: "The selected checkout conflicts with another repository in the group.",
                 });
               }
-              const primaryBinding = workspace.bindings.find(
-                (binding) => binding.rootId === workspace.primaryRootId,
-              )!;
-              const changesPrimary = primaryBinding.resourceId === resource!.id;
-              const primaryResource = workspace.resources.find(
-                (item) => item.id === primaryBinding.resourceId,
-              )!;
-              const primaryBranch = changesPrimary
+              const summaryBinding = resolveWorkspaceSummaryBinding(workspace);
+              const changesSummary = summaryBinding?.resourceId === resource!.id;
+              const summaryResource = summaryBinding
+                ? workspace.resources.find((item) => item.id === summaryBinding.resourceId)
+                : undefined;
+              const summaryBranch = changesSummary
                 ? branch
-                : yield* git.resolveBranchName(primaryResource.checkoutRoot, "HEAD");
-              const source = changesPrimary
-                ? yield* inspectOnce(primaryBinding.sourcePathAtBind)
-                : null;
+                : summaryResource
+                  ? yield* git.resolveBranchName(summaryResource.checkoutRoot, "HEAD")
+                  : null;
+              const source =
+                changesSummary && summaryBinding
+                  ? yield* inspectOnce(summaryBinding.sourcePathAtBind)
+                  : null;
               const revision = ThreadWorkspaceRevision.make({
                 ...workspace,
                 id: WorkspaceRevisionId.make(commandId),
@@ -243,8 +242,8 @@ const make = Effect.gen(function* () {
                         executionPath: path.join(replacement.checkoutRoot, binding.relativeSubpath),
                         launchBranch: branch,
                       }
-                    : binding.rootId === workspace.primaryRootId
-                      ? { ...binding, launchBranch: primaryBranch }
+                    : summaryBinding !== undefined && binding.rootId === summaryBinding.rootId
+                      ? { ...binding, launchBranch: summaryBranch }
                       : binding,
                 ),
               });

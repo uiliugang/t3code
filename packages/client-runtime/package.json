@@ -448,6 +448,18 @@
       "types": "./src/state/projects.ts",
       "default": "./src/state/projects.ts"
     },
+    "./state/tags": {
+      "types": "./src/state/tags.ts",
+      "default": "./src/state/tags.ts"
+    },
+    "./state/sidebar-tag-projection": {
+      "types": "./src/state/sidebarTagProjection.ts",
+      "default": "./src/state/sidebarTagProjection.ts"
+    },
+    "./state/repository-scope-picker": {
+      "types": "./src/state/repositoryScopePicker.ts",
+      "default": "./src/state/repositoryScopePicker.ts"
+    },
     "./state/new-thread-project": {
       "types": "./src/state/newThreadProject.ts",
       "default": "./src/state/newThreadProject.ts"
@@ -559,10 +571,6 @@
     "./state/workspace": {
       "types": "./src/state/workspace.ts",
       "default": "./src/state/workspace.ts"
-    },
-    "./state/thread-groups": {
-      "types": "./src/state/threadGroups.ts",
-      "default": "./src/state/threadGroups.ts"
     },
     "./state/thread-list": {
       "types": "./src/state/threadList.ts",

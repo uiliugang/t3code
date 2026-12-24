@@ -388,6 +388,12 @@ const RPC_AGGREGATES = {
   [WS_METHODS.sshEnvironmentsMintBridgePeerPairing]: "ssh",
   [WS_METHODS.sshEnvironmentsListBridgePeerTokens]: "ssh",
   [WS_METHODS.sshEnvironmentsRevokeBridgePeerToken]: "ssh",
+  [WS_METHODS.tagsSubscribe]: "tags",
+  [WS_METHODS.tagsCreate]: "tags",
+  [WS_METHODS.tagsUpdate]: "tags",
+  [WS_METHODS.tagsDelete]: "tags",
+  [WS_METHODS.tagsSetRepositoryTags]: "tags",
+  [WS_METHODS.tagsReorder]: "tags",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

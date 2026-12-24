@@ -50,12 +50,13 @@ export function ProjectRepositoriesEditor({ project }: { project: EnvironmentPro
         },
       ],
   );
-  const [primary, setPrimary] = useState(project.workspaceConfig?.primaryRootId ?? roots[0]!.id);
   const [version, setVersion] = useState(project.workspaceConfig?.version ?? 0);
   const [saving, setSaving] = useState(false);
   const change = (id: WorkspaceRootId, patch: Partial<ProjectWorkspaceRoot>) =>
     setRoots((current) => current.map((root) => (root.id === id ? { ...root, ...patch } : root)));
   const valid =
+    roots.length >= 1 &&
+    roots.some((root) => root.defaultSelected) &&
     roots.every((root) => root.alias.trim() && root.sourcePath.trim()) &&
     new Set(roots.map((root) => root.alias.trim())).size === roots.length;
   const canSaveRoots =
@@ -72,8 +73,8 @@ export function ProjectRepositoriesEditor({ project }: { project: EnvironmentPro
       environmentId: project.environmentId,
       input: {
         projectId: project.id,
-        workspaceRoot: roots.find((root) => root.id === primary)!.sourcePath,
-        workspaceConfig: { primaryRootId: primary, roots },
+        ...(roots.length === 1 ? { workspaceRoot: roots[0]!.sourcePath } : {}),
+        workspaceConfig: { roots },
         expectedWorkspaceVersion: version,
       },
     }).finally(() => {
@@ -102,11 +103,6 @@ export function ProjectRepositoriesEditor({ project }: { project: EnvironmentPro
         </AppText>
         {roots.map((root) => (
           <View key={root.id} className="gap-3 rounded-xl border border-border p-3">
-            <Button
-              label={t(primary === root.id ? "Primary repository" : "Make primary")}
-              disabled={!allowed || saving || primary === root.id}
-              onPress={() => setPrimary(root.id)}
-            />
             <AppText>{t("Repository name")}</AppText>
             <AppTextInput
               accessibilityLabel={t("Repository name")}
@@ -192,7 +188,6 @@ export function ProjectRepositoriesEditor({ project }: { project: EnvironmentPro
                 !allowed ||
                 saving ||
                 roots.length === 1 ||
-                primary === root.id ||
                 (!canWriteSettings && root.setupScript !== undefined)
               }
               onPress={() => setRoots((current) => current.filter((entry) => entry.id !== root.id))}

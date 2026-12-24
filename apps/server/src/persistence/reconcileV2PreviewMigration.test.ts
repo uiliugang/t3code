@@ -112,6 +112,8 @@ describe("V2 preview upgrade", () => {
           [203, "ContextHandoffWindowIndex"],
           [204, "ScopedMessageSearchThreadTriggers"],
           [205, "RefreshEscapeSearchText"],
+          [206, "RepositoryTags"],
+          [207, "DropActiveThreadGroupIndex"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -195,6 +197,8 @@ describe("V2 preview upgrade", () => {
             { name: "ContextHandoffWindowIndex" },
             { name: "ScopedMessageSearchThreadTriggers" },
             { name: "RefreshEscapeSearchText" },
+            { name: "RepositoryTags" },
+            { name: "DropActiveThreadGroupIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -294,6 +298,8 @@ describe("V2 preview upgrade", () => {
                 [203, "ContextHandoffWindowIndex"],
                 [204, "ScopedMessageSearchThreadTriggers"],
                 [205, "RefreshEscapeSearchText"],
+                [206, "RepositoryTags"],
+                [207, "DropActiveThreadGroupIndex"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -361,6 +367,8 @@ describe("V2 preview upgrade", () => {
                 [203, "ContextHandoffWindowIndex"],
                 [204, "ScopedMessageSearchThreadTriggers"],
                 [205, "RefreshEscapeSearchText"],
+                [206, "RepositoryTags"],
+                [207, "DropActiveThreadGroupIndex"],
               ],
         );
         assert.deepStrictEqual(
@@ -432,6 +440,8 @@ describe("V2 preview upgrade", () => {
             { name: "ContextHandoffWindowIndex" },
             { name: "ScopedMessageSearchThreadTriggers" },
             { name: "RefreshEscapeSearchText" },
+            { name: "RepositoryTags" },
+            { name: "DropActiveThreadGroupIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -604,6 +614,8 @@ describe("V2 preview upgrade", () => {
         [203, "ContextHandoffWindowIndex"],
         [204, "ScopedMessageSearchThreadTriggers"],
         [205, "RefreshEscapeSearchText"],
+        [206, "RepositoryTags"],
+        [207, "DropActiveThreadGroupIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -837,6 +849,8 @@ describe("V2 preview upgrade", () => {
         [203, "ContextHandoffWindowIndex"],
         [204, "ScopedMessageSearchThreadTriggers"],
         [205, "RefreshEscapeSearchText"],
+        [206, "RepositoryTags"],
+        [207, "DropActiveThreadGroupIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

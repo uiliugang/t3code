@@ -29,15 +29,15 @@ const input = {
   projectId: ProjectId.make("workspace"),
   title: " Product ",
   roots: [frontend, backend],
-  primaryRootId: backend.id,
 };
 
 describe("group creation", () => {
-  it("creates the complete group with the selected primary directory and preserves source roots", () => {
+  it("creates the complete group without primaryRootId and preserves source roots", () => {
     const created = workspaceCreateInput(input);
     expect(created.title).toBe("Product");
-    expect(created.workspaceRoot).toBe("/code/backend");
+    expect(created.workspaceRoot).toBe("/code/frontend/");
     expect(created.createWorkspaceRootIfMissing).toBe(false);
+    expect(created.workspaceConfig?.primaryRootId).toBeUndefined();
     expect(
       created.workspaceConfig?.roots.map((root) => [root.alias, root.sourcePath, root.description]),
     ).toEqual([
@@ -45,13 +45,10 @@ describe("group creation", () => {
       ["backend", "/code/backend", "API"],
     ]);
     expect(input.roots[0]?.alias).toBe(" frontend ");
-    expect(
-      workspaceCreateInput({ ...input, roots: [frontend], primaryRootId: frontend.id }),
-    ).toMatchObject({
+    expect(workspaceCreateInput({ ...input, roots: [frontend] })).toMatchObject({
       title: "Product",
       workspaceRoot: "/code/frontend/",
       workspaceConfig: {
-        primaryRootId: frontend.id,
         roots: [
           {
             id: frontend.id,
@@ -94,7 +91,6 @@ describe("group creation", () => {
       },
       "Choose each repository directory only once.",
     ],
-    [{ ...input, primaryRootId: WorkspaceRootId.make("missing") }, "Choose a primary repository."],
   ] as const)("rejects an invalid group before creating any project: %j", (draft, message) => {
     expect(workspaceCreationError(draft)).toBe(message);
     expect(() => workspaceCreateInput(draft)).toThrow(message);
@@ -130,7 +126,10 @@ describe("draft project selection", () => {
       kind: "existing-group",
       project: existing,
     });
-    expect(resolveDraftProjectSelection([b, a], [a, b, existing])?.kind).toBe("adhoc-group");
+    expect(resolveDraftProjectSelection([b, a], [a, b, existing])).toMatchObject({
+      kind: "existing-group",
+      project: existing,
+    });
     expect(
       resolveDraftProjectSelection([a, b], [a, b, { ...existing, archivedAt: "2026-01-01" }])?.kind,
     ).toBe("adhoc-group");
@@ -184,9 +183,6 @@ describe("draft project selection", () => {
       defaultBaseRef: "main",
       setupScript: script,
     });
-    expect(result.roots.find((root) => root.id === result.primaryRootId)?.sourcePath).toBe(
-      "/code/backend",
-    );
     expect(buildRootsFromSelectedProjects([group, a])?.roots[0]?.setupScript).toBeUndefined();
     const reordered = buildRootsFromSelectedProjects([a, group])!;
     expect
@@ -248,7 +244,6 @@ describe("draft project selection", () => {
       deriveAdhocGroupLogicalKey(
         environmentId,
         paths.map((sourcePath) => ({ sourcePath })),
-        "/code/main",
       );
     expect(key(["/code/a,/code/b", "/code/c"])).not.toBe(key(["/code/a", "/code/b,/code/c"]));
     expect(key(["/code/a", "/code/b"])).toBe(key(["/code/b/", "/code/a/"]));

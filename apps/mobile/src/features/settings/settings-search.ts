@@ -170,6 +170,15 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`pin`,
     msg({ context: "settings search keyword" })`pinned projects`,
   ],
+  SettingsTagsAndRepositories: [
+    msg({ context: "settings search keyword" })`tags`,
+    msg({ context: "settings search keyword" })`repositories`,
+    msg({ context: "settings search keyword" })`labels`,
+    "标签",
+    "仓库",
+    "分组",
+    "置顶",
+  ],
   SettingsOrganization: [
     "language",
     "locale",

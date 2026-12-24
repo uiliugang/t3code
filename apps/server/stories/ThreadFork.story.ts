@@ -53,36 +53,27 @@ const forkSideChatOnWorkspace = (
 });
 
 describe("Spec: Thread Fork, Side Chats & Merge Back", () => {
-  const story = Story.make({ name: "thread-fork", threadGroupsEnabled: true });
+  const story = Story.make({ name: "thread-fork" });
 
-  it.effect(
-    "resolves an idle fork with native Provider.forkThread on first dispatch and groups both threads",
-    () => {
-      const parent = Thread.ref("native-fork-parent");
-      const child = Thread.ref("native-fork-child");
-      return story(
-        Story.runningTurn(parent, "initial exploration"),
-        Story.emit(Provider.assistantMessage(parent, "Explored the repo")),
-        Story.emit(Provider.turnCompleted(parent)),
+  it.effect("resolves an idle fork with native Provider.forkThread on first dispatch", () => {
+    const parent = Thread.ref("native-fork-parent");
+    const child = Thread.ref("native-fork-child");
+    return story(
+      Story.runningTurn(parent, "initial exploration"),
+      Story.emit(Provider.assistantMessage(parent, "Explored the repo")),
+      Story.emit(Provider.turnCompleted(parent)),
 
-        Story.when(Thread.fork(parent, child, { title: "Branch experiment" })),
-        Story.projection(parent, (p) => {
-          assert.isNotNull(p.thread.group);
-        }),
-        Story.projection(child, (p) => {
-          assert.isNotNull(p.thread.group);
-        }),
+      Story.when(Thread.fork(parent, child, { title: "Branch experiment" })),
 
-        // First turn in the fork invokes native forkThread before startTurn.
-        Story.when(Thread.send(child, "try alternative approach")),
-        Story.call(Provider.forkThread, { threadId: child }),
-        Story.succeed(Provider.forkThread),
-        Story.turnStarts(child, "try alternative approach"),
-        Story.emit(Provider.turnCompleted(child)),
-        Story.runs(child, ["completed"]),
-      );
-    },
-  );
+      // First turn in the fork invokes native forkThread before startTurn.
+      Story.when(Thread.send(child, "try alternative approach")),
+      Story.call(Provider.forkThread, { threadId: child }),
+      Story.succeed(Provider.forkThread),
+      Story.turnStarts(child, "try alternative approach"),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.runs(child, ["completed"]),
+    );
+  });
 
   it.effect(
     "continues a portable fork with source history when the provider cannot fork natively",

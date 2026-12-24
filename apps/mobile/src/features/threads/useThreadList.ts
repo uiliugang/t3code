@@ -12,8 +12,17 @@ import {
   resolveOlderSettledScopes,
   type ThreadListProjectFolders,
 } from "@t3tools/client-runtime/state/thread-list";
+import {
+  buildSidebarGroupedSections,
+  type SidebarTagGroupSortOrder,
+} from "@t3tools/client-runtime/state/sidebar-tag-projection";
+import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
+import type {
+  SidebarGroupBy,
+  SidebarTagMembershipMode,
+  SnoozePresetSetting,
+} from "@t3tools/contracts/settings";
 import { useLocale, useMessages } from "gt-react-native";
 import { useMemo, useState, useSyncExternalStore } from "react";
 
@@ -183,18 +192,24 @@ export function useThreadList(input: {
   readonly now: string;
   readonly pendingOrder: LayoutInput["pendingOrder"];
   readonly shelfPreferencesLoaded: boolean;
-  readonly toggledGroupKeys?: ReadonlySet<string>;
   readonly workingShelfEnabled: boolean;
   readonly workingShelfExpanded: boolean;
   readonly projectFolders?: ThreadListProjectFolders | null;
+  readonly buildGroupedProjection?: LayoutInput["buildGroupedProjection"];
   readonly snoozedShelfExpanded: boolean;
   readonly settledShelfExpanded: boolean;
   readonly selectedThreadKey: string | null;
 }) {
   // Rows hold resolved text, so two builds of an unchanged row compare equal; a language switch rebuilds them.
   const messages = useMessages();
-  const { threads, workingShelfEnabled, projectFolders = null } = input;
-  const activeReorderDisabled = workingShelfEnabled || projectFolders !== null;
+  const {
+    threads,
+    workingShelfEnabled,
+    projectFolders = null,
+    buildGroupedProjection = null,
+  } = input;
+  const activeReorderDisabled =
+    workingShelfEnabled || projectFolders !== null || buildGroupedProjection !== null;
   const layoutTime = useMemo(
     () => threadListLayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
     [threads, input.now, input.searchQuery],
@@ -206,8 +221,13 @@ export function useThreadList(input: {
   );
   const inbox = useMemo(
     () =>
-      observeInbox(workingShelfEnabled && projectFolders === null ? threads : null, inboxVersion),
-    [threads, workingShelfEnabled, projectFolders, inboxVersion],
+      observeInbox(
+        workingShelfEnabled && projectFolders === null && buildGroupedProjection === null
+          ? threads
+          : null,
+        inboxVersion,
+      ),
+    [threads, workingShelfEnabled, projectFolders, buildGroupedProjection, inboxVersion],
   );
   // Section order does not depend on reorder permissions, so host readiness updates skip re-sorting.
   const orderedReorderSections = useMemo(
@@ -309,12 +329,12 @@ export function useThreadList(input: {
         workingShelfEnabled,
         workingShelfExpanded: input.workingShelfExpanded,
         projectFolders,
+        buildGroupedProjection,
         inboxReturnAt: inbox.returnedAt,
         isWorking: inbox.isWorking,
         snoozedShelfExpanded: input.snoozedShelfExpanded,
         settledShelfExpanded: input.settledShelfExpanded,
         selectedThreadKey: input.selectedThreadKey,
-        toggledGroupKeys: input.toggledGroupKeys,
         isListedSettled: isListed,
         unloadedSettledCount: unloadedCount(
           threads.filter(
@@ -343,12 +363,12 @@ export function useThreadList(input: {
       workingShelfEnabled,
       input.workingShelfExpanded,
       projectFolders,
+      buildGroupedProjection,
       inbox.returnedAt,
       inbox.isWorking,
       input.snoozedShelfExpanded,
       input.settledShelfExpanded,
       input.selectedThreadKey,
-      input.toggledGroupKeys,
       isListed,
       unloadedCount,
       scopes,
@@ -392,6 +412,7 @@ export function useThreadList(input: {
       items: layout.items,
       pendingTasks,
       projectFolders: layout.projectFolders,
+      tagGroupSections: layout.tagGroupSections,
       workingCount: layout.workingCount,
       workingShelfExpanded: input.workingShelfExpanded,
       workingShelfHeaderIndex: layout.workingShelfHeaderIndex,
@@ -409,7 +430,6 @@ export function useThreadList(input: {
       queuedThreadKeys: input.queuedThreadKeys,
       moveAvailability,
       shelfPreferencesLoading: !input.shelfPreferencesLoaded,
-      groupHeadings: layout.groupHeadings,
       resolve: messages,
     });
   }, [
@@ -482,4 +502,62 @@ export function useThreadListProjectFolders(input: {
     ): EnvironmentProject | undefined =>
       resolveProjectFolderNewThreadProject({ scope, preferredProjectRef, canOperate }),
   };
+}
+
+export function useThreadListTagGroups(input: {
+  readonly groupBy: SidebarGroupBy;
+  readonly membershipMode: SidebarTagMembershipMode;
+  readonly tagGroupSortOrder?: SidebarTagGroupSortOrder;
+  readonly projects: ReadonlyArray<EnvironmentProject>;
+  readonly tagRegistry: MergedTagRegistry;
+  readonly collapsedKeys: ReadonlySet<string>;
+  readonly selectedThreadKey: string | null;
+}) {
+  const messages = useMessages();
+  const [showAllKeys, setShowAllKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const {
+    groupBy,
+    membershipMode,
+    tagGroupSortOrder = "sort_order",
+    projects,
+    tagRegistry,
+    collapsedKeys,
+    selectedThreadKey,
+  } = input;
+
+  const buildGroupedProjection = useMemo(() => {
+    if (groupBy === "none") return null;
+    return (activeThreads: ReadonlyArray<EnvironmentThreadShell>) =>
+      buildSidebarGroupedSections({
+        threads: activeThreads,
+        projects,
+        tagRegistry,
+        groupBy,
+        membershipMode,
+        tagGroupSortOrder,
+        collapsedKeys,
+        showAllKeys,
+        selectedThreadKey,
+        resolveMessage: messages,
+      });
+  }, [
+    groupBy,
+    membershipMode,
+    tagGroupSortOrder,
+    projects,
+    tagRegistry,
+    collapsedKeys,
+    showAllKeys,
+    selectedThreadKey,
+    messages,
+  ]);
+
+  const toggleShowAll = (groupKey: string) =>
+    setShowAllKeys((current) => {
+      const next = new Set(current);
+      if (!next.delete(groupKey)) next.add(groupKey);
+      return next;
+    });
+
+  return { buildGroupedProjection, toggleShowAll };
 }

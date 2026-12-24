@@ -1,0 +1,929 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- renders React Native tag sheets and settings screen in jsdom against mocked native UI primitives and atom commands.
+import type { ReactNode } from "react";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import {
+  deriveMergedTagRegistry,
+  type MergedTagRegistry,
+  orderTagWriteTargets,
+} from "@t3tools/client-runtime/state/tags";
+import { buildSidebarGroupedSections } from "@t3tools/client-runtime/state/sidebar-tag-projection";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  ProviderInstanceId,
+  type RepositoryTagBinding,
+  type TagEntity,
+  TagId,
+  ThreadId,
+  WorkspaceRootId,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
+import { QueuedThreadMessageSchema } from "../../state/thread-outbox-model";
+import { makeThreadShellFixture } from "../../test-fixtures";
+
+const decodeQueuedThreadMessage = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
+
+const envA = EnvironmentId.make("env-a");
+const envB = EnvironmentId.make("env-b");
+const tagAId = TagId.make("11111111-1111-4111-8111-111111111111");
+const tagBId = TagId.make("22222222-2222-4222-8222-222222222222");
+const tagPinnedEmptyId = TagId.make("33333333-3333-4333-8333-333333333333");
+const tagHiddenEmptyId = TagId.make("44444444-4444-4444-8444-444444444444");
+const nowIso = IsoDateTime.make("2026-12-24T01:00:00.000Z");
+
+const harness = vi.hoisted(() => ({
+  tagRegistry: null as MergedTagRegistry | null,
+  projects: [] as EnvironmentProject[],
+  openScratch: vi.fn(),
+  createProject: vi.fn(),
+  waitForProject: vi.fn(),
+  setScratchThreadTags: vi.fn(),
+  createTag: vi.fn(),
+  updateTag: vi.fn(),
+  deleteTag: vi.fn(),
+  reorderTags: vi.fn(),
+  setRepositoryTagsFanout: vi.fn(),
+  dialogConfirm: vi.fn(),
+  dialogAlert: vi.fn(),
+  menuActions: [] as Array<{ id?: string; title: string }>,
+  lastMenuPress: null as ((event: { nativeEvent: { event: string } }) => void) | null,
+}));
+
+function makeTag(input: {
+  id: TagId;
+  name: string;
+  sortOrder: number;
+  color?: TagEntity["color"];
+  pinnedAt?: IsoDateTime | null;
+}): TagEntity {
+  return {
+    id: input.id,
+    name: input.name,
+    normalizedName: input.name.trim().toLowerCase(),
+    color: input.color ?? "blue",
+    sortOrder: input.sortOrder,
+    pinnedAt: input.pinnedAt ?? null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    updatedByEnvironmentId: envA,
+    deletedAt: null,
+    mergedIntoTagId: null,
+  };
+}
+
+function makeBinding(repositoryKey: string, tagId: TagId): RepositoryTagBinding {
+  return {
+    repositoryKey,
+    tagId,
+    updatedAt: nowIso,
+    updatedByEnvironmentId: envA,
+    deletedAt: null,
+  };
+}
+
+function makeProject(
+  input: Partial<EnvironmentProject> &
+    Pick<EnvironmentProject, "environmentId" | "id" | "title" | "workspaceRoot">,
+): EnvironmentProject {
+  return {
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    ...input,
+  };
+}
+
+function makeThread(
+  input: Partial<EnvironmentThreadShell> &
+    Pick<EnvironmentThreadShell, "environmentId" | "id" | "projectId" | "title">,
+): EnvironmentThreadShell {
+  return makeThreadShellFixture({
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    archivedAt: null,
+    latestUserMessageAt: nowIso,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    ...input,
+  });
+}
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  TextInput: (props: {
+    value?: string;
+    onChangeText?: (text: string) => void;
+    accessibilityLabel?: string;
+    placeholder?: string;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel ?? props.placeholder}
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+  Pressable: (props: {
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { checked?: boolean; selected?: boolean; disabled?: boolean };
+    disabled?: boolean;
+    onPress?: () => void;
+    children?: ReactNode;
+  }) => (
+    <button
+      aria-label={props.accessibilityLabel}
+      role={props.accessibilityRole}
+      aria-checked={props.accessibilityState?.checked}
+      aria-selected={props.accessibilityState?.selected}
+      disabled={props.disabled}
+      onClick={props.onPress}
+    >
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: (props: {
+    value?: string;
+    onChangeText?: (text: string) => void;
+    accessibilityLabel?: string;
+    placeholder?: string;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel ?? props.placeholder}
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../components/ui/Button", () => ({
+  Button: (props: {
+    label: string;
+    disabled?: boolean;
+    loading?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button disabled={props.disabled || props.loading} onClick={props.onPress}>
+      {props.label}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/SearchField", () => ({
+  SearchField: (props: {
+    accessibilityLabel?: string;
+    value?: string;
+    onChangeText?: (value: string) => void;
+  }) => (
+    <input
+      aria-label={props.accessibilityLabel}
+      value={props.value ?? ""}
+      onChange={(event) => props.onChangeText?.(event.currentTarget.value)}
+    />
+  ),
+}));
+vi.mock("../../components/ui/Sheet", () => ({
+  Sheet: ({ title, children }: { title: string; children?: ReactNode }) => (
+    <div data-sheet-title={title}>
+      <h2>{title}</h2>
+      {children}
+    </div>
+  ),
+}));
+vi.mock("../../components/ui/SheetScrollView", () => ({
+  SheetScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../../components/ui/ScreenScrollView", () => ({
+  ScreenScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: (...args: unknown[]) => harness.dialogAlert(...args),
+  confirm: (...args: unknown[]) => harness.dialogConfirm(...args),
+}));
+vi.mock("../../components/ui/Menu", () => ({
+  Menu: (props: {
+    actions: Array<{ id?: string; title: string }>;
+    onPressAction: (event: { nativeEvent: { event: string } }) => void;
+    children?: ReactNode;
+  }) => {
+    harness.menuActions = props.actions;
+    harness.lastMenuPress = props.onPressAction;
+    return <div>{props.children}</div>;
+  },
+}));
+vi.mock("../settings/components/SettingsScreen", () => ({
+  SettingsScreen: (props: {
+    title: string;
+    actions?: ReadonlyArray<{ accessibilityLabel?: string; onPress?: () => void }>;
+    children?: ReactNode;
+  }) => (
+    <div>
+      <h1>{props.title}</h1>
+      {props.actions?.map((action) => (
+        <button
+          key={action.accessibilityLabel ?? "action"}
+          aria-label={action.accessibilityLabel}
+          onClick={action.onPress}
+        >
+          {action.accessibilityLabel}
+        </button>
+      ))}
+      {props.children}
+    </div>
+  ),
+}));
+vi.mock("../settings/components/SettingsSection", () => ({
+  SettingsSection: ({ title, children }: { title?: string; children?: ReactNode }) => (
+    <section>
+      {title ? <h3>{title}</h3> : null}
+      {children}
+    </section>
+  ),
+}));
+vi.mock("../../state/entities", () => ({
+  useProjects: () => harness.projects,
+  waitForProject: (...args: unknown[]) => harness.waitForProject(...args),
+}));
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  useSavedEnvironmentLabels: () =>
+    new Map([
+      [envA, "GM5pro"],
+      [envB, "GM3Pro"],
+    ]),
+}));
+vi.mock("../../state/session", () => ({
+  readEnvironmentScope: () => true,
+}));
+vi.mock("../../state/projects", () => ({
+  projectEnvironment: {
+    openScratch: "openScratch",
+    create: "createProject",
+  },
+}));
+vi.mock("../../state/tags", () => ({
+  useMergedTagRegistry: () => harness.tagRegistry!,
+  tagEnvironment: {
+    setScratchThreadTags: "setScratchThreadTags",
+    createTag: "createTag",
+    updateTag: "updateTag",
+    deleteTag: "deleteTag",
+    reorderTags: "reorderTags",
+    setRepositoryTagsFanout: "setRepositoryTagsFanout",
+  },
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: string) => {
+    switch (cmd) {
+      case "openScratch":
+        return harness.openScratch;
+      case "createProject":
+        return harness.createProject;
+      case "setScratchThreadTags":
+        return harness.setScratchThreadTags;
+      case "createTag":
+        return harness.createTag;
+      case "updateTag":
+        return harness.updateTag;
+      case "deleteTag":
+        return harness.deleteTag;
+      case "reorderTags":
+        return harness.reorderTags;
+      case "setRepositoryTagsFanout":
+        return harness.setRepositoryTagsFanout;
+      default:
+        return vi.fn();
+    }
+  },
+}));
+vi.mock("../../lib/uuid", () => {
+  let count = 0;
+  return { uuidv4: () => `uuid-${++count}` };
+});
+
+import { buildThreadListItems, buildThreadListRowItems } from "../threads/threadList";
+import { TagGroupHeader } from "./TagGroupHeader";
+import { ScratchThreadTagSheet } from "./ScratchThreadTagSheet";
+import { RepositoryScopePickerSheet } from "./RepositoryScopePickerSheet";
+import { SettingsTagsAndRepositoriesRouteScreen } from "../settings/SettingsTagsAndRepositoriesRouteScreen";
+
+const repoA = makeProject({
+  environmentId: envA,
+  id: ProjectId.make("repo-a"),
+  title: "dipper-fe",
+  workspaceRoot: "/work/dipper-fe",
+  repositoryIdentity: {
+    canonicalKey: "github.com/org/dipper-fe",
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "git@github.com:org/dipper-fe.git",
+    },
+  },
+});
+
+const repoB = makeProject({
+  environmentId: envA,
+  id: ProjectId.make("repo-b"),
+  title: "beidou-api",
+  workspaceRoot: "/work/beidou-api",
+  repositoryIdentity: {
+    canonicalKey: "github.com/org/beidou-api",
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "git@github.com:org/beidou-api.git",
+    },
+  },
+});
+
+const repoOnlyEnvB = makeProject({
+  environmentId: envB,
+  id: ProjectId.make("repo-env-b"),
+  title: "bank-proxy",
+  workspaceRoot: "/remote/bank-proxy",
+  repositoryIdentity: {
+    canonicalKey: "github.com/org/bank-proxy",
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "git@github.com:org/bank-proxy.git",
+    },
+  },
+});
+
+const repoAClone2 = makeProject({
+  environmentId: envA,
+  id: ProjectId.make("repo-a-clone"),
+  title: "dipper-fe",
+  workspaceRoot: "/alt/dipper-fe",
+  repositoryIdentity: repoA.repositoryIdentity,
+});
+
+const manualMultiRootCombo = makeProject({
+  environmentId: envA,
+  id: ProjectId.make("dcim-combo"),
+  title: "DCIM前后端",
+  workspaceRoot: "/state/workspaces/projects/dcim-combo",
+  workspaceConfig: {
+    version: 1,
+    roots: [
+      {
+        id: WorkspaceRootId.make("r1"),
+        alias: "dipper-fe",
+        sourcePath: repoA.workspaceRoot,
+        description: "",
+        accessIntent: "write",
+        defaultSelected: true,
+      },
+      {
+        id: WorkspaceRootId.make("r2"),
+        alias: "beidou-api",
+        sourcePath: repoB.workspaceRoot,
+        description: "",
+        accessIntent: "write",
+        defaultSelected: true,
+      },
+    ],
+  },
+});
+
+const scratchProject = makeProject({
+  environmentId: envA,
+  id: ProjectId.make("scratch"),
+  title: "No project",
+  workspaceRoot: "/state/scratch",
+  isScratch: true,
+});
+
+function buildDefaultRegistry(): MergedTagRegistry {
+  return deriveMergedTagRegistry([
+    {
+      tags: [
+        makeTag({ id: tagAId, name: "TagA", sortOrder: 0, color: "blue" }),
+        makeTag({ id: tagBId, name: "TagB", sortOrder: 1, color: "emerald" }),
+        makeTag({
+          id: tagPinnedEmptyId,
+          name: "PinnedEmpty",
+          sortOrder: 2,
+          color: "amber",
+          pinnedAt: nowIso,
+        }),
+        makeTag({ id: tagHiddenEmptyId, name: "HiddenEmpty", sortOrder: 3, color: "gray" }),
+      ],
+      repositoryTags: [
+        makeBinding("github.com/org/dipper-fe", tagAId),
+        makeBinding("github.com/org/dipper-fe", tagBId),
+        makeBinding("github.com/org/beidou-api", tagBId),
+        makeBinding("github.com/org/bank-proxy", tagAId),
+      ],
+    },
+  ]);
+}
+
+function render(node: ReactNode) {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => {
+    root.render(node);
+  });
+  return {
+    container,
+    [Symbol.dispose]: () => {
+      act(() => root.unmount());
+    },
+  };
+}
+
+beforeEach(() => {
+  harness.tagRegistry = buildDefaultRegistry();
+  harness.projects = [repoA, repoB, repoOnlyEnvB, manualMultiRootCombo, scratchProject];
+  harness.openScratch.mockReset().mockResolvedValue({ _tag: "Success", value: scratchProject });
+  harness.createProject
+    .mockReset()
+    .mockResolvedValue({ _tag: "Success", value: manualMultiRootCombo });
+  harness.waitForProject.mockReset().mockResolvedValue(manualMultiRootCombo);
+  harness.setScratchThreadTags.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+  harness.createTag.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: makeTag({ id: tagAId, name: "New", sortOrder: 4 }),
+  });
+  harness.updateTag.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: makeTag({ id: tagAId, name: "Updated", sortOrder: 0 }),
+  });
+  harness.deleteTag.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+  harness.reorderTags.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+  harness.setRepositoryTagsFanout
+    .mockReset()
+    .mockResolvedValue({ _tag: "Success", value: undefined });
+  harness.dialogConfirm.mockReset();
+  harness.dialogAlert.mockReset();
+  harness.menuActions = [];
+  harness.lastMenuPress = null;
+});
+
+describe("mobile tag write routing", () => {
+  it("picks the first connected environment and fans out to remaining environments when no local server exists", () => {
+    expect(orderTagWriteTargets([envA, envB, envA], null)).toEqual([envA, envB]);
+  });
+});
+
+describe("mobile grouped thread list projection", () => {
+  it("renders unique occurrence keys in multi-home mode, dedupes unread/attention counts, hides empty tags, and keeps pinned empty tags", () => {
+    const dualTaggedThread = makeThread({
+      environmentId: envA,
+      id: ThreadId.make("thread-dual"),
+      projectId: repoA.id,
+      title: "Dual tagged attention",
+      hasPendingApprovals: true,
+    });
+    const pinnedThread = makeThread({
+      environmentId: envA,
+      id: ThreadId.make("thread-pinned"),
+      projectId: repoB.id,
+      title: "Pinned item",
+      pinnedAt: nowIso,
+    });
+
+    const layout = buildThreadListItems({
+      threads: [dualTaggedThread, pinnedThread],
+      environmentId: null,
+      searchQuery: "",
+      now: nowIso,
+      buildGroupedProjection: (activeThreads) =>
+        buildSidebarGroupedSections({
+          threads: activeThreads,
+          projects: [repoA, repoB, scratchProject],
+          tagRegistry: harness.tagRegistry!,
+          groupBy: "tag",
+          membershipMode: "multi",
+        }),
+    });
+
+    expect(layout.dedupedAttentionCount).toBe(1);
+    const groupLabels = layout.tagGroupSections?.map((entry) => entry.section.label);
+    expect(groupLabels).toContain("PinnedEmpty");
+    expect(groupLabels).toContain("TagA");
+    expect(groupLabels).toContain("TagB");
+    expect(groupLabels).not.toContain("HiddenEmpty");
+
+    const rows = buildThreadListRowItems({
+      items: layout.items,
+      pendingTasks: [],
+      tagGroupSections: layout.tagGroupSections,
+    });
+    const dualRows = rows.filter(
+      (row) => row.type === "list-thread" && row.item.thread.id === dualTaggedThread.id,
+    );
+    expect(dualRows).toHaveLength(2);
+    expect(new Set(dualRows.map((row) => row.key)).size).toBe(2);
+    expect(dualRows.map((row) => row.key).sort()).toEqual([
+      `tag:${tagAId}:${envA}:thread-dual`,
+      `tag:${tagBId}:${envA}:thread-dual`,
+    ]);
+  });
+});
+
+describe("TagGroupHeader", () => {
+  it("renders count, triggers + with tagId, and exposes pin/edit/delete menu actions", () => {
+    const tag = harness.tagRegistry!.activeTagsById.get(tagAId)!;
+    const onToggle = vi.fn();
+    const onNewThreadForTag = vi.fn();
+    const onTogglePinTag = vi.fn();
+    const onEditTag = vi.fn();
+    const onDeleteTag = vi.fn();
+
+    using screen = render(
+      <TagGroupHeader
+        groupKey={`tag:${tagAId}`}
+        kind="tag"
+        tag={tag}
+        tagId={tagAId}
+        repositoryKey={null}
+        label={tag.name}
+        pinned={false}
+        collapsed={false}
+        totalCount={3}
+        dot="attention"
+        onToggle={onToggle}
+        onNewThreadForTag={onNewThreadForTag}
+        onTogglePinTag={onTogglePinTag}
+        onEditTag={onEditTag}
+        onDeleteTag={onDeleteTag}
+      />,
+    );
+
+    expect(screen.container.textContent).toContain("TagA");
+    expect(screen.container.textContent).toContain("3");
+    const addButton = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New thread in TagA"]',
+    )!;
+    act(() => addButton.click());
+    expect(onNewThreadForTag).toHaveBeenCalledWith(tagAId);
+
+    expect(harness.menuActions.map((action) => action.id)).toEqual([
+      "pin-toggle",
+      "edit",
+      "delete",
+    ]);
+    act(() => harness.lastMenuPress?.({ nativeEvent: { event: "pin-toggle" } }));
+    act(() => harness.lastMenuPress?.({ nativeEvent: { event: "edit" } }));
+    act(() => harness.lastMenuPress?.({ nativeEvent: { event: "delete" } }));
+    expect(onTogglePinTag).toHaveBeenCalledWith(tag);
+    expect(onEditTag).toHaveBeenCalledWith(tag);
+    expect(onDeleteTag).toHaveBeenCalledWith(tag);
+  });
+});
+
+describe("RepositoryScopePickerSheet", () => {
+  it("hides multi-root projects, disables incompatible cross-env repos, disambiguates clones, and never locks #tagA on repo selection", async () => {
+    const onResolved = vi.fn();
+    const onClose = vi.fn();
+    harness.projects = [
+      repoA,
+      repoAClone2,
+      repoB,
+      repoOnlyEnvB,
+      manualMultiRootCombo,
+      scratchProject,
+    ];
+
+    using screen = render(
+      <RepositoryScopePickerSheet
+        projects={harness.projects}
+        tagRegistry={harness.tagRegistry!}
+        environments={[
+          { environmentId: envA, label: "GM5pro", connected: true },
+          { environmentId: envB, label: "GM3Pro", connected: true },
+        ]}
+        initialTagFilter={tagAId}
+        onClose={onClose}
+        onResolved={onResolved}
+      />,
+    );
+
+    expect(screen.container.textContent).not.toContain("DCIM前后端");
+    // Same-machine duplicate clones are disambiguated by parent directory path.
+    expect(screen.container.textContent).toContain("work");
+    expect(screen.container.textContent).toContain("alt");
+
+    // Expand to show all repositories so TagB-only repoB becomes visible.
+    const showAllBtn = Array.from(screen.container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Show all repositories"),
+    )!;
+    act(() => showAllBtn.click());
+
+    const repoBCheckbox = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="beidou-api"]',
+    )!;
+    const bankProxyCheckbox = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="bank-proxy"]',
+    )!;
+    expect(bankProxyCheckbox.disabled).toBe(false);
+
+    act(() => repoBCheckbox.click());
+    // Env-B-only repo is now disabled with intersection reason.
+    expect(bankProxyCheckbox.disabled).toBe(true);
+    expect(screen.container.textContent).toContain("GM3Pro");
+
+    const confirmBtn = Array.from(screen.container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Continue with 1 repository"),
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    expect(onResolved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "single-repo",
+        environmentId: envA,
+        project: repoB,
+        initialScratchTagIds: null,
+      }),
+    );
+  });
+
+  it("pre-fills initialScratchTagIds when 0 repos are selected from #tagA +", async () => {
+    const onResolved = vi.fn();
+    using screen = render(
+      <RepositoryScopePickerSheet
+        projects={harness.projects}
+        tagRegistry={harness.tagRegistry!}
+        environments={[{ environmentId: envA, label: "GM5pro", connected: true }]}
+        initialTagFilter={tagAId}
+        onClose={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    const startBtn = Array.from(screen.container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Start in #TagA"),
+    )!;
+    await act(async () => {
+      startBtn.click();
+    });
+
+    expect(harness.openScratch).toHaveBeenCalledWith({ environmentId: envA, input: {} });
+    expect(onResolved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "scratch",
+        environmentId: envA,
+        project: scratchProject,
+        initialScratchTagIds: [tagAId],
+      }),
+    );
+  });
+});
+
+describe("ScratchThreadTagSheet", () => {
+  it("lists all active tags including empty ones, supports clearing, and saves with source manual", async () => {
+    const scratchThread = makeThread({
+      environmentId: envA,
+      id: ThreadId.make("scratch-1"),
+      projectId: scratchProject.id,
+      title: "Research",
+      scratchTags: { tagIds: [tagAId], source: "auto", updatedAt: nowIso },
+    });
+    const onClose = vi.fn();
+
+    using screen = render(<ScratchThreadTagSheet thread={scratchThread} onClose={onClose} />);
+    expect(screen.container.textContent).toContain("HiddenEmpty");
+
+    const tagBCheckbox = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="TagB"]',
+    )!;
+    act(() => tagBCheckbox.click());
+
+    const saveBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Save",
+    )!;
+    await act(async () => {
+      saveBtn.click();
+    });
+
+    expect(harness.setScratchThreadTags).toHaveBeenCalledWith({
+      environmentId: envA,
+      threadId: scratchThread.id,
+      tagIds: [tagAId, tagBId],
+      source: "manual",
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SettingsTagsAndRepositoriesRouteScreen", () => {
+  it("supports tag CRUD, pin toggle, reorder, delete confirmation, and repository tag binding", async () => {
+    using screen = render(<SettingsTagsAndRepositoriesRouteScreen />);
+
+    expect(screen.container.textContent).toContain("TagA");
+    expect(screen.container.textContent).toContain("dipper-fe");
+    expect(screen.container.textContent).not.toContain("DCIM前后端");
+
+    // Reorder TagA down.
+    const moveDownButtons = screen.container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Move down"]',
+    );
+    await act(async () => {
+      moveDownButtons[0]!.click();
+    });
+    expect(harness.reorderTags).toHaveBeenCalledWith({
+      orderedTagIds: [tagBId, tagAId, tagPinnedEmptyId, tagHiddenEmptyId],
+    });
+
+    // Delete TagA shows confirmation mentioning bound repository count.
+    const deleteButtons = screen.container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Delete tag"]',
+    );
+    act(() => deleteButtons[0]!.click());
+    expect(harness.dialogConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("2"),
+      }),
+    );
+
+    // Open binding sheet for repoA and save updated tags.
+    const bindBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Bind tags for dipper-fe"]',
+    )!;
+    act(() => bindBtn.click());
+    const clearBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Clear",
+    )!;
+    act(() => clearBtn.click());
+    const saveBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Save",
+    )!;
+    await act(async () => {
+      saveBtn.click();
+    });
+    expect(harness.setRepositoryTagsFanout).toHaveBeenCalledWith({
+      repositoryKey: "github.com/org/dipper-fe",
+      tagIds: [],
+    });
+  });
+});
+
+describe("Neon review regression guards (mobile)", () => {
+  it("deduplicates multi-homed threads in threadJumpTarget so Cmd+2 jumps to the second distinct thread", () => {
+    const t1 = makeThread({
+      environmentId: envA,
+      id: ThreadId.make("t-1"),
+      projectId: repoA.id,
+      title: "First",
+    });
+    const t2 = makeThread({
+      environmentId: envA,
+      id: ThreadId.make("t-2"),
+      projectId: repoB.id,
+      title: "Second",
+    });
+    const rows = [
+      {
+        type: "list-thread" as const,
+        key: `tag:${tagAId}:${envA}:t-1`,
+        item: { kind: "thread" as const, thread: t1, children: [], hasActiveChild: false },
+      },
+      {
+        type: "list-thread" as const,
+        key: `tag:${tagBId}:${envA}:t-1`,
+        item: { kind: "thread" as const, thread: t1, children: [], hasActiveChild: false },
+      },
+      {
+        type: "list-thread" as const,
+        key: `tag:${tagBId}:${envA}:t-2`,
+        item: { kind: "thread" as const, thread: t2, children: [], hasActiveChild: false },
+      },
+    ];
+
+    const second = threadJumpTarget(rows as never, "thread.jump.2");
+    expect(second?.type).toBe("list-thread");
+    if (second?.type === "list-thread") {
+      expect(second.item.thread.id).toBe(t2.id);
+    }
+  });
+
+  it("persists creation.initialScratchTagIds through QueuedThreadMessageSchema", () => {
+    const payload = {
+      schemaVersion: 4,
+      messageId: "msg-1",
+      threadId: "t-scratch",
+      environmentId: envA,
+      commandId: "cmd-1",
+      createdAt: nowIso,
+      text: "hello",
+      attachments: [],
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      creation: {
+        projectId: scratchProject.id,
+        workspaceMode: "local",
+        branch: null,
+        worktreePath: null,
+        initialScratchTagIds: [tagAId],
+      },
+    };
+    const decoded = decodeQueuedThreadMessage(payload);
+    expect(decoded.creation?.initialScratchTagIds).toEqual([tagAId]);
+  });
+
+  it("does not short-circuit multi-root creation by path when existing project has different defaultSelected", async () => {
+    const partialDefaultMultiRoot: EnvironmentProject = {
+      ...manualMultiRootCombo,
+      id: ProjectId.make("proj-partial-default"),
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("r1"),
+            alias: "dipper-fe",
+            sourcePath: repoA.workspaceRoot,
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+          {
+            id: WorkspaceRootId.make("r2"),
+            alias: "beidou-api",
+            sourcePath: repoB.workspaceRoot,
+            description: "",
+            defaultSelected: false,
+            accessIntent: "write",
+          },
+        ],
+      },
+    };
+    const serverCreatedProject: EnvironmentProject = {
+      ...partialDefaultMultiRoot,
+      id: ProjectId.make("proj-server-canonical"),
+    };
+    harness.createProject.mockResolvedValue({
+      _tag: "Success",
+      value: { id: serverCreatedProject.id },
+    });
+    harness.waitForProject.mockResolvedValue(serverCreatedProject);
+
+    const onResolved = vi.fn();
+    using screen = render(
+      <RepositoryScopePickerSheet
+        projects={[repoA, repoB, partialDefaultMultiRoot, scratchProject]}
+        tagRegistry={harness.tagRegistry!}
+        environments={[{ environmentId: envA, label: "GM5pro", connected: true }]}
+        initialTagFilter={null}
+        onClose={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    const repoABtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="dipper-fe"]',
+    )!;
+    const repoBBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="beidou-api"]',
+    )!;
+    act(() => repoABtn.click());
+    act(() => repoBBtn.click());
+
+    const confirmBtn = Array.from(screen.container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Continue with 2 repositories"),
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    expect(harness.createProject).toHaveBeenCalledTimes(1);
+    expect(harness.waitForProject).toHaveBeenCalledWith(
+      { environmentId: envA, projectId: serverCreatedProject.id },
+      15_000,
+    );
+    expect(onResolved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "multi-repo",
+        project: serverCreatedProject,
+      }),
+    );
+  });
+});

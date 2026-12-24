@@ -54,7 +54,8 @@ export const ThreadWorkspaceRevision = Schema.Struct({
   projectId: ProjectId,
   sourceProjectVersion: NonNegativeInt,
   previousRevisionId: Schema.NullOr(WorkspaceRevisionId),
-  primaryRootId: WorkspaceRootId,
+  primaryRootId: Schema.optional(Schema.NullOr(WorkspaceRootId)),
+  containerPath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   mode: Schema.Literals(["existing", "isolated"]),
   resources: Schema.Array(WorkspaceExecutionResource).check(
     Schema.isMinLength(1),
@@ -69,7 +70,6 @@ export const ThreadWorkspaceRevision = Schema.Struct({
     return (
       (resourceIds.size === revision.resources.length &&
         rootIds.size === revision.bindings.length &&
-        rootIds.has(revision.primaryRootId) &&
         revision.bindings.every((binding) => resourceIds.has(binding.resourceId)) &&
         revision.resources.every((resource) =>
           revision.bindings.some((binding) => binding.resourceId === resource.id),
@@ -79,6 +79,32 @@ export const ThreadWorkspaceRevision = Schema.Struct({
   }),
 );
 export type ThreadWorkspaceRevision = typeof ThreadWorkspaceRevision.Type;
+
+/**
+ * Returns the sole binding for single-repo workspaces, or the legacy primary binding when
+ * recovering an older multi-repo revision without `containerPath`.
+ */
+export function resolveWorkspaceSummaryBinding(
+  workspace: Pick<ThreadWorkspaceRevision, "bindings" | "primaryRootId" | "containerPath">,
+): WorkspaceRootBinding | undefined {
+  if (workspace.bindings.length === 1) return workspace.bindings[0];
+  if (workspace.containerPath == null && workspace.primaryRootId != null) {
+    return workspace.bindings.find((binding) => binding.rootId === workspace.primaryRootId);
+  }
+  return undefined;
+}
+
+/**
+ * Returns the neutral container directory for multi-repo workspaces, the execution path for
+ * single-repo workspaces, or the legacy primary binding path when `containerPath` is absent.
+ */
+export function resolveWorkspaceCwd(
+  workspace: Pick<ThreadWorkspaceRevision, "bindings" | "primaryRootId" | "containerPath">,
+): string | undefined {
+  if (workspace.bindings.length === 1) return workspace.bindings[0]?.executionPath;
+  if (workspace.containerPath != null) return workspace.containerPath;
+  return resolveWorkspaceSummaryBinding(workspace)?.executionPath;
+}
 
 export const ThreadRepositoryTarget = Schema.Struct({
   threadId: ThreadId,

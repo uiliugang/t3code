@@ -51,7 +51,6 @@
   "012e3236dca5e881": "Guest link active",
   "012ee99f555bf037": "Request a review",
   "015efd07ad28c06c": "Some environments need an update",
-  "016a8894ec3445da": "Ungroup threads",
   "0185144978496216": ["Relay rejected the environment connection request (", ["reason"], ")."],
   "01880bf738b9ce50": [
     [
@@ -543,7 +542,6 @@
     ]
   ],
   "0d2a58ed73700173": "tool calls in chat",
-  "0d3c18666db35887": ["Group actions for ", ["name"]],
   "0d53796ea75b937d": "One environment",
   "0d56a11efaf66ce6": ["Failed to clone ", ["name"]],
   "0d58d7191072afa1": "Select a thread",
@@ -662,7 +660,6 @@
   "10205cfa484b5416": "Find out why the sidebar jumps when the window is resized in split view",
   "103ee12472d788da": "This connection does not have permission to start Bot on this environment.",
   "10521545b6e92148": "The selected project is unavailable. Reconnect and try again.",
-  "1055bdbfa8f7525f": "Threads in a group list together, also across projects and machines.",
   "106be1e8dc6f2be8": "Steer",
   "1072a927e7f1d2be": ["↻ +", ["percent"], "% Resets momentarily"],
   "1074b03709914a69": "Checking for an active link…",
@@ -702,7 +699,6 @@
   ],
   "112aa42155af0019": "Ask before commands and file changes.",
   "1158ccee433d49e4": "Could not confirm the delivery scope",
-  "11808094777900f8": "Reopen group",
   "1198db7616284396": "Maximize page",
   "11adcdb5c1da2876": [
     "Already excluded via parent folder ",
@@ -1209,7 +1205,6 @@
   ],
   "1d6d1bc6b624d711": "Copy as Markdown",
   "1d6d80b2f96bbc4e": ["Opens a read-only view of this agent's thread on ", ["label"]],
-  "1d712cbfb1c36bc6": "Group name",
   "1d85c904f3a305fe": [
     [
       "status",
@@ -1629,7 +1624,6 @@
   ],
   "24d9cbd49d4a3685": "The connection dropped before this finished.",
   "24f078c46b1fd531": "Allow session",
-  "24f4b84c739c460f": ["Ungroup ", ["name"], "?"],
   "2511766c65226760": "Preparing",
   "251fbbce7a6c2916": "Via SSH bridge",
   "2525b77b189c24a5": [
@@ -1647,7 +1641,6 @@
     ]
   ],
   "2533fb04e87ded96": "Searching...",
-  "2538540e3b2f58ed": "Turn on boring sidebar",
   "255cee0e782b345c": "New thread in…",
   "25701e63dc3529d5": "Verification required",
   "2574c185a04794cc": "Could not unlink T3 Chat account.",
@@ -2044,7 +2037,6 @@
       }
     ]
   ],
-  "2cec26b48868bb17": "Create",
   "2cf067643b7be5e5": ["Linked ", ["target"]],
   "2d10c9b81f008e9c": ["Save a file from ", ["server"], "?"],
   "2d1a5f9429b12bf0": "Hide drafts",
@@ -2135,7 +2127,6 @@
   "2f203d694df1d443": "Update the server and control environment processes.",
   "2f27f3ecb9bf8c15": ["The environment could not issue a pairing code: ", ["cause"]],
   "2f3938b87c64406c": "Unpriced",
-  "2f50aa20dc2b1bf0": "Thread groups",
   "2f534072153fe558": "Turned off",
   "2f5a7fc2b59e90be": "Loading the run…",
   "2f6451d740159f3f": "Add an \"origin\" remote before pushing.",
@@ -2246,7 +2237,6 @@
   "31951cb0a84889e1": "Home",
   "31a015355ca74dc7": "Thread unavailable",
   "31b3ce6a65cc2e18": "Unexpected speech stream response.",
-  "31b41ce3d62ccdf7": "Add to group…",
   "31bba4f1e8eedc76": "Syncing messages…",
   "31bc3fb433fde533": "Could not write guide",
   "31d72dc8c4834ab1": [
@@ -2328,7 +2318,6 @@
   "3326a14ee3ac5341": "Add to chat",
   "33568e1ec527ca9b": "Restarting and reconnecting…",
   "338147cdb95ab166": "Continue on another machine",
-  "3399ff8d8652ca56": "Threads stay in their current lists.",
   "33a1468c910c1c59": "Timed out obtaining the T3 Connect session token.",
   "33acdacef7e0371e": "Pulling latest changes",
   "33b3a991b631fde5": ["Open side chat ", ["title"]],
@@ -2510,7 +2499,6 @@
   "368847897cf93ad9": "Completed",
   "369d06ab8037283f": "Applies to the route marked In use. Other routes may have different permissions and have not been checked.",
   "36c7621ada1896ee": "Navigation entries",
-  "36cb362e5532a52c": "Turn off boring sidebar",
   "36d7672a82a22cbf": "Forked task",
   "36dae310b3c1b364": "Available after the first message",
   "36e611becc48c0fc": "No project scripts",
@@ -2923,7 +2911,6 @@
   "3e707505cd7d6d4c": "Streaming file previews are unavailable in this runtime.",
   "3e7ac644de5ef747": "Search files",
   "3e8600bbd366d3b6": "Copy link",
-  "3e9a8eef15d24479": "Shows the group's threads.",
   "3e9c4e186d544972": [
     "Connected as ",
     ["account"],
@@ -3071,7 +3058,6 @@
   "4167f1bf8f061fad": "The settings could not be saved.",
   "4179bcfa8fe1618f": [["environment"], " is disconnected"],
   "419f0d628cf40808": "Branch",
-  "41a56c46e2dd681d": "Unpin group",
   "41b0854544ece37e": [
     [
       "count",
@@ -3308,16 +3294,6 @@
   "477da4673de3dc5d": "Too many context items",
   "4794fd5ae2302a97": [["count"], " always allowed"],
   "479890264f91101c": "Remove some context from this thread's draft, then try again.",
-  "47cd1f3aafc890ef": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["shown"], " thread"],
-        "other": [["shown"], " threads"]
-      }
-    ]
-  ],
   "47d48991411b7be7": "Keep the current session",
   "47e1eb6a256b000a": ["Pause ", ["name"], " supervision"],
   "47e42af053fd291e": ["Turn ", ["count"]],
@@ -3440,7 +3416,6 @@
   "4ac409f8bf70ce6e": "Other",
   "4ade356cf0d939f4": "Browser viewer could not start. Reconnect to try again.",
   "4ae4eca99dafb0dc": "This device is waiting for approval on the host.",
-  "4ae50f4e814f3569": "Keep a machine's related threads together in the thread list, with threads from other projects and machines. Its agents can read and change groups. Turn it on for each machine. Long press a thread to add it to a group, or a group's heading to rename or ungroup it.",
   "4ae5ac137a95b084": "Could not update goal",
   "4afa63da40a79c24": "System",
   "4aff4e6968acdaf6": [
@@ -3527,7 +3502,6 @@
   ],
   "4c6b2d924da2c94d": "No environments connected yet.",
   "4c7d7576543dd60b": "Nothing needs your call right now.",
-  "4c8a1ee83d5e3939": "Could not snooze group",
   "4c8fdccc2aa47bd4": "Use lowercase letters, digits, - and _, starting with a letter.",
   "4c90a3a03d1720a2": "This action is unavailable.",
   "4c968027a95196eb": "Guide options",
@@ -3594,7 +3568,6 @@
     "?"
   ],
   "4d9fd9a664938601": "Label and summarize issues opened since yesterday.",
-  "4da8560a17b4d404": "Pin group",
   "4daec1de835dc173": "attachments",
   "4db44b94b0c2ae1c": "Device stream returned an invalid answer. Retrying…",
   "4dc2eff55b627972": [
@@ -3961,7 +3934,6 @@
   "568aae4a722512f5": "Granted scopes",
   "56aab9a5adf8bd92": "Could not load machine requests:",
   "56b08973f1be2a25": "Feedback sent to OpenAI",
-  "56b266bf0bdd0a1c": "Add to group",
   "56bd72aaa2940cfb": "Too many folders",
   "56bee13ecd65205d": "Stored securely, never shown to the agent",
   "56c3b13e8577388f": "Delivery check",
@@ -4172,7 +4144,6 @@
   "5c9546c1890c92e4": "Settings",
   "5c9c90869136d851": "Update running",
   "5c9d185d1bf7a872": "Edit comment",
-  "5ca008b1629ffacb": ["Pull requests: ", ["count"]],
   "5ca269bd41ae5dd4": "Project",
   "5ca851d41763ed6e": "Give T3 Code Full Disk Access in System Settings → Privacy & Security, then retry.",
   "5cc512fd5cc02f57": "The local file is unavailable.",
@@ -4232,7 +4203,6 @@
   "5dcd1920bf4390e5": "Sign in to T3 Connect before deregistering an environment.",
   "5ddd049321f44c54": "Collapses the snoozed threads.",
   "5ddfcfbf50681002": "Branch and worktree",
-  "5de57696f3ecc2e5": "Hides the group's threads.",
   "5de8bd442d1af980": "Work",
   "5debd2174f396089": "Selected project checkouts use different values",
   "5e04eca857412078": "The device could not save your filters. Try again.",
@@ -4399,7 +4369,6 @@
       }
     ]
   ],
-  "62cddbc449120348": "Group threads into project folders",
   "62d0b7045746d0a3": "Time and status",
   "62d95a59cfbd7766": [
     [
@@ -5042,7 +5011,6 @@
   ],
   "6e5333e2ae0c75fd": "Appearance",
   "6e7f53f8debf9323": "URL",
-  "6e8a03b314b28718": "Settle group",
   "6e8b9059989646de": "Opens the diagram full screen",
   "6e92f493282cda43": ["Couldn't remove ", ["labels"]],
   "6ea1dcffff0db492": "This message already has a key with that name.",
@@ -5544,10 +5512,8 @@
   "78ae0b1006dcefe8": "No projects found",
   "78b74c9039fcde9a": "Only saved bearer environments can be edited.",
   "78b926809086135f": "Deleting…",
-  "78b96e6088c4cb45": "Remove from group",
   "78d84dfb70888176": "The environment request failed.",
   "78f24f0bffc911e5": [["organization"], " limits threads to Supervised."],
-  "792ceb7d959184e5": "Rename",
   "794853f6ca41f68e": "A step failed",
   "795a90347cecb382": "Expired. Link it again with a new pairing code.",
   "795d518c8f085157": [
@@ -5653,7 +5619,6 @@
     ]
   ],
   "7a5d1c9379d91c1d": "Latest turn",
-  "7a5fe3b80532692e": "Snooze group",
   "7a7c14717bcf2a76": "Waiting for your answer to continue.",
   "7a852a806bf97a90": "Could not reach that environment through T3 Connect with this account.",
   "7a871f89631f987e": "Create a token",
@@ -6554,7 +6519,6 @@
   "8d24ceefd60e376d": [["url"], " failed: ", ["detail"]],
   "8d28dd7db37deb81": "Could not create a guest link.",
   "8d312dd412580772": "Reconnect to this environment and try again.",
-  "8d3ea5354aa06b55": "Thread group",
   "8d4299c18369f2e4": "This account has no subscription limits.",
   "8d43a9845a4ebde2": ["Waiting for ", ["environment"], " to approve this device"],
   "8d48efe1a1e555b7": [
@@ -7017,7 +6981,6 @@
     ["timeoutMs"],
     "ms."
   ],
-  "945d51eefb352167": "A guest sent this thread a message. Review it before snoozing the thread.",
   "946012c2d263ccd3": "Thinking",
   "9464a645201018f6": [
     [
@@ -8173,7 +8136,6 @@
   "a648ff3ea5ccb1f3": "Could not copy",
   "a64bf8a49e0b84ca": "Working",
   "a64c7bd52cb72534": "Drafts",
-  "a65290b28738cfdc": "Could not update group",
   "a66e08aae1c0df14": "Show viewed files",
   "a68b246164e32833": "Name, e.g. Work",
   "a68b70b8c6e78dfc": "tab complete",
@@ -8195,7 +8157,6 @@
   "a70213a92747bc79": [["count"], " working"],
   "a7035bda0397843c": "Could not cancel the move",
   "a707480bc6b4d1ff": "Could not import DPoP private key.",
-  "a715e112ad63332b": "Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
   "a71dbfe78544267d": ["Delete ", ["title"]],
   "a73818744f5dc8fa": "Skip release",
   "a73f75d3b7d5a956": "Mark every layer being merged ready for review.",
@@ -8897,7 +8858,6 @@
     ]
   ],
   "b587ba15d20394a8": [["count"], " runs under way"],
-  "b5897d4d49763bea": "Group",
   "b5989e8622fbd8b1": "Recent updates",
   "b5b36c15ab6a86c1": "Failed to save the queued message.",
   "b5d62a74089a2228": "Reviews",
@@ -9402,7 +9362,6 @@
   "c2907381c6545c71": "Couldn't read this file",
   "c2c58c0234355f79": "Subagent",
   "c2c6dc4b52093b02": [["used"], " tokens"],
-  "c2cb29128044e0d2": "New group",
   "c2cd1abeed1da46d": "Context compaction",
   "c2d5baa7f1db1236": "Maximize content",
   "c2df5bdda884d8bc": "Hand off thread to a git worktree",
@@ -9836,7 +9795,6 @@
   "cca98c0d56cffc58": "The file could not be opened. Check the connection and try again.",
   "ccb1bd8c7385aa66": "Loading issue",
   "ccb62b5ad369476c": "Merge & settle when checks pass",
-  "ccc1e5c173b087a2": "Boring sidebar (group by project)",
   "cccc94379e723aa9": [
     [
       "count",
@@ -10578,7 +10536,6 @@
   "daa8d4e15cd5e730": "Cancel worktree setup",
   "daaf231245542f3e": "Open a page in the preview browser",
   "dab15818ceaf3daa": "Tokens",
-  "dabce79473702a2b": "Wake group",
   "dabd13e188044e64": [
     [
       "count",
@@ -11170,7 +11127,6 @@
       }
     ]
   ],
-  "e383e5fef833243b": "Rename group",
   "e38451cf750023a4": [
     "Even pace: ",
     {
@@ -11681,7 +11637,6 @@
     " ",
     "ago"
   ],
-  "eef1d239d9a63147": "Enable thread groups",
   "eef86042b35e9374": "Select threads",
   "eefdc09b9e301c9c": ["The environment couldn't reach ", ["providerName"]],
   "ef0966762e0bc8a2": ["Can't reach ", ["host"]],
@@ -11965,7 +11920,6 @@
   "f59c4eab59b5c8dd": "Add an MCP server",
   "f5a4f5ff72463432": "Use letters, digits and underscores, starting with a letter or underscore.",
   "f5ab5f07f6647836": ["Connection profile ", ["connectionId"], " is unavailable."],
-  "f5abe37d221769d7": "New group…",
   "f5cd18b3a46bf3eb": [
     [
       "count",
@@ -12321,16 +12275,6 @@
   "fcf990eb937638a9": "Init submodules",
   "fd091567d06d9360": "Could not cancel sign-in. Try again.",
   "fd16edb8e14be650": "Relay T3 Chat link request timed out.",
-  "fd27cb192580730f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " thread could not be updated"],
-        "other": [["count"], " threads could not be updated"]
-      }
-    ]
-  ],
   "fd299d32a43c7c55": "Start thread",
   "fd31bcfde2acb452": "Add spacer",
   "fd3ad10da61be23e": "Read a T3 thread",
@@ -12500,5 +12444,94 @@
     ]
   ],
   "fffe0c4762768026": "Reset all",
-  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there."
+  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there.",
+  "21a2adea2156b35f": [
+    "Only available on ",
+    ["environments"],
+    "; no common environment with selected repositories."
+  ],
+  "fdb16416447efd78": "Tags & Repositories",
+  "db6e80f868e4060f": "Group by tag",
+  "90c2b212708c3aa5": "Group threads",
+  "fd7b862bd82a258e": ["Group threads: ", ["mode"]],
+  "4fb1f762fb657975": "Multi-home (show in all matching groups)",
+  "0e7f7e60ca9b20e6": "Single-home (one group per thread)",
+  "61df70ac1642b27f": ["Delete tag “", ["name"], "”?"],
+  "71f3f54a4fbfe4c0": [
+    "This will unbind ",
+    ["count"],
+    " repositories. Threads and code will not be deleted."
+  ],
+  "b4ea142b05550c08": "Threads and code will not be deleted.",
+  "65482d99124d52af": "No grouping",
+  "482ff086bcb54209": "Multi-home",
+  "1d2f48226fd713e7": "Single-home",
+  "a9c744b211a180ea": "Tags",
+  "f11e91de6c009d9e": "Repos",
+  "4fddbbd918aa6826": "Flat",
+  "c05b4b82adc4a647": "Group active threads by repository tags and manual scratch tags.",
+  "03cd8e34a9572f7a": "Group active threads by single repository across machines.",
+  "2367744bce375764": "Show a flat chronological timeline.",
+  "e8e87ded5c49ba1f": "Show a thread under every matching group.",
+  "9a315bf6371b20b2": "Show each active thread in one primary group.",
+  "c8d92d276890fc37": ["Tags for ", ["repository"]],
+  "5340698fdf39b0a2": "Create a tag first to bind this repository.",
+  "c42486fe693ee06f": "tags",
+  "5b3f232fefb17efc": "repositories",
+  "aaeda1e0eaaa2871": "labels",
+  "844e9c577f6a76f5": "No connected environment is compatible with the selected repositories.",
+  "537331f98ad3f311": "Could not start a thread without a project.",
+  "d5cc8547d31567ac": "The selected repository is no longer available.",
+  "c899b6c08677e852": "This connection cannot create a multi-repository workspace right now.",
+  "7bb9a86bb580a2b4": "Selected repositories do not share a compatible environment.",
+  "69af6801c7399d39": "Could not create multi-repository workspace.",
+  "170a65c89426fe11": "Could not start thread",
+  "1adcf65945f42e74": ["New thread in #", ["tag"]],
+  "59e93c5969edd056": ["Start in #", ["tag"]],
+  "1848ff3b0cb52b7b": "Start without repository",
+  "71c53d7d1a300ff4": "Continue with 1 repository",
+  "a6a227760c569851": ["Continue with ", ["count"], " repositories"],
+  "000911665fdb0498": "Search repositories",
+  "ac2d5c15cd24d0fa": "Showing all single repositories",
+  "9a3e3a16495ec973": ["Filtered by #", ["tag"]],
+  "4584144b4bc85b66": "Show tagged only",
+  "9694e2d0ecae5b5f": "Show all repositories",
+  "2a2714241a93ff0b": "All tags",
+  "99f5c34487ae495c": "No matching single repositories.",
+  "ec5f9a36dafc69bf": "Could not update tags",
+  "b84fc0aff5bdf076": "The tags for this thread could not be updated.",
+  "62ed8c433c3ebbed": "Change tags",
+  "c6b7110a597226da": "Only threads without a project can have manual tags.",
+  "e040d01ce0255cfe": "No tags yet. Create tags in Settings → Tags & Repositories.",
+  "366a703d1e1cabe3": "Could not save tag. Try again.",
+  "1618eb9eabefe88d": "Edit tag",
+  "3532f9d742578b92": "Tag name",
+  "d0e3ae662a3549dc": "For example: Backend",
+  "fe90f29781029dc3": "A tag with this name already exists.",
+  "42c550438a206e01": "Color",
+  "50438f6f8c6a1bfd": "Create",
+  "74d5539ba49adc71": [["group"], ", needs you"],
+  "d1fc5354f9f1e449": [["group"], ", failed"],
+  "41be4d224f4b456d": [["group"], ", done"],
+  "1a19a53b433734ef": [["group"], ", working"],
+  "570b791b3cbff8de": ["Tag actions for ", ["tag"]],
+  "ecd6cd5d52e156c5": ["New thread in ", ["tag"]],
+  "a10c8e83eb891f2e": "Could not create tag",
+  "f9f2086cdbd04037": "Could not update tag",
+  "623bfa6c34d69472": "Could not reorder tags",
+  "cf89b2fc9dcb4561": "Could not delete tag",
+  "f5f8c03e18405e44": "New tag",
+  "2a893576c31d168f": "No tags yet. Group repositories across machines by business domain.",
+  "337285273edb1d49": ["Edit tag ", ["name"]],
+  "8290e42f14d240db": [["count"], " repositories"],
+  "113d5057ce7da851": "Unpin tag",
+  "97a84ccdc8d2fb00": "Pin tag",
+  "ed88bb62b921040d": "Delete tag",
+  "02e1f02eee8551a5": "No single repositories found.",
+  "21cd3610f2b8efc1": ["Bind tags for ", ["repository"]],
+  "dcb3b2331bd58557": "Untagged",
+  "127bb80fd8485e4f": "Could not update repository tags",
+  "d1107206a37b02b7": "Change tags…",
+  "6ad6ee34140ffa21": "Group sidebar by tag",
+  "527be028ac4c4156": "Switch sidebar to flat list"
 }

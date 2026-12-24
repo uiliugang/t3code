@@ -25,7 +25,6 @@ import {
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
   type ProviderInteractionMode,
-  type ThreadGroup,
   type ThreadToolOverrides,
   ProjectId,
   type RunId,
@@ -98,6 +97,8 @@ export type ThreadLaunchWorkspaceStrategy =
   | {
       readonly type: "worktree";
       readonly baseRef: string;
+      readonly sharedBaseRef?: string | undefined;
+      readonly baseRefByRootId?: Readonly<Record<string, string>> | undefined;
       readonly branch?: string | undefined;
       readonly startFromOrigin?: boolean | undefined;
       readonly repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
@@ -136,8 +137,6 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
-  /** The group a new thread starts in. */
-  readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   /** A thread whose agents may not write the workspace, such as an issue-creation side chat. */
   readonly readOnlyWorkspace?: boolean | undefined;
@@ -649,6 +648,13 @@ const make = Effect.gen(function* () {
       .getById(projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isNone(project)) return false;
+    const roots = project.value.workspaceConfig?.roots;
+    if (roots !== undefined && roots.length >= 2) {
+      const checks = yield* Effect.forEach(roots, (root) =>
+        checkpointStore.isGitRepository(root.sourcePath).pipe(Effect.orElseSucceed(() => false)),
+      );
+      return !checks.some(Boolean);
+    }
     // Unlike `git.repositoryRoot`, this fails on a repository Git cannot read, which is not "no repository".
     return yield* checkpointStore.isGitRepository(project.value.workspaceRoot).pipe(
       Effect.map((isRepository) => !isRepository),
@@ -928,12 +934,7 @@ const make = Effect.gen(function* () {
                             name,
                           ).pipe(
                             Effect.tap((branch) =>
-                              branch !== null &&
-                              prepared.workspace.bindings.some(
-                                (item) =>
-                                  item.resourceId === resource.id &&
-                                  item.rootId === prepared.workspace.primaryRootId,
-                              )
+                              branch !== null && prepared.workspace.bindings.length === 1
                                 ? setupTracker.update(threadId, (snapshot) => ({
                                     ...snapshot,
                                     branch,
@@ -2059,7 +2060,6 @@ const make = Effect.gen(function* () {
                 interactionMode: input.interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,
-                ...(input.group === undefined ? {} : { group: input.group }),
                 ...(input.readOnlyWorkspace === true ? { readOnlyWorkspace: true } : {}),
                 ...(input.importedNativeThread === undefined
                   ? {}
@@ -2449,6 +2449,17 @@ const make = Effect.gen(function* () {
       const { baseRef, plainProjectBaseRef, ...worktree } = strategy;
       const hasSelectedRepositories = (worktree.repositories?.length ?? 0) > 0;
       if (baseRef !== undefined && hasSelectedRepositories) return { ...worktree, baseRef };
+      // Configured multi-root projects live at an empty neutral workspaceRoot; keep the requested
+      // worktree strategy instead of falling through non-Git task-folder detection to `root`.
+      const project = yield* projects
+        .getById(input.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isSome(project) && (project.value.workspaceConfig?.roots.length ?? 0) >= 2) {
+        return {
+          ...worktree,
+          baseRef: baseRef ?? worktree.sharedBaseRef ?? plainProjectBaseRef ?? "HEAD",
+        };
+      }
       if (yield* isNonGitProject(input.projectId)) {
         if (!hasSelectedRepositories) {
           const taskPlan = yield* taskFolders
