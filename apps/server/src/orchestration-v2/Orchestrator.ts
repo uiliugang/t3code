@@ -5940,6 +5940,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ),
         });
       }
+      if (command.source === "auto" && thread.scratchTags?.source === "manual") {
+        return;
+      }
     }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
@@ -6089,7 +6092,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             scratchTags:
-              dedupedTagIds.length === 0
+              dedupedTagIds.length === 0 && command.source === "auto"
                 ? null
                 : {
                     tagIds: dedupedTagIds,
@@ -19368,6 +19371,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
           command.type === "queued-run.reorder" ||
+          // Auto scratch-tag writes after manual edits are intentional no-ops.
+          command.type === "thread.setScratchTags" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
         (_planned) =>
           new OrchestratorDispatchError({

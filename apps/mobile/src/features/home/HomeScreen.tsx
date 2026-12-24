@@ -504,7 +504,6 @@ export function HomeScreen(props: HomeScreenProps) {
     snoozedShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
-    boringSidebarEnabled,
     boringSidebarMultilineRows,
     sidebarGroupBy: prefSidebarGroupBy,
     sidebarTagMembershipMode: prefSidebarTagMembershipMode,
@@ -534,7 +533,7 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
-    enabled: sidebarGroupBy === "none" && boringSidebarEnabled,
+    enabled: false,
     projectScopes,
     threads: props.threads,
     filterScope: v2ScopedProjectGroup,
@@ -648,11 +647,7 @@ export function HomeScreen(props: HomeScreenProps) {
     props.threads.some((thread) => thread.archivedAt === null) ||
     props.pendingTasks.length > 0 ||
     threadListLayout.settledCount > 0 ||
-    hasPinnedEmptyTag ||
-    (boringSidebarEnabled &&
-      (props.projects.some((project) => project.pinnedAt != null && project.archivedAt == null) ||
-        v2ScopedProjectGroup !== null ||
-        (threadListLayout.projectFolders?.length ?? 0) > 0));
+    hasPinnedEmptyTag;
   const listPaddingBottom = Math.max(
     noticeClearance,
     Platform.OS === "ios"
@@ -847,6 +842,16 @@ export function HomeScreen(props: HomeScreenProps) {
         folderRowsMultiline={boringSidebarMultilineRows}
         pane={sidebarSurface ? "sidebar" : "screen"}
         isScratchThread={threadProject?.isScratch === true}
+        secondaryTags={
+          sidebarTagMembershipMode === "single" &&
+          item.item.secondaryTagIds !== undefined &&
+          item.item.secondaryTagIds.length > 0
+            ? item.item.secondaryTagIds.flatMap((id) => {
+                const tag = tagRegistry.activeTagsById.get(id);
+                return tag ? [{ id: tag.id, name: tag.name, color: tag.color }] : [];
+              })
+            : undefined
+        }
         selected={threadKey === selectedThreadKey}
         selectionMode={selectionMode}
         multiSelected={selectedThreadKeys.has(threadKey)}

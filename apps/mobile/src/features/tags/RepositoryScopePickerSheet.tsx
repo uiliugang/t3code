@@ -1,5 +1,8 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-workspace";
+import {
+  buildRootsFromSelectedProjects,
+  workspaceCreateInput,
+} from "@t3tools/client-runtime/operations/create-workspace";
 import {
   computeCompatibleEnvironmentIds,
   derivePickerRepositories,
@@ -18,7 +21,6 @@ import {
   type EnvironmentId,
   ProjectId,
   type TagId,
-  WorkspaceRootId,
 } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { useGT, useMessages } from "gt-react-native";
@@ -307,18 +309,18 @@ export function RepositoryScopePickerSheet(props: {
           ? sortedRoots.map((root) => root.title).join(" + ")
           : `${sortedRoots[0]!.title} + ${sortedRoots[1]!.title} +${sortedRoots.length - 2}`;
 
+      const flattened = buildRootsFromSelectedProjects(sortedRoots);
+      if (flattened === null || flattened.roots.length < 2) {
+        setError(gt`Could not create multi-repository workspace.`);
+        setSubmitting(false);
+        return;
+      }
+
       const createInput = {
         ...workspaceCreateInput({
           projectId: attempt.projectId,
           title,
-          roots: sortedRoots.map((project, index) => ({
-            id: WorkspaceRootId.make(`root-${index}-${project.id}`),
-            sourcePath: project.workspaceRoot,
-            alias: project.title,
-            description: "",
-            accessIntent: "write" as const,
-            defaultSelected: true,
-          })),
+          roots: flattened.roots,
         }),
         commandId: attempt.commandId,
       };
@@ -336,8 +338,10 @@ export function RepositoryScopePickerSheet(props: {
         setSubmitting(false);
         return;
       }
+      // Server deduplication may return an existing multi-root project ID instead of attempt.projectId.
+      const resolvedProjectId = result.value.id;
       const created = await waitForProject(
-        { environmentId: targetEnvironmentId, projectId: attempt.projectId },
+        { environmentId: targetEnvironmentId, projectId: resolvedProjectId },
         15_000,
       );
       if (!created) {
@@ -356,6 +360,23 @@ export function RepositoryScopePickerSheet(props: {
     } catch (cause) {
       Dialog.alert(gt`Could not start thread`, errorDisplayMessage(cause, m) ?? gt`Try again.`);
       setSubmitting(false);
+    }
+  };
+
+  const handleEnvironmentScopeChange = (nextScope: EnvironmentId | "all") => {
+    setEnvironmentScope(nextScope);
+    if (nextScope !== "all") {
+      const validKeys = new Set(
+        derivePickerRepositories({
+          projects: props.projects,
+          tagRegistry: props.tagRegistry,
+          environmentLabelsById,
+          environmentScope: nextScope,
+          showAllRepositories: true,
+          resolveMessage: m,
+        }).map((entry) => entry.key),
+      );
+      setSelectedKeys((current) => current.filter((key) => validKeys.has(key)));
     }
   };
 
@@ -393,7 +414,7 @@ export function RepositoryScopePickerSheet(props: {
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected: environmentScope === "all" }}
-              onPress={() => setEnvironmentScope("all")}
+              onPress={() => handleEnvironmentScopeChange("all")}
               className={cn(
                 "rounded-full border px-3 py-1.5",
                 environmentScope === "all"
@@ -417,7 +438,7 @@ export function RepositoryScopePickerSheet(props: {
                   key={env.environmentId}
                   accessibilityRole="button"
                   accessibilityState={{ selected }}
-                  onPress={() => setEnvironmentScope(env.environmentId)}
+                  onPress={() => handleEnvironmentScopeChange(env.environmentId)}
                   className={cn(
                     "rounded-full border px-3 py-1.5",
                     selected ? "border-primary bg-primary" : "border-border bg-grouped-card",

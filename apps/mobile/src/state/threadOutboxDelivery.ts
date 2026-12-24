@@ -87,7 +87,7 @@ import {
   type ThreadOutboxCommandStage,
   type ThreadOutboxFailureAction,
 } from "./thread-outbox-model";
-import { consumePendingInitialScratchTagIds, tagEnvironment } from "./tags";
+import { tagEnvironment } from "./tags";
 import { environmentThreadShells, threadEnvironment, threadFamilies } from "./threads";
 import {
   appendComposerDraftAttachments,
@@ -1307,10 +1307,8 @@ export function createThreadOutboxDelivery(): {
       return yield* restoreQueuedMessage(persistedMessage, failure.message);
     }
     recordPendingThreadCreationOutcome({ kind: "delivered", message: persistedMessage });
-    const pendingScratchTagIds = consumePendingInitialScratchTagIds(
-      scopedThreadKey(queuedMessage.environmentId, queuedMessage.threadId),
-    );
-    if (pendingScratchTagIds !== null && pendingScratchTagIds.length > 0) {
+    const pendingScratchTagIds = queuedMessage.creation?.initialScratchTagIds;
+    if (pendingScratchTagIds !== undefined && pendingScratchTagIds.length > 0) {
       // Tag assignment is best-effort after creation; failure must not retry the sent turn.
       yield* deliveryCommand(tagEnvironment.setScratchThreadTags, {
         environmentId: queuedMessage.environmentId,

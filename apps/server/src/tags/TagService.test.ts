@@ -11,13 +11,20 @@ import {
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { isPeerRoute, peerRequestHeaders } from "../peer/noiseTrust.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as TagService from "./TagService.ts";
 import * as TagStore from "./TagStore.ts";
+import * as TagSync from "./TagSync.ts";
 
 const makeTestEnv = (envId: string) =>
   Layer.succeed(ServerEnvironment.ServerEnvironment, {
@@ -212,5 +219,240 @@ describe("TagStore & TagService", () => {
 
         assert.deepEqual(resolvedOnC, [tagA.id]);
       }),
+  );
+
+  it.effect(
+    "ignores stale LWW writes, preserves mergedIntoTagId on delete, and streams changes without gaps",
+    () =>
+      Effect.gen(function* () {
+        const tags = yield* TagService.TagService;
+        const repoKey = TrimmedNonEmptyString.make("github.com/org/lww-repo");
+
+        const created = yield* tags.create({
+          id: TagId.make("tag-lww"),
+          name: TagName.make("LWW"),
+          color: ProjectIconColor.make("blue"),
+          updatedAt: IsoDateTime.make("2026-12-24T05:00:00.000Z"),
+        });
+
+        // Stale update must not regress newer color/name.
+        const staleUpdate = yield* tags.update({
+          id: created.id,
+          name: TagName.make("StaleName"),
+          color: ProjectIconColor.make("rose"),
+          updatedAt: IsoDateTime.make("2026-12-24T04:00:00.000Z"),
+        });
+        assert.equal(staleUpdate.name, "LWW");
+        assert.equal(staleUpdate.color, "blue");
+
+        // Newer binding followed by stale unbind must keep binding active.
+        yield* tags.setRepositoryTags({
+          repositoryKey: repoKey,
+          tagIds: [created.id],
+          updatedAt: IsoDateTime.make("2026-12-24T06:00:00.000Z"),
+        });
+        yield* tags.setRepositoryTags({
+          repositoryKey: repoKey,
+          tagIds: [],
+          updatedAt: IsoDateTime.make("2026-12-24T05:30:00.000Z"),
+        });
+        const afterStaleUnbind = yield* tags.snapshot;
+        assert.equal(
+          afterStaleUnbind.repositoryTags.filter(
+            (b) => b.repositoryKey === repoKey && b.deletedAt === null,
+          ).length,
+          1,
+        );
+
+        // Subscribe to changes stream and mutate; stream must emit initial + updated snapshot.
+        const collectedFiber = yield* tags.changes.pipe(
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        yield* tags.update({
+          id: created.id,
+          name: TagName.make("LWW-Updated"),
+          updatedAt: IsoDateTime.make("2026-12-24T07:00:00.000Z"),
+        });
+        const emitted = yield* Fiber.join(collectedFiber);
+        assert.equal(emitted.length, 2);
+        assert.equal(emitted[1]?.tags.find((t) => t.id === created.id)?.name, "LWW-Updated");
+
+        // Deleting a merge tombstone must preserve its mergedIntoTagId.
+        const loser: TagEntity = {
+          id: TagId.make("tag-lww-loser"),
+          name: TagName.make("LWW-Updated"),
+          normalizedName: normalizeTagName("LWW-Updated"),
+          color: "amber",
+          sortOrder: 0,
+          pinnedAt: null,
+          createdAt: IsoDateTime.make("2026-12-24T08:00:00.000Z"),
+          updatedAt: IsoDateTime.make("2026-12-24T08:00:00.000Z"),
+          updatedByEnvironmentId: EnvironmentId.make("env-b"),
+          deletedAt: null,
+          mergedIntoTagId: null,
+        };
+        yield* tags.applyRemoteSync(
+          { tags: [loser], repositoryTags: [] },
+          EnvironmentId.make("env-b"),
+        );
+        const afterDeleteMerged = yield* tags.delete({
+          id: loser.id,
+          updatedAt: IsoDateTime.make("2026-12-24T09:00:00.000Z"),
+        });
+        // Deleting via loser ID redirects to deleting the live winner while preserving loser's merge tombstone.
+        assert.equal(afterDeleteMerged.id, created.id);
+        assert.isNotNull(afterDeleteMerged.deletedAt);
+        const snapAfterDelete = yield* tags.snapshot;
+        assert.equal(
+          snapAfterDelete.tags.find((t) => t.id === loser.id)?.mergedIntoTagId,
+          created.id,
+        );
+      }).pipe(Effect.provide(makeTagLayer("env-a"))),
+  );
+
+  it.effect(
+    "allows /peer/tags/sync through peer route trust and converges 2-node duplicate merges + 3-node gossip without loops",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          assert.isTrue(isPeerRoute("POST", "/peer/tags/sync"));
+          assert.isTrue(isPeerRoute("POST", "/api/ssh-bridge/bridge1234/peer/tags/sync"));
+          assert.isTrue(peerRequestHeaders.includes("x-t3-source-environment-id"));
+
+          const envA = EnvironmentId.make("env-sync-a");
+          const envB = EnvironmentId.make("env-sync-b");
+          const envC = EnvironmentId.make("env-sync-c");
+
+          const nodeA = yield* Layer.build(makeTagLayer(envA));
+          const nodeB = yield* Layer.build(makeTagLayer(envB));
+          const nodeC = yield* Layer.build(makeTagLayer(envC));
+
+          const serviceByEnv = new Map<EnvironmentId, TagService.TagService["Service"]>([
+            [envA, yield* TagService.TagService.pipe(Effect.provideContext(nodeA))],
+            [envB, yield* TagService.TagService.pipe(Effect.provideContext(nodeB))],
+            [envC, yield* TagService.TagService.pipe(Effect.provideContext(nodeC))],
+          ]);
+          const hostToEnv = new Map<string, EnvironmentId>([
+            ["https://env-a.peer", envA],
+            ["https://env-b.peer", envB],
+            ["https://env-c.peer", envC],
+          ]);
+
+          let httpPosts = 0;
+          const syncErrors: Array<string> = [];
+          const peerHttp = HttpClient.make((request, url) =>
+            Effect.gen(function* () {
+              httpPosts += 1;
+              const targetEnv = hostToEnv.get(url.origin);
+              const targetService = targetEnv ? serviceByEnv.get(targetEnv) : undefined;
+              assert.isDefined(targetService);
+              const rawBody =
+                request.body._tag === "Uint8Array"
+                  ? new TextDecoder().decode(request.body.body)
+                  : "{}";
+              const payload = JSON.parse(rawBody) as {
+                tags: ReadonlyArray<TagEntity>;
+                repositoryTags: ReadonlyArray<never>;
+              };
+              const sourceHeader = request.headers["x-t3-source-environment-id"];
+              const applied = yield* targetService
+                .applyRemoteSync(
+                  payload,
+                  sourceHeader ? EnvironmentId.make(sourceHeader) : undefined,
+                )
+                .pipe(Effect.orDie);
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify(applied), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }),
+          );
+
+          const makePeerSyncFor = (
+            selfEnv: EnvironmentId,
+            peers: ReadonlyArray<{ env: EnvironmentId; url: string }>,
+          ) => {
+            const peerMap = new Map(peers.map((p) => [p.env, p.url]));
+            const peerLinksLayer = Layer.succeed(PeerLinks.PeerLinks, {
+              resolve: (id: EnvironmentId) =>
+                Effect.succeed({
+                  environmentId: id,
+                  url: peerMap.get(id)!,
+                  token: "tok",
+                  name: id,
+                } as never),
+              names: Effect.succeed(
+                peers.map((p) => ({ environmentId: p.env, name: p.env })) as never,
+              ),
+              recordOutcome: (_id: EnvironmentId, outcome: { readonly error: string | null }) =>
+                Effect.sync(() => {
+                  if (outcome.error !== null) syncErrors.push(outcome.error);
+                }),
+            } as unknown as PeerLinks.PeerLinks["Service"]);
+
+            const tagSvcLayer = Layer.succeed(TagService.TagService, serviceByEnv.get(selfEnv)!);
+            return TagSync.layer.pipe(
+              Layer.provide(tagSvcLayer),
+              Layer.provide(makeTestEnv(selfEnv)),
+              Layer.provide(peerLinksLayer),
+              Layer.provide(Layer.succeed(HttpClient.HttpClient, peerHttp)),
+            );
+          };
+
+          const syncA = yield* TagSync.TagSync.pipe(
+            Effect.provide(makePeerSyncFor(envA, [{ env: envB, url: "https://env-b.peer" }])),
+          );
+          const syncB = yield* TagSync.TagSync.pipe(
+            Effect.provide(
+              makePeerSyncFor(envB, [
+                { env: envA, url: "https://env-a.peer" },
+                { env: envC, url: "https://env-c.peer" },
+              ]),
+            ),
+          );
+
+          // Offline duplicate active tags created on A and B.
+          const tagA = yield* serviceByEnv.get(envA)!.create({
+            id: TagId.make("tag-sync-win"),
+            name: TagName.make("北斗"),
+            color: ProjectIconColor.make("blue"),
+            updatedAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+          });
+          const tagB = yield* serviceByEnv.get(envB)!.create({
+            id: TagId.make("tag-sync-lose"),
+            name: TagName.make("北斗"),
+            color: ProjectIconColor.make("emerald"),
+            updatedAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+          });
+
+          // Single syncWithPeer from A -> B must converge BOTH A and B (follow-up push!).
+          yield* syncA.syncWithPeer(envB);
+          assert.deepEqual(syncErrors, []);
+
+          const snapA = yield* serviceByEnv.get(envA)!.snapshot;
+          const snapB = yield* serviceByEnv.get(envB)!.snapshot;
+          assert.equal(snapA.tags.find((t) => t.id === tagB.id)?.mergedIntoTagId, tagA.id);
+          assert.equal(snapB.tags.find((t) => t.id === tagB.id)?.mergedIntoTagId, tagA.id);
+
+          // Now relay from B -> C and re-sync B -> A; gossip delta must converge cleanly without loops.
+          const postsBeforeRelay = httpPosts;
+          yield* syncB.syncWithPeer(envC);
+          const snapC = yield* serviceByEnv.get(envC)!.snapshot;
+          assert.equal(snapC.tags.find((t) => t.id === tagB.id)?.mergedIntoTagId, tagA.id);
+
+          // Repeat A -> B sync: already converged, so no follow-up POST is needed (only 1 POST).
+          const postsBeforeRepeat = httpPosts;
+          yield* syncA.syncWithPeer(envB);
+          assert.equal(httpPosts - postsBeforeRepeat, 1);
+          assert.isAbove(postsBeforeRepeat, postsBeforeRelay);
+          assert.deepEqual(syncErrors, []);
+        }),
+      ),
   );
 });

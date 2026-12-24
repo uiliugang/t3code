@@ -1354,6 +1354,25 @@ describe("ThreadTitleRegenerationService", () => {
           const afterRace = yield* threads.getThreadProjection(scratch2);
           assert.equal(afterRace.thread.scratchTags?.source, "manual");
           assert.deepEqual(afterRace.thread.scratchTags?.tagIds, [tagC]);
+
+          // Manual clear (`tagIds: []`) preserves `source: "manual"` so late `auto` tagging cannot re-tag it.
+          yield* threads.dispatch({
+            type: "thread.setScratchTags",
+            commandId: CommandId.make("cmd:scratch-manual-clear"),
+            threadId: scratch2,
+            tagIds: [],
+            source: "manual",
+          });
+          yield* threads.dispatch({
+            type: "thread.setScratchTags",
+            commandId: CommandId.make("cmd:scratch-late-auto-after-clear"),
+            threadId: scratch2,
+            tagIds: [tagA],
+            source: "auto",
+          });
+          const afterClear = yield* threads.getThreadProjection(scratch2);
+          assert.equal(afterClear.thread.scratchTags?.source, "manual");
+          assert.deepEqual(afterClear.thread.scratchTags?.tagIds, []);
         }).pipe(Effect.provide(layer));
       }),
   );

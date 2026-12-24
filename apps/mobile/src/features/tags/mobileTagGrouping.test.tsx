@@ -23,9 +23,14 @@ import {
   ThreadId,
   WorkspaceRootId,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
+import { QueuedThreadMessageSchema } from "../../state/thread-outbox-model";
 import { makeThreadShellFixture } from "../../test-fixtures";
+
+const decodeQueuedThreadMessage = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
 
 const envA = EnvironmentId.make("env-a");
 const envB = EnvironmentId.make("env-b");
@@ -779,5 +784,69 @@ describe("SettingsTagsAndRepositoriesRouteScreen", () => {
       repositoryKey: "github.com/org/dipper-fe",
       tagIds: [],
     });
+  });
+});
+
+describe("Neon review regression guards (mobile)", () => {
+  it("deduplicates multi-homed threads in threadJumpTarget so Cmd+2 jumps to the second distinct thread", () => {
+    const t1 = makeThread({
+      environmentId: envA,
+      id: ThreadId.make("t-1"),
+      projectId: repoA.id,
+      title: "First",
+    });
+    const t2 = makeThread({
+      environmentId: envA,
+      id: ThreadId.make("t-2"),
+      projectId: repoB.id,
+      title: "Second",
+    });
+    const rows = [
+      {
+        type: "list-thread" as const,
+        key: `tag:${tagAId}:${envA}:t-1`,
+        item: { kind: "thread" as const, thread: t1, children: [], hasActiveChild: false },
+      },
+      {
+        type: "list-thread" as const,
+        key: `tag:${tagBId}:${envA}:t-1`,
+        item: { kind: "thread" as const, thread: t1, children: [], hasActiveChild: false },
+      },
+      {
+        type: "list-thread" as const,
+        key: `tag:${tagBId}:${envA}:t-2`,
+        item: { kind: "thread" as const, thread: t2, children: [], hasActiveChild: false },
+      },
+    ];
+
+    const second = threadJumpTarget(rows as never, "thread.jump.2");
+    expect(second?.type).toBe("list-thread");
+    if (second?.type === "list-thread") {
+      expect(second.item.thread.id).toBe(t2.id);
+    }
+  });
+
+  it("persists creation.initialScratchTagIds through QueuedThreadMessageSchema", () => {
+    const payload = {
+      schemaVersion: 4,
+      messageId: "msg-1",
+      threadId: "t-scratch",
+      environmentId: envA,
+      commandId: "cmd-1",
+      createdAt: nowIso,
+      text: "hello",
+      attachments: [],
+      interactionMode: "default",
+      runtimeMode: "full-access",
+      creation: {
+        projectId: scratchProject.id,
+        workspaceMode: "local",
+        branch: null,
+        worktreePath: null,
+        initialScratchTagIds: [tagAId],
+      },
+    };
+    const decoded = decodeQueuedThreadMessage(payload);
+    expect(decoded.creation?.initialScratchTagIds).toEqual([tagAId]);
   });
 });

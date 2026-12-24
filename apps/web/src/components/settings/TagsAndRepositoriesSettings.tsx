@@ -27,7 +27,7 @@ import { useState } from "react";
 import { T, useGT, useMessages } from "gt-react";
 
 import { cn } from "~/lib/utils";
-import { readLocalApi } from "../../localApi";
+import { ensureLocalApi, readLocalApi } from "../../localApi";
 import { projectIconSwatchClassName } from "../../projectIconColors";
 import { useEnvironments } from "../../state/environments";
 import { useProjects } from "../../state/entities";
@@ -191,13 +191,11 @@ export function TagsAndRepositoriesSettings(props: TagsAndRepositoriesSettingsPr
       const confirmed = await props.confirmDelete(message);
       if (!confirmed) return;
     } else {
-      const api = readLocalApi();
-      if (api) {
-        const confirmed = await settlePromise(() =>
-          api.dialogs.confirm(message, { variant: "destructive" }),
-        );
-        if (confirmed._tag === "Failure" || !confirmed.value) return;
-      }
+      const api = readLocalApi() ?? ensureLocalApi();
+      const confirmed = await settlePromise(() =>
+        api.dialogs.confirm(message, { variant: "destructive" }),
+      );
+      if (confirmed._tag === "Failure" || !confirmed.value) return;
     }
     const result = await deleteTag({ id: tag.id });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {

@@ -76,6 +76,7 @@ const PEER_LINK_POST_PATHS = new Set<string>([
   "/oauth/mcp/revoke",
   "/mcp",
   "/api/peer-link/client-pairing",
+  "/peer/tags/sync",
 ]);
 
 function isBridgePeerLinkInnerRoute(method: string, innerPath: string): boolean {

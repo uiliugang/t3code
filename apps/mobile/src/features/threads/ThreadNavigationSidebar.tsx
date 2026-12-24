@@ -65,11 +65,7 @@ import {
   useThreadList,
   useThreadListSnoozePresets,
 } from "./useThreadList";
-import {
-  setPendingDraftScratchTagIds,
-  tagEnvironment,
-  useMergedTagRegistry,
-} from "../../state/tags";
+import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { createNewTaskDraft } from "../../state/use-composer-drafts";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RepositoryScopePickerSheet } from "../tags/RepositoryScopePickerSheet";
@@ -382,7 +378,6 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozedShelfExpanded,
     workingShelfEnabled,
     workingShelfExpanded,
-    boringSidebarEnabled,
     boringSidebarMultilineRows,
     sidebarGroupBy,
     sidebarTagMembershipMode,
@@ -409,7 +404,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     toggleShowAll: toggleProjectFolderShowAll,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
-    enabled: sidebarGroupBy === "none" && boringSidebarEnabled,
+    enabled: false,
     projectScopes,
     threads: launchingThreads,
     filterScope: selectedProjectScope,
@@ -679,6 +674,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             rowLayout={rowLayout}
             folderRowsMultiline={boringSidebarMultilineRows}
             isScratchThread={threadProject?.isScratch === true}
+            secondaryTags={
+              sidebarTagMembershipMode === "single" &&
+              item.item.secondaryTagIds !== undefined &&
+              item.item.secondaryTagIds.length > 0
+                ? item.item.secondaryTagIds.flatMap((id) => {
+                    const tag = tagRegistry.activeTagsById.get(id);
+                    return tag ? [{ id: tag.id, name: tag.name, color: tag.color }] : [];
+                  })
+                : undefined
+            }
             selectionMode={selectionMode}
             multiSelected={selectedThreadKeys.has(threadKey)}
             onStartMultiSelect={startSelection}
@@ -944,14 +949,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           onResolved={(result) => {
             const draftId =
               result.initialScratchTagIds !== null && result.initialScratchTagIds.length > 0
-                ? createNewTaskDraft({
-                    environmentId: result.project.environmentId,
-                    projectId: result.project.id,
-                  })
+                ? createNewTaskDraft(
+                    {
+                      environmentId: result.project.environmentId,
+                      projectId: result.project.id,
+                    },
+                    { initialScratchTagIds: result.initialScratchTagIds },
+                  )
                 : undefined;
-            if (draftId !== undefined && result.initialScratchTagIds !== null) {
-              setPendingDraftScratchTagIds(draftId, result.initialScratchTagIds);
-            }
             selectDetail({
               name: "Thread",
               params: {

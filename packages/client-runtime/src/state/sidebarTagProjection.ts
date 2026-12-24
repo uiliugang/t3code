@@ -2,6 +2,7 @@ import {
   type EnvironmentId,
   repositoryGroupingDisplayNameOf,
   repositoryGroupingKeyOf,
+  resolveRepositoryKey,
   type TagEntity,
   type TagId,
 } from "@t3tools/contracts";
@@ -132,7 +133,7 @@ function pathBasename(value: string): string {
 }
 
 function makeFolderRepositoryKey(environmentId: EnvironmentId, path: string): string {
-  return `folder:${environmentId}:${normalizeProjectPathForComparison(path)}`;
+  return resolveRepositoryKey({ environmentId, workspaceRoot: path });
 }
 
 function makeProjectKey(environmentId: EnvironmentId, projectId: string): string {
@@ -462,7 +463,12 @@ export function buildSidebarGroupedSections<TThread extends ProjectionThread>(
   for (const project of input.projects) {
     projectsByKey.set(makeProjectKey(project.environmentId, project.id), project);
     if (!project.isScratch) {
-      projectsByEnvPath.set(makeEnvPathKey(project.environmentId, project.workspaceRoot), project);
+      const envPathKey = makeEnvPathKey(project.environmentId, project.workspaceRoot);
+      const isMultiRoot = (project.workspaceConfig?.roots.length ?? 0) >= 2;
+      // Never let a legacy multi-root project sharing a root's path overwrite its single-repo entry.
+      if (!isMultiRoot || !projectsByEnvPath.has(envPathKey)) {
+        projectsByEnvPath.set(envPathKey, project);
+      }
     }
   }
 

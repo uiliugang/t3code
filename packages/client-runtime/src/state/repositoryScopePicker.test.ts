@@ -232,9 +232,63 @@ describe("derivePickerRepositories", () => {
     });
 
     expect(entries).toHaveLength(2);
-    expect(entries.map((e) => e.disambiguator).sort()).toEqual(["experiment", "main"]);
+    expect(entries.map((e) => e.disambiguator).sort()).toEqual(["experiment/dup", "main/dup"]);
     expect(entries.every((e) => e.repositoryKey === "github.com/org/dup")).toBe(true);
     expect(entries.every((e) => e.tagIds.includes(tagA.id))).toBe(true);
+
+    // Same-parent sibling clones (/work/dup-a vs /work/dup-b) still get distinct disambiguators,
+    // and switching environmentScope keeps keys stable.
+    const siblingA = makeProject({
+      env: envGM5,
+      id: "sib-a",
+      title: "dup",
+      root: "/work/dup-a",
+      canonicalKey: "github.com/org/dup",
+    });
+    const siblingB = makeProject({
+      env: envGM5,
+      id: "sib-b",
+      title: "dup",
+      root: "/work/dup-b",
+      canonicalKey: "github.com/org/dup",
+    });
+    const remoteSingle = makeProject({
+      env: envGM3,
+      id: "sib-remote",
+      title: "dup",
+      root: "/srv/dup",
+      canonicalKey: "github.com/org/dup",
+    });
+
+    const allScope = derivePickerRepositories({
+      projects: [siblingA, siblingB, remoteSingle],
+      tagRegistry: registry,
+      environmentScope: "all",
+    });
+    const gm5Scope = derivePickerRepositories({
+      projects: [siblingA, siblingB, remoteSingle],
+      tagRegistry: registry,
+      environmentScope: envGM5,
+    });
+    const gm3Scope = derivePickerRepositories({
+      projects: [siblingA, siblingB, remoteSingle],
+      tagRegistry: registry,
+      environmentScope: envGM3,
+    });
+
+    expect(
+      allScope
+        .filter((e) => e.availableEnvironmentIds.includes(envGM5))
+        .map((e) => e.disambiguator)
+        .sort(),
+    ).toEqual(["dup-a", "dup-b"]);
+    expect(gm5Scope.map((e) => e.key).sort()).toEqual(
+      allScope
+        .filter((e) => e.availableEnvironmentIds.includes(envGM5))
+        .map((e) => e.key)
+        .sort(),
+    );
+    expect(gm3Scope.map((e) => e.key)).toEqual(["github.com/org/dup"]);
   });
 
   it("filters by tagFilter unless showAllRepositories is true and preserves selected items", () => {

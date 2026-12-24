@@ -17,6 +17,7 @@ import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as TagService from "../../../tags/TagService.ts";
 import * as TagStore from "../../../tags/TagStore.ts";
@@ -46,6 +47,7 @@ const makeRandomLayer = () => {
 const makeHarness = (options?: {
   readonly dispatchImpl?: ThreadManagementService.ThreadManagementService["Service"]["dispatch"];
   readonly getByIdImpl?: ProjectService.ProjectService["Service"]["getById"];
+  readonly scratchProjectIds?: ReadonlySet<ProjectId>;
 }) =>
   Effect.gen(function* () {
     const layerEnv = Layer.succeed(ServerEnvironment.ServerEnvironment, {
@@ -89,10 +91,17 @@ const makeHarness = (options?: {
       getById: options?.getByIdImpl ?? (() => Effect.succeedNone),
     } as unknown as ProjectService.ProjectService["Service"]);
 
+    const layerManagedFolders = Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+      isScratchProject: (projectId: ProjectId) =>
+        Effect.succeed(options?.scratchProjectIds?.has(projectId) ?? false),
+    } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]);
+
+    const layerRandom = makeRandomLayer();
+
     const layerTags = TagService.layer.pipe(
       Layer.provide(TagStore.layer),
       Layer.provide(layerEnv),
-      Layer.provide(makeRandomLayer()),
+      Layer.provide(layerRandom),
       Layer.provide(SqlitePersistence.layerMemory),
     );
 
@@ -100,8 +109,10 @@ const makeHarness = (options?: {
       layerInvocation,
       layerThreads,
       layerProjects,
+      layerManagedFolders,
       layerTags,
       layerEnv,
+      layerRandom,
       ThreadCommandExecutor.layer,
     );
 
@@ -260,6 +271,54 @@ describe("TagToolkit MCP tools", () => {
             tagIds: [created.id],
           });
           assert.isTrue(multi.isFailure);
+        }),
+      ),
+  );
+
+  it.effect(
+    "rejects unknown/deleted tagIds on scratch threads and rejects scratch projects for repository tags",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scratchProjId = ProjectId.make("proj-scratch");
+          const { call, expectSuccess } = yield* makeHarness({
+            scratchProjectIds: new Set([scratchProjId]),
+            getByIdImpl: (projectId) =>
+              Effect.succeedSome({
+                id: projectId,
+                title: "Scratch",
+                workspaceRoot: "/tmp/scratch",
+              } as never),
+          });
+
+          const created = expectSuccess<{ readonly id: TagId }>(
+            yield* call("t3_tag_upsert", {
+              environmentId: null,
+              name: TagName.make("临时标签"),
+            }),
+          );
+
+          const scratchProjRejected = yield* call("t3_tag_set_repository_tags", {
+            environmentId: null,
+            projectId: scratchProjId,
+            tagIds: [created.id],
+          });
+          assert.isTrue(scratchProjRejected.isFailure);
+
+          const unknownTagRejected = yield* call("t3_tag_set_scratch_thread_tags", {
+            environmentId: null,
+            threadId: scratchThreadId,
+            tagIds: [TagId.make("tag-nonexistent")],
+          });
+          assert.isTrue(unknownTagRejected.isFailure);
+
+          yield* call("t3_tag_delete", { environmentId: null, tagId: created.id });
+          const deletedTagRejected = yield* call("t3_tag_set_scratch_thread_tags", {
+            environmentId: null,
+            threadId: scratchThreadId,
+            tagIds: [created.id],
+          });
+          assert.isTrue(deletedTagRejected.isFailure);
         }),
       ),
   );

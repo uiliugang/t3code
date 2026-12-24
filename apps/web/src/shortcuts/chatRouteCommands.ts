@@ -198,9 +198,10 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     const projectRef = resolveScopedNewThreadProjectRef({
       shiftKey,
       environmentId,
-      scopedProjectGroups: settings.boringSidebarEnabled
-        ? []
-        : groups.filter((group) => keys.includes(group.projectKey)),
+      scopedProjectGroups:
+        settings.sidebarGroupBy !== "none"
+          ? []
+          : groups.filter((group) => keys.includes(group.projectKey)),
       viewed: resolveThreadActionProjectRef(readThreadContext()),
     });
     if (projectRef) void handleNewThread(projectRef);
@@ -291,7 +292,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
           scopedProjectGroups:
             hasEnvironmentFilter && visibleGroups.length === 1
               ? visibleGroups
-              : settings.boringSidebarEnabled
+              : settings.sidebarGroupBy !== "none"
                 ? []
                 : visibleGroups.filter((group) => scopeKeys.includes(group.projectKey)),
           viewed: activeThread ?? activeDraftThread,

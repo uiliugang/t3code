@@ -2,7 +2,40 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { repositoryGroupingKeyOf, type RepositoryIdentity } from "./environment.ts";
 import { ProjectIconColor } from "./project.ts";
+
+export function normalizeRepositoryPath(value: string): string {
+  const trimmed = value.trim();
+  const isRoot = trimmed === "/" || trimmed === "\\" || /^[a-zA-Z]:[/\\]$/.test(trimmed);
+  let normalized = trimmed;
+  if (trimmed.length > 0 && !isRoot && !/^[a-zA-Z]:$/.test(trimmed)) {
+    const stripped = trimmed.startsWith("/")
+      ? trimmed.replace(/\/+$/g, "")
+      : trimmed.replace(/[\\/]+$/g, "");
+    if (stripped.length > 0) {
+      normalized = /^[a-zA-Z]:$/.test(stripped) ? `${stripped}\\` : stripped;
+    }
+  }
+  if (/^[a-zA-Z]:([/\\]|$)/.test(normalized) || normalized.startsWith("\\\\")) {
+    return normalized.replaceAll("/", "\\").toLowerCase();
+  }
+  return normalized;
+}
+
+export function resolveRepositoryKey(input: {
+  readonly environmentId: EnvironmentId;
+  readonly workspaceRoot: string;
+  readonly repositoryIdentity?:
+    | Pick<RepositoryIdentity, "canonicalKey" | "origin">
+    | null
+    | undefined;
+}): string {
+  if (input.repositoryIdentity != null) {
+    return repositoryGroupingKeyOf(input.repositoryIdentity);
+  }
+  return `folder:${input.environmentId}:${normalizeRepositoryPath(input.workspaceRoot)}`;
+}
 
 export const TAG_ID_MAX_LENGTH = 64;
 export const TAG_NAME_MAX_LENGTH = 40;
@@ -285,21 +318,21 @@ export function mergeTagRegistries(
     const sourceTag = mergedTagsById.get(binding.tagId);
     if (sourceTag === undefined || sourceTag.mergedIntoTagId === null) continue;
     const canonicalId = resolveCanonicalTagId(binding.tagId, mergedTagsById);
-    if (canonicalId === null || canonicalId === binding.tagId) continue;
+    if (canonicalId === binding.tagId) continue;
 
-    const targetKey = bindingMapKey(binding.repositoryKey, canonicalId);
-    const existingTarget = mergedBindingsByKey.get(targetKey);
-    const rewritten: RepositoryTagBinding = {
-      repositoryKey: binding.repositoryKey,
-      tagId: canonicalId,
-      updatedAt: binding.updatedAt,
-      updatedByEnvironmentId: binding.updatedByEnvironmentId,
-      deletedAt: null,
-    };
-    if (existingTarget === undefined) {
-      mergedBindingsByKey.set(targetKey, rewritten);
-    } else if (existingTarget.deletedAt !== null && compareLww(rewritten, existingTarget) > 0) {
-      mergedBindingsByKey.set(targetKey, rewritten);
+    if (canonicalId !== null) {
+      const targetKey = bindingMapKey(binding.repositoryKey, canonicalId);
+      const existingTarget = mergedBindingsByKey.get(targetKey);
+      const rewritten: RepositoryTagBinding = {
+        repositoryKey: binding.repositoryKey,
+        tagId: canonicalId,
+        updatedAt: binding.updatedAt,
+        updatedByEnvironmentId: binding.updatedByEnvironmentId,
+        deletedAt: null,
+      };
+      if (existingTarget === undefined || compareLww(rewritten, existingTarget) > 0) {
+        mergedBindingsByKey.set(targetKey, rewritten);
+      }
     }
 
     const loserKey = bindingMapKey(binding.repositoryKey, binding.tagId);

@@ -10,7 +10,7 @@ import { submittedThreadParams } from "./thread-route-state";
 import { ThreadScreenBinding, ThreadScreenFallback } from "./ThreadScreenHost";
 import { draftThreadShell } from "./draft-thread-shell";
 import { useRememberThreadProject } from "./useRememberThreadProject";
-import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import { scopedProjectKey } from "../../lib/scopedEntities";
 import { connectionTone } from "../connection/connectionTone";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
 import { AppBar } from "../../components/ui/AppBar";
@@ -83,7 +83,6 @@ import {
   resolveSelectableModelSelection,
 } from "../../lib/modelOptions";
 import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
-import { consumePendingDraftScratchTagIds, setPendingInitialScratchTagIds } from "../../state/tags";
 import {
   useRemoteConnections,
   useRemoteEnvironmentRuntime,
@@ -731,16 +730,6 @@ export function NewTaskDraftScreen(props: {
     });
     if (!message) {
       return null;
-    }
-    const pendingScratchTags =
-      selectedProject.isScratch === true
-        ? consumePendingDraftScratchTagIds(props.draftId ?? draftKey)
-        : null;
-    if (pendingScratchTags !== null) {
-      setPendingInitialScratchTagIds(
-        scopedThreadKey(message.environmentId, message.threadId),
-        pendingScratchTags,
-      );
     }
     // Persist locally before clearing or leaving the draft; server setup runs on the thread.
     flow.setSubmitting(true);

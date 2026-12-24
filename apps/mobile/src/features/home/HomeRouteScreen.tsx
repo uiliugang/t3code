@@ -64,7 +64,6 @@ import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
 import { useOpenCommandPalette } from "../keyboard/HardwareKeyboardCommandProvider";
 import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-preferences";
-import { setPendingDraftScratchTagIds } from "../../state/tags";
 import { createNewTaskDraft } from "../../state/use-composer-drafts";
 import type { PickerSubmissionResult } from "../tags/RepositoryScopePickerSheet";
 import { homeAddProjectTarget, homeListFilterEnvironments } from "./home-list-filter-menu";
@@ -184,11 +183,8 @@ export function HomeRouteScreen() {
     };
     const draftId =
       result.initialScratchTagIds !== null && result.initialScratchTagIds.length > 0
-        ? createNewTaskDraft(target)
+        ? createNewTaskDraft(target, { initialScratchTagIds: result.initialScratchTagIds })
         : undefined;
-    if (draftId !== undefined && result.initialScratchTagIds !== null) {
-      setPendingDraftScratchTagIds(draftId, result.initialScratchTagIds);
-    }
     selectThreadRoute({
       draft: {
         requestId: uuidv4(),

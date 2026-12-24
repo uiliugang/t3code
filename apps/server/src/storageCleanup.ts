@@ -6469,6 +6469,36 @@ const make = Effect.gen(function* () {
         Effect.logWarning("completed workspace preparation cleanup failed", { cause }),
       ),
     );
+    // Prune empty unreferenced managed multi-root project/session neutral containers (non-recursive).
+    yield* Effect.gen(function* () {
+      const [activeProjects, threadSnap] = yield* Effect.all([
+        projectStore.listShells(),
+        sharedThreadSnapshot,
+      ]);
+      const referencedRoots = new Set<string>(
+        activeProjects.map((project) => path.resolve(project.workspaceRoot)),
+      );
+      const referencedContainers = new Set<string>();
+      for (const thread of threadSnap.threads) {
+        if (thread.workspace?.containerPath) {
+          referencedContainers.add(path.resolve(thread.workspace.containerPath));
+        }
+      }
+      for (const [subDir, referenced] of [
+        [path.join(config.stateDir, "workspaces", "projects"), referencedRoots] as const,
+        [path.join(config.stateDir, "workspaces", "sessions"), referencedContainers] as const,
+      ]) {
+        const names = yield* fs
+          .readDirectory(subDir)
+          .pipe(Effect.orElseSucceed(() => [] as string[]));
+        for (const name of names) {
+          const fullPath = path.resolve(subDir, name);
+          if (referenced.has(fullPath)) continue;
+          // Non-recursive remove only succeeds on empty directories, never deleting user data.
+          yield* fs.remove(fullPath).pipe(Effect.ignore);
+        }
+      }
+    }).pipe(Effect.ignore);
     const mergedBranches = yield* cleanMergedBranches(
       serverSettings,
       now,

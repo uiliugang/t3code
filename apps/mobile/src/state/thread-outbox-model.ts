@@ -14,6 +14,7 @@ import {
   ProjectId,
   ProviderInteractionMode,
   RuntimeMode,
+  TagId,
   ThreadId,
   type ModelSelection as ModelSelectionType,
   type ProjectId as ProjectIdType,
@@ -21,6 +22,7 @@ import {
   type RuntimeMode as RuntimeModeType,
   type ServerProvider,
   type ServerProviderModel,
+  type TagId as TagIdType,
 } from "@t3tools/contracts";
 import {
   shouldRetryThreadOutboxDelivery,
@@ -57,6 +59,7 @@ const QueuedThreadCreationSchema = Schema.Struct({
   repositories: Schema.optional(Schema.Array(Schema.String)),
   startsFromRepositoryDefaults: Schema.optional(Schema.Boolean),
   botSupervision: Schema.optional(Schema.Boolean),
+  initialScratchTagIds: Schema.optional(Schema.Array(TagId)),
 });
 
 export const QueuedThreadMessageSchema = Schema.Struct({
@@ -97,6 +100,8 @@ export interface QueuedThreadCreation {
   readonly startsFromRepositoryDefaults?: boolean;
   /** Explicit Bot supervision for the new thread; absent inherits the environment default. */
   readonly botSupervision?: boolean;
+  /** Initial manual scratch tags selected from `#tagA +` with 0 repositories. */
+  readonly initialScratchTagIds?: ReadonlyArray<TagIdType>;
 }
 
 export interface QueuedThreadMessage {

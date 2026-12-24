@@ -6,6 +6,7 @@ import {
   mergeTagRegistries,
   normalizeTagName,
   resolveCanonicalTagIds,
+  resolveRepositoryKey,
   ScratchThreadTagAssignment,
   TagEntity,
   TagId,
@@ -242,5 +243,113 @@ describe("tag contracts", () => {
     expect(tieMerged.merged.tags.find((t) => t.id === tieLoser.id)?.mergedIntoTagId).toBe(
       tieWinner.id,
     );
+  });
+
+  it("keeps mergeTagRegistries associative across 3 nodes and tombstones loser bindings when winner is deleted", () => {
+    const repoKey = TrimmedNonEmptyString.make("github.com/uiliugang/beidou");
+    const winner = makeTag({
+      id: "tag-win",
+      name: "北斗",
+      createdAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+      updatedByEnvironmentId: envA,
+    });
+    const loser = makeTag({
+      id: "tag-lose",
+      name: "北斗",
+      createdAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+      updatedByEnvironmentId: envB,
+    });
+    // Node A actively unbound winner later than Node B bound loser.
+    const unboundWinner = {
+      repositoryKey: repoKey,
+      tagId: winner.id,
+      updatedAt: IsoDateTime.make("2026-12-24T00:05:00.000Z"),
+      updatedByEnvironmentId: envA,
+      deletedAt: IsoDateTime.make("2026-12-24T00:05:00.000Z"),
+    };
+    const boundLoser = {
+      repositoryKey: repoKey,
+      tagId: loser.id,
+      updatedAt: IsoDateTime.make("2026-12-24T00:03:00.000Z"),
+      updatedByEnvironmentId: envB,
+      deletedAt: null,
+    };
+
+    const stateA: TagSyncPayload = { tags: [winner], repositoryTags: [unboundWinner] };
+    const stateB: TagSyncPayload = { tags: [loser], repositoryTags: [boundLoser] };
+    const stateC: TagSyncPayload = { tags: [], repositoryTags: [] };
+
+    const ab_c = mergeTagRegistries(mergeTagRegistries(stateA, stateB).merged, stateC).merged;
+    const bc_a = mergeTagRegistries(stateA, mergeTagRegistries(stateB, stateC).merged).merged;
+    const ba_c = mergeTagRegistries(mergeTagRegistries(stateB, stateA).merged, stateC).merged;
+
+    // Newer unbind on winner must NOT be resurrected by older loser binding regardless of merge order.
+    for (const merged of [ab_c, bc_a, ba_c]) {
+      const target = merged.repositoryTags.find(
+        (b) => b.repositoryKey === repoKey && b.tagId === winner.id,
+      );
+      expect(target?.deletedAt).toBe(unboundWinner.deletedAt);
+      const old = merged.repositoryTags.find(
+        (b) => b.repositoryKey === repoKey && b.tagId === loser.id,
+      );
+      expect(old?.deletedAt).not.toBeNull();
+    }
+
+    // When winner is actively deleted, merging loser's active binding must tombstone loser's binding too.
+    const deletedWinner = makeTag({
+      id: "tag-win",
+      name: "北斗",
+      createdAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T00:06:00.000Z"),
+      updatedByEnvironmentId: envA,
+      deletedAt: IsoDateTime.make("2026-12-24T00:06:00.000Z"),
+      mergedIntoTagId: null,
+    });
+    const mergedLoser = makeTag({
+      id: "tag-lose",
+      name: "北斗",
+      createdAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T00:04:00.000Z"),
+      updatedByEnvironmentId: envA,
+      deletedAt: IsoDateTime.make("2026-12-24T00:04:00.000Z"),
+      mergedIntoTagId: winner.id,
+    });
+    const afterDelete = mergeTagRegistries(
+      { tags: [deletedWinner, mergedLoser], repositoryTags: [] },
+      { tags: [loser], repositoryTags: [boundLoser] },
+    ).merged;
+    expect(afterDelete.repositoryTags.every((b) => b.deletedAt !== null)).toBe(true);
+  });
+
+  it("derives consistent repository keys via resolveRepositoryKey across git identity and folder fallback", () => {
+    expect(
+      resolveRepositoryKey({
+        environmentId: envA,
+        workspaceRoot: "/Users/dev/repo/",
+        repositoryIdentity: { canonicalKey: "github.com/org/repo" },
+      }),
+    ).toBe("github.com/org/repo");
+    expect(
+      resolveRepositoryKey({
+        environmentId: envA,
+        workspaceRoot: "/Users/dev/repo/",
+        repositoryIdentity: {
+          canonicalKey: "github.com/fork/repo",
+          origin: {
+            canonicalKey: "github.com/org/repo",
+            remoteUrl: "https://github.com/org/repo.git",
+          },
+        },
+      }),
+    ).toBe("github.com/org/repo");
+    expect(
+      resolveRepositoryKey({
+        environmentId: envA,
+        workspaceRoot: "/Users/dev/repo///",
+        repositoryIdentity: null,
+      }),
+    ).toBe("folder:env-a:/Users/dev/repo");
   });
 });

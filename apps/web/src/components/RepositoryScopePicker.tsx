@@ -15,6 +15,7 @@ import { cn } from "~/lib/utils";
 import { projectIconSwatchClassName } from "../projectIconColors";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useProjects } from "../state/entities";
+import { useScratchProject } from "../hooks/useScratchProject";
 import { useMergedTagRegistry } from "../state/tags";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import { Button } from "./ui/button";
@@ -87,6 +88,7 @@ export function RepositoryScopePicker({
   const contextProjects = useProjects();
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const { openScratchProject, scratchWorkspaceRootFor } = useScratchProject();
   const contextTagRegistry = useMergedTagRegistry();
   const tagRegistry = tagRegistryProp ?? contextTagRegistry;
 
@@ -170,23 +172,51 @@ export function RepositoryScopePicker({
         : [...new Set(projects.map((project) => project.environmentId))],
   });
 
+  const [creatingScratch, setCreatingScratch] = useState(false);
+
   const scratchProject =
     projects.find((project) => project.isScratch && project.environmentId === targetEnvId) ??
     projects.find((project) => project.isScratch) ??
     null;
 
-  const canConfirm = selectedEntries.length === 0 ? scratchProject !== null : targetEnvId !== null;
+  const canLazyOpenScratch =
+    scratchProject === null &&
+    targetEnvId !== null &&
+    scratchWorkspaceRootFor(targetEnvId) !== null;
 
-  const handleConfirm = () => {
+  const canConfirm =
+    !creatingScratch &&
+    (selectedEntries.length === 0
+      ? scratchProject !== null || canLazyOpenScratch
+      : targetEnvId !== null);
+
+  const handleConfirm = async () => {
     const intent = resolveNewThreadTagIntent({
       initialTagFilter,
       selectedRepoCount: selectedEntries.length,
     });
 
     if (selectedEntries.length === 0) {
-      if (!scratchProject) return;
+      let resolvedScratch = scratchProject;
+      if (resolvedScratch === null) {
+        if (targetEnvId === null || creatingScratch) return;
+        setCreatingScratch(true);
+        try {
+          const opened = await openScratchProject(targetEnvId);
+          if (opened === null) return;
+          onConfirm({
+            projectRef: scopeProjectRef(opened.environmentId, opened.id),
+            selectedProjectIds: null,
+            initialScratchTagIds: intent.initialScratchTagIds,
+          });
+          onOpenChange(false);
+          return;
+        } finally {
+          setCreatingScratch(false);
+        }
+      }
       onConfirm({
-        projectRef: scopeProjectRef(scratchProject.environmentId, scratchProject.id),
+        projectRef: scopeProjectRef(resolvedScratch.environmentId, resolvedScratch.id),
         selectedProjectIds: null,
         initialScratchTagIds: intent.initialScratchTagIds,
       });

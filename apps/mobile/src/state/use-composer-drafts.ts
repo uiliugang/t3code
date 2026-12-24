@@ -14,6 +14,7 @@ import {
   ProviderInteractionMode as ProviderInteractionModeSchema,
   ProviderOptionSelection as ProviderOptionSelectionSchema,
   RuntimeMode as RuntimeModeSchema,
+  TagId as TagIdSchema,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
@@ -21,6 +22,7 @@ import {
   type ProviderOptionSelection,
   type RuntimeMode,
   type ScopedThreadRef,
+  type TagId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -513,6 +515,8 @@ export interface ComposerDraft {
   readonly freshContext?: boolean;
   /** Explicit Bot supervision for the new thread; absent inherits the environment default. */
   readonly botSupervision?: boolean;
+  /** Initial manual scratch tags seeded from `#tagA +` (0 repositories). */
+  readonly initialScratchTagIds?: ReadonlyArray<TagId>;
   readonly workspaceSelection?: ComposerDraftWorkspaceSelection;
   readonly project?: ComposerDraftProject;
 }
@@ -624,6 +628,7 @@ const ComposerDraftSchema = Schema.Struct({
   interactionMode: Schema.optional(ProviderInteractionModeSchema),
   freshContext: Schema.optional(Schema.Boolean),
   botSupervision: Schema.optional(Schema.Boolean),
+  initialScratchTagIds: Schema.optional(Schema.Array(TagIdSchema)),
   workspaceSelection: Schema.optional(ComposerDraftWorkspaceSelectionSchema),
   project: Schema.optional(ComposerDraftProjectSchema),
 });
@@ -2167,21 +2172,50 @@ export function removeComposerDraftsForEnvironment(
   );
 }
 
-export function createNewTaskDraft(project: {
-  readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId;
-}): string {
+export function createNewTaskDraft(
+  project: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  },
+  options?: {
+    readonly initialScratchTagIds?: ReadonlyArray<TagId> | null;
+  },
+): string {
   const draftKey = newTaskDraftKey(newDraftId());
   const stamp: ComposerDraftProject = {
     environmentId: project.environmentId,
     projectId: project.projectId,
     createdAt: new Date().toISOString(),
   };
+  const initialScratchTagIds =
+    options?.initialScratchTagIds && options.initialScratchTagIds.length > 0
+      ? [...options.initialScratchTagIds]
+      : undefined;
   updateComposerDrafts((current) => ({
     ...current,
-    [draftKey]: { ...EMPTY_DRAFT, project: stamp },
+    [draftKey]: {
+      ...EMPTY_DRAFT,
+      project: stamp,
+      ...(initialScratchTagIds ? { initialScratchTagIds } : {}),
+    },
   }));
   return draftKey;
+}
+
+export function setComposerDraftInitialScratchTagIds(
+  draftKey: string,
+  tagIds: ReadonlyArray<TagId> | null,
+): void {
+  const next = tagIds && tagIds.length > 0 ? [...tagIds] : undefined;
+  updateComposerDrafts((current) => {
+    const existing = current[draftKey];
+    if (!existing) return current;
+    const { initialScratchTagIds: _prev, ...rest } = existing;
+    return {
+      ...current,
+      [draftKey]: next ? { ...rest, initialScratchTagIds: next } : rest,
+    };
+  });
 }
 
 /** The branch a new worktree starts from, when the draft chose one. */
@@ -2216,7 +2250,12 @@ export function retargetNewTaskDraft(
     ) {
       return current;
     }
-    const { workspaceSelection, botSupervision, ...retained } = normalizeDraft(existing);
+    const {
+      workspaceSelection,
+      botSupervision,
+      initialScratchTagIds: _dropTags,
+      ...retained
+    } = normalizeDraft(existing);
     // The PR checkout is recreated on the target machine, so only the old local path is dropped.
     const base = options?.keepWorktreeBase ? newWorktreeBase(workspaceSelection) : null;
     const keptWorkspaceSelection =

@@ -1,16 +1,19 @@
 import {
   CommandId,
   OrchestratorMcpFailure,
-  repositoryGroupingKeyOf,
+  resolveCanonicalTagId,
+  resolveRepositoryKey,
   TrimmedNonEmptyString,
   type TagError,
+  type TagId,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
 import * as TagService from "../../../tags/TagService.ts";
@@ -86,11 +89,26 @@ export const layer = McpToolAccess.toLayer(TagToolkit, {
           const resolver = yield* Effect.serviceOption(
             RepositoryIdentityResolver.RepositoryIdentityResolver,
           );
+          const managedFolders = yield* Effect.serviceOption(
+            ManagedProjectFolders.ManagedProjectFolders,
+          );
           const project = yield* projects.getById(projectId).pipe(Effect.mapError(unavailable));
           if (Option.isNone(project)) {
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
               message: `Project '${projectId}' was not found.`,
+            });
+          }
+          const isScratch = Option.isSome(managedFolders)
+            ? yield* managedFolders.value
+                .isScratchProject(projectId)
+                .pipe(Effect.orElseSucceed(() => false))
+            : false;
+          if (isScratch) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "Scratch projects cannot carry repository tags. Use `t3_tag_set_scratch_thread_tags` on individual scratch threads instead.",
             });
           }
           if (
@@ -112,9 +130,11 @@ export const layer = McpToolAccess.toLayer(TagToolkit, {
             : undefined;
           const descriptor = yield* environment.getDescriptor;
           resolvedKey = TrimmedNonEmptyString.make(
-            identity !== undefined && identity !== null
-              ? repositoryGroupingKeyOf(identity)
-              : `folder:${descriptor.environmentId}:${workspaceRoot}`,
+            resolveRepositoryKey({
+              environmentId: descriptor.environmentId,
+              workspaceRoot,
+              repositoryIdentity: identity,
+            }),
           );
         }
         const snapshot = yield* tags
@@ -130,14 +150,30 @@ export const layer = McpToolAccess.toLayer(TagToolkit, {
     Effect.gen(function* () {
       const threads = yield* ThreadManagementService.ThreadManagementService;
       const tags = yield* TagService.TagService;
-      const canonical = yield* tags
-        .resolveCanonicalTagIds(tagIds)
-        .pipe(Effect.mapError(mapTagError));
-      const nowMs = yield* Clock.currentTimeMillis;
+      const random = yield* SecureRandom.SecureRandom;
+      const snapshot = yield* tags.snapshot.pipe(Effect.mapError(mapTagError));
+      const tagsById = new Map(snapshot.tags.map((tag) => [tag.id, tag]));
+      const canonical: Array<TagId> = [];
+      const seen = new Set<TagId>();
+      for (const requestedId of tagIds) {
+        const resolved = resolveCanonicalTagId(requestedId, tagsById);
+        const target = resolved === null ? undefined : tagsById.get(resolved);
+        if (target === undefined || target.deletedAt !== null) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Tag '${requestedId}' does not exist or has been deleted.`,
+          });
+        }
+        if (!seen.has(target.id)) {
+          seen.add(target.id);
+          canonical.push(target.id);
+        }
+      }
+      const uuid = yield* random.uuidV4().pipe(Effect.mapError(unavailable));
       yield* threads
         .dispatch({
           type: "thread.setScratchTags",
-          commandId: CommandId.make(`mcp:tag:${threadId}:${nowMs}`),
+          commandId: CommandId.make(`mcp:tag:${threadId}:${uuid}`),
           threadId,
           tagIds: canonical,
           source: "manual",

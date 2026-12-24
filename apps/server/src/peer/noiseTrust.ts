@@ -92,6 +92,7 @@ const posts = new Set([
   "/oauth/mcp/revoke",
   "/mcp",
   "/api/peer-link/client-pairing",
+  "/peer/tags/sync",
 ]);
 const SSH_BRIDGE_PEER_PREFIX = /^\/api\/ssh-bridge\/[A-Za-z0-9_-]{8,64}(\/.*)$/;
 
@@ -127,5 +128,6 @@ export const peerRequestHeaders = [
   "mcp-protocol-version",
   "t3-mode-limit",
   "t3-sender-thread",
+  "x-t3-source-environment-id",
 ];
 export const peerResponseHeaders = ["mcp-session-id", "mcp-protocol-version", "t3-link-expires-at"];

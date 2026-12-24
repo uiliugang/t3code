@@ -267,6 +267,7 @@ export interface TagFanoutWriterOptions<E = unknown> {
   readonly transport: TagFanoutTransport<E>;
   readonly getConnectedEnvironmentIds: () => ReadonlyArray<EnvironmentId>;
   readonly getPrimaryEnvironmentId?: () => EnvironmentId | null | undefined;
+  readonly getMergedTagById?: (tagId: TagId) => TagEntity | undefined;
   readonly generateId?: () => TagId;
   readonly generateCommandId?: () => CommandId;
   readonly now?: () => IsoDateTime;
@@ -275,6 +276,17 @@ export interface TagFanoutWriterOptions<E = unknown> {
     readonly operation: "create" | "update" | "delete" | "setRepositoryTags" | "reorder";
     readonly error: E;
   }) => Effect.Effect<void>;
+}
+
+function isTagNotFoundError(error: unknown): boolean {
+  if (error === null || typeof error !== "object") return false;
+  const record = error as {
+    readonly _tag?: unknown;
+    readonly reason?: unknown;
+    readonly message?: unknown;
+  };
+  if (record._tag === "TagError" && record.reason === "not_found") return true;
+  return typeof record.message === "string" && /was not found|does not exist/i.test(record.message);
 }
 
 function noConnectedEnvironmentError(): TagError {
@@ -289,10 +301,51 @@ export function createTagFanoutWriter<E = unknown>(options: TagFanoutWriterOptio
   const genCommandId = options.generateCommandId ?? generateTagCommandId;
   const now = options.now ?? (() => makeTagMutationTimestamp());
 
+  const backfillTagOnEnvironment = (environmentId: EnvironmentId, tagIds: ReadonlyArray<TagId>) =>
+    Effect.forEach(
+      tagIds,
+      (tagId) => {
+        const tag = options.getMergedTagById?.(tagId);
+        if (tag === undefined || tag.deletedAt !== null) return Effect.void;
+        return options.transport
+          .create(environmentId, {
+            id: tag.id,
+            name: tag.name,
+            color: tag.color,
+            sortOrder: tag.sortOrder,
+            pinnedAt: tag.pinnedAt,
+            updatedAt: tag.createdAt,
+          })
+          .pipe(Effect.ignore);
+      },
+      { concurrency: 1, discard: true },
+    );
+
+  const invokeWithBackfill = <TPayload, TResult>(
+    environmentId: EnvironmentId,
+    payload: TPayload,
+    backfillTagIds: ReadonlyArray<TagId>,
+    invoke: (environmentId: EnvironmentId, payload: TPayload) => Effect.Effect<TResult, E>,
+  ): Effect.Effect<TResult, E> =>
+    invoke(environmentId, payload).pipe(
+      Effect.catchIf(
+        (error) =>
+          backfillTagIds.length > 0 &&
+          options.getMergedTagById !== undefined &&
+          isTagNotFoundError(error),
+        // Star topology: if a peer/primary lacks a tag created on another host, backfill once and retry.
+        () =>
+          backfillTagOnEnvironment(environmentId, backfillTagIds).pipe(
+            Effect.andThen(invoke(environmentId, payload)),
+          ),
+      ),
+    );
+
   const runFanout = Effect.fn("tags.runFanout")(function* <TPayload, TResult>(
     operation: "create" | "update" | "delete" | "setRepositoryTags" | "reorder",
     payload: TPayload,
     invoke: (environmentId: EnvironmentId, payload: TPayload) => Effect.Effect<TResult, E>,
+    backfillTagIds: ReadonlyArray<TagId> = [],
   ): Effect.fn.Return<TagFanoutResult<TResult>, E | TagError> {
     const targets = orderTagWriteTargets(
       options.getConnectedEnvironmentIds(),
@@ -302,13 +355,13 @@ export function createTagFanoutWriter<E = unknown>(options: TagFanoutWriterOptio
     if (primaryEnvironmentId === undefined) {
       return yield* noConnectedEnvironmentError();
     }
-    const value = yield* invoke(primaryEnvironmentId, payload);
+    const value = yield* invokeWithBackfill(primaryEnvironmentId, payload, backfillTagIds, invoke);
     const fanoutEnvironmentIds = targets.slice(1);
     if (fanoutEnvironmentIds.length > 0) {
       yield* Effect.forEach(
         fanoutEnvironmentIds,
         (environmentId) =>
-          invoke(environmentId, payload).pipe(
+          invokeWithBackfill(environmentId, payload, backfillTagIds, invoke).pipe(
             Effect.catch((error) =>
               options.onFanoutError === undefined
                 ? Effect.logWarning("Tag fan-out write failed.", {
@@ -344,28 +397,33 @@ export function createTagFanoutWriter<E = unknown>(options: TagFanoutWriterOptio
         ...input,
         updatedAt: input.updatedAt ?? now(),
       };
-      return runFanout("update", payload, options.transport.update);
+      return runFanout("update", payload, options.transport.update, [payload.id]);
     },
     deleteTag: (input: TagDeleteInput) => {
       const payload: TagDeleteInput = {
         ...input,
         updatedAt: input.updatedAt ?? now(),
       };
-      return runFanout("delete", payload, options.transport.delete);
+      return runFanout("delete", payload, options.transport.delete, [payload.id]);
     },
     setRepositoryTags: (input: TagSetRepositoryTagsInput) => {
       const payload: TagSetRepositoryTagsInput = {
         ...input,
         updatedAt: input.updatedAt ?? now(),
       };
-      return runFanout("setRepositoryTags", payload, options.transport.setRepositoryTags);
+      return runFanout(
+        "setRepositoryTags",
+        payload,
+        options.transport.setRepositoryTags,
+        payload.tagIds,
+      );
     },
     reorderTags: (input: TagReorderInput) => {
       const payload: TagReorderInput = {
         ...input,
         updatedAt: input.updatedAt ?? now(),
       };
-      return runFanout("reorder", payload, options.transport.reorder);
+      return runFanout("reorder", payload, options.transport.reorder, payload.orderedTagIds);
     },
     setScratchThreadTags: (input: SetScratchThreadTagsInput) =>
       options.transport.setScratchThreadTags({
@@ -431,11 +489,51 @@ export function createTagAtoms<R, E>(
       ),
     );
 
+  const readMergedRegistry = (
+    atomRegistry: Parameters<typeof withEnvironmentRpcPermissions>[1],
+    connectedIds: ReadonlyArray<EnvironmentId>,
+  ): MergedTagRegistry => {
+    const snapshots: Array<TagRegistrySnapshot> = [];
+    for (const environmentId of connectedIds) {
+      const result = atomRegistry.get(environmentTagsAtom({ environmentId, input: {} }));
+      if (AsyncResult.isSuccess(result)) {
+        snapshots.push(result.value);
+      }
+    }
+    return deriveMergedTagRegistry(snapshots);
+  };
+
+  const backfillMissingTags = (
+    atomRegistry: Parameters<typeof withEnvironmentRpcPermissions>[1],
+    environmentId: EnvironmentId,
+    tagIds: ReadonlyArray<TagId>,
+    mergedRegistry: MergedTagRegistry,
+  ) =>
+    Effect.forEach(
+      tagIds,
+      (requestedId) => {
+        const canonical = resolveCanonicalTagId(requestedId, mergedRegistry.tagsById);
+        const tag = canonical === null ? undefined : mergedRegistry.activeTagsById.get(canonical);
+        if (tag === undefined) return Effect.void;
+        return runOnEnvironment(atomRegistry, environmentId, WS_METHODS.tagsCreate, {
+          id: tag.id,
+          name: tag.name,
+          color: tag.color,
+          sortOrder: tag.sortOrder,
+          pinnedAt: tag.pinnedAt,
+          updatedAt: tag.createdAt,
+        }).pipe(Effect.ignore);
+      },
+      { concurrency: 1, discard: true },
+    );
+
   const fanoutWithTargets = Effect.fn("tags.fanoutWithTargets")(function* <TPayload, TResult, TErr>(
+    atomRegistry: Parameters<typeof withEnvironmentRpcPermissions>[1],
     operation: "create" | "update" | "delete" | "setRepositoryTags" | "reorder",
     payload: TPayload,
     connectedEnvironmentIds: ReadonlyArray<EnvironmentId>,
     primaryEnvironmentId: EnvironmentId | null | undefined,
+    backfillTagIds: ReadonlyArray<TagId>,
     invoke: (
       environmentId: EnvironmentId,
       payload: TPayload,
@@ -446,14 +544,26 @@ export function createTagAtoms<R, E>(
     if (primary === undefined) {
       return yield* noConnectedEnvironmentError();
     }
-    const value = yield* invoke(primary, payload);
+    const mergedRegistry =
+      backfillTagIds.length > 0 ? readMergedRegistry(atomRegistry, targets) : null;
+    const invokeWithRetry = (environmentId: EnvironmentId) =>
+      invoke(environmentId, payload).pipe(
+        Effect.catchIf(
+          (error) => mergedRegistry !== null && isTagNotFoundError(error),
+          () =>
+            backfillMissingTags(atomRegistry, environmentId, backfillTagIds, mergedRegistry!).pipe(
+              Effect.andThen(invoke(environmentId, payload)),
+            ),
+        ),
+      );
+    const value = yield* invokeWithRetry(primary);
     const fanoutEnvironmentIds = targets.slice(1);
     if (fanoutEnvironmentIds.length > 0) {
       const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
       yield* Effect.forEach(
         fanoutEnvironmentIds,
         (environmentId) =>
-          invoke(environmentId, payload).pipe(
+          invokeWithRetry(environmentId).pipe(
             Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
             Effect.catch((error) =>
               Effect.logWarning("Tag fan-out write failed.", {
@@ -479,6 +589,7 @@ export function createTagAtoms<R, E>(
       environmentId: EnvironmentId,
       payload: TPayload,
     ) => Effect.Effect<TResult, TErr, EnvironmentRegistry.EnvironmentRegistry>,
+    getBackfillTagIds: (payload: TPayload) => ReadonlyArray<TagId> = () => [],
   ) =>
     createRuntimeCommand(runtime, {
       label,
@@ -498,11 +609,14 @@ export function createTagAtoms<R, E>(
             : options?.primaryEnvironmentIdAtom === undefined
               ? null
               : atomRegistry.get(options.primaryEnvironmentIdAtom);
+        const prepared = prepare(input);
         return fanoutWithTargets(
+          atomRegistry,
           operation,
-          prepare(input),
+          prepared,
           connectedIds,
           primaryId,
+          getBackfillTagIds(prepared),
           (environmentId, payload) => invoke(atomRegistry, environmentId, payload),
         );
       },
@@ -555,6 +669,7 @@ export function createTagAtoms<R, E>(
       }),
       (atomRegistry, environmentId, payload) =>
         runOnEnvironment(atomRegistry, environmentId, WS_METHODS.tagsUpdate, payload),
+      (payload) => [payload.id],
     ),
     deleteTag: makeFanoutCommand(
       "tags:fanout:delete",
@@ -565,6 +680,7 @@ export function createTagAtoms<R, E>(
       }),
       (atomRegistry, environmentId, payload) =>
         runOnEnvironment(atomRegistry, environmentId, WS_METHODS.tagsDelete, payload),
+      (payload) => [payload.id],
     ),
     setRepositoryTagsFanout: makeFanoutCommand(
       "tags:fanout:set-repository-tags",
@@ -575,6 +691,7 @@ export function createTagAtoms<R, E>(
       }),
       (atomRegistry, environmentId, payload) =>
         runOnEnvironment(atomRegistry, environmentId, WS_METHODS.tagsSetRepositoryTags, payload),
+      (payload) => payload.tagIds,
     ),
     reorderTags: makeFanoutCommand(
       "tags:fanout:reorder",
@@ -585,6 +702,7 @@ export function createTagAtoms<R, E>(
       }),
       (atomRegistry, environmentId, payload) =>
         runOnEnvironment(atomRegistry, environmentId, WS_METHODS.tagsReorder, payload),
+      (payload) => payload.orderedTagIds,
     ),
     setScratchThreadTags: createRuntimeCommand(runtime, {
       label: "tags:set-scratch-thread-tags",

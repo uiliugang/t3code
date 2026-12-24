@@ -31,7 +31,7 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { ScratchThreadTagSheet } from "../tags/ScratchThreadTagSheet";
 import { TagGroupHeader } from "../tags/TagGroupHeader";
-import type { TagEntity, TagId } from "@t3tools/contracts";
+import type { ProjectIconColor, TagEntity, TagId } from "@t3tools/contracts";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
@@ -196,6 +196,7 @@ import {
   threadListRowAccessibilityLabel,
   type ThreadListStatus,
 } from "./threadList";
+import { tagDotClassName } from "../tags/tagColors";
 import { QueuedMessageIcon } from "./queued-message-icon";
 import { shouldFadeThreadRow } from "./thread-row-emphasis";
 import { ThreadSearchMatchExcerpt } from "./thread-search-match";
@@ -1208,6 +1209,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
   readonly isScratchThread?: boolean;
+  readonly secondaryTags?: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly color: ProjectIconColor;
+  }>;
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
@@ -2592,6 +2598,26 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
               >
                 {providerNameLabel}
               </Text>
+            ) : null}
+            {props.secondaryTags && props.secondaryTags.length > 0 ? (
+              <View className="mt-0.5 flex-row flex-wrap items-center gap-1.5">
+                {props.secondaryTags.map((tag) => (
+                  <View key={tag.id} className="flex-row items-center gap-1">
+                    <View className={cn("size-1.5 rounded-full", tagDotClassName(tag.color))} />
+                    <Text
+                      className={cn(
+                        "text-2xs",
+                        selected
+                          ? selectedThreadRowColors.mutedForegroundClassName
+                          : rowAppearance.tertiaryForegroundClassName,
+                      )}
+                      numberOfLines={1}
+                    >
+                      #{tag.name}
+                    </Text>
+                  </View>
+                ))}
+              </View>
             ) : null}
             {props.searchMatch ? (
               <ThreadSearchMatchExcerpt

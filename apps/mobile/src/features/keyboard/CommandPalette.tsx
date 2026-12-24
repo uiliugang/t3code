@@ -275,8 +275,8 @@ export function CommandPalette(props: {
   const activeThread = useQuietThreadShell(activeThreadRef);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const savePreferences = useAtomCommand(saveMobilePreferences);
-  const boringSidebarEnabled = useAtomValue(mobilePreferencesAtom, (prefs) =>
-    AsyncResult.isSuccess(prefs) ? prefs.value.boringSidebarEnabled === true : null,
+  const sidebarGroupBy = useAtomValue(mobilePreferencesAtom, (prefs) =>
+    AsyncResult.isSuccess(prefs) ? (prefs.value.sidebarGroupBy ?? "tag") : null,
   );
   const environments = useWorkspaceEnvironments();
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -435,18 +435,15 @@ export function CommandPalette(props: {
         run: () => openSettings(navigation, "SettingsArchive"),
       },
     ];
-    if (boringSidebarEnabled !== null) {
+    if (sidebarGroupBy !== null) {
       actions.push({
-        key: "toggleBoringSidebar",
+        key: "toggleSidebarGrouping",
         kind: "action",
-        title: boringSidebarEnabled ? gt`Turn off boring sidebar` : gt`Turn on boring sidebar`,
-        searchTerms: [
-          "toggle boring sidebar",
-          "group by project",
-          "project folders",
-          gt`Boring sidebar (group by project)`,
-        ],
-        run: () => void savePreferences({ boringSidebarEnabled: !boringSidebarEnabled }),
+        title:
+          sidebarGroupBy === "none" ? gt`Group sidebar by tag` : gt`Switch sidebar to flat list`,
+        searchTerms: ["toggle sidebar grouping", "group by tag", "flat list", "boring sidebar"],
+        run: () =>
+          void savePreferences({ sidebarGroupBy: sidebarGroupBy === "none" ? "tag" : "none" }),
       });
     }
     const projectByKey = new Map(
@@ -600,7 +597,7 @@ export function CommandPalette(props: {
     selectTab,
     activeThread,
     activeThreadRef,
-    boringSidebarEnabled,
+    sidebarGroupBy,
     savePreferences,
     environments.length,
     canShareWithGuest,

@@ -340,4 +340,67 @@ describe("createTagFanoutWriter", () => {
       ]);
     }),
   );
+
+  it.effect(
+    "backfills missing tags once and retries when a star-topology host returns not_found",
+    () =>
+      Effect.gen(function* () {
+        const missingTag = makeTag({
+          id: "tag-remote-only",
+          name: "GM3标签",
+          color: ProjectIconColor.make("emerald"),
+          updatedAt: IsoDateTime.make("2026-12-24T03:00:00.000Z"),
+          updatedByEnvironmentId: envRemoteA,
+        });
+        const knownTagsByEnv = new Map<EnvironmentId, Set<TagId>>([
+          [envLocal, new Set()],
+          [envRemoteA, new Set([missingTag.id])],
+        ]);
+        const recordedOps: Array<{ op: string; env: EnvironmentId }> = [];
+        const fanoutDone = yield* Deferred.make<void>();
+        const transport: TagFanoutTransport<TagError> = {
+          create: (env, payload) =>
+            Effect.sync(() => {
+              recordedOps.push({ op: "create", env });
+              if (payload.id) {
+                knownTagsByEnv.get(env)?.add(payload.id);
+              }
+              return { ...missingTag, id: payload.id ?? missingTag.id };
+            }),
+          update: (env, payload) =>
+            Effect.suspend(() => {
+              recordedOps.push({ op: "update", env });
+              if (!knownTagsByEnv.get(env)?.has(payload.id)) {
+                return Effect.fail(new TagError({ reason: "not_found", message: "missing tag" }));
+              }
+              if (env === envRemoteA) {
+                return Deferred.succeed(fanoutDone, undefined).pipe(Effect.as(missingTag));
+              }
+              return Effect.succeed(missingTag);
+            }),
+          delete: () => Effect.succeed(missingTag),
+          setRepositoryTags: () => Effect.succeed({ tags: [], repositoryTags: [] }),
+          reorder: () => Effect.succeed({ tags: [], repositoryTags: [] }),
+          setScratchThreadTags: () => Effect.void,
+        };
+
+        const writer = createTagFanoutWriter({
+          transport,
+          getConnectedEnvironmentIds: () => [envLocal, envRemoteA],
+          getPrimaryEnvironmentId: () => envLocal,
+          getMergedTagById: (id) => (id === missingTag.id ? missingTag : undefined),
+          now: () => IsoDateTime.make("2026-12-24T04:00:00.000Z"),
+        });
+
+        yield* writer.updateTag({ id: missingTag.id, name: TagName.make("GM3标签-重命名") });
+        yield* Deferred.await(fanoutDone);
+
+        assert.deepEqual(recordedOps, [
+          { op: "update", env: envLocal },
+          { op: "create", env: envLocal },
+          { op: "update", env: envLocal },
+          { op: "update", env: envRemoteA },
+        ]);
+      }),
+  );
 });

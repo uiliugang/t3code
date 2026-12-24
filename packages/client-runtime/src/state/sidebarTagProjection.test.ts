@@ -545,4 +545,50 @@ describe("buildSidebarGroupedSections", () => {
     expect(computeScratchTagDropUpdate([a, b], b, a)).toEqual([a]);
     expect(computeScratchTagDropUpdate([a], a, a)).toEqual([a]);
   });
+
+  it("does not let a legacy multi-root project sharing a single-repo workspaceRoot clobber its repositoryIdentity", () => {
+    const legacyMultiProj: ProjectionProject = {
+      environmentId: envA,
+      id: ProjectId.make("p-legacy-multi"),
+      title: "Legacy Combo",
+      workspaceRoot: "/repos/repo-1",
+      repositoryIdentity: null,
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("r1"),
+            alias: "repo-1",
+            sourcePath: "/repos/repo-1",
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+          {
+            id: WorkspaceRootId.make("r2"),
+            alias: "repo-2",
+            sourcePath: "/repos/repo-2",
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+        ],
+      },
+    };
+    const multiThread = makeThread({ id: "t-legacy", projectId: "p-legacy-multi" });
+
+    const projection = buildSidebarGroupedSections({
+      threads: [multiThread],
+      // Put legacyMultiProj AFTER projRepo1 to ensure insertion order cannot overwrite projRepo1.
+      projects: [projRepo1, projRepo2, legacyMultiProj],
+      tagRegistry,
+      groupBy: "tag",
+      membershipMode: "multi",
+    });
+
+    const sectionTagIds = projection.sections
+      .filter((s) => s.kind === "tag" && !s.pinned)
+      .map((s) => s.tagId);
+    expect(sectionTagIds).toEqual([tagA.id, tagB.id]);
+  });
 });

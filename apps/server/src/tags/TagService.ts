@@ -176,9 +176,13 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const changes: TagService["Service"]["changes"] = Stream.concat(
-    Stream.fromEffect(store.snapshot),
-    Stream.fromPubSub(snapshotPubSub),
+  const changes: TagService["Service"]["changes"] = Stream.unwrap(
+    Effect.gen(function* () {
+      // Subscribe before reading the snapshot so concurrent mutations cannot fall in between.
+      const subscription = yield* PubSub.subscribe(snapshotPubSub);
+      const initial = yield* store.snapshot;
+      return Stream.concat(Stream.succeed(initial), Stream.fromSubscription(subscription));
+    }),
   );
 
   const syncChanges: TagService["Service"]["syncChanges"] = Stream.fromPubSub(syncDeltaPubSub);
@@ -282,12 +286,17 @@ const make = Effect.gen(function* () {
           environment.getDescriptor,
           input.updatedAt === undefined ? nowIso : Effect.succeed(input.updatedAt),
         ]);
-        const existing = current.tags.find((tag) => tag.id === input.id);
+        const tagsById = new Map(current.tags.map((tag) => [tag.id, tag]));
+        const canonicalId = resolveCanonicalTagId(input.id, tagsById);
+        const existing = canonicalId === null ? undefined : tagsById.get(canonicalId);
         if (existing === undefined || existing.deletedAt !== null) {
           return yield* new TagError({
             reason: "not_found",
             message: `Tag '${input.id}' was not found.`,
           });
+        }
+        if (input.updatedAt !== undefined && existing.updatedAt >= timestamp) {
+          return existing;
         }
         const nextName = input.name ?? existing.name;
         const nextNormalizedName = normalizeTagName(nextName);
@@ -401,18 +410,30 @@ const make = Effect.gen(function* () {
           environment.getDescriptor,
           input.updatedAt === undefined ? nowIso : Effect.succeed(input.updatedAt),
         ]);
-        const existing = current.tags.find((tag) => tag.id === input.id);
-        if (existing === undefined) {
+        const tagsById = new Map(current.tags.map((tag) => [tag.id, tag]));
+        const raw = tagsById.get(input.id);
+        if (raw === undefined) {
           return yield* new TagError({
             reason: "not_found",
             message: `Tag '${input.id}' was not found.`,
           });
         }
-        if (existing.deletedAt !== null && existing.mergedIntoTagId === null) {
-          return existing;
+        // Never overwrite a merge tombstone's mergedIntoTagId; redirect delete to the live winner.
+        const target =
+          raw.mergedIntoTagId !== null
+            ? (() => {
+                const canonical = resolveCanonicalTagId(raw.id, tagsById);
+                return canonical === null ? raw : (tagsById.get(canonical) ?? raw);
+              })()
+            : raw;
+        if (target.deletedAt !== null) {
+          return target;
+        }
+        if (input.updatedAt !== undefined && target.updatedAt >= timestamp) {
+          return target;
         }
         const deleted: TagEntity = {
-          ...existing,
+          ...target,
           pinnedAt: null,
           updatedAt: timestamp,
           updatedByEnvironmentId: descriptor.environmentId,
@@ -420,7 +441,7 @@ const make = Effect.gen(function* () {
           mergedIntoTagId: null,
         };
         const cascadedBindings: Array<RepositoryTagBinding> = current.repositoryTags
-          .filter((binding) => binding.tagId === existing.id && binding.deletedAt === null)
+          .filter((binding) => binding.tagId === target.id && binding.deletedAt === null)
           .map((binding) => ({
             ...binding,
             updatedAt: timestamp,
@@ -464,6 +485,13 @@ const make = Effect.gen(function* () {
         const changedBindings: Array<RepositoryTagBinding> = [];
         for (const tagId of resolvedIds) {
           const existing = existingForRepo.get(tagId);
+          if (
+            input.updatedAt !== undefined &&
+            existing !== undefined &&
+            existing.updatedAt >= timestamp
+          ) {
+            continue;
+          }
           if (existing === undefined || existing.deletedAt !== null) {
             changedBindings.push({
               repositoryKey: input.repositoryKey,
@@ -475,6 +503,9 @@ const make = Effect.gen(function* () {
           }
         }
         for (const [tagId, existing] of existingForRepo) {
+          if (input.updatedAt !== undefined && existing.updatedAt >= timestamp) {
+            continue;
+          }
           if (existing.deletedAt === null && !resolvedIds.has(tagId)) {
             changedBindings.push({
               ...existing,
@@ -498,10 +529,11 @@ const make = Effect.gen(function* () {
         ]);
         const activeTags = current.tags.filter((tag) => tag.deletedAt === null);
         const activeById = new Map(activeTags.map((tag) => [tag.id, tag]));
+        const tagsById = new Map(current.tags.map((t) => [t.id, t]));
         const ordered: Array<TagEntity> = [];
         const seen = new Set<TagId>();
         for (const id of input.orderedTagIds) {
-          const canonical = resolveCanonicalTagId(id, new Map(current.tags.map((t) => [t.id, t])));
+          const canonical = resolveCanonicalTagId(id, tagsById);
           if (canonical === null || seen.has(canonical)) continue;
           const tag = activeById.get(canonical);
           if (tag === undefined) continue;
@@ -516,6 +548,7 @@ const make = Effect.gen(function* () {
         const changedTags: Array<TagEntity> = [];
         for (const [index, tag] of ordered.entries()) {
           if (tag.sortOrder === index) continue;
+          if (input.updatedAt !== undefined && tag.updatedAt >= timestamp) continue;
           changedTags.push({
             ...tag,
             sortOrder: index,

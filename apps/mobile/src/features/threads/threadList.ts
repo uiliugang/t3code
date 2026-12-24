@@ -546,6 +546,8 @@ export function threadListRowsAreEqual(
         previous.item.snoozed === item.item.snoozed &&
         previous.item.pinned === item.item.pinned &&
         previous.item.wokeAt === item.item.wokeAt &&
+        (previous.item.secondaryTagIds?.join("\0") ?? "") ===
+          (item.item.secondaryTagIds?.join("\0") ?? "") &&
         previous.snoozeWakeLabelText === item.snoozeWakeLabelText &&
         previous.timeLabel === item.timeLabel &&
         previous.snoozePresetMinute === item.snoozePresetMinute &&

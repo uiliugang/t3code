@@ -337,7 +337,10 @@ export function createNewThreadHandler(router: AnyRouter) {
         let workspaceContext: NewThreadWorkspaceOptions | null = null;
         let applyProjectFile: ((draftId: DraftId) => void) | null = null;
         if (hasExplicitWorkspaceOption) {
-          workspaceContext = pickExplicitWorkspaceOptions(options);
+          workspaceContext = {
+            ...pickExplicitWorkspaceOptions(options),
+            ...(!hasInitialScratchTagIdsOption ? { initialScratchTagIds: null } : {}),
+          };
         } else if (!isDraftAlreadyOpen) {
           const defaultEnvMode = resolveDefaultEnvMode();
           applyProjectFile = defaultEnvMode.applyProjectFile;
@@ -346,8 +349,11 @@ export function createNewThreadHandler(router: AnyRouter) {
             worktreePath: null,
             envMode: defaultEnvMode.envMode,
             startFromOrigin: startFromOriginFor(defaultEnvMode.envMode),
+            initialScratchTagIds: null,
             workspaceExplicit: false,
           };
+        } else if (emptyStoredDraftThread.initialScratchTagIds !== undefined) {
+          workspaceContext = { initialScratchTagIds: null };
         }
         if (workspaceContext) {
           setDraftThreadContext(emptyStoredDraftThread.draftId, {
@@ -411,6 +417,10 @@ export function createNewThreadHandler(router: AnyRouter) {
       latestActiveDraftThread.promotedTo == null &&
       !hasContent(currentRouteTarget.draftId)
     ) {
+      const explicitOptions = {
+        ...pickExplicitWorkspaceOptions(options),
+        ...(!hasInitialScratchTagIdsOption ? { initialScratchTagIds: null } : {}),
+      };
       if (
         hasBranchOption ||
         hasWorktreePathOption ||
@@ -418,16 +428,17 @@ export function createNewThreadHandler(router: AnyRouter) {
         hasStartFromOriginOption ||
         hasSelectedProjectIdsOption ||
         hasGroupTitleOption ||
-        hasInitialScratchTagIdsOption
+        hasInitialScratchTagIdsOption ||
+        latestActiveDraftThread.initialScratchTagIds !== undefined
       ) {
-        setDraftThreadContext(currentRouteTarget.draftId, pickExplicitWorkspaceOptions(options));
+        setDraftThreadContext(currentRouteTarget.draftId, explicitOptions);
       }
       setLogicalProjectDraftThreadId(logicalProjectKey, projectRef, currentRouteTarget.draftId, {
         threadId: latestActiveDraftThread.threadId,
         createdAt: latestActiveDraftThread.createdAt,
         runtimeMode: latestActiveDraftThread.runtimeMode,
         interactionMode: latestActiveDraftThread.interactionMode,
-        ...pickExplicitWorkspaceOptions(options),
+        ...explicitOptions,
       });
       seedPrompt(currentRouteTarget.draftId);
       return Promise.resolve({

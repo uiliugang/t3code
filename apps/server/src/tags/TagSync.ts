@@ -1,4 +1,10 @@
-import { EnvironmentHttpApi, type EnvironmentId, type TagSyncPayload } from "@t3tools/contracts";
+import {
+  EnvironmentHttpApi,
+  mergeTagRegistries,
+  type EnvironmentId,
+  type TagSyncPayload,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -40,41 +46,62 @@ const make = Effect.gen(function* () {
   const tagService = yield* TagService.TagService;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const peerLinks = yield* PeerLinks.PeerLinks;
-  const httpClient = yield* HttpClient.HttpClient;
+  const httpClient = yield* PeerLinks.peerHttpClient;
 
-  const syncWithPeer: TagSync["Service"]["syncWithPeer"] = Effect.fn("TagSync.syncWithPeer")(
-    function* (peerEnvironmentId, payload) {
-      yield* Effect.gen(function* () {
-        const [resolved, self] = yield* Effect.all([
-          peerLinks.resolve(peerEnvironmentId),
-          environment.getDescriptor,
-        ]);
-        const outbound = payload ?? (yield* tagService.snapshot);
-        const authHeaders = {
-          ...PeerLinks.peerAuthHeaders(resolved),
-          [PEER_TAG_SYNC_SOURCE_HEADER]: self.environmentId,
-        };
-        const client = yield* HttpApiClient.make(PeerTagSyncApi, {
-          baseUrl: resolved.url,
-          transformClient: HttpClient.mapRequest((request) =>
-            HttpClientRequest.setHeaders(request, authHeaders),
-          ),
-        }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
-
-        const response = yield* client.peerLink.tagsSync({
-          headers: {},
-          payload: outbound,
-        });
-        if (hasChanges(response.snapshot)) {
-          yield* tagService.applyRemoteSync(response.snapshot, peerEnvironmentId);
-        }
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logDebug("Peer tag sync failed", { peerEnvironmentId, cause }),
+  const syncWithPeerInternal = Effect.fn("TagSync.syncWithPeer")(function* (
+    peerEnvironmentId: EnvironmentId,
+    payload: TagSyncPayload | undefined,
+    allowFollowUp: boolean,
+  ) {
+    yield* Effect.gen(function* () {
+      const [resolved, self] = yield* Effect.all([
+        peerLinks.resolve(peerEnvironmentId),
+        environment.getDescriptor,
+      ]);
+      const outbound = payload ?? (yield* tagService.snapshot);
+      const authHeaders = {
+        ...PeerLinks.peerAuthHeaders(resolved),
+        [PEER_TAG_SYNC_SOURCE_HEADER]: self.environmentId,
+      };
+      const client = yield* HttpApiClient.make(PeerTagSyncApi, {
+        baseUrl: resolved.url,
+        transformClient: HttpClient.mapRequest((request) =>
+          HttpClientRequest.setHeaders(request, authHeaders),
         ),
-      );
-    },
-  );
+      }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+
+      const response = yield* client.peerLink.tagsSync({
+        headers: {},
+        payload: outbound,
+      });
+      yield* peerLinks.recordOutcome(peerEnvironmentId, { error: null }).pipe(Effect.ignore);
+      const localAfter = hasChanges(response.snapshot)
+        ? (yield* tagService.applyRemoteSync(response.snapshot, peerEnvironmentId)).snapshot
+        : yield* tagService.snapshot;
+      if (allowFollowUp) {
+        // Push back any local offline entries or freshly produced merge tombstones the peer still lacks.
+        const peerMissing = mergeTagRegistries(response.snapshot, localAfter).changed;
+        if (hasChanges(peerMissing)) {
+          yield* client.peerLink.tagsSync({
+            headers: {},
+            payload: peerMissing,
+          });
+        }
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        peerLinks
+          .recordOutcome(peerEnvironmentId, { error: Cause.pretty(cause).slice(0, 240) })
+          .pipe(
+            Effect.ignore,
+            Effect.andThen(Effect.logDebug("Peer tag sync failed", { peerEnvironmentId, cause })),
+          ),
+      ),
+    );
+  });
+
+  const syncWithPeer: TagSync["Service"]["syncWithPeer"] = (peerEnvironmentId, payload) =>
+    syncWithPeerInternal(peerEnvironmentId, payload, true);
 
   const gossip: TagSync["Service"]["gossip"] = Effect.fn("TagSync.gossip")(
     function* (changed, excludeEnvironmentId) {
@@ -102,6 +129,16 @@ const make = Effect.gen(function* () {
         Effect.forkScoped,
       );
     }
+    yield* peerLinks.names.pipe(
+      Effect.flatMap((peers) =>
+        Effect.forEach(peers, (peer) => syncWithPeer(peer.environmentId), {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+      ),
+      Effect.catchCause((cause) => Effect.logDebug("Initial peer tag sync failed", { cause })),
+      Effect.forkScoped,
+    );
   });
 
   return TagSync.of({

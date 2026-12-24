@@ -374,7 +374,9 @@ export function repositoryIssueKind(identity: RepositoryIdentity | null | undefi
     : identity.issueRepository?.provider;
 }
 
-export function repositoryGroupingKeyOf(identity: RepositoryIdentity): string {
+export function repositoryGroupingKeyOf(
+  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
+): string {
   return identity.origin?.canonicalKey ?? identity.canonicalKey;
 }
 

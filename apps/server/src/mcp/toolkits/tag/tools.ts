@@ -9,6 +9,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 
@@ -108,6 +109,7 @@ const TagSetScratchThreadTagsTool = Tool.make("t3_tag_set_scratch_thread_tags", 
     threadId: ThreadId,
     tagIds: Schema.Array(TagId),
   }),
+  dependencies: [...shared.dependencies, SecureRandom.SecureRandom],
 }).annotate(Tool.Destructive, true);
 
 export const TagToolkit = Toolkit.make(

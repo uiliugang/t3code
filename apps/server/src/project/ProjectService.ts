@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous SHA-256 keeps managed project directory names safe and collision-free.
+import * as NodeCrypto from "node:crypto";
 import {
   AuthSettingsWriteScope,
   CommandId,
@@ -807,18 +809,38 @@ export const make = Effect.gen(function* () {
 
   const isMultiRootConfig = (config: ProjectWorkspaceConfigInput | undefined) =>
     config !== undefined && config.roots.length >= 2;
-  const managedMultiRootWorkspaceRoot = (projectId: ProjectId) =>
-    path.join(serverConfig.stateDir, "workspaces", "projects", projectId);
+  const multiRootProjectsBaseDir = () => path.join(serverConfig.stateDir, "workspaces", "projects");
+  const managedMultiRootWorkspaceRoot = (projectId: ProjectId) => {
+    const baseDir = multiRootProjectsBaseDir();
+    const safeSlug = projectId
+      .replace(/[^A-Za-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24);
+    const hash = NodeCrypto.createHash("sha256").update(projectId).digest("hex").slice(0, 16);
+    const dirName = safeSlug.length > 0 ? `${safeSlug}-${hash}` : `proj-${hash}`;
+    const resolved = path.join(baseDir, dirName);
+    if (path.dirname(resolved) !== baseDir) {
+      throw new Error(`Refused unsafe managed multi-root directory for project '${projectId}'.`);
+    }
+    return resolved;
+  };
+  const multiRootCreateLock = Semaphore.makeUnsafe(1);
   const rootSetSignature = (
     roots: ReadonlyArray<{
       readonly sourcePath: string;
       readonly accessIntent: string;
       readonly defaultBaseRef?: string | undefined;
+      readonly defaultSelected: boolean;
     }>,
   ) =>
     roots
       .map((root) =>
-        JSON.stringify([root.sourcePath, root.accessIntent, root.defaultBaseRef ?? "HEAD"]),
+        JSON.stringify([
+          root.sourcePath,
+          root.accessIntent,
+          root.defaultBaseRef ?? "HEAD",
+          root.defaultSelected,
+        ]),
       )
       .sort()
       .join("\n");
@@ -858,53 +880,56 @@ export const make = Effect.gen(function* () {
         input.workspaceConfig === undefined
           ? undefined
           : yield* normalizeWorkspaceConfig(input.projectId, input.workspaceConfig);
-      if (workspaceConfig !== undefined && isMultiRootConfig(workspaceConfig)) {
-        const existing = yield* findMatchingMultiRootProject(workspaceConfig);
-        if (existing !== undefined) return yield* hydrate(existing);
-      }
       const multiRoot = isMultiRootConfig(workspaceConfig);
-      const requestedRoot = multiRoot
-        ? managedMultiRootWorkspaceRoot(input.projectId)
-        : (workspaceConfig?.roots[0]?.sourcePath ?? input.workspaceRoot);
-      yield* rejectWindowsWorkspacePath(input.projectId, requestedRoot);
-      const workspaceRoot = yield* normalizeWorkspaceRoot({
-        projectId: input.projectId,
-        workspaceRoot: requestedRoot,
-        createIfMissing: multiRoot || (input.createWorkspaceRootIfMissing ?? false),
-      });
-      yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
-      for (const root of workspaceConfig?.roots ?? []) {
-        if (root.sourcePath !== workspaceRoot) {
-          yield* rejectWorktreeContainer(input.projectId, root.sourcePath);
+      const runCreate = Effect.gen(function* () {
+        if (workspaceConfig !== undefined && multiRoot) {
+          const existing = yield* findMatchingMultiRootProject(workspaceConfig);
+          if (existing !== undefined) return yield* hydrate(existing);
         }
-      }
-      const trackedFolders = yield* normalizeTrackedFolders(
-        input.projectId,
-        workspaceRoot,
-        input.trackedFolders ?? [],
-      );
-      yield* commit(
-        {
-          type: "project.create",
-          commandId: input.commandId,
+        const requestedRoot = multiRoot
+          ? managedMultiRootWorkspaceRoot(input.projectId)
+          : (workspaceConfig?.roots[0]?.sourcePath ?? input.workspaceRoot);
+        yield* rejectWindowsWorkspacePath(input.projectId, requestedRoot);
+        const workspaceRoot = yield* normalizeWorkspaceRoot({
           projectId: input.projectId,
-          title: input.title,
+          workspaceRoot: requestedRoot,
+          createIfMissing: multiRoot || (input.createWorkspaceRootIfMissing ?? false),
+        });
+        yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
+        for (const root of workspaceConfig?.roots ?? []) {
+          if (root.sourcePath !== workspaceRoot) {
+            yield* rejectWorktreeContainer(input.projectId, root.sourcePath);
+          }
+        }
+        const trackedFolders = yield* normalizeTrackedFolders(
+          input.projectId,
           workspaceRoot,
-          ...(workspaceConfig === undefined ? {} : { workspaceConfig }),
-          ...(input.defaultModelSelection === undefined
-            ? {}
-            : { defaultModelSelection: input.defaultModelSelection }),
-          ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
-          trackedFolders,
-        },
-        undefined,
-        saveProjectSettings(input.projectId, {
-          scripts: input.scripts,
-          defaultModelSelection: input.defaultModelSelection,
-        }),
-      );
-      yield* projectEnrichment.invalidate([workspaceRoot]);
-      return yield* readCommitted(input.projectId);
+          input.trackedFolders ?? [],
+        );
+        yield* commit(
+          {
+            type: "project.create",
+            commandId: input.commandId,
+            projectId: input.projectId,
+            title: input.title,
+            workspaceRoot,
+            ...(workspaceConfig === undefined ? {} : { workspaceConfig }),
+            ...(input.defaultModelSelection === undefined
+              ? {}
+              : { defaultModelSelection: input.defaultModelSelection }),
+            ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
+            trackedFolders,
+          },
+          undefined,
+          saveProjectSettings(input.projectId, {
+            scripts: input.scripts,
+            defaultModelSelection: input.defaultModelSelection,
+          }),
+        );
+        yield* projectEnrichment.invalidate([workspaceRoot]);
+        return yield* readCommitted(input.projectId);
+      });
+      return multiRoot ? yield* multiRootCreateLock.withPermit(runCreate) : yield* runCreate;
     },
   );
 
@@ -1273,6 +1298,11 @@ export const make = Effect.gen(function* () {
       yield* commit({ type: "project.delete", commandId: input.commandId, projectId });
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
+        // Best-effort removal of empty managed neutral project directory (non-recursive so user files stay safe).
+        const baseDir = multiRootProjectsBaseDir();
+        if (path.dirname(existing.value.workspaceRoot) === baseDir) {
+          yield* fileSystem.remove(existing.value.workspaceRoot).pipe(Effect.ignore);
+        }
       }
       yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
       return yield* readCommitted(projectId);

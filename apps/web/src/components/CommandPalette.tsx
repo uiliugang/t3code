@@ -528,7 +528,7 @@ function OpenCommandPaletteDialog(props: {
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
   const privacyModeEnabled = usePrivacyModeEnabled();
-  const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
+  const sidebarGroupBy = useClientSettings((settings) => settings.sidebarGroupBy);
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -2071,21 +2071,17 @@ function OpenCommandPaletteDialog(props: {
 
   actionItems.push(themeEditorItem);
 
-  if (boringSidebarEnabled !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:toggle-boring-sidebar",
-      title: boringSidebarEnabled ? gt`Turn off boring sidebar` : gt`Turn on boring sidebar`,
-      searchTerms: [
-        "toggle boring sidebar",
-        "group by project",
-        "project folders",
-        gt`Boring sidebar (group by project)`,
-      ],
-      icon: <FolderIcon className={ITEM_ICON_CLASS} />,
-      run: () => updateClientSettings({ boringSidebarEnabled: !boringSidebarEnabled }),
-    });
-  }
+  actionItems.push({
+    kind: "action",
+    value: "action:toggle-sidebar-grouping",
+    title: sidebarGroupBy === "none" ? gt`Group sidebar by tag` : gt`Switch sidebar to flat list`,
+    searchTerms: ["toggle sidebar grouping", "group by tag", "flat list", "boring sidebar"],
+    icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+    run: () =>
+      updateClientSettings({
+        sidebarGroupBy: sidebarGroupBy === "none" ? "tag" : "none",
+      }),
+  });
 
   if (environments.some((environment) => environment.serverConfig !== null)) {
     actionItems.push({

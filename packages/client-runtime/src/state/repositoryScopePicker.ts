@@ -1,8 +1,8 @@
 import {
   type EnvironmentId,
   repositoryGroupingDisplayNameOf,
-  repositoryGroupingKeyOf,
   resolveCanonicalTagId,
+  resolveRepositoryKey as resolveContractRepositoryKey,
   type TagId,
 } from "@t3tools/contracts";
 import { mSource, msg, type M } from "gt-i18n";
@@ -54,10 +54,11 @@ export function isMultiRootProject(project: Pick<PickerProject, "workspaceConfig
 }
 
 function resolveRepositoryKey(project: PickerProject): string {
-  if (project.repositoryIdentity) {
-    return repositoryGroupingKeyOf(project.repositoryIdentity);
-  }
-  return `folder:${project.environmentId}:${normalizeProjectPathForComparison(project.workspaceRoot)}`;
+  return resolveContractRepositoryKey({
+    environmentId: project.environmentId,
+    workspaceRoot: project.workspaceRoot,
+    repositoryIdentity: project.repositoryIdentity,
+  });
 }
 
 function resolveDisplayName(project: PickerProject): string {
@@ -71,13 +72,39 @@ function resolveDisplayName(project: PickerProject): string {
   return project.title;
 }
 
-function parentPathHint(workspaceRoot: string): string | null {
-  const trimmed = workspaceRoot.replace(/[\\/]+$/, "");
-  const sep = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  if (sep <= 0) return null;
-  const parent = trimmed.slice(0, sep);
-  const parentSep = Math.max(parent.lastIndexOf("/"), parent.lastIndexOf("\\"));
-  return parentSep >= 0 ? parent.slice(parentSep + 1) || parent : parent;
+function uniquePathDisambiguators(paths: ReadonlyArray<string>): Map<string, string> {
+  const segmentsByPath = new Map<string, ReadonlyArray<string>>();
+  for (const raw of paths) {
+    const parts = raw
+      .replace(/[\\/]+$/, "")
+      .split(/[\\/]+/)
+      .filter(Boolean);
+    segmentsByPath.set(raw, parts);
+  }
+  const result = new Map<string, string>();
+  const maxDepth = Math.max(1, ...Array.from(segmentsByPath.values(), (parts) => parts.length));
+  let remaining = [...paths];
+  for (let depth = 1; depth <= maxDepth && remaining.length > 0; depth += 1) {
+    const counts = new Map<string, number>();
+    const candidateByPath = new Map<string, string>();
+    for (const raw of remaining) {
+      const parts = segmentsByPath.get(raw) ?? [];
+      const suffix = parts.length > 0 ? parts.slice(-depth).join("/") : raw;
+      candidateByPath.set(raw, suffix);
+      counts.set(suffix.toLowerCase(), (counts.get(suffix.toLowerCase()) ?? 0) + 1);
+    }
+    const nextRemaining: Array<string> = [];
+    for (const raw of remaining) {
+      const candidate = candidateByPath.get(raw) ?? raw;
+      if ((counts.get(candidate.toLowerCase()) ?? 0) === 1 || depth === maxDepth) {
+        result.set(raw, candidate);
+      } else {
+        nextRemaining.push(raw);
+      }
+    }
+    remaining = nextRemaining;
+  }
+  return result;
 }
 
 export function computeCompatibleEnvironmentIds(
@@ -118,15 +145,29 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
       ? null
       : resolveCanonicalTagId(input.tagFilter, input.tagRegistry.tagsById);
 
-  const singleRepoProjects = input.projects.filter(
-    (project) =>
-      !project.isScratch &&
-      project.archivedAt == null &&
-      !isMultiRootProject(project) &&
-      (environmentScope === "all" || project.environmentId === environmentScope),
+  const allSingleRepoProjects = input.projects.filter(
+    (project) => !project.isScratch && project.archivedAt == null && !isMultiRootProject(project),
   );
+  // Detect same-machine multi-clones from full projects so switching environmentScope keeps keys stable.
+  const multiCloneEnvKeys = new Set<string>();
+  const allPathsByRepoEnv = new Map<string, Set<string>>();
+  for (const project of allSingleRepoProjects) {
+    const repoEnvKey = `${resolveRepositoryKey(project)}\0${project.environmentId}`;
+    let paths = allPathsByRepoEnv.get(repoEnvKey);
+    if (paths === undefined) {
+      paths = new Set<string>();
+      allPathsByRepoEnv.set(repoEnvKey, paths);
+    }
+    paths.add(normalizeProjectPathForComparison(project.workspaceRoot));
+    if (paths.size > 1) multiCloneEnvKeys.add(repoEnvKey);
+  }
 
-  // Group by repositoryKey to detect same-machine duplicate clones.
+  const singleRepoProjects =
+    environmentScope === "all"
+      ? allSingleRepoProjects
+      : allSingleRepoProjects.filter((project) => project.environmentId === environmentScope);
+
+  // Group by repositoryKey to emit either a shared repo entry or per-clone entries on multi-clone hosts.
   const byRepoKey = new Map<string, Array<TProject>>();
   for (const project of singleRepoProjects) {
     const repositoryKey = resolveRepositoryKey(project);
@@ -155,66 +196,65 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
       input.tagRegistry,
     );
 
-    const distinctPathsByEnv = new Map<EnvironmentId, Set<string>>();
+    const sharedProjects: Array<TProject> = [];
+    const multiCloneProjectsByEnv = new Map<EnvironmentId, Array<TProject>>();
     for (const project of projects) {
-      const normalizedPath = normalizeProjectPathForComparison(project.workspaceRoot);
-      let paths = distinctPathsByEnv.get(project.environmentId);
-      if (paths === undefined) {
-        paths = new Set<string>();
-        distinctPathsByEnv.set(project.environmentId, paths);
+      if (multiCloneEnvKeys.has(`${repositoryKey}\0${project.environmentId}`)) {
+        const list = multiCloneProjectsByEnv.get(project.environmentId);
+        if (list === undefined) {
+          multiCloneProjectsByEnv.set(project.environmentId, [project]);
+        } else {
+          list.push(project);
+        }
+      } else {
+        sharedProjects.push(project);
       }
-      paths.add(normalizedPath);
     }
 
-    const hasSameMachineMultiClone = Array.from(distinctPathsByEnv.values()).some(
-      (paths) => paths.size > 1,
-    );
-
-    if (!hasSameMachineMultiClone) {
+    if (sharedProjects.length > 0) {
       const availableEnvironmentIds = Array.from(
-        new Set(projects.map((project) => project.environmentId)),
+        new Set(sharedProjects.map((project) => project.environmentId)),
       ).sort(compareStrings);
       rawEntries.push({
         key: repositoryKey,
         repositoryKey,
-        displayName: resolveDisplayName(projects[0]!),
+        displayName: resolveDisplayName(sharedProjects[0]!),
         disambiguator: null,
         tagIds,
         availableEnvironmentIds,
-        members: projects,
+        members: sharedProjects,
       });
-      continue;
     }
 
-    // Same-machine duplicate clones: list each distinct clone separately with path disambiguator.
-    const clonesByEnvPath = new Map<string, Array<TProject>>();
-    for (const project of projects) {
-      const normalizedPath = normalizeProjectPathForComparison(project.workspaceRoot);
-      const cloneKey = `${project.environmentId}:${normalizedPath}`;
-      const list = clonesByEnvPath.get(cloneKey);
-      if (list === undefined) {
-        clonesByEnvPath.set(cloneKey, [project]);
-      } else {
-        list.push(project);
+    // Same-machine duplicate clones: list each distinct clone separately with unique path suffix.
+    for (const [envId, envProjects] of multiCloneProjectsByEnv) {
+      const clonesByPath = new Map<string, Array<TProject>>();
+      for (const project of envProjects) {
+        const normalizedPath = normalizeProjectPathForComparison(project.workspaceRoot);
+        const list = clonesByPath.get(normalizedPath);
+        if (list === undefined) {
+          clonesByPath.set(normalizedPath, [project]);
+        } else {
+          list.push(project);
+        }
       }
-    }
-
-    for (const cloneProjects of clonesByEnvPath.values()) {
-      const representative = cloneProjects[0]!;
-      const normalizedPath = normalizeProjectPathForComparison(representative.workspaceRoot);
-      const hint = parentPathHint(representative.workspaceRoot);
-      rawEntries.push({
-        key: `${repositoryKey}::${representative.environmentId}::${normalizedPath}`,
-        repositoryKey,
-        displayName: resolveDisplayName(representative),
-        disambiguator:
-          hint && hint.toLowerCase() !== resolveDisplayName(representative).toLowerCase()
-            ? hint
-            : representative.workspaceRoot,
-        tagIds,
-        availableEnvironmentIds: [representative.environmentId],
-        members: cloneProjects,
-      });
+      const representatives = Array.from(clonesByPath.values(), (list) => list[0]!);
+      const disambiguatorByRoot = uniquePathDisambiguators(
+        representatives.map((project) => project.workspaceRoot),
+      );
+      for (const [normalizedPath, cloneProjects] of clonesByPath) {
+        const representative = cloneProjects[0]!;
+        rawEntries.push({
+          key: `${repositoryKey}::${envId}::${normalizedPath}`,
+          repositoryKey,
+          displayName: resolveDisplayName(representative),
+          disambiguator:
+            disambiguatorByRoot.get(representative.workspaceRoot) ?? representative.workspaceRoot,
+          tagIds,
+          availableEnvironmentIds: [envId],
+          members: cloneProjects,
+        });
+      }
     }
   }
 

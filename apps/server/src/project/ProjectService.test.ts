@@ -2252,10 +2252,9 @@ it.effect(
         workspaceRoot: "/work/neutral-web",
         workspaceConfig: { roots: [webRoot, apiRoot] },
       });
-      assert.equal(
-        first.workspaceRoot,
-        path.join(serverConfig.stateDir, "workspaces", "projects", firstId),
-      );
+      const managedBase = path.resolve(serverConfig.stateDir, "workspaces", "projects");
+      assert.equal(path.dirname(first.workspaceRoot), managedBase);
+      assert.isFalse(path.basename(first.workspaceRoot).includes(":"));
       assert.isUndefined(first.workspaceConfig?.primaryRootId);
 
       const reused = yield* service.create({
@@ -2266,5 +2265,19 @@ it.effect(
         workspaceConfig: { roots: [apiRoot, webRoot] },
       });
       assert.equal(reused.id, first.id);
+
+      // Different defaultSelected must not silently reuse the previous project.
+      const diffSelection = yield* service.create({
+        commandId: CommandId.make("cmd:neutral:third"),
+        projectId: ProjectId.make("../../../../tmp/evil-escape"),
+        title: "Third",
+        workspaceRoot: "/work/neutral-web",
+        workspaceConfig: {
+          roots: [webRoot, { ...apiRoot, defaultSelected: false }],
+        },
+      });
+      assert.notEqual(diffSelection.id, first.id);
+      assert.equal(path.dirname(diffSelection.workspaceRoot), managedBase);
+      assert.isFalse(diffSelection.workspaceRoot.includes(".."));
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );

@@ -1,11 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
 import {
   createTagAtoms,
   getTagsForRepositoryKey,
   type MergedTagRegistry,
 } from "@t3tools/client-runtime/state/tags";
-import { repositoryGroupingKeyOf, type ProjectIconColor } from "@t3tools/contracts";
+import { resolveRepositoryKey, type ProjectIconColor } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -55,10 +54,11 @@ export function resolveProjectRepositoryKey(
   >,
 ): string | null {
   if (project.isScratch) return null;
-  if (project.repositoryIdentity) {
-    return repositoryGroupingKeyOf(project.repositoryIdentity);
-  }
-  return `folder:${project.environmentId}:${normalizeProjectPathForComparison(project.workspaceRoot)}`;
+  return resolveRepositoryKey({
+    environmentId: project.environmentId,
+    workspaceRoot: project.workspaceRoot,
+    repositoryIdentity: project.repositoryIdentity,
+  });
 }
 
 export { getTagsForRepositoryKey };

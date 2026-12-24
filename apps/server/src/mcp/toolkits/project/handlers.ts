@@ -12,7 +12,7 @@ import {
   type TaskFolderError,
   type Project as ProjectRecord,
   type ProjectWorkspaceRoot,
-  repositoryGroupingKeyOf,
+  resolveRepositoryKey,
   type RunId,
   type ServerProvider,
   type TagError,
@@ -389,9 +389,11 @@ const resolveSingleRepoKey = Effect.fn("mcp.resolveSingleRepoKey")(function* (
     project.repositoryIdentity ??
     (yield* resolver.resolve(sourcePath).pipe(Effect.orElseSucceed(() => undefined)));
   return TrimmedNonEmptyString.make(
-    identity !== undefined && identity !== null
-      ? repositoryGroupingKeyOf(identity)
-      : `folder:${environmentId}:${sourcePath}`,
+    resolveRepositoryKey({
+      environmentId,
+      workspaceRoot: sourcePath,
+      repositoryIdentity: identity,
+    }),
   );
 });
 

@@ -31,7 +31,7 @@ import {
   AuthOrchestrationOperateScope,
   CommandId,
   ProjectId,
-  repositoryGroupingKeyOf,
+  resolveRepositoryKey,
   TagId,
 } from "@t3tools/contracts";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -62,9 +62,10 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   createNewTaskDraft,
   retargetSavedNewTaskDraft,
+  setComposerDraftInitialScratchTagIds,
   useComposerDraft,
 } from "../../state/use-composer-drafts";
-import { setPendingDraftScratchTagIds, useMergedTagRegistry } from "../../state/tags";
+import { useMergedTagRegistry } from "../../state/tags";
 import { useRemoteConnectionStatus } from "../../state/use-remote-environment-registry";
 import type { WorkspaceState } from "../../state/workspaceModel";
 import type { MessageResolver } from "../../i18n/messages";
@@ -289,9 +290,11 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       return false;
     }
     if (initialTagFilter !== null && !showAllRepositories) {
-      const repoKey = scope.representative.repositoryIdentity
-        ? repositoryGroupingKeyOf(scope.representative.repositoryIdentity)
-        : `folder:${scope.representative.environmentId}:${normalizeProjectPathForComparison(scope.representative.workspaceRoot)}`;
+      const repoKey = resolveRepositoryKey({
+        repositoryIdentity: scope.representative.repositoryIdentity,
+        environmentId: scope.representative.environmentId,
+        workspaceRoot: scope.representative.workspaceRoot,
+      });
       const tagIds = resolveActiveCanonicalTagIds(
         tagRegistry.tagIdsByRepositoryKey.get(repoKey) ?? [],
         tagRegistry,
@@ -432,14 +435,17 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     }
     let draftId = retargeted ? routeDraftId : undefined;
     if (initialScratchTagIds !== null && initialScratchTagIds.length > 0 && options?.isScratch) {
-      const targetDraftId =
-        draftId ??
-        createNewTaskDraft({
-          environmentId: project.environmentId,
-          projectId: project.id,
-        });
-      setPendingDraftScratchTagIds(targetDraftId, initialScratchTagIds);
-      draftId = targetDraftId;
+      if (draftId !== undefined) {
+        setComposerDraftInitialScratchTagIds(draftId, initialScratchTagIds);
+      } else {
+        draftId = createNewTaskDraft(
+          {
+            environmentId: project.environmentId,
+            projectId: project.id,
+          },
+          { initialScratchTagIds },
+        );
+      }
     }
     selectDetail({
       name: "Thread",
@@ -498,7 +504,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     const result = await createProject({ environmentId, input });
     if (signal.aborted) return;
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-    const project = await waitForProject({ environmentId, projectId: attempt.projectId }, 15_000);
+    const project = await waitForProject({ environmentId, projectId: result.value.id }, 15_000);
     if (signal.aborted) return;
     if (!project || !isPickableProjectMember(project)) {
       throw new Error(gt`The workspace is not available on this device yet. Try again.`);
