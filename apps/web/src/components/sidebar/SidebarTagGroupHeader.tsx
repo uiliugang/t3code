@@ -53,7 +53,11 @@ export interface SidebarTagGroupHeaderProps {
   readonly onToggle: (groupKey: string) => void;
   readonly onNewThread?: (tagId: TagId | null, repositoryKey: string | null) => void;
   readonly onContextMenu?: (
-    target: { readonly kind: SidebarGroupKind; readonly tag: TagEntity | null },
+    target: {
+      readonly kind: SidebarGroupKind;
+      readonly tag: TagEntity | null;
+      readonly repositoryKey: string | null;
+    },
     position: { x: number; y: number },
     source: ContextMenuSource,
   ) => void;
@@ -87,6 +91,8 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
   const rowId = tagGroupRowId(groupKey);
   const showDropHighlight = canAcceptTagDrop && (isDropActive || isOver);
   const isTag = kind === "tag" && tag !== null;
+  const isRepositoryHeader =
+    repositoryKey !== null && (kind === "repository" || kind === "untagged_repository");
   const isScratch = kind === "scratch";
   const dotClass = dot ? GROUP_DOT_CLASS_NAME[dot] : null;
   const dotLabel = dot ? m(GROUP_DOT_LABEL[dot]) : null;
@@ -113,11 +119,11 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
           aria-expanded={!collapsed}
           onClick={() => onToggle(groupKey)}
           onContextMenu={
-            onContextMenu && isTag
+            onContextMenu && (isTag || isRepositoryHeader)
               ? (event) => {
                   event.preventDefault();
                   onContextMenu(
-                    { kind, tag },
+                    { kind, tag, repositoryKey },
                     { x: event.clientX, y: event.clientY },
                     contextMenuSourceOf(event),
                   );

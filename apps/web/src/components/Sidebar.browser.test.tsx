@@ -219,6 +219,7 @@ describe("sidebar header new thread", () => {
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
       uiLanguage: "en",
+      sidebarGroupBy: scenario.mode === "boring" ? "tag" : "none",
       boringSidebarEnabled: scenario.mode === "boring",
     });
     const projects = [project("active"), project("idle")].slice(0, scenario.count);
@@ -253,7 +254,7 @@ describe("sidebar header new thread", () => {
     }
 
     if (scenario.picker) {
-      expect(openCommandPalette).toHaveBeenCalledExactlyOnceWith({ open: "new-thread-in" });
+      await expect.element(screen.getByRole("dialog")).toBeVisible();
       expect(startThread).not.toHaveBeenCalled();
     } else {
       expect(openCommandPalette).not.toHaveBeenCalled();
@@ -367,6 +368,7 @@ describe("sidebar environment filter", () => {
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
       uiLanguage: "en",
+      sidebarGroupBy: "none",
       boringSidebarEnabled: false,
       sidebarWorkingShelfEnabled: true,
     });
@@ -455,6 +457,7 @@ describe("sidebar environment filter", () => {
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
       uiLanguage: "en",
+      sidebarGroupBy: "repository",
       boringSidebarEnabled: true,
     });
     const repositoryIdentity = {
@@ -499,8 +502,10 @@ describe("sidebar environment filter", () => {
         <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
       </SidebarProvider>,
     );
-    const folderButton = screen.container.querySelector<HTMLButtonElement>("[data-project-folder]");
-    expect(folderButton?.textContent).toContain("pin-test-remote");
+    const folderButton = screen.container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-tag-group-header"] button[data-sidebar-row]',
+    );
+    expect(folderButton?.textContent).toContain("acme/pin-test");
     await userEvent.click(folderButton!, {
       button: "right",
     });
@@ -1151,7 +1156,9 @@ describe("sidebar render isolation", () => {
       },
     );
     const row = (index: number) =>
-      page.elementLocator(screen.container.querySelector(`[data-sidebar-row="${keys[index]}"]`)!);
+      page.elementLocator(
+        screen.container.querySelector(`[data-thread-item="${keys[index]}"] [data-sidebar-row]`)!,
+      );
     const item = (index: number) =>
       page.elementLocator(screen.container.querySelector(`[data-thread-item="${keys[index]}"]`)!);
     const unaffectedRowRenders = () =>
@@ -1231,7 +1238,9 @@ describe("sidebar settle sweep", () => {
       { router: "/" },
     );
     const rowAt = (index: number) =>
-      screen.container.querySelector<HTMLElement>(`[data-sidebar-row="${keys[index]}"]`)!;
+      screen.container.querySelector<HTMLElement>(
+        `[data-thread-item="${keys[index]}"] [data-sidebar-row]`,
+      )!;
     const itemAt = (index: number) =>
       screen.container.querySelector<HTMLElement>(`[data-thread-item="${keys[index]}"]`)!;
     await expect.element(page.elementLocator(rowAt(3))).toBeInTheDocument();
@@ -1710,6 +1719,7 @@ describe("sidebar thread card layout", () => {
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
+      sidebarGroupBy: "none",
       boringSidebarEnabled: false,
       sidebarRowLayout: layout,
     });
