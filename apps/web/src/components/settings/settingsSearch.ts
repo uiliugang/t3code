@@ -1278,6 +1278,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("named subagent profiles mcp delegate_task custom prompt model")],
   },
   {
+    id: "file-link-open-target",
+    title: msg("Open file links in"),
+    to: "/settings/chat",
+    searchTerms: [msg("click file path chip preview dialog popup modal right panel side panel")],
+  },
+  {
     id: "provider-update-checks",
     title: msg("Provider update checks"),
     to: "/settings/maintenance",

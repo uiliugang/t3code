@@ -58,6 +58,8 @@ export function installFileEditorDismissal({
   };
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || isBlocked() || !isFileEditorFocused(root)) return;
+    if (root.querySelector("diffs-container")?.shadowRoot?.querySelector("[data-search-panel]"))
+      return;
     event.stopImmediatePropagation();
     if (event.isComposing || event.keyCode === 229) return;
     event.preventDefault();

@@ -40,6 +40,7 @@ import {
 import { buildFileTreePathUpdates, shouldRebuildFileTree } from "./fileTreePathReconciliation";
 import { loadFileAncestors } from "./loadFileAncestors";
 import { useDirectoryEntries } from "./useDirectoryEntries";
+import { useFileCopy } from "./useFileCopy";
 import { useFileDownload } from "./useFileDownload";
 import { useProjectPathSearch } from "~/state/queries";
 import type { FileTabMode } from "~/rightPanelStore";
@@ -191,6 +192,7 @@ export default function FileBrowserPanel({
   const { resolvedTheme } = useTheme();
   const fileContextMenu = useFileContextMenu(environmentId);
   const downloadFile = useFileDownload(environmentId);
+  const copyFile = useFileCopy(environmentId);
   const {
     entries: directoryEntries,
     load,
@@ -262,6 +264,9 @@ export default function FileBrowserPanel({
         ...(downloadFile && item.kind !== "directory"
           ? [{ id: "download", label: gt({ context: "verb, saves a file" })`Download` }]
           : []),
+        ...(copyFile && item.kind !== "directory"
+          ? [{ id: "copy-file", label: gt`Copy file` }]
+          : []),
       ];
       void api.contextMenu
         .show(items, position, pointerIsFresh ? pointer.source : undefined)
@@ -270,6 +275,7 @@ export default function FileBrowserPanel({
           else if (clicked === "open-preview" && canOpenPreview)
             onOpenFilePreview(panelPath(relativePath));
           else if (clicked === "download") downloadFile?.(cwd, relativePath);
+          else if (clicked === "copy-file") copyFile?.(cwd, relativePath);
           else if (clicked !== null)
             return fileContextMenu.activate(clicked as FileContextMenuAction, fileTarget);
         });
