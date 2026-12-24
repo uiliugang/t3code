@@ -1815,19 +1815,22 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       detail({ ...target, input: { ...target.input, allowStale: undefined } }),
       detail({ ...target, input: { ...target.input, allowStale: false } }),
     ].filter((atom) => registry.getNodes().has(atom));
-  const detailReadVersions = Atom.family((source: ReturnType<typeof detail>) =>
-    Atom.family((answer: ReturnType<typeof detailAnswers>) =>
-      Atom.make((get) => {
-        const result = get(source);
-        const latest = get(answer);
-        return result._tag === "Success" && !result.waiting && result.value === latest?.value
-          ? latest.version
-          : Option.getOrElse(get.self<number>(), () => 0);
-      }).pipe(Atom.setIdleTTL(5 * 60_000)),
-    ),
-  );
+  // Key directly by normalized target JSON so no intermediate nested Atom.family WeakRef can be
+  // garbage-collected between reads while the derived atom itself stays alive in AtomRegistry.
+  const detailReadVersionAtoms = Atom.family((key: string) => {
+    const target = JSON.parse(key) as Parameters<typeof detail>[0];
+    const source = detail(target);
+    const answer = detailAnswers(target);
+    return Atom.make((get) => {
+      const result = get(source);
+      const latest = get(answer);
+      return result._tag === "Success" && !result.waiting && result.value === latest?.value
+        ? latest.version
+        : Option.getOrElse(get.self<number>(), () => 0);
+    }).pipe(Atom.setIdleTTL(5 * 60_000));
+  });
   const detailReadVersion = normalizePullRequestQuery((target) =>
-    detailReadVersions(detail(target))(detailAnswers(target)),
+    detailReadVersionAtoms(JSON.stringify(target)),
   );
   const previewPersistence = persistQuery(PullRequestPreview);
   const previewQuery = (label: string) =>
