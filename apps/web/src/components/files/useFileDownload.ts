@@ -1,9 +1,10 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AuthFilesystemReadScope, type EnvironmentId } from "@t3tools/contracts";
-import { useMessages, useGT } from "gt-react";
+import { msg, useMessages, useGT } from "gt-react";
 
 import { resolveAssetUrl } from "~/assets/assetUrls";
+import { readHostEnvironmentId } from "~/state/primaryEnvironment";
 
 import { assetEnvironment } from "~/state/assets";
 import { readPreparedConnection, useEnvironmentScope } from "~/state/session";
@@ -21,7 +22,18 @@ export function useFileDownload(environmentId: EnvironmentId | null) {
     refresh: true,
   });
   if (!canReadFiles || environmentId === null) return null;
-  return (cwd: string, filePath: string | Promise<string>) =>
+  return (cwd: string, filePath: string | Promise<string>) => {
+    let progressToast: string | undefined;
+    const showProgress = () => {
+      progressToast = toastManager.add({
+        type: "loading",
+        title: m(msg("Downloading file…")),
+      });
+    };
+    // A file on this computer is usually done before a toast could be read.
+    const isLocal = environmentId === readHostEnvironmentId();
+    const timer = isLocal ? setTimeout(showProgress, 300) : undefined;
+    if (!isLocal) showProgress();
     void (async () => {
       const path = await filePath;
       const connection = readPreparedConnection(environmentId);
@@ -35,11 +47,17 @@ export function useFileDownload(environmentId: EnvironmentId | null) {
       const url = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
       if (!url) throw new Error(gt`The file could not be loaded. Try again.`);
       await downloadMedia(url, path.split(/[\\/]/).at(-1) || path);
-    })().catch((cause: unknown) =>
-      toastManager.add({
-        type: "error",
-        title: gt`Could not download file`,
-        description: thrownErrorMessage(cause, m) ?? gt`Please try again.`,
-      }),
-    );
+    })()
+      .catch((cause: unknown) =>
+        toastManager.add({
+          type: "error",
+          title: gt`Could not download file`,
+          description: thrownErrorMessage(cause, m) ?? gt`Please try again.`,
+        }),
+      )
+      .finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+        if (progressToast !== undefined) toastManager.close(progressToast);
+      });
+  };
 }

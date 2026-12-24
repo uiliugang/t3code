@@ -500,7 +500,7 @@ export function TrackerIssuesView({
       title={t("Issues unavailable")}
       error={t("Update this environment's T3 Code server to browse issues.")}
     />
-  ) : noneAnswered && list.isPending ? (
+  ) : noneAnswered && list.awaitingFirstAnswer ? (
     <PullRequestListGhost />
   ) : noneAnswered && list.error ? (
     <PullRequestsUnavailableState

@@ -27,6 +27,7 @@ import {
 import { ConnectionTransientError, RelayConnectionTarget } from "./model.ts";
 import { isHostCredentialRefusal, mapRemoteEnvironmentError } from "./errors.ts";
 import * as ConnectionResolver from "./resolver.ts";
+import { connectionRouteKind } from "./routes.ts";
 import {
   connectionRouteId,
   connectionRoutes,
@@ -90,6 +91,10 @@ const ROUTE_CHECK_TIMEOUT_MS = 2_500;
 // wait the full probe timeout for a LAN the device has already left. A route
 // that misses it connects over relay, then upgrades beside the live session.
 const ROUTE_CHECK_HEAD_START_MS = 500;
+// A reachable LAN answers about as soon as a farther route does, so once a
+// farther direct route has answered, a LAN still silent gets only this long,
+// even the one used last: a better-route check moves back to it if it answers.
+const NEARBY_ROUTE_GRACE_MS = 100;
 
 export interface ConnectionDriverOptions {
   /** Set for an explicit user retry, so a stale SSH unreachable breaker is skipped. */
@@ -179,6 +184,28 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
     routeOrder === "responsive"
       ? yield* Effect.forkChild(Effect.sleep(ROUTE_CHECK_HEAD_START_MS))
       : undefined;
+  const isNearby = routes.map((route) => {
+    const kind = connectionRouteKind(route);
+    return kind === "loopback" || kind === "lan";
+  });
+  const nearbyHeadStart =
+    headStart === undefined || !isNearby.includes(false)
+      ? headStart
+      : yield* Effect.raceAll(
+          checks
+            .filter(
+              (check, index): check is NonNullable<typeof check> =>
+                check !== undefined && !isNearby[index],
+            )
+            .map((check) =>
+              Fiber.join(check).pipe(Effect.filterOrFail((answer) => answer === "answered")),
+            ),
+        ).pipe(
+          Effect.andThen(Effect.sleep(NEARBY_ROUTE_GRACE_MS)),
+          Effect.catch(() => Effect.never),
+          Effect.raceFirst(Fiber.join(headStart)),
+          Effect.forkChild,
+        );
   const silent: Array<{ readonly route: ConnectionRoute; readonly index: number }> = [];
   const stillSilent: typeof silent = [];
   for (const [index, route] of routes.entries()) {
@@ -188,9 +215,10 @@ const connectOverRoutes = Effect.fn("ConnectionDriver.connectOverRoutes")(functi
       continue;
     }
     const checked = Fiber.join(checkFiber);
-    const check = yield* headStart === undefined
+    const patience = isNearby[index] ? nearbyHeadStart : headStart;
+    const check = yield* patience === undefined
       ? checked
-      : Effect.raceFirst(checked, Fiber.join(headStart).pipe(Effect.as<RouteCheck>("silent")));
+      : Effect.raceFirst(checked, Fiber.join(patience).pipe(Effect.as<RouteCheck>("silent")));
     if (check === "silent") {
       (headStart === undefined ? stillSilent : silent).push({ route, index });
       continue;

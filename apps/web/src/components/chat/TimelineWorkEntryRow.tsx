@@ -222,11 +222,7 @@ export function ThreadReadLabel({
     children: label.title,
   };
   const title = !linked ? (
-    <span
-      data-privacy="title"
-      className="min-w-0 overflow-clip text-ellipsis whitespace-nowrap"
-      dir={dir}
-    >
+    <span data-privacy="title" className="min-w-0 truncate" dir={dir}>
       {label.title}
     </span>
   ) : label.useLinkedRoute || links.has(label.environmentId) ? (
