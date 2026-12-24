@@ -2109,9 +2109,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
         const splitIndex =
           splitIndexValue !== undefined && CheckpointCaptureIndex.gitBool(splitIndexValue);
-        const verifiedIndexConfig = sparseCheckout
-          ? [...indexConfig, "-c", "index.sparse=true"]
-          : indexConfig;
         const verifiedPaths =
           indexPath !== undefined &&
           probe !== null &&
@@ -2416,7 +2413,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           }
         }
 
-        const stagingIndexConfig = reusedVerifiedIndex ? verifiedIndexConfig : indexConfig;
+        // Keep the repository's own index.sparse setting; forcing it on a full index in a partial
+        // clone triggers convert_to_sparse promisor fetches during git add.
         const publishObjects = fileSystem.readDirectory(privateObjects).pipe(
           Effect.flatMap((directories) =>
             Effect.forEach(
@@ -2522,7 +2520,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             operation,
             cwd: input.cwd,
             args: [
-              ...stagingIndexConfig,
+              ...indexConfig,
               ...durableWrite,
               // safecrlf=true refuses LF files under CRLF conversion; capture them as Git's default does.
               "-c",
@@ -2640,7 +2638,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const treeOid = (yield* execute({
           operation,
           cwd: input.cwd,
-          args: [...stagingIndexConfig, ...durableWrite, "write-tree"],
+          args: [...indexConfig, ...durableWrite, "write-tree"],
           env: commitEnv,
         })).stdout.trim();
         if (treeOid.length === 0) {

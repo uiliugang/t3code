@@ -237,7 +237,7 @@ export const make = Effect.gen(function* () {
     }),
   );
 
-  const refresh = Effect.fn("ModelManifest.refresh")(function* (
+  const refresh = Effect.fn("ModelManifest.refresh", { attributes: routineSpan })(function* (
     force = false,
     ttlMs = MANIFEST_TTL_MS,
   ) {

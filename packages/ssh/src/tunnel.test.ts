@@ -332,6 +332,7 @@ esac
   it.effect("replaces healthy tunnels only for explicit version updates", () => {
     let launches = 0;
     let closed = 0;
+    let stops = 0;
     const spawner = ChildProcessSpawner.make((command) =>
       Effect.gen(function* () {
         const args = commandArgs(command);
@@ -349,6 +350,8 @@ esac
             const chunks = yield* Stream.runCollect(stdin.stream);
             assert.isAbove(chunks.length, 0);
           }
+        } else if (args.includes("sh")) {
+          stops++;
         }
         return makeSuccessfulProcess('{"remotePort":3773,"serverKind":"managed"}\n');
       }),
@@ -376,7 +379,12 @@ esac
       assert.equal(closed, 1);
       yield* manager.ensureEnvironment(target);
       assert.equal(launches, 2);
+      yield* manager.closeTunnel(target);
+      assert.equal(closed, 2);
+      assert.equal(stops, 0);
+      assert.equal(launches, 2);
       yield* manager.disconnectEnvironment(target);
+      assert.equal(stops, 1);
       yield* manager.ensureEnvironment(target);
       assert.equal(launches, 3);
     }).pipe(Effect.provide(layer), Effect.scoped);
@@ -2491,7 +2499,7 @@ test ! -e "$PARTIAL"
         if (resumed) yield* manager.markTunnelsUnverified;
         const reconnect = yield* Effect.forkChild(manager.ensureEnvironment(result.success.target));
         yield* Deferred.await(reconnectProbed);
-        yield* TestClock.adjust(Duration.seconds(60));
+        yield* TestClock.adjust(serverGone ? Duration.millis(500) : Duration.seconds(60));
         const outcome = yield* Effect.raceFirst(
           Fiber.join(reconnect).pipe(Effect.map((environment) => environment.httpBaseUrl)),
           Deferred.await(forwardReplaced).pipe(Effect.as("replaced the forward")),

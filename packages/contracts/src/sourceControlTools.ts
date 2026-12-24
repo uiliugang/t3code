@@ -30,6 +30,7 @@ export const SourceControlTool = Schema.Struct({
   label: TrimmedNonEmptyString,
   status: Schema.Literals(["installed", "missing", "unknown"]),
   version: Schema.NullOr(Schema.String),
+  maxSupportedVersion: Schema.optionalKey(TrimmedNonEmptyString),
   executablePath: Schema.NullOr(Schema.String),
   command: Schema.NullOr(Schema.String),
   manualCommand: Schema.NullOr(Schema.String),

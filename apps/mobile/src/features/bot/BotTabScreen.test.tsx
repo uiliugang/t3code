@@ -762,11 +762,12 @@ it("stays on the open Bot environment when it reconnects or another host comes o
   ];
   renderScreenContent();
   expect(container.querySelector('[data-testid="appbar-title"]')?.textContent).toBe("七喜");
-  expect(
-    container
-      .querySelector('button[role="menuitemradio"][aria-label="Gmac Air"]')
-      ?.getAttribute("aria-checked"),
-  ).toBe("true");
+  const offlinePill = container.querySelector('[data-testid="appbar-pill-menu"]');
+  expect(offlinePill?.getAttribute("data-dot-tone")).toBe("offline");
+  expect(offlinePill?.getAttribute("aria-label")).toBe("Switch Bot machine, Gmac Air, offline");
+  const optionB = container.querySelector('button[role="menuitemradio"][aria-label="Gmac Air"]');
+  expect(optionB?.getAttribute("aria-checked")).toBe("true");
+  expect(optionB?.getAttribute("data-subtitle")).toBe("七喜 · Offline");
 });
 
 it("opens the online Bot from the tab when the remembered environment is offline", () => {
@@ -1071,6 +1072,8 @@ it("expands, centers, switches, handles hardware back, and resets on Android hea
   const envA = EnvironmentId.make("env:a");
   const envB = EnvironmentId.make("env:b");
   const envC = EnvironmentId.make("env:c");
+  const envD = EnvironmentId.make("env:d");
+  const envE = EnvironmentId.make("env:e");
   const items: ReadonlyArray<BotEnvironmentHeaderOption> = [
     {
       environmentId: envA,
@@ -1089,6 +1092,18 @@ it("expands, centers, switches, handles hardware back, and resets on Android hea
       label: "Cloud-VPS",
       botName: "Bot",
       status: { tone: "danger", pendingCount: 0 },
+    },
+    {
+      environmentId: envD,
+      label: "Idle-Box",
+      botName: "Bot",
+      status: { tone: "idle", pendingCount: 0 },
+    },
+    {
+      environmentId: envE,
+      label: "Offline-Box",
+      botName: "Bot",
+      status: { tone: "offline", pendingCount: 0 },
     },
   ];
   const onSelect = vi.fn();
@@ -1151,12 +1166,25 @@ it("expands, centers, switches, handles hardware back, and resets on Android hea
     'button[aria-label="Switch Bot machine, GM5pro, 2 pending and error elsewhere"]',
   );
   expect(collapsedTrigger).not.toBeNull();
+  expect(collapsedTrigger?.querySelector('[class*="bg-adaptive-sky-600-400"]')).not.toBeNull();
   expect(container.querySelector('[data-testid="android-menus"]')?.textContent).toBe("default");
   expect(mocks.backListeners.size).toBe(0);
 
   // Tap expands inline strip, swaps trailing controls to Close, registers hardware back, and scrolls active chip into view.
   act(() => collapsedTrigger!.click());
   expect(container.querySelector('[role="tablist"]')).not.toBeNull();
+  const idleTab = container.querySelector<HTMLButtonElement>(
+    'button[role="tab"][aria-label="Idle-Box"]',
+  );
+  expect(idleTab?.querySelector('[class*="rounded-full"][class*="size-1.5"]')).toBeNull();
+  const offlineTab = container.querySelector<HTMLButtonElement>(
+    'button[role="tab"][aria-label="Offline-Box, offline"]',
+  );
+  expect(offlineTab?.querySelector('[class*="bg-foreground/25"]')).not.toBeNull();
+  const workingTab = container.querySelector<HTMLButtonElement>(
+    'button[role="tab"][aria-label="GM5pro"]',
+  );
+  expect(workingTab?.querySelector('[class*="bg-adaptive-sky-600-400"]')).not.toBeNull();
   expect(container.querySelector('[data-testid="android-menus"]')?.textContent).toBe("0");
   expect(container.querySelector('button[aria-label="Collapse machine switcher"]')).not.toBeNull();
   expect(mocks.backListeners.size).toBe(1);

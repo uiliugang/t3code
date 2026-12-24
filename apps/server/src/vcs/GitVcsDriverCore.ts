@@ -6163,9 +6163,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return { commitSha, indexSyncFailed };
   });
 
+  // Shared helper inside pushCurrentBranch / recordPushedUpstream; the enclosing span covers it.
+  const readLocalCommitSha = Effect.fnUntraced(function* (cwd: string, rev: string) {
+    const result = yield* executeGit(
+      "GitVcsDriver.pushCurrentBranch.resolvePushedCommit",
+      cwd,
+      ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`],
+      { allowNonZeroExit: true },
+    );
+    if (result.exitCode !== 0) return null;
+    const sha = trimAsciiWhitespace(result.stdout);
+    return sha.length > 0 ? sha : null;
+  });
+
   // `push -u` exits 0 without the upstream when another writer holds the config lock.
   const recordPushedUpstream = Effect.fn("recordPushedUpstream")(
-    function* (cwd: string, branch: string, remoteName: string, publishBranch: string) {
+    function* (
+      cwd: string,
+      branch: string,
+      remoteName: string,
+      publishBranch: string,
+      source: string,
+      prePushCommitSha: string | null,
+    ) {
       // Without a prior upstream, Git ignores a merge ref with no remote, so losing the second
       // write leaves none rather than a wrong one.
       yield* writeConfigValue({
@@ -6187,11 +6207,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         return true;
       }
 
-      const mappedUpstream = yield* runGitStdout(
-        "GitVcsDriver.pushCurrentBranch.readUpstreamMapping",
-        cwd,
-        ["for-each-ref", "--format=%(upstream)", `refs/heads/${branch}`],
-      ).pipe(Effect.map((stdout) => stdout.trim()));
+      const readMappedUpstream = () =>
+        runGitStdout("GitVcsDriver.pushCurrentBranch.readUpstreamMapping", cwd, [
+          "for-each-ref",
+          "--format=%(upstream)",
+          `refs/heads/${branch}`,
+        ]).pipe(Effect.map((stdout) => stdout.trim()));
+
+      let mappedUpstream = yield* readMappedUpstream();
       if (mappedUpstream.length === 0) {
         // Use a glob refspec so subsequent remote fetches keep working after the branch is deleted.
         const fetchRefspec = `+refs/heads/${publishBranch}*:refs/remotes/${remoteName}/${publishBranch}*`;
@@ -6208,6 +6231,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ],
           { writesSharedConfig: true },
         );
+        mappedUpstream = yield* readMappedUpstream();
+      }
+      // When the pushed ref did not move during `git push`, update the mapped remote-tracking ref
+      // locally (matching native `git push` on wildcard fetch refspecs) instead of paying a second
+      // network `git fetch` round-trip.
+      if (mappedUpstream.startsWith("refs/remotes/") && prePushCommitSha !== null) {
+        const postPushCommitSha = yield* readLocalCommitSha(cwd, source);
+        if (postPushCommitSha === prePushCommitSha) {
+          const updated = yield* executeGit(
+            "GitVcsDriver.pushCurrentBranch.updateTrackingRef",
+            cwd,
+            ["update-ref", "-m", "update by push", "--", mappedUpstream, prePushCommitSha],
+            { allowNonZeroExit: true },
+          );
+          if (updated.exitCode === 0 && (yield* readCurrentUpstreamRef(cwd)) !== null) {
+            return true;
+          }
+        }
       }
       yield* runGit(
         "GitVcsDriver.pushCurrentBranch.fetchUpstream",
@@ -6446,6 +6487,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
     if (requestedRemoteName && !privateDestination) {
       const publishBranch = resolvePublishBranchName(branch, requestedRemoteName);
+      const prePushCommitSha = yield* readLocalCommitSha(cwd, source);
       yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
         cwd,
@@ -6456,7 +6498,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         status: "pushed" as const,
         branch,
         upstreamBranch: `${requestedRemoteName}/${publishBranch}`,
-        setUpstream: yield* recordPushedUpstream(cwd, branch, requestedRemoteName, publishBranch),
+        setUpstream: yield* recordPushedUpstream(
+          cwd,
+          branch,
+          requestedRemoteName,
+          publishBranch,
+          source,
+          prePushCommitSha,
+        ),
       };
     }
 
@@ -6566,6 +6615,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           });
         }
       }
+      const prePushCommitSha = yield* readLocalCommitSha(cwd, source);
       yield* executeGitWithStableDiagnostics(
         upstream
           ? "GitVcsDriver.pushCurrentBranch.pushOwnBranch"
@@ -6578,7 +6628,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         status: "pushed" as const,
         branch,
         upstreamBranch: `${remoteName}/${publishBranch}`,
-        setUpstream: yield* recordPushedUpstream(cwd, branch, remoteName, publishBranch),
+        setUpstream: yield* recordPushedUpstream(
+          cwd,
+          branch,
+          remoteName,
+          publishBranch,
+          source,
+          prePushCommitSha,
+        ),
       };
     }
 

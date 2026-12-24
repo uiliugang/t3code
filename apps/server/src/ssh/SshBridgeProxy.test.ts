@@ -25,12 +25,14 @@ import {
 import * as NetService from "@t3tools/shared/Net";
 import * as SshTunnel from "@t3tools/ssh/tunnel";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
 import {
   FetchHttpClient,
   HttpClient,
@@ -48,6 +50,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { isPeerRoute } from "../peer/noiseTrust.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerSshEnvironmentManager from "./ServerSshEnvironmentManager.ts";
 import * as SshBridgeProxy from "./SshBridgeProxy.ts";
@@ -66,7 +69,16 @@ const startMockRemoteServer = Effect.acquireRelease(
     const requests: Array<UpstreamRequestLog> = [];
     const pairingCalls: Array<Record<string, unknown>> = [];
     let hostTokenVersion = 1;
-    let rejectFirstHostToken: false | "auth" | "scope" = false;
+    let serverVersion = "0.1.14";
+    let grantedHostScope = "orchestration:read orchestration:operate access:write";
+    let rejectUnknownScopeWith400 = false;
+    let rejectFirstHostToken:
+      | false
+      | "auth"
+      | "scope"
+      | "bad_request_empty"
+      | "bad_request_invalid_scope"
+      | "bad_request_other" = false;
 
     const server = NodeHttp.createServer((req, res) => {
       const chunks: Array<Buffer> = [];
@@ -82,7 +94,7 @@ const startMockRemoteServer = Effect.acquireRelease(
               environmentId: REMOTE_ENV_ID,
               label: "Isolated Host B",
               platform: { os: "linux", arch: "x64", machine: "server" },
-              serverVersion: "0.1.14",
+              serverVersion,
               capabilities: {
                 repositoryIdentity: true,
                 peerLinks: true,
@@ -102,7 +114,7 @@ const startMockRemoteServer = Effect.acquireRelease(
               issued_token_type: AuthAccessTokenType,
               token_type: "Bearer",
               expires_in: 3600,
-              scope: "orchestration:read orchestration:operate access:write",
+              scope: grantedHostScope,
             }),
           );
           return;
@@ -134,7 +146,48 @@ const startMockRemoteServer = Effect.acquireRelease(
             );
             return;
           }
+          if (rejectFirstHostToken === "bad_request_empty") {
+            rejectFirstHostToken = false;
+            res.writeHead(400);
+            res.end();
+            return;
+          }
+          if (rejectFirstHostToken === "bad_request_invalid_scope") {
+            rejectFirstHostToken = false;
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                _tag: "EnvironmentRequestInvalidError",
+                code: "invalid_request",
+                reason: "invalid_scope",
+                traceId: "trace-invalid-scope-1",
+              }),
+            );
+            return;
+          }
+          if (rejectFirstHostToken === "bad_request_other") {
+            rejectFirstHostToken = false;
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                _tag: "EnvironmentRequestInvalidError",
+                code: "invalid_request",
+                reason: "session_key_required",
+                traceId: "trace-other-400",
+              }),
+            );
+            return;
+          }
           const payload = JSON.parse(rawBody) as Record<string, unknown>;
+          if (
+            rejectUnknownScopeWith400 &&
+            Array.isArray(payload.scopes) &&
+            payload.scopes.includes(AuthBrowserBridgeConnectScope)
+          ) {
+            res.writeHead(400);
+            res.end();
+            return;
+          }
           pairingCalls.push(payload);
           res.writeHead(200, { "content-type": "application/json" });
           res.end(
@@ -220,6 +273,27 @@ const startMockRemoteServer = Effect.acquireRelease(
     const wsConnections: Array<{ readonly url: string }> = [];
     server.on("upgrade", (req, socket, head) => {
       wsConnections.push({ url: req.url ?? "/" });
+      if (req.url?.startsWith("/api/preview/tunnel") && req.url.includes("port=55726")) {
+        const body = "Nothing accepted a connection on loopback port 55726.";
+        socket.end(
+          [
+            "HTTP/1.1 404 Not Found",
+            "Content-Type: text/plain; charset=utf-8",
+            "X-T3-Tunnel-Port-Refused: 1",
+            "Set-Cookie: b_ws_cookie=should_not_leak",
+            "Access-Control-Allow-Origin: https://evil.invalid",
+            `Content-Length: ${Buffer.byteLength(body)}`,
+            "Connection: close",
+            "",
+            body,
+          ].join("\r\n"),
+        );
+        return;
+      }
+      if (req.url?.startsWith("/api/preview/tunnel") && req.url.includes("port=55727")) {
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.on("message", (data) => {
           ws.send(`echo:${String(data)}`);
@@ -237,7 +311,22 @@ const startMockRemoteServer = Effect.acquireRelease(
       requests,
       pairingCalls,
       wsConnections,
-      setRejectFirstHostToken: (value: false | "auth" | "scope") => {
+      setServerVersion: (value: string, grantedScope?: string) => {
+        serverVersion = value;
+        if (grantedScope !== undefined) grantedHostScope = grantedScope;
+      },
+      setRejectUnknownScopeWith400: (value: boolean) => {
+        rejectUnknownScopeWith400 = value;
+      },
+      setRejectFirstHostToken: (
+        value:
+          | false
+          | "auth"
+          | "scope"
+          | "bad_request_empty"
+          | "bad_request_invalid_scope"
+          | "bad_request_other",
+      ) => {
         rejectFirstHostToken = value;
       },
       close: () =>
@@ -311,6 +400,7 @@ const makeHostALayer = (
         }),
       finishTunnelClaim: () => Effect.void,
       disconnectEnvironment: () => Effect.void,
+      closeTunnel: () => Effect.void,
       closeAllTunnels: Effect.void,
       markTunnelsUnverified: Effect.void,
     }),
@@ -553,6 +643,186 @@ it.live(
             AuthOrchestrationOperateScope,
           ]);
 
+          // Older Host B rejecting unknown scope literals at HttpApi schema decode (empty 400)
+          // or with EnvironmentRequestInvalidError(invalid_scope) re-bootstraps, caches granted
+          // scopes for the host version, and narrows subsequent pairings without extra SSH runs.
+          mockRemote.setServerVersion("0.1.15");
+          mockRemote.setRejectUnknownScopeWith400(true);
+          const tokenCallsBeforeEmpty400 = mockRemote.requests.filter(
+            (req) => req.url === "/oauth/token",
+          ).length;
+          const narrowedAfterEmpty400 = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.strictEqual(narrowedAfterEmpty400.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+          ]);
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeEmpty400 + 1,
+          );
+
+          // Second pairing to the same older Host B reuses cached host scopes with zero new /oauth/token calls.
+          const secondNarrowed = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Tablet D",
+          });
+          assert.strictEqual(secondNarrowed.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+          ]);
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeEmpty400 + 1,
+          );
+          mockRemote.setRejectUnknownScopeWith400(false);
+
+          // Empty intersection against cached scopes falls back to bootstrapHostSession() once
+          // before failing, and recovers if Host B now grants the requested scope on the same version.
+          const emptyIntersectionError = yield* Effect.flip(
+            manager.mintBridgeClientPairing({
+              bridgeId: added.id,
+              callerScopes: [AuthBrowserBridgeConnectScope],
+              clientLabel: "Bridge Only",
+            }),
+          );
+          assert.strictEqual(emptyIntersectionError.reason, "pairing_failed");
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeEmpty400 + 2,
+          );
+          mockRemote.setServerVersion(
+            "0.1.15",
+            "orchestration:read orchestration:operate access:write browser-bridge:connect",
+          );
+          const recoveredEmptyIntersection = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [AuthBrowserBridgeConnectScope],
+            clientLabel: "Bridge Only",
+          });
+          assert.strictEqual(recoveredEmptyIntersection.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthBrowserBridgeConnectScope,
+          ]);
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeEmpty400 + 3,
+          );
+
+          // Version bump invalidates cached host scopes so JSON 400 invalid_scope also triggers re-bootstrap.
+          mockRemote.setServerVersion(
+            "0.1.16",
+            "orchestration:read orchestration:operate access:write",
+          );
+          mockRemote.setRejectFirstHostToken("bad_request_invalid_scope");
+          const narrowedAfterInvalidScope = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.strictEqual(narrowedAfterInvalidScope.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+          ]);
+
+          // Explicit disconnect and targetVersion reconnect both clear cached host scopes even when
+          // serverVersion does not change.
+          yield* manager.disconnect(added.id);
+          const afterDisconnect = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.strictEqual(afterDisconnect.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthBrowserBridgeConnectScope,
+          ]);
+
+          mockRemote.setRejectFirstHostToken("scope");
+          yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+          ]);
+
+          yield* manager.connect({ id: added.id, targetVersion: "0.1.16" });
+          const afterTargetVersionReconnect = yield* manager.mintBridgeClientPairing({
+            bridgeId: added.id,
+            callerScopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthBrowserBridgeConnectScope,
+            ],
+            clientLabel: "Phone C",
+          });
+          assert.strictEqual(afterTargetVersionReconnect.environmentId, REMOTE_ENV_ID);
+          assert.deepStrictEqual(mockRemote.pairingCalls.at(-1)?.scopes, [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthBrowserBridgeConnectScope,
+          ]);
+
+          // Non-scope 400 rejections and 400 on peer-link pairings fail without redundant re-bootstrap.
+          mockRemote.setServerVersion("0.1.17");
+          const tokenCallsBeforeOther400 = mockRemote.requests.filter(
+            (req) => req.url === "/oauth/token",
+          ).length;
+          mockRemote.setRejectFirstHostToken("bad_request_other");
+          const other400Exit = yield* manager
+            .mintBridgeClientPairing({
+              bridgeId: added.id,
+              callerScopes: [AuthOrchestrationReadScope],
+              clientLabel: "Phone C",
+            })
+            .pipe(Effect.exit);
+          assert.strictEqual(Exit.isFailure(other400Exit), true);
+          mockRemote.setRejectFirstHostToken("bad_request_empty");
+          const peer400Exit = yield* manager
+            .mintBridgePeerPairing({
+              bridgeId: added.id,
+              access: "auto",
+              includeBridgeToken: false,
+            })
+            .pipe(Effect.exit);
+          assert.strictEqual(Exit.isFailure(peer400Exit), true);
+          assert.strictEqual(
+            mockRemote.requests.filter((req) => req.url === "/oauth/token").length,
+            tokenCallsBeforeOther400,
+          );
+
           const peerMcpRes = yield* send(`${buildSshBridgePathPrefix(added.id)}/mcp`, {
             method: "POST",
             headers: {
@@ -712,6 +982,96 @@ it.live(
           assert.strictEqual(mockRemote.wsConnections.at(-1)?.url, "/ws/voice?wsTicket=voice-b");
           voiceWs.close();
 
+          // Verify upstream HTTP rejection during WebSocket upgrade (e.g. /api/preview/tunnel
+          // returning 404 + x-t3-tunnel-port-refused) forwards status/headers/body, strips
+          // unsafe headers, and keeps the healthy SSH tunnel cached without invalidating it.
+          const ensureCallsBeforeWsReject = ensureCalls.length;
+          const rejectedResponse = yield* Effect.promise(
+            () =>
+              new Promise<{
+                readonly statusCode: number | undefined;
+                readonly headers: Readonly<
+                  Record<string, string | ReadonlyArray<string> | undefined>
+                >;
+                readonly body: string;
+              }>((resolve, reject) => {
+                const probeWs = new NodeWS.WebSocket(
+                  `ws://127.0.0.1:${address.port}${buildSshBridgePathPrefix(added.id)}/api/preview/tunnel?wsTicket=b-ticket&port=55726&${SSH_BRIDGE_TICKET_QUERY_PARAM}=${encodeURIComponent(voiceTickets.apiTicket)}`,
+                );
+                probeWs.on("unexpected-response", (_req, res) => {
+                  const chunks: Array<Buffer> = [];
+                  res.on("data", (chunk: Buffer) => chunks.push(chunk));
+                  res.once("end", () => {
+                    probeWs.terminate();
+                    resolve({
+                      statusCode: res.statusCode,
+                      headers: res.headers,
+                      body: Buffer.concat(chunks).toString("utf8"),
+                    });
+                  });
+                });
+                probeWs.on("open", () => {
+                  probeWs.terminate();
+                  reject(new Error("Expected HTTP 404 rejection instead of WebSocket upgrade"));
+                });
+                probeWs.on("error", reject);
+              }),
+          );
+          assert.strictEqual(rejectedResponse.statusCode, 404);
+          assert.strictEqual(rejectedResponse.headers["x-t3-tunnel-port-refused"], "1");
+          assert.strictEqual(rejectedResponse.headers["set-cookie"], undefined);
+          assert.strictEqual(rejectedResponse.headers["access-control-allow-origin"], undefined);
+          assert.strictEqual(
+            rejectedResponse.body,
+            "Nothing accepted a connection on loopback port 55726.",
+          );
+          const afterWsRejectRes = yield* send(
+            `${buildSshBridgePathPrefix(added.id)}/api/auth/session`,
+            {
+              headers: { [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${voiceTickets.apiTicket}` },
+            },
+          );
+          assert.strictEqual(afterWsRejectRes.status, 200);
+          assert.strictEqual(ensureCalls.length, ensureCallsBeforeWsReject);
+
+          // True upstream transport drop (no HTTP response) still returns 502 and invalidates the tunnel.
+          const transportDropRes = yield* Effect.promise(
+            () =>
+              new Promise<{ readonly statusCode: number | undefined; readonly body: string }>(
+                (resolve, reject) => {
+                  const probeWs = new NodeWS.WebSocket(
+                    `ws://127.0.0.1:${address.port}${buildSshBridgePathPrefix(added.id)}/api/preview/tunnel?wsTicket=b-ticket&port=55727&${SSH_BRIDGE_TICKET_QUERY_PARAM}=${encodeURIComponent(voiceTickets.apiTicket)}`,
+                  );
+                  probeWs.on("unexpected-response", (_req, res) => {
+                    const chunks: Array<Buffer> = [];
+                    res.on("data", (chunk: Buffer) => chunks.push(chunk));
+                    res.once("end", () => {
+                      probeWs.terminate();
+                      resolve({
+                        statusCode: res.statusCode,
+                        body: Buffer.concat(chunks).toString("utf8"),
+                      });
+                    });
+                  });
+                  probeWs.on("open", () => {
+                    probeWs.terminate();
+                    reject(new Error("Expected HTTP 502 on upstream transport drop"));
+                  });
+                  probeWs.on("error", reject);
+                },
+              ),
+          );
+          assert.strictEqual(transportDropRes.statusCode, 502);
+          assert.include(transportDropRes.body, "ssh_bridge_upstream_unavailable");
+          const afterTransportDropRes = yield* send(
+            `${buildSshBridgePathPrefix(added.id)}/api/auth/session`,
+            {
+              headers: { [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${voiceTickets.apiTicket}` },
+            },
+          );
+          assert.strictEqual(afterTransportDropRes.status, 200);
+          assert.strictEqual(ensureCalls.length, ensureCallsBeforeWsReject + 1);
+
           assert.strictEqual(Option.isSome(yield* manager.get(added.id)), true);
         }).pipe(Effect.provide(layer));
       }),
@@ -842,6 +1202,246 @@ it.live(
           const cancelled = yield* Fiber.join(blockedWakeup).pipe(Effect.flip);
           assert.strictEqual(cancelled.reason, "bridge_disabled");
         }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
+it.effect(
+  "persists explicit connect intent, skips keep-alive idle sweep, closes idle on-demand tunnels without stopping remote servers, and restores only desired_connected hosts after activation",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const mockRemote = yield* startMockRemoteServer;
+        const layerBase = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          FetchHttpClient.layer,
+          NetService.layer,
+        );
+        const layerConfig = ServerConfig.layerTest(process.cwd(), {
+          prefix: "ssh-restore-test-",
+        });
+        const sharedStorage = yield* Layer.build(
+          Layer.mergeAll(
+            SqlitePersistence.layerMemory,
+            ServerSecretStore.layer.pipe(Layer.provide(layerConfig), Layer.provide(layerBase)),
+          ),
+        );
+        const layerSharedStorage = Layer.succeedContext(sharedStorage);
+        const layerPolicy = ManagedPolicy.layerTest();
+        const layerSettings = ServerSettings.layer.pipe(
+          Layer.provide(layerPolicy),
+          Layer.provide(layerSharedStorage),
+          Layer.provide(layerConfig),
+          Layer.provide(layerBase),
+        );
+        const layerEnv = ServerEnvironment.layer.pipe(
+          Layer.provide(layerSettings),
+          Layer.provide(layerSharedStorage),
+          Layer.provide(layerConfig),
+          Layer.provide(layerBase),
+        );
+
+        const buildManagerLayer = (input: {
+          readonly ensureCalls: Array<string>;
+          readonly closeTunnelCalls: Array<string>;
+          readonly disconnectCalls: Array<string>;
+          readonly onEnsure?: (alias: string) => Effect.Effect<void>;
+          readonly activation: Effect.Effect<void>;
+        }) =>
+          ServerSshEnvironmentManager.layerWithTunnelManager.pipe(
+            Layer.provide(
+              Layer.succeed(
+                SshTunnel.SshEnvironmentManager,
+                SshTunnel.SshEnvironmentManager.of({
+                  ensureEnvironment: (target) =>
+                    Effect.gen(function* () {
+                      input.ensureCalls.push(target.alias);
+                      if (input.onEnsure !== undefined) {
+                        yield* input.onEnsure(target.alias);
+                      }
+                      return {
+                        target,
+                        remotePort: mockRemote.port,
+                        httpBaseUrl: mockRemote.httpBaseUrl,
+                        wsBaseUrl: mockRemote.wsBaseUrl,
+                        pairingToken: null,
+                        remoteServerKind: "managed" as const,
+                      };
+                    }),
+                  finishTunnelClaim: () => Effect.void,
+                  disconnectEnvironment: (target) =>
+                    Effect.sync(() => {
+                      input.disconnectCalls.push(target.alias);
+                    }),
+                  closeTunnel: (target) =>
+                    Effect.sync(() => {
+                      input.closeTunnelCalls.push(target.alias);
+                    }),
+                  closeAllTunnels: Effect.void,
+                  markTunnelsUnverified: Effect.void,
+                }),
+              ),
+            ),
+            Layer.provide(layerEnv),
+            Layer.provide(layerSharedStorage),
+            Layer.provide(layerConfig),
+            Layer.provide(layerBase),
+            Layer.provide(Layer.succeed(ServerActivation, input.activation)),
+          );
+
+        // First server run: connect one host explicitly, wake one on demand, disconnect one.
+        const run1Ensure: Array<string> = [];
+        const run1CloseTunnel: Array<string> = [];
+        const run1Disconnect: Array<string> = [];
+        const run1Activation = yield* Deferred.make<void>();
+        yield* Deferred.succeed(run1Activation, undefined);
+
+        const { connectedId, bridgeOnlyId, disconnectedId, oneshotPasswordId } =
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+              const connected = yield* manager.add({
+                target: { alias: "connected-b", hostname: "10.0.1.1", username: "dev", port: 22 },
+                label: "Connected B",
+                bridgeEnabled: true,
+              });
+              const bridgeOnly = yield* manager.add({
+                target: { alias: "bridge-only-b", hostname: "10.0.1.2", username: "dev", port: 22 },
+                label: "Bridge Only B",
+                bridgeEnabled: true,
+              });
+              const disconnected = yield* manager.add({
+                target: {
+                  alias: "disconnected-b",
+                  hostname: "10.0.1.3",
+                  username: "dev",
+                  port: 22,
+                },
+                label: "Disconnected B",
+                bridgeEnabled: true,
+              });
+              const oneshotPassword = yield* manager.add({
+                target: { alias: "oneshot-pw-b", hostname: "10.0.1.4", username: "dev", port: 22 },
+                label: "One-shot Password B",
+                bridgeEnabled: true,
+                password: "ephemeral-password",
+                savePassword: false,
+                connectNow: true,
+              });
+
+              yield* manager.connect({ id: connected.id });
+              yield* manager.ensureBridgeUpstream(bridgeOnly.id);
+              yield* manager.connect({ id: disconnected.id });
+              yield* manager.disconnect(disconnected.id);
+
+              // Advance past the 15-minute idle grace period.
+              yield* TestClock.adjust(Duration.minutes(16));
+
+              const listed = yield* manager.list;
+              const byId = new Map(listed.map((item) => [item.id, item]));
+              assert.strictEqual(byId.get(connected.id)?.status, "connected");
+              assert.strictEqual(byId.get(oneshotPassword.id)?.status, "connected");
+              assert.strictEqual(byId.get(bridgeOnly.id)?.status, "idle");
+              assert.strictEqual(byId.get(disconnected.id)?.status, "idle");
+              // Idle sweep closes only the on-demand local tunnel and never stops the remote server.
+              assert.deepStrictEqual(run1CloseTunnel, ["bridge-only-b"]);
+              assert.deepStrictEqual(run1Disconnect, ["disconnected-b"]);
+
+              return {
+                connectedId: connected.id,
+                bridgeOnlyId: bridgeOnly.id,
+                disconnectedId: disconnected.id,
+                oneshotPasswordId: oneshotPassword.id,
+              };
+            }).pipe(
+              Effect.provide(
+                buildManagerLayer({
+                  ensureCalls: run1Ensure,
+                  closeTunnelCalls: run1CloseTunnel,
+                  disconnectCalls: run1Disconnect,
+                  activation: Deferred.await(run1Activation),
+                }),
+              ),
+            ),
+          );
+
+        // Simulated restart against the same DB: stays parked before activation, then restores only connected-b.
+        const run2Ensure: Array<string> = [];
+        const run2CloseTunnel: Array<string> = [];
+        const run2Disconnect: Array<string> = [];
+        const run2Activation = yield* Deferred.make<void>();
+        const restored = yield* Deferred.make<void>();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+            yield* Effect.yieldNow;
+            assert.deepStrictEqual(run2Ensure, []);
+
+            yield* Deferred.succeed(run2Activation, undefined);
+            yield* Deferred.await(restored);
+            // Serializes behind the in-flight startup restore lock without triggering a second ensure.
+            yield* manager.ensureBridgeUpstream(connectedId);
+
+            const listed = yield* manager.list;
+            const byId = new Map(listed.map((item) => [item.id, item]));
+            assert.strictEqual(byId.get(connectedId)?.status, "connected");
+            assert.strictEqual(byId.get(oneshotPasswordId)?.status, "idle");
+            assert.strictEqual(byId.get(oneshotPasswordId)?.lastError, null);
+            assert.strictEqual(byId.get(bridgeOnlyId)?.status, "idle");
+            assert.strictEqual(byId.get(disconnectedId)?.status, "idle");
+            assert.deepStrictEqual(run2Ensure, ["connected-b"]);
+          }).pipe(
+            Effect.provide(
+              buildManagerLayer({
+                ensureCalls: run2Ensure,
+                closeTunnelCalls: run2CloseTunnel,
+                disconnectCalls: run2Disconnect,
+                activation: Deferred.await(run2Activation),
+                onEnsure: (alias) =>
+                  alias === "connected-b"
+                    ? Deferred.succeed(restored, undefined).pipe(Effect.asVoid)
+                    : Effect.void,
+              }),
+            ),
+          ),
+        );
+
+        // Simulated restart where `disconnect` cancels a blocked startup restore immediately.
+        const run3Ensure: Array<string> = [];
+        const run3CloseTunnel: Array<string> = [];
+        const run3Disconnect: Array<string> = [];
+        const run3Activation = yield* Deferred.make<void>();
+        const run3RestoreStarted = yield* Deferred.make<void>();
+        const run3RestoreGate = yield* Deferred.make<void>();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+            yield* Deferred.succeed(run3Activation, undefined);
+            yield* Deferred.await(run3RestoreStarted);
+
+            // Must complete without unblocking `run3RestoreGate`.
+            yield* manager.disconnect(connectedId);
+            assert.deepStrictEqual(run3Disconnect, ["connected-b"]);
+            const listed = yield* manager.list;
+            assert.strictEqual(listed.find((item) => item.id === connectedId)?.status, "idle");
+          }).pipe(
+            Effect.provide(
+              buildManagerLayer({
+                ensureCalls: run3Ensure,
+                closeTunnelCalls: run3CloseTunnel,
+                disconnectCalls: run3Disconnect,
+                activation: Deferred.await(run3Activation),
+                onEnsure: () =>
+                  Deferred.succeed(run3RestoreStarted, undefined).pipe(
+                    Effect.andThen(Deferred.await(run3RestoreGate)),
+                  ),
+              }),
+            ),
+          ),
+        );
       }),
     ),
 );

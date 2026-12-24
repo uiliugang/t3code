@@ -355,7 +355,7 @@ it.effect("accepts a late native suggestion and interrupts the pending fallback"
         Stream.fromEffect(
           Effect.gen(function* () {
             yield* Deferred.succeed(started, undefined);
-            yield* Effect.sleep("7 seconds");
+            yield* Effect.sleep("3 seconds");
             return { runId: sourceRunId, text: "late" };
           }),
         ),
@@ -364,9 +364,106 @@ it.effect("accepts a late native suggestion and interrupts the pending fallback"
       const service = yield* ThreadPrediction.ThreadPrediction;
       const pending = yield* Effect.forkChild(service.predict(fallbackInput));
       yield* Deferred.await(started);
-      yield* TestClock.adjust("7 seconds");
+      yield* TestClock.adjust("3 seconds");
       assert.deepEqual(yield* Fiber.join(pending), { sourceRunId, text: "late" });
       assert.isTrue(yield* Deferred.isDone(stopped));
+    }).pipe(Effect.provide(testLayer));
+  }),
+);
+
+it.effect("returns null when native is silent and the fallback model has no text", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const stopped = yield* Deferred.make<void>();
+    let calls = 0;
+    const testLayer = layer(
+      makeShell,
+      () =>
+        Effect.sync(() => {
+          calls++;
+          return { text: "" };
+        }),
+      { enabled: true, source: "native" },
+      () =>
+        Stream.fromEffect(Deferred.succeed(started, undefined)).pipe(
+          Stream.flatMap(() =>
+            Stream.fromEffect(
+              Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))),
+            ),
+          ),
+        ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadPrediction.ThreadPrediction;
+      const pending = yield* Effect.forkChild(service.predict(fallbackInput));
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("1500 millis");
+      assert.deepEqual(yield* Fiber.join(pending), { sourceRunId, text: null });
+      assert.equal(calls, 1);
+      assert.isTrue(yield* Deferred.isDone(stopped));
+    }).pipe(Effect.provide(testLayer));
+  }),
+);
+
+it.effect("times out the fallback model instead of hanging on a silent native stream", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const stopped = yield* Deferred.make<void>();
+    const modelStarted = yield* Deferred.make<void>();
+    const testLayer = layer(
+      makeShell,
+      () => Deferred.succeed(modelStarted, undefined).pipe(Effect.andThen(Effect.never)),
+      { enabled: true, source: "native" },
+      () =>
+        Stream.fromEffect(Deferred.succeed(started, undefined)).pipe(
+          Stream.flatMap(() =>
+            Stream.fromEffect(
+              Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))),
+            ),
+          ),
+        ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadPrediction.ThreadPrediction;
+      const pending = yield* service
+        .predict(fallbackInput)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("1500 millis");
+      assert.isTrue(yield* Deferred.isDone(modelStarted));
+      yield* TestClock.adjust("4 seconds");
+      assert.deepEqual(yield* Fiber.join(pending), { sourceRunId, text: null });
+      assert.isTrue(yield* Deferred.isDone(stopped));
+    }).pipe(Effect.provide(testLayer));
+  }),
+);
+
+it.effect("waits for the fallback model when native ends without a suggestion", () =>
+  Effect.gen(function* () {
+    const modelStarted = yield* Deferred.make<void>();
+    const testLayer = layer(
+      makeShell,
+      () =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(modelStarted, undefined);
+          yield* Effect.sleep("3 seconds");
+          return { text: "model" };
+        }),
+      { enabled: true, source: "native" },
+      () =>
+        Stream.fromEffect(
+          Effect.sleep("2 seconds").pipe(
+            Effect.as({ runId: RunId.make("previous-run"), text: "stale" }),
+          ),
+        ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadPrediction.ThreadPrediction;
+      const pending = yield* Effect.forkChild(service.predict(fallbackInput));
+      yield* TestClock.adjust("1500 millis");
+      assert.isTrue(yield* Deferred.isDone(modelStarted));
+      yield* TestClock.adjust("3 seconds");
+      assert.deepEqual(yield* Fiber.join(pending), { sourceRunId, text: "model" });
     }).pipe(Effect.provide(testLayer));
   }),
 );

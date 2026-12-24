@@ -2,6 +2,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -166,6 +167,9 @@ function harness(input: {
   readonly resolved?: string;
   readonly gitFailure?: unknown;
   readonly originUrls?: string;
+  readonly beforeProcessRun?: (
+    args: SourceControlHost.SourceControlProcessInput,
+  ) => Effect.Effect<void>;
 }) {
   const git: Array<readonly [string, unknown]> = [];
   const graphqlCalls: Array<GraphQlCall> = [];
@@ -207,8 +211,11 @@ function harness(input: {
     git: hostGit,
     process: {
       run: (args) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           processCalls.push(args);
+          if (input.beforeProcessRun !== undefined) {
+            yield* input.beforeProcessRun(args);
+          }
           return args.args[0] === "remote"
             ? processOutput(input.remotes)
             : processOutput(input.resolved ?? "", input.resolved ? 0 : 1);
@@ -740,6 +747,25 @@ describe("GitHubSourceControlProvider writes", () => {
           url: "https://github.com/acme/web/pull/42",
           baseRefName: "main",
           headRefName: "feature/perf",
+        });
+
+        response = restResponse(
+          {
+            number: 42,
+            title: "Add optimization",
+            html_url: "https://github.com/acme/web/pull/42",
+            base: { ref: "main", repo: { default_branch: "main" } },
+            head: { ref: "feature/perf" },
+          },
+          201,
+        );
+        assert.deepStrictEqual(yield* gh.createChangeRequest(createInput), {
+          number: 42,
+          title: "Add optimization",
+          url: "https://github.com/acme/web/pull/42",
+          baseRefName: "main",
+          headRefName: "feature/perf",
+          baseDefaultBranch: "main",
         });
 
         for (const incomplete of [
@@ -1376,6 +1402,92 @@ it.effect(
       );
       assert.strictEqual(createsSpan?.attributes.get("t3.trace.routine"), true);
       assert.isUndefined(resolveSpan?.attributes.get("t3.trace.routine"));
+    }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+  },
+);
+
+it.effect("reads git remotes and gh-resolved config concurrently", () =>
+  Effect.gen(function* () {
+    const remoteStarted = yield* Deferred.make<void>();
+    const configStarted = yield* Deferred.make<void>();
+    const { layer } = harness({
+      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      beforeProcessRun: (args) =>
+        args.args[0] === "remote"
+          ? Deferred.succeed(remoteStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(configStarted)),
+            )
+          : Deferred.succeed(configStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(remoteStarted)),
+            ),
+    });
+
+    yield* Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      const context = githubContext("github.com");
+      assert.strictEqual(
+        yield* gh.createsChangeRequestsIn!({ cwd: "/repo", context, repository: "acme/web" }),
+        true,
+      );
+    }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
+  }),
+);
+
+it.effect(
+  "coalesces and briefly caches git remote reads for background listChangeRequests while keeping interactive and createsChangeRequestsIn fresh",
+  () => {
+    const { layer, processCalls } = harness({
+      remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
+      graphql: () => ({ pullRequests: { nodes: [] } }),
+    });
+
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      const context = githubContext("github.com");
+
+      const batch = yield* Effect.all(
+        [
+          gh.listChangeRequests({ cwd: "/repo", headSelector: "feat-a", state: "all", context }),
+          gh.listChangeRequests({ cwd: "/repo", headSelector: "feat-b", state: "all", context }),
+          gh.listChangeRequests({ cwd: "/repo", headSelector: "feat-c", state: "all", context }),
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("500 millis");
+      yield* Fiber.join(batch);
+      // One remote -v and one gh-resolved config read shared across all three concurrent lookups.
+      assert.lengthOf(processCalls, 2);
+
+      // A follow-up background lookup within the 5s window reuses the cached remote config.
+      const followUp = yield* gh
+        .listChangeRequests({ cwd: "/repo", headSelector: "feat-d", state: "all", context })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("500 millis");
+      yield* Fiber.join(followUp);
+      assert.lengthOf(processCalls, 2);
+
+      // Interactive lookups and createsChangeRequestsIn always read fresh git remotes.
+      const interactive = yield* gh
+        .listChangeRequests({ cwd: "/repo", headSelector: "feat-e", state: "all", context })
+        .pipe(Effect.provideService(SourceControlRateLimit.Interactive, true), Effect.forkChild);
+      yield* TestClock.adjust("50 millis");
+      yield* Fiber.join(interactive);
+      assert.lengthOf(processCalls, 4);
+
+      assert.strictEqual(
+        yield* gh.createsChangeRequestsIn!({ cwd: "/repo", context, repository: "acme/web" }),
+        true,
+      );
+      assert.lengthOf(processCalls, 6);
+
+      // After TTL expiry, a background lookup probes git remotes again.
+      yield* TestClock.adjust("6 seconds");
+      const expired = yield* gh
+        .listChangeRequests({ cwd: "/repo", headSelector: "feat-f", state: "all", context })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("500 millis");
+      yield* Fiber.join(expired);
+      assert.lengthOf(processCalls, 8);
     }).pipe(Effect.provide(layer), Effect.provideService(HostProcess.Environment, {}));
   },
 );

@@ -52,6 +52,7 @@ const fakeRepository = (
   stacks: Array<{ number: number; layers: Array<number> }>,
 ) => {
   const posts: Array<{ readonly path: string; readonly body: unknown }> = [];
+  const gets: Array<string> = [];
   const toPull = (pr: FakePullRequest) => ({
     number: pr.number,
     head: { ref: pr.head },
@@ -102,6 +103,7 @@ const fakeRepository = (
           ? (JSON.parse(new TextDecoder().decode(request.body.body)) as unknown)
           : undefined;
       if (request.method === "POST") posts.push({ path, body });
+      else gets.push(path);
       return HttpClientResponse.fromWeb(
         request,
         new Response(JSON.stringify(answer(path, body)), {
@@ -115,7 +117,7 @@ const fakeRepository = (
     Layer.provideMerge(GitHubQuota.layer),
     Layer.provideMerge(SourceControlRateLimit.layer),
   );
-  return { layer, posts, stacks };
+  return { layer, posts, gets, stacks };
 };
 
 const link = (number: number, repository: ReturnType<typeof fakeRepository>) =>
@@ -161,5 +163,34 @@ it.effect("refuses to branch a stack whose layer below already has one above it"
     const error = yield* Effect.flip(link(4, repository));
     expect(error._tag).toBe("GitHubStackBranchedError");
     expect(repository.posts).toEqual([]);
+  }),
+);
+
+it.effect("uses newly created PR metadata to skip redundant stack and pull lookups", () =>
+  Effect.gen(function* () {
+    const onDefault = fakeRepository(chain, []);
+    const defaultResult = yield* linkGitHubPullRequestStack({
+      repository: "acme/app",
+      host: "github.com",
+      number: 1,
+      created: { headRefName: "one", baseRefName: "main", baseDefaultBranch: "main" },
+    }).pipe(Effect.provide(onDefault.layer));
+    expect(defaultResult).toBeNull();
+    expect(onDefault.gets).toEqual([]);
+    expect(onDefault.posts).toEqual([]);
+
+    const stacked = fakeRepository(chain, [{ number: 7, layers: [1, 2] }]);
+    const stackedResult = yield* linkGitHubPullRequestStack({
+      repository: "acme/app",
+      host: "github.com",
+      number: 3,
+      created: { headRefName: "three", baseRefName: "two", baseDefaultBranch: "main" },
+    }).pipe(Effect.provide(stacked.layer));
+    expect(stackedResult?.layers.map((layer) => layer.number)).toEqual([1, 2, 3]);
+    expect(stacked.gets).not.toContain("repos/acme/app/stacks?pull_request=3");
+    expect(stacked.gets).not.toContain("repos/acme/app/pulls/3");
+    expect(stacked.posts).toEqual([
+      { path: "repos/acme/app/stacks/7/add", body: { pull_requests: [3] } },
+    ]);
   }),
 );

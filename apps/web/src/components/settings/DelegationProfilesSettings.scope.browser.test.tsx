@@ -15,10 +15,13 @@ import {
   persistClientSettingsPatch,
 } from "../../hooks/useSettings";
 import { initializeI18n } from "../../i18n/initializeI18n";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { buildSidebarProjectSnapshots } from "../../sidebarProjectGrouping";
 import type { EnvironmentPresentation } from "../../state/environments";
 import type { Project } from "../../types";
 import { ToastProvider } from "../ui/toast";
+import { pendingScopedWritesAtom } from "./scopedSettings";
+import { useHasMeituanIntegrationEnvironment } from "./useAvailableSettingsSearchItems";
 
 const environmentId = EnvironmentId.make("agents-scope-env");
 const config = Schema.decodeSync(ServerConfig)({
@@ -226,4 +229,121 @@ it("keeps subagent display settings editable when the environment is offline or 
     await page.getByRole("option", { name: "Main view", exact: true }).click();
     await vi.waitFor(() => expect(getClientSettings().sideThreadOpenTarget).toBe("main"));
   }
+});
+
+it("gates Meituan navigation by the active connected settings scope and pending writes", async () => {
+  const remoteId = EnvironmentId.make("remote-meituan-env");
+  const offlineId = EnvironmentId.make("offline-meituan-env");
+  const withMeituan = (
+    id: EnvironmentId,
+    label: string,
+    phase: "connected" | "offline",
+    enabled: boolean,
+  ): EnvironmentPresentation => ({
+    ...connectedEnvironment,
+    environmentId: id,
+    label,
+    connection: { phase, error: null, traceId: null },
+    serverConfig: {
+      ...config,
+      environment: { ...config.environment, environmentId: id, label },
+      settings: { ...config.settings, meituanIntegrationEnabled: enabled },
+    },
+  });
+
+  const localDisabled = withMeituan(environmentId, "Desk", "connected", false);
+  const remoteEnabled = withMeituan(remoteId, "Remote", "connected", true);
+  const offlineEnabled = withMeituan(offlineId, "Offline", "offline", true);
+  state.environments = [localDisabled, remoteEnabled, offlineEnabled];
+  const Probe = () => (
+    <output data-testid="meituan-nav">
+      {useHasMeituanIntegrationEnvironment() ? "enabled" : "hidden"}
+    </output>
+  );
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <SettingsScopeProvider search={{ machine: environmentId }} onChange={() => {}}>
+        <Probe />
+      </SettingsScopeProvider>
+    </AppAtomRegistryProvider>,
+    { router: "/settings/labs" },
+  );
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("hidden");
+
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <SettingsScopeProvider search={{ machine: offlineId }} onChange={() => {}}>
+        <Probe />
+      </SettingsScopeProvider>
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("hidden");
+
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <SettingsScopeProvider search={{ machine: remoteId }} onChange={() => {}}>
+        <Probe />
+      </SettingsScopeProvider>
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("enabled");
+
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <SettingsScopeProvider
+        deviceOnly
+        singleEnvironment
+        search={{ machine: remoteId, project: "removed-project" }}
+        onChange={() => {}}
+      >
+        <Probe />
+      </SettingsScopeProvider>
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("enabled");
+
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <SettingsScopeProvider deviceOnly search={{ project: group!.projectKey }} onChange={() => {}}>
+        <Probe />
+      </SettingsScopeProvider>
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("hidden");
+
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <SettingsScopeProvider search={{ machine: environmentId }} onChange={() => {}}>
+        <Probe />
+      </SettingsScopeProvider>
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("hidden");
+
+  const save = {};
+  using _pending = {
+    [Symbol.dispose]: () => appAtomRegistry.set(pendingScopedWritesAtom, []),
+  };
+  appAtomRegistry.set(pendingScopedWritesAtom, [
+    { save, environmentId, patch: { meituanIntegrationEnabled: true } },
+  ]);
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("enabled");
+  appAtomRegistry.set(pendingScopedWritesAtom, []);
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("hidden");
+
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <Probe />
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("enabled");
+
+  state.environments = [localDisabled, offlineEnabled];
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <Probe />
+    </AppAtomRegistryProvider>,
+  );
+  await expect.element(screen.getByTestId("meituan-nav")).toHaveTextContent("hidden");
 });

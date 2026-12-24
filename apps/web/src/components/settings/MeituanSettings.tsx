@@ -5,6 +5,7 @@ import {
   shouldDiscoverMeituanProjectSources,
   toolSubscriptionsFor,
 } from "@t3tools/client-runtime/meituanSettings";
+import { sourceControlToolCompatibilityHint } from "@t3tools/client-runtime/state/source-control";
 import {
   isMeituanServiceEnabled,
   type EnvironmentId,
@@ -955,32 +956,40 @@ function EnvironmentMeituanSettings({
             ) : null
           }
         >
-          {visibleTools.map((tool) => (
-            <div
-              key={tool.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-3 py-3.5 sm:px-4"
-            >
-              <div>
-                <p className="text-sm font-medium">{tool.label}</p>
-                <p className="mt-0.5 font-mono text-xs text-muted-foreground">
-                  {tool.id === "meituan" ? "code-cli" : tool.id}
-                  {" · "}
-                  {tool.version ?? t(tool.status === "missing" ? "Not installed" : "Unknown")}
-                </p>
-                <SourceControlToolStatus tool={tool} />
+          {visibleTools.map((tool) => {
+            const compatibilityHint = sourceControlToolCompatibilityHint(tool, t);
+            return (
+              <div
+                key={tool.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-3 py-3.5 sm:px-4"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium">{tool.label}</p>
+                  <p className="mt-0.5 font-mono text-xs text-muted-foreground">
+                    {tool.id === "meituan" ? "code-cli" : tool.id}
+                    {" · "}
+                    {tool.version ?? t(tool.status === "missing" ? "Not installed" : "Unknown")}
+                  </p>
+                  {compatibilityHint ? (
+                    <p className="mt-1 text-xs leading-normal text-muted-foreground">
+                      {compatibilityHint}
+                    </p>
+                  ) : null}
+                  <SourceControlToolStatus tool={tool} />
+                </div>
+                <SourceControlToolControls
+                  tool={tool}
+                  environmentId={environmentId}
+                  environmentLabel={label}
+                  busy={availableTools.some(
+                    (entry) => entry.phase === "running" || entry.phase === "verifying",
+                  )}
+                  showLabel
+                  oneClick
+                />
               </div>
-              <SourceControlToolControls
-                tool={tool}
-                environmentId={environmentId}
-                environmentLabel={label}
-                busy={availableTools.some(
-                  (entry) => entry.phase === "running" || entry.phase === "verifying",
-                )}
-                showLabel
-                oneClick
-              />
-            </div>
-          ))}
+            );
+          })}
         </SettingsSection>
       ) : null}
       {codeEnabled ? (

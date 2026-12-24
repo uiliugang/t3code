@@ -514,7 +514,16 @@ const decodeCreatedPullRequest = Schema.decodeUnknownOption(
       number: PositiveInt,
       html_url: TrimmedNonEmptyString,
       title: TrimmedNonEmptyString,
-      base: Schema.Struct({ ref: GitRefName }),
+      base: Schema.Struct({
+        ref: GitRefName,
+        repo: Schema.optional(
+          Schema.NullOr(
+            Schema.Struct({
+              default_branch: Schema.optional(Schema.NullOr(GitRefName)),
+            }),
+          ),
+        ),
+      }),
       head: Schema.Struct({ ref: GitRefName }),
     }),
   ),
@@ -585,6 +594,8 @@ const GRAPHQL_STATES: Record<
 };
 const REPOSITORY_ID_TTL = Duration.minutes(10);
 const REPOSITORY_ID_FAILURE_TTL = Duration.seconds(30);
+const REMOTE_CONFIG_CACHE_CAPACITY = 512;
+const REMOTE_CONFIG_CACHE_TTL = Duration.seconds(5);
 
 /** 50 lookups keeps responses near 0.5s at the same one-point cost as 100. */
 const HEAD_LOOKUPS_PER_DOCUMENT = 50;
@@ -682,23 +693,40 @@ export const make = Effect.gen(function* () {
       ...(options?.routine === true ? { routine: true } : {}),
     });
 
-  const readRemotes = (cwd: string, options?: { readonly routine?: boolean }) =>
-    Effect.all([
-      gitRead(cwd, ["remote", "-v"], options),
-      gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"], options),
-    ]).pipe(
+  const readRemotesRaw = (cwd: string, options?: { readonly routine?: boolean }) =>
+    Effect.all(
+      [
+        gitRead(cwd, ["remote", "-v"], options),
+        gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"], options),
+      ],
+      { concurrency: 2 },
+    ).pipe(
       Effect.orElseSucceed(() => [null, null] as const),
       Effect.map(([remotes, resolved]) => ({
         remotes: remotes?.exitCode === 0 ? remotes.stdout : "",
         resolved: resolved?.exitCode === 0 ? resolved.stdout : "",
+        cacheable:
+          remotes !== null && remotes.exitCode === 0 && resolved !== null && resolved.exitCode <= 1,
       })),
     );
+
+  const remoteConfigCache = yield* Cache.makeWith((cwd: string) => readRemotesRaw(cwd), {
+    capacity: REMOTE_CONFIG_CACHE_CAPACITY,
+    timeToLive: (exit) =>
+      Exit.isSuccess(exit) && exit.value.cacheable ? REMOTE_CONFIG_CACHE_TTL : Duration.zero,
+  });
+
+  const readRemotes = (
+    cwd: string,
+    options?: { readonly routine?: boolean; readonly cache?: boolean },
+  ) => (options?.cache === true ? Cache.get(remoteConfigCache, cwd) : readRemotesRaw(cwd, options));
 
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
     function* (input: {
       readonly cwd: string;
       readonly host?: string | undefined;
       readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
+      readonly cacheRemotes?: boolean | undefined;
     }) {
       const envRepository = environment.GH_REPO?.trim();
       const hostHint = input.host ?? contextHost(input.context);
@@ -708,7 +736,7 @@ export const make = Effect.gen(function* () {
         if (locator !== null) return locator;
       }
       const { host, locator } = resolveGitHubRepository({
-        ...(yield* readRemotes(input.cwd)),
+        ...(yield* readRemotes(input.cwd, { cache: input.cacheRemotes === true })),
         hostHint,
         defaultHost,
       });
@@ -795,7 +823,7 @@ export const make = Effect.gen(function* () {
     const locator =
       staticLocator !== undefined
         ? staticLocator
-        : yield* resolveRepository(input).pipe(
+        : yield* resolveRepository({ ...input, cacheRemotes: !input.allowReserve }).pipe(
             Effect.map((base) =>
               input.repository === undefined
                 ? base
@@ -1417,6 +1445,9 @@ export const make = Effect.gen(function* () {
             url: created.html_url,
             baseRefName: created.base.ref,
             headRefName: created.head.ref,
+            ...(typeof created.base.repo?.default_branch === "string"
+              ? { baseDefaultBranch: created.base.repo.default_branch }
+              : {}),
           }),
         });
       },

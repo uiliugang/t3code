@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
+import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
+import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -34,6 +36,7 @@ import {
   unknownRecord,
   type AcpRuntimePolicy,
 } from "@t3tools/provider-acp/server/clientPolicy";
+import { ANTIGRAVITY_NO_AVAILABLE_MODELS_REASON } from "@t3tools/provider-core/server/failure";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
@@ -320,12 +323,45 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
     readonly runtime: Pick<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
       "getConfigOptions" | "setModel" | "setConfigOption"
-    >;
+    > & {
+      readonly configOptionChanges?: AcpSessionRuntime.AcpSessionRuntime["Service"]["configOptionChanges"];
+    };
     readonly model: string | null | undefined;
     readonly defaultModel?: string | undefined;
     readonly mapError: (cause: EffectAcpErrors.AcpError) => E;
+    readonly emptyModelsWaitTimeout?: Duration.Input;
   }): Effect.fn.Return<string | undefined, E> {
-    const configOptions = yield* input.runtime.getConfigOptions;
+    const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
+    let configOptions = yield* input.runtime.getConfigOptions;
+    if (
+      (explicit || Boolean(input.defaultModel)) &&
+      antigravityModelOptions(configOptions).length === 0 &&
+      input.runtime.configOptionChanges !== undefined
+    ) {
+      const changes = input.runtime.configOptionChanges;
+      configOptions = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const queue = yield* Queue.unbounded<
+            ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
+            Cause.Done
+          >();
+          // Subscribe before re-reading the options so a change between the first read and
+          // the subscription is not dropped.
+          yield* Effect.forkScoped(Stream.runIntoQueue(changes, queue), {
+            startImmediately: true,
+          });
+          const rechecked = yield* input.runtime.getConfigOptions;
+          if (antigravityModelOptions(rechecked).length > 0) return rechecked;
+          const recovered = yield* Stream.fromQueue(queue).pipe(
+            Stream.filter((options) => antigravityModelOptions(options).length > 0),
+            Stream.runHead,
+            Effect.timeoutOption(input.emptyModelsWaitTimeout ?? "2 seconds"),
+            Effect.map(Option.flatten),
+          );
+          return Option.isSome(recovered) ? recovered.value : rechecked;
+        }),
+      );
+    }
     const modelConfig = configOptions.find((option) => option.id === "model");
     const current = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
     const resolved = resolveAntigravityModel({
@@ -333,7 +369,6 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       model: input.model,
       defaultModel: input.defaultModel,
     });
-    const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
     if (resolved === undefined || (!explicit && resolved === current)) return current;
     const listed = antigravityModelOptions(configOptions).map((option) => option.value);
     if (listed.length === 0) {
@@ -341,6 +376,7 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
         input.mapError(
           EffectAcpErrors.AcpRequestError.internalError(
             "Antigravity did not report any available models for this session. Check your connection and try again.",
+            { reason: ANTIGRAVITY_NO_AVAILABLE_MODELS_REASON },
           ),
         ),
       );

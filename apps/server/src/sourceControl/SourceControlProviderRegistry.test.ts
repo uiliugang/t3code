@@ -706,6 +706,71 @@ it.effect("bounds each provider discovery probe so one stalled CLI does not hold
   }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
 );
 
+it.effect("honors a provider's declared probeTimeoutMs instead of cutting off at 5 seconds", () =>
+  Effect.gen(function* () {
+    const registry = yield* makeRegistry({
+      remotes: [],
+      settings: {
+        getSettings: Effect.succeed({
+          ...DEFAULT_SERVER_SETTINGS,
+          meituanIntegrationEnabled: true,
+          meituanSourceControlEnabled: true,
+        }),
+      },
+      discovery: [
+        {
+          type: "managed-cli",
+          kind: kind("meituan"),
+          label: "Meituan Code",
+          installHint: "Install code-cli.",
+          probeTimeoutMs: 15_000,
+          probe: () =>
+            Effect.sleep("8 seconds").pipe(
+              Effect.as({
+                kind: kind("meituan"),
+                label: "Meituan Code",
+                status: "available" as const,
+                version: Option.some("0.1.27"),
+                installHint: "Install code-cli.",
+                detail: Option.none<string>(),
+                auth: {
+                  status: "authenticated" as const,
+                  account: Option.some("alice"),
+                  host: Option.some("git.sankuai.com"),
+                  detail: Option.none<string>(),
+                },
+              }),
+            ),
+          refineUnknownRemote: () => Effect.succeed(null),
+        },
+        {
+          type: "managed-cli",
+          kind: kind("github"),
+          label: "GitHub",
+          installHint: "Install GitHub.",
+          probeTimeoutMs: 15_000,
+          probe: () => Effect.never,
+          refineUnknownRemote: () => Effect.succeed(null),
+        },
+      ],
+    });
+    const discovering = yield* registry.discover.pipe(Effect.forkChild);
+    yield* TestClock.adjust("5 seconds");
+    yield* TestClock.adjust("3 seconds");
+    yield* TestClock.adjust("7 seconds");
+    const items = yield* Fiber.join(discovering);
+    const meituan = items.find((item) => item.kind === kind("meituan"));
+    assert.strictEqual(meituan?.status, "available");
+    assert.strictEqual(meituan?.auth.status, "authenticated");
+    const github = items.find((item) => item.kind === kind("github"));
+    assert.strictEqual(github?.status, "missing");
+    assert.match(
+      Option.getOrElse(github?.detail ?? Option.none<string>(), () => ""),
+      /timed out/i,
+    );
+  }).pipe(Effect.provideService(SpawnExecutableResolution, onPath)),
+);
+
 it.effect("answers discovery without waiting on a hosting API that stalls", () =>
   Effect.gen(function* () {
     const registry = yield* makeRegistry({

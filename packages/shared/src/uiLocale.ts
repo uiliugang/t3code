@@ -1197,6 +1197,7 @@ const zhCN: Readonly<Record<string, string>> = {
     "无法发现此仓库的需求来源，请检查仓库的需求关联，或在需求设置中手动配置来源。",
   "Could not access issues on this environment. Check the connection or try again.":
     "无法读取此环境的需求，请检查连接或重试。",
+  "Select a work item subtype.": "请选择工作项子类型。",
   "Add device host": "添加设备主机",
   "Edit device host": "编辑设备主机",
   "{tool}: {version}. Show details": "{tool}：{version}。显示详情",
@@ -2116,6 +2117,8 @@ const zhCN: Readonly<Record<string, string>> = {
   "Enhanced dumbo-web card support": "增强 dumbo-web 卡片识别",
   "Could not apply the dumbo-web card enhancement. Listening with the original CLI.":
     "未能应用 dumbo-web 卡片增强，已使用原版 CLI 继续监听。",
+  "Card enhancement supports up to {version}; upgrading further may break enhanced card recognition.":
+    "卡片增强最高支持 {version}，继续升级 dumbo-web CLI 可能不兼容卡片增强识别。",
   "DaXiang login required": "需要登录大象",
   "Connecting to DaXiang": "正在连接大象",
   "Listening for approval links": "正在监听审批链接",

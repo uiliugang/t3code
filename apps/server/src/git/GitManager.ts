@@ -221,6 +221,8 @@ export interface GitCreatePullRequestResult {
   readonly number?: number;
   readonly baseBranch: string;
   readonly headBranch: string;
+  /** Default branch reported by the forge when creating the pull request, when available. */
+  readonly baseDefaultBranch?: string;
   readonly title: string;
   /** False when labels were asked for and could not be added; the pull request is open anyway. */
   readonly labelsAdded?: boolean;
@@ -438,6 +440,7 @@ interface SharedPrLookupGitReads {
   readonly configValues: Map<string, RememberedPrLookupValue>;
   readonly remoteUrls: Map<string, RememberedPrLookupValue>;
   readonly remoteTrackingRemotesByBranch: Map<string, ReadonlyArray<string>>;
+  readonly targetsRemotes: Map<string, boolean>;
 }
 
 const prLookupGitReads = Context.Reference<SharedPrLookupGitReads | null>(
@@ -2164,6 +2167,7 @@ export const make = Effect.gen(function* () {
         configValues: handoff?.configValues ?? new Map(),
         remoteUrls: handoff?.remoteUrls ?? new Map(),
         remoteTrackingRemotesByBranch: new Map(),
+        targetsRemotes: new Map(),
       };
       return effect.pipe(
         Effect.provideService(prLookupGitReads, shared),
@@ -2175,6 +2179,7 @@ export const make = Effect.gen(function* () {
             shared.configValues.clear();
             shared.remoteUrls.clear();
             shared.remoteTrackingRemotesByBranch.clear();
+            shared.targetsRemotes.clear();
           }),
         ),
       );
@@ -2197,10 +2202,11 @@ export const make = Effect.gen(function* () {
       isActivePrLookupGitReads(shared, cwd) ? effect : withRecentLocalStatusGitReads(effect, cwd),
     );
   // Closed PR results can settle threads or remove worktrees; confirm fresh git state before
-  // persisting, and before acting when a caller skipped confirmation (`confirmTerminal: false`).
-  // Cleanup holds a permit for the whole lookup. Background sweeps take one per local
-  // read or unbatched request so a GitHub batch can collect more than four heads.
+  // persisting or acting after `confirmTerminal: false`. Cleanup holds a permit for the whole
+  // lookup; background sweeps separate local git reads from unbatched forge requests so slow CLI
+  // calls cannot starve git reads or keep batched GitHub GraphQL lookups from reaching the batch.
   const branchPrLookups = yield* Semaphore.make(4);
+  const backgroundPrLookupGitReads = yield* Semaphore.make(4);
   const withCleanupPermit = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
     Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
       background ? lookup : branchPrLookups.withPermit(lookup),
@@ -2208,6 +2214,10 @@ export const make = Effect.gen(function* () {
   const withBackgroundPermit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
       background ? branchPrLookups.withPermit(read) : read,
+    );
+  const withBackgroundGitReadPermit = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(GitVcsDriver.BackgroundGitWork, (background) =>
+      background ? backgroundPrLookupGitReads.withPermit(read) : read,
     );
   const prLookupGitStateByKey = new Map<string, RememberedPrLookupValue>();
   const inFlightPrLookupGitStateByKey = new Map<
@@ -2265,8 +2275,8 @@ export const make = Effect.gen(function* () {
       }
       if (!fresh) {
         const background = yield* GitVcsDriver.BackgroundGitWork;
-        // Partition flights by permit lane so withCleanupPermit holders never await a background
-        // fiber blocked on branchPrLookups.
+        // Partition flights by permit lane so foreground lookups never await a background fiber
+        // throttled on backgroundPrLookupGitReads.
         const flightKey = `${entryKey}\u0000${epoch}\u0000${background ? "1" : "0"}`;
         const outcome = yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
@@ -2280,7 +2290,7 @@ export const make = Effect.gen(function* () {
             const flight = Deferred.makeUnsafe<Option.Option<RememberedPrLookupValue>>();
             inFlightPrLookupGitStateByKey.set(flightKey, flight);
             let completedEntry: Option.Option<RememberedPrLookupValue> = Option.none();
-            const entry = yield* restore(withBackgroundPermit(read)).pipe(
+            const entry = yield* restore(withBackgroundGitReadPermit(read)).pipe(
               Effect.map((loaded): RememberedPrLookupValue => ({ readAtMs: now, value: loaded })),
               Effect.tap((loaded) =>
                 Effect.sync(() => {
@@ -2314,7 +2324,7 @@ export const make = Effect.gen(function* () {
         }
         continue;
       }
-      const value = yield* withBackgroundPermit(read);
+      const value = yield* withBackgroundGitReadPermit(read);
       const loaded: RememberedPrLookupValue = { readAtMs: now, value };
       storeRememberedPrLookupGitState(entryKey, cwd, epoch, loaded.readAtMs, loaded.value);
       return loaded;
@@ -3000,11 +3010,45 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => null));
     const createsChangeRequestsIn = handle?.provider.createsChangeRequestsIn;
     if (createsChangeRequestsIn === undefined) return true;
-    return yield* createsChangeRequestsIn({
+    const resolvedContext = handle?.context ?? context;
+    const probe = createsChangeRequestsIn({
       cwd,
-      context: handle?.context ?? context,
+      context: resolvedContext,
       repository: remote.repositoryNameWithOwner,
-    });
+    }).pipe(Effect.map((targets) => (targets ? "1" : "0")));
+    const shared = yield* prLookupGitReads;
+    const targetsKey = [
+      "targetsRemote",
+      resolvedContext.provider.kind,
+      resolvedContext.provider.baseUrl,
+      remoteName,
+      remote.remoteUrl,
+      remote.repositoryNameWithOwner ?? "",
+    ].join("\u0000");
+    const activeShared = isActivePrLookupGitReads(shared, cwd) ? shared : null;
+    if (activeShared !== null && !activeShared.queriedProvider) {
+      const memoized = activeShared.targetsRemotes.get(targetsKey);
+      if (memoized !== undefined) return memoized;
+    }
+    if (canReuseRememberedPrLookupGitState(shared, cwd)) {
+      const targets = (yield* rememberPrLookupGitState(cwd, targetsKey, false, probe)) !== "0";
+      if (activeShared !== null && isActivePrLookupGitReads(activeShared, cwd)) {
+        activeShared.targetsRemotes.set(targetsKey, targets);
+      }
+      return targets;
+    }
+    const readAtMs = yield* Clock.currentTimeMillis;
+    const result = yield* probe;
+    const entryKey = `${cwd}\u0000${targetsKey}`;
+    const cached = prLookupGitStateByKey.get(entryKey);
+    if (cached !== undefined && cached.readAtMs <= readAtMs && cached.value !== result) {
+      prLookupGitStateByKey.delete(entryKey);
+    }
+    const targets = result !== "0";
+    if (activeShared !== null && isActivePrLookupGitReads(activeShared, cwd)) {
+      activeShared.targetsRemotes.set(targetsKey, targets);
+    }
+    return targets;
   });
 
   const resolveHostingProvider = Effect.fn("resolveHostingProvider", { attributes: routineSpan })(
@@ -3041,6 +3085,7 @@ export const make = Effect.gen(function* () {
         configValues: new Map(),
         remoteUrls: new Map(),
         remoteTrackingRemotesByBranch: new Map(),
+        targetsRemotes: new Map(),
       };
       // One config read answers both the branch's remote and that remote's URL.
       const preload = Effect.gen(function* () {
@@ -3074,6 +3119,7 @@ export const make = Effect.gen(function* () {
           Effect.sync(() => {
             reads.open = false;
             reads.remoteTrackingRemotesByBranch.clear();
+            reads.targetsRemotes.clear();
             localStatusGitReads.delete(cwd);
             if (localStatusGitReads.size >= STATUS_RESULT_CACHE_CAPACITY) {
               const oldestCwd = localStatusGitReads.keys().next().value;
@@ -4488,6 +4534,9 @@ export const make = Effect.gen(function* () {
       number: created.number,
       baseBranch: created.baseRefName,
       headBranch: created.headRefName,
+      ...(createdDirectly?.baseDefaultBranch !== undefined
+        ? { baseDefaultBranch: createdDirectly.baseDefaultBranch }
+        : {}),
       title: created.title,
     };
   });
@@ -4583,7 +4632,10 @@ export const make = Effect.gen(function* () {
         `${definition.label} has no private ${terms.plural}. Nothing was pushed. Leave out private to open a public one.`,
       );
     }
-    const status = yield* gitCore.statusDetails(cwd, { includeNumstat: false });
+    const status = yield* gitCore.statusDetailsRemote(cwd, {
+      refreshUpstream: false,
+      includeAheadOfDefault: false,
+    });
     const branch = status.branch;
     yield* requireHeadBranch(input, branch);
     if (!branch) {
@@ -4734,6 +4786,9 @@ export const make = Effect.gen(function* () {
         ...(created ? { url: created.url, number: created.number } : {}),
         baseBranch: created?.baseRefName ?? baseBranch,
         headBranch: created?.headRefName ?? branch,
+        ...(createdDirectly?.baseDefaultBranch !== undefined
+          ? { baseDefaultBranch: createdDirectly.baseDefaultBranch }
+          : {}),
         title: created?.title ?? input.title,
       },
     };
@@ -4749,7 +4804,7 @@ export const make = Effect.gen(function* () {
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
-    const status = yield* gitCore.statusDetails(input.cwd, { includeNumstat: false });
+    const status = yield* gitCore.statusDetailsRemote(input.cwd, { includeAheadOfDefault: false });
     yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
     if (needsPush && status.branch) {

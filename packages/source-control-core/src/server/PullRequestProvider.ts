@@ -502,11 +502,13 @@ export interface PullRequestProviderApi {
   /**
    * For a provider that holds change request reads of its own: called when the service drops its
    * reads, so a refresh or a finished turn reaches the host. No scope forgets everything; a scope
-   * without a number forgets the repository's change requests.
+   * without a number forgets the repository's change requests; `preserveAuth` drops change request
+   * reads while keeping cached authentication probes.
    */
   readonly forgetChangeRequestReads?: (scope?: {
-    readonly repository: string;
+    readonly repository?: string;
     readonly number?: number;
+    readonly preserveAuth?: boolean;
   }) => Effect.Effect<void>;
 
   readonly getChangeRequestPreview?: (
@@ -542,7 +544,15 @@ export interface PullRequestProviderApi {
    * Null when nothing sits below it to stack on, or the host has no native stacks.
    */
   readonly linkChangeRequestStack?: (
-    input: ProviderRepositoryRef & { readonly number: number },
+    input: ProviderRepositoryRef & {
+      readonly number: number;
+      /** Metadata returned when the caller just created this change request. */
+      readonly created?: {
+        readonly headRefName: string;
+        readonly baseRefName: string;
+        readonly baseDefaultBranch: string;
+      };
+    },
   ) => Effect.Effect<ProviderChangeRequestStack | null, PullRequestProviderError>;
 
   /** Conversation readers only use remarks and threads. Hosts may omit timeline metadata. */

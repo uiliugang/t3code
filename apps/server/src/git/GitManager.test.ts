@@ -2322,37 +2322,18 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         ]);
 
         // Expire the 5s localStatusGitReads handoff while keeping the 5m prLookupGitStateByKey
-        // entries warm, so bgLookup actually blocks on branchPrLookups for remoteUrl\0origin.
+        // entries warm, so bgLookup must re-read remoteUrl\0origin via backgroundPrLookupGitReads.
         yield* TestClock.adjust("6 seconds");
 
-        // bgLookup blocks on branchPrLookups as the background flight leader for remoteUrl\0origin
-        // while fgFibers hold all four permits.
-        const bgBlockedOnRemoteUrl = yield* Deferred.make<void>();
-        let enteredIdentity = false;
-        const bgTracer = Tracer.make({
-          span: (options) => {
-            if (options.name === "resolvePrLookupRepositoryIdentity") {
-              enteredIdentity = true;
-            } else if (enteredIdentity && options.name === "GitManager.rememberPrLookupGitState") {
-              Deferred.doneUnsafe(bgBlockedOnRemoteUrl, Effect.void);
-            }
-            return new Tracer.NativeSpan(options);
-          },
-        });
+        // bgLookup completes its local git identity check without deadlocking or stalling behind
+        // the four foreground branchPrLookups permit holders.
         const bgLookup = yield* manager
           .branchPullRequest({ cwd, branch: "feature/cached-bg" }, { confirmTerminal: false })
-          .pipe(
-            Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
-            Effect.withTracer(bgTracer),
-            Effect.forkChild,
-          );
-        yield* Deferred.await(bgBlockedOnRemoteUrl);
-        yield* Effect.yieldNow;
-        expect(bgLookup.pollUnsafe()).toBeUndefined();
+          .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
+        expect((yield* Fiber.join(bgLookup))?.number).toBe(600);
 
         yield* Deferred.succeed(releaseFirst, undefined);
         expect((yield* Fiber.join(fgFibers[0]!))?.number).toBe(601);
-        expect((yield* Fiber.join(bgLookup))?.number).toBe(600);
 
         yield* Deferred.succeed(releaseRest, undefined);
         const restNumbers = yield* Effect.forEach(fgFibers.slice(1), (fiber) =>
@@ -2362,9 +2343,80 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
+  it.effect(
+    "unbatched background provider lookups do not block local git reads or batched lookups",
+    () =>
+      Effect.gen(function* () {
+        const unbatchedRepo = yield* makeTempDir("t3code-git-manager-unbatched-");
+        yield* initRepo(unbatchedRepo);
+        yield* runGit(unbatchedRepo, ["remote", "add", "origin", "git@github.com:owner/slow.git"]);
+        const unbatchedBranches = ["slow/1", "slow/2", "slow/3", "slow/4"] as const;
+        for (const branch of unbatchedBranches) {
+          yield* runGit(unbatchedRepo, ["update-ref", `refs/remotes/origin/${branch}`, "HEAD"]);
+        }
+
+        const batchedRepo = yield* makeTempDir("t3code-git-manager-batched-");
+        yield* initRepo(batchedRepo);
+        yield* runGit(batchedRepo, ["remote", "add", "origin", "git@github.com:owner/fast.git"]);
+        const batchedBranch = "batched/fast-1";
+        yield* runGit(batchedRepo, ["update-ref", `refs/remotes/origin/${batchedBranch}`, "HEAD"]);
+
+        const unbatchedStarted = yield* Queue.unbounded<string>();
+        const releaseUnbatched = yield* Deferred.make<void>();
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            headBranchProbe: ({ headSelectors }) => ({
+              headSelectors: headSelectors.filter((selector) => !selector.includes(":")),
+              limit: 100,
+              batches: headSelectors.some((selector) => selector.startsWith("batched/")),
+            }),
+            prListGate: (head) =>
+              head.startsWith("slow/")
+                ? Queue.offer(unbatchedStarted, head).pipe(
+                    Effect.andThen(Deferred.await(releaseUnbatched)),
+                  )
+                : Effect.void,
+            prListByHeadSelector: {
+              [batchedBranch]: [
+                {
+                  number: 700,
+                  title: "Batched PR",
+                  url: "https://github.com/owner/fast/pull/700",
+                  baseRefName: "main",
+                  headRefName: batchedBranch,
+                  state: "open",
+                  updatedAt: "2026-04-06T12:00:00Z",
+                },
+              ],
+            },
+          },
+        });
+
+        const slowSweep = yield* Effect.forEach(
+          unbatchedBranches,
+          (branch) => manager.branchPullRequest({ cwd: unbatchedRepo, branch }),
+          { concurrency: "unbounded" },
+        ).pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
+        expect((yield* Queue.takeN(unbatchedStarted, unbatchedBranches.length)).toSorted()).toEqual(
+          [...unbatchedBranches],
+        );
+
+        // All four branchPrLookups permits are held by slow unbatched provider requests, yet a
+        // cold-cache batched repository completes its local git reads and resolves immediately.
+        const fastPr = yield* manager
+          .branchPullRequest({ cwd: batchedRepo, branch: batchedBranch })
+          .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true));
+        expect(fastPr?.number).toBe(700);
+
+        yield* Deferred.succeed(releaseUnbatched, undefined);
+        yield* Fiber.join(slowSweep);
+      }),
+  );
+
   function makeRepointedLookup(
     prListGate?: FakeProviderScenario["prListGate"],
     defaultBranchRead?: Deferred.Deferred<void>,
+    gitSpawnGate?: NonNullable<Parameters<typeof makeManager>[0]>["gitSpawnGate"],
   ) {
     return Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");
@@ -2381,6 +2433,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       );
       const { manager, providerCalls } = yield* makeManager({
         ...(defaultBranchRead && { defaultBranchRead }),
+        ...(gitSpawnGate && { gitSpawnGate }),
         providerScenario: {
           ...(prListGate && { prListGate }),
           prListSequence: [
@@ -2429,18 +2482,20 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     Effect.gen(function* () {
       const started = yield* Queue.unbounded<string>();
       const releaseStatus = yield* Deferred.make<void>();
-      const blockers = ["a", "b", "c", "d"];
       const defaultBranchRead = yield* Deferred.make<void>();
+      let blockOriginCheck = false;
+      const originCheckReached = yield* Deferred.make<void>();
+      const releaseOriginCheck = yield* Deferred.make<void>();
       const { cwd, branch, manager, repoint } = yield* makeRepointedLookup(
-        (head) =>
-          Queue.offer(started, head).pipe(
-            Effect.andThen(blockers.includes(head) ? Effect.never : Deferred.await(releaseStatus)),
-          ),
+        (head) => Queue.offer(started, head).pipe(Effect.andThen(Deferred.await(releaseStatus))),
         defaultBranchRead,
+        {
+          matches: (args) => blockOriginCheck && args.includes("remote.origin.url"),
+          reached: originCheckReached,
+          release: releaseOriginCheck,
+          beforeSpawn: true,
+        },
       );
-      for (const name of blockers) {
-        yield* runGit(cwd, ["update-ref", `refs/remotes/origin/${name}`, "HEAD"]);
-      }
       // Discovery reuses local status's URL and waits for the pending host response.
       yield* manager.localStatus({ cwd });
       const status = yield* manager
@@ -2453,19 +2508,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         .branchPullRequest({ cwd, branch }, { confirmTerminal: false })
         .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
       yield* Deferred.await(defaultBranchRead);
-      const held = yield* Effect.forEach(
-        blockers,
-        (other) => manager.branchPullRequest({ cwd, branch: other }),
-        { concurrency: "unbounded" },
-      ).pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.forkChild);
-      expect((yield* Queue.takeN(started, blockers.length)).toSorted()).toEqual(blockers);
+      blockOriginCheck = true;
       yield* Deferred.succeed(releaseStatus, undefined);
       expect((yield* Fiber.join(status))?.pr?.number).toBe(219);
+      yield* Deferred.await(originCheckReached);
       yield* repoint;
-      // Four unbatched calls still hold all permits, including the one needed to verify origin.
+      // The origin verification read is still paused before spawning git.
       expect(lookup.pollUnsafe()).toBeUndefined();
       yield* manager.invalidateStatus(cwd);
-      yield* Fiber.interrupt(held);
+      blockOriginCheck = false;
+      yield* Deferred.succeed(releaseOriginCheck, undefined);
       expect(yield* Fiber.join(lookup)).toBeNull();
     }),
   );
@@ -3430,11 +3482,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           ],
         },
       });
+      let targetProbes = 0;
+      let targetRepo = "pingdotgg/codething-mvp";
       const { manager } = yield* makeManager({
         sourceControlProvider: {
           ...service,
           createsChangeRequestsIn: ({ repository }) =>
-            Effect.succeed(repository === "pingdotgg/codething-mvp"),
+            Effect.sync(() => {
+              targetProbes += 1;
+              return repository === targetRepo;
+            }),
         },
       });
 
@@ -3476,6 +3533,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(
         yield* manager.branchPullRequest({ cwd: repoDir, branch: "feature/fork-merged" }),
       ).toBeNull();
+      // Across all four branch lookups on the same repo, origin's target probe runs once.
+      expect(targetProbes).toBe(1);
+
       // Cleanup also accepts a pull request merged inside the fork.
       const mergedInFork = yield* manager
         .branchPullRequest(
@@ -3495,6 +3555,17 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           { refresh: true, includeHeadRepository: true },
         ),
       ).toBeNull();
+      expect(targetProbes).toBe(3);
+
+      // A fresh lookup invalidates the remembered target verdict when the target changes.
+      targetRepo = "contributor/codething-mvp";
+      yield* manager.branchPullRequest(
+        { cwd: repoDir, branch: "feature/published" },
+        { refresh: true },
+      );
+      expect(targetProbes).toBe(4);
+      yield* manager.branchPullRequest({ cwd: repoDir, branch: "main" });
+      expect(targetProbes).toBe(5);
     }),
   );
 
@@ -6061,13 +6132,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             createdChangeRequest: directMetadata,
           },
         });
+        const directSpans = makeRoutineSpanRecorder();
         expect(
-          yield* direct.manager.createPullRequest({
-            cwd: repoDir,
-            projectId: ProjectId.make("project-1"),
-            title: "Direct PR",
-            body: "Body",
-          }),
+          yield* direct.manager
+            .createPullRequest({
+              cwd: repoDir,
+              projectId: ProjectId.make("project-1"),
+              title: "Direct PR",
+              body: "Body",
+            })
+            .pipe(Effect.withTracer(directSpans.tracer)),
         ).toEqual({
           status: "created",
           number: 77,
@@ -6077,6 +6151,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           title: "Direct PR",
         });
         expect(listed(direct.providerCalls)).toHaveLength(1);
+        expect(directSpans.spanCount("readStatusDetailsLocal")).toBe(0);
+        expect(directSpans.spanCount("GitVcsDriver.statusDetails.status")).toBe(0);
+        expect(directSpans.spanCount("GitVcsDriver.statusDetails.refreshIndex")).toBe(0);
 
         // When createChangeRequest returns undefined, it still falls back to a post-create lookup.
         yield* runGit(repoDir, ["checkout", "-b", "feature/fallback", "main"]);
@@ -6131,14 +6208,17 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             },
           },
         });
+        const privateSpans = makeRoutineSpanRecorder();
         expect(
-          yield* privateDirect.manager.createPullRequest({
-            cwd: repoDir,
-            projectId: ProjectId.make("project-1"),
-            title: "Private direct PR",
-            body: "Body",
-            private: true,
-          }),
+          yield* privateDirect.manager
+            .createPullRequest({
+              cwd: repoDir,
+              projectId: ProjectId.make("project-1"),
+              title: "Private direct PR",
+              body: "Body",
+              private: true,
+            })
+            .pipe(Effect.withTracer(privateSpans.tracer)),
         ).toEqual({
           status: "created",
           number: 79,
@@ -6148,6 +6228,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           title: "Private direct PR",
         });
         expect(listed(privateDirect.providerCalls)).toHaveLength(1);
+        expect(privateSpans.spanCount("GitVcsDriver.statusDetails.status")).toBe(0);
+        expect(privateSpans.spanCount("GitVcsDriver.statusDetails.refreshIndex")).toBe(0);
+        expect(privateSpans.spanCount("refreshStatusUpstreamIfStale")).toBe(0);
       }),
   );
 

@@ -299,6 +299,10 @@ export interface SshEnvironmentManagerShape {
   readonly disconnectEnvironment: (
     target: DesktopSshEnvironmentTarget,
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
+  /** Closes the local forward tunnel for `target` without stopping the remote server. */
+  readonly closeTunnel: (
+    target: DesktopSshEnvironmentTarget,
+  ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
   /** Closes every tunnel, as the manager's scope finalizer does. */
   readonly closeAllTunnels: Effect.Effect<void>;
   /**
@@ -2305,6 +2309,7 @@ const waitForHttpReady = (input: {
   readonly timeoutMs?: number;
   readonly intervalMs?: number;
   readonly probeTimeoutMs?: number;
+  readonly maxAttempts?: number;
   readonly path?: string;
 }): Effect.Effect<void, SshReadinessError, HttpClient.HttpClient> =>
   waitForHttpReadyShared({
@@ -2312,6 +2317,7 @@ const waitForHttpReady = (input: {
     ...(input.path === undefined ? {} : { path: input.path }),
     ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
     ...(input.intervalMs === undefined ? {} : { intervalMs: input.intervalMs }),
+    ...(input.maxAttempts === undefined ? {} : { maxAttempts: input.maxAttempts }),
     probeTimeoutMs: input.probeTimeoutMs ?? SSH_TUNNEL_READY_PROBE_TIMEOUT_MS,
     makeError: ({ requestUrl, probeTimeoutMs, cause }) => {
       if (typeof cause === "object" && cause !== null && "kind" in cause) {
@@ -3416,6 +3422,9 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
             waitForHttpReady({
               baseUrl: entry.httpBaseUrl,
               timeoutMs: SSH_TUNNEL_READY_PROBE_TIMEOUT_MS,
+              // A dead forward closes immediately (ECONNRESET); cap retries so stale tunnels
+              // rebuild in ~100ms while still tolerating a single stale keep-alive socket.
+              maxAttempts: 2,
             }).pipe(
               Effect.provideService(
                 HttpClient.HttpClient,
@@ -3491,6 +3500,26 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     );
   });
 
+  const resolveTargetWithKey = (target: DesktopSshEnvironmentTarget) =>
+    resolveSshTargetWithRouting(target.alias || target.hostname, {
+      username: target.username,
+      port: target.port,
+    }).pipe(
+      Effect.map((resolvedRoute) => {
+        const baseResolved = resolvedRoute.target;
+        const resolvedTarget: DesktopSshEnvironmentTarget = {
+          ...baseResolved,
+          ...(target.username !== null ? { username: target.username } : {}),
+          ...(target.port !== null ? { port: target.port } : {}),
+        };
+        return {
+          resolvedTarget,
+          key: targetConnectionKey(resolvedTarget),
+          initialUsesSshConfigProxy: resolvedRoute.usesSshConfigProxy,
+        };
+      }),
+    );
+
   const ensureEnvironment = Effect.fn("ssh/tunnel.ensureEnvironment")(function* (
     target: DesktopSshEnvironmentTarget,
     requestOptions?: EnsureSshEnvironmentOptions,
@@ -3503,18 +3532,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...sshTargetLogFields(target),
       issuePairingToken: requestOptions?.issuePairingToken === true,
     });
-    const resolvedRoute = yield* resolveSshTargetWithRouting(target.alias || target.hostname, {
-      username: target.username,
-      port: target.port,
-    });
-    const baseResolved = resolvedRoute.target;
-    const initialUsesSshConfigProxy = resolvedRoute.usesSshConfigProxy;
-    const resolvedTarget: DesktopSshEnvironmentTarget = {
-      ...baseResolved,
-      ...(target.username !== null ? { username: target.username } : {}),
-      ...(target.port !== null ? { port: target.port } : {}),
-    };
-    const key = targetConnectionKey(resolvedTarget);
+    const { resolvedTarget, key, initialUsesSshConfigProxy } = yield* resolveTargetWithKey(target);
     invalidateStaleAuthSecretsForAlias(normalizedConnectionAliasFor(resolvedTarget), key);
     yield* Effect.logDebug("ssh.environment.target.resolved", {
       ...sshTargetLogFields(resolvedTarget),
@@ -3641,18 +3659,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     target: DesktopSshEnvironmentTarget,
   ): Effect.fn.Return<void, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
     yield* Effect.logInfo("ssh.environment.disconnect.start", sshTargetLogFields(target));
-    const resolvedRoute = yield* resolveSshTargetWithRouting(target.alias || target.hostname, {
-      username: target.username,
-      port: target.port,
-    });
-    const baseResolved = resolvedRoute.target;
-    const initialUsesSshConfigProxy = resolvedRoute.usesSshConfigProxy;
-    const resolvedTarget: DesktopSshEnvironmentTarget = {
-      ...baseResolved,
-      ...(target.username !== null ? { username: target.username } : {}),
-      ...(target.port !== null ? { port: target.port } : {}),
-    };
-    const key = targetConnectionKey(resolvedTarget);
+    const { resolvedTarget, key, initialUsesSshConfigProxy } = yield* resolveTargetWithKey(target);
     yield* withTargetLock(
       key,
       Effect.gen(function* () {
@@ -3689,10 +3696,26 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     );
   });
 
+  const closeTunnel = Effect.fn("ssh/tunnel.closeTunnel")(function* (
+    target: DesktopSshEnvironmentTarget,
+  ): Effect.fn.Return<void, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
+    const { key } = yield* resolveTargetWithKey(target);
+    yield* withTargetLock(
+      key,
+      Effect.gen(function* () {
+        const entry = tunnels.get(key) ?? null;
+        if (entry === null) return;
+        tunnels.delete(key);
+        yield* closeTunnelEntry(entry);
+      }).pipe(Effect.uninterruptible),
+    );
+  });
+
   return SshEnvironmentManager.of({
     ensureEnvironment,
     finishTunnelClaim,
     disconnectEnvironment,
+    closeTunnel,
     closeAllTunnels,
     markTunnelsUnverified,
   });

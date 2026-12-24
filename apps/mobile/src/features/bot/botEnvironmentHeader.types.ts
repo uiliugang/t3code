@@ -74,8 +74,10 @@ export function useBotEnvironmentSwitcherLabel(summary: OtherBotEnvironmentSumma
   if (activeItem === null) return null;
   const activePending = activeItem.status.pendingCount;
   const activeDanger = activeItem.status.tone === "danger";
-  const currentSummary =
-    activePending > 0 && activeDanger
+  const activeOffline = activeItem.status.tone === "offline";
+  const currentSummary = activeOffline
+    ? gt`${{ label: activeItem.label }}, offline`
+    : activePending > 0 && activeDanger
       ? gt`${{ label: activeItem.label }}, ${{ count: activePending }} pending, error`
       : activePending > 0
         ? gt`${{ label: activeItem.label }}, ${{ count: activePending }} pending`

@@ -271,6 +271,45 @@ describe("MCodeCli read cache", () => {
       ),
     );
   });
+
+  it.effect(
+    "resets signInIssue between retries so a non-auth retry failure is not misclassified as unauthenticated",
+    () =>
+      Effect.gen(function* () {
+        const cli = yield* MCodeCli.MCodeCli;
+        const revisionBefore = yield* cli.cacheRevision();
+        const error = yield* Effect.flip(
+          cli.run({ cwd: "/repo", operation: "view", args: readArgs }),
+        );
+        expect(error.reason).toBe("not-found");
+        expect(error.meituanSignIn).toBeUndefined();
+        expect(yield* cli.cacheRevision()).toBe(revisionBefore);
+        yield* cli.invalidate(undefined, { preserveAuth: true });
+        expect(yield* cli.cacheRevision()).toBe(revisionBefore);
+        yield* cli.invalidate();
+        expect(yield* cli.cacheRevision()).toBe(revisionBefore + 1);
+      }).pipe(
+        Effect.provide(
+          layerFor((input) => {
+            expect(input.classifyFailure?.("HTTP 401 unauthorized")).toBe("authentication");
+            const secondKind =
+              input.classifyFailure?.("pull request not found") ?? "command-failed";
+            return Effect.fail(
+              VcsProcessExitError.fromProcessExit(
+                {
+                  operation: input.operation,
+                  command: input.command,
+                  cwd: input.cwd,
+                  argumentCount: input.args.length,
+                },
+                { exitCode: 1, stderr: "pull request not found", stderrTruncated: false },
+                secondKind,
+              ),
+            );
+          }),
+        ),
+      ),
+  );
 });
 
 describe("classifyMCodeCommand", () => {

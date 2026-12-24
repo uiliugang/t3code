@@ -35,6 +35,5 @@ Configure defaults in **Settings → Diffs & pull requests**:
 - **File tree layout**: Arrange the file tree and diff or file preview top to bottom or side by side.
 - **Diff colors**: Standard or colorblind-friendly palettes.
 - **Hide whitespace changes**: Ignore whitespace-only edits.
-- **Default diff file state**: Expanded or collapsed by default in pull requests (Changes previews one expanded file at a time).
 - **Open pull requests and changes panels proactively**: Automatically open relevant panels when turns finish.
 - **Open pull requests in T3 Code**: Open PR and local commit links inside T3 Code instead of an external browser (`Cmd/Ctrl+Click` always opens in your external browser).

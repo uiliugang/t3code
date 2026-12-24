@@ -103,6 +103,7 @@ import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2M
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
+  isAntigravityNoAvailableModelsError,
   knownProviderFailureMessage,
   makeProviderFailure,
 } from "@t3tools/provider-core/server/failure";
@@ -1678,7 +1679,13 @@ export const layer: Layer.Layer<
             isProviderAdapterOpenSessionError(failure.cause) &&
             failure.cause.requiresSignIn === true;
           const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
-          if (input.willRetry === true && !requiresSignIn && !workspaceMissing)
+          const noAvailableModels = isAntigravityNoAvailableModelsError(failure);
+          if (
+            input.willRetry === true &&
+            !requiresSignIn &&
+            !workspaceMissing &&
+            !noAvailableModels
+          )
             return yield* failure;
           yield* settleStartFailure({
             signal: "provider-session-open-failure",
@@ -1914,7 +1921,11 @@ export const layer: Layer.Layer<
         ) {
           const loaded = yield* Effect.result(load);
           if (loaded._tag === "Success") return loaded.success;
-          if (input.willRetry === true && !outcomeUnknown(loaded.failure)) {
+          if (
+            input.willRetry === true &&
+            !outcomeUnknown(loaded.failure) &&
+            !isAntigravityNoAvailableModelsError(loaded.failure)
+          ) {
             return yield* loaded.failure;
           }
           yield* settleStartFailure({
@@ -2929,7 +2940,8 @@ export const layer: Layer.Layer<
             resumed._tag === "Failure" &&
             (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
               resumed.failure._tag === "ProviderAdapterConnectionMismatchError" ||
-              outcomeUnknown(resumed.failure))
+              outcomeUnknown(resumed.failure) ||
+              isAntigravityNoAvailableModelsError(resumed.failure))
           ) {
             return yield* loadFromProvider(Effect.fail(resumed.failure));
           }

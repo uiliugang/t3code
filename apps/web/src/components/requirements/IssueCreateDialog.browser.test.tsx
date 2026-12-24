@@ -1,6 +1,8 @@
 import "~/index.css";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RequirementIssueError, ThreadId } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { Atom } from "effect/reactivity";
+import { useMessages } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -32,6 +34,8 @@ const state = vi.hoisted(() => ({
         }>;
       }
     | undefined,
+  metadataError: null as Error | null,
+  uiLanguage: "en" as "en" | "zh-CN",
   meituanMis: "",
 }));
 const environmentId = EnvironmentId.make("environment");
@@ -53,14 +57,28 @@ vi.mock(import("../../hooks/useSettings"), async (original) => ({
 vi.mock(import("../../hooks/useUiTranslation"), async () => {
   const { translateUi } = await import("@t3tools/shared/uiLocale");
   return {
-    useUiLanguage: () => "en",
-    useUiTranslation: () => translateUi.bind(null, "en"),
+    useUiLanguage: () => state.uiLanguage,
+    useUiTranslation: () => translateUi.bind(null, state.uiLanguage),
   };
 });
-vi.mock(import("../../state/query"), async (original) => ({
-  ...(await original()),
-  useEnvironmentQuery: ((data: unknown) => ({ data })) as never,
-}));
+vi.mock(import("../../state/query"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useEnvironmentQuery: ((query: unknown) => {
+      const resolve = useMessages();
+      return query && typeof query === "object" && "__metadataError" in query
+        ? {
+            data: undefined,
+            error: actual.formatEnvironmentQueryError(
+              Cause.fail((query as { __metadataError: Error }).__metadataError),
+              resolve,
+            ),
+          }
+        : { data: query };
+    }) as never,
+  };
+});
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: ((command: unknown) =>
@@ -86,6 +104,7 @@ vi.mock(import("../../state/sourceControl"), async (original) => {
       issueSources: (() => [{ projectId, sources: state.sources }]) as never,
       issueMetadata: ((input: unknown) => {
         state.metadata(input);
+        if (state.metadataError) return { __metadataError: state.metadataError };
         return state.metadataResult ?? null;
       }) as never,
       issuePeople: ((input: unknown) => {
@@ -104,6 +123,8 @@ function resetState() {
   state.metadata.mockReset();
   state.people.mockReset();
   state.metadataResult = undefined;
+  state.metadataError = null;
+  state.uiLanguage = "en";
   state.meituanMis = "";
   state.sources = [
     { provider: "github", host: "forge.example.test", scope: "team/repo" },
@@ -348,4 +369,59 @@ it("renders a prefilled textbox instead of a combobox when assigned options are 
   );
   await expect.element(screen.getByRole("textbox", { name: /Assignee/ })).toHaveValue("zhangsan");
   await expect.element(screen.getByRole("combobox", { name: "Assignee" })).not.toBeInTheDocument();
+});
+
+it("translates typed metadata errors and subtype field errors in Simplified Chinese", async () => {
+  resetState();
+  state.uiLanguage = "zh-CN";
+  state.sources = [{ provider: "meituan", host: "mep.sankuai.com", scope: "space-1" }];
+  state.metadataError = new RequirementIssueError({
+    operation: "metadata",
+    reason: "unavailable",
+  });
+  await using screen = await render(
+    <IssueCreateDialog
+      environmentId={environmentId}
+      provider="meituan"
+      projects={[{ id: projectId, title: "Example" }]}
+      initialProjectId={projectId}
+      lockProject
+      close={vi.fn()}
+      created={vi.fn()}
+    />,
+    { locale: "zh" },
+  );
+  await expect
+    .element(screen.getByRole("alert"))
+    .toHaveTextContent("无法读取此环境的需求，请检查连接或重试。");
+
+  state.metadataError = null;
+  state.metadataResult = {
+    subtypes: [{ value: "技术需求", label: "技术需求" }],
+    fields: [],
+  };
+  state.create.mockResolvedValue({
+    _tag: "Failure",
+    cause: Cause.fail(
+      new RequirementIssueError({
+        operation: "create",
+        reason: "validation",
+        fields: [{ variable: "subtypeId", message: "Select a work item subtype." }],
+      }),
+    ),
+  });
+  await screen.rerender(
+    <IssueCreateDialog
+      environmentId={environmentId}
+      provider="meituan"
+      projects={[{ id: projectId, title: "Example" }]}
+      initialProjectId={projectId}
+      lockProject
+      close={vi.fn()}
+      created={vi.fn()}
+    />,
+  );
+  await userEvent.fill(screen.getByRole("textbox", { name: /标题/ }), "测试需求");
+  await userEvent.click(screen.getByRole("button", { name: "创建需求" }));
+  await expect.element(screen.getByText("请选择工作项子类型。")).toBeVisible();
 });

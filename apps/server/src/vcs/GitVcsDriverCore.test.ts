@@ -11686,7 +11686,17 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
           yield* git(cwd, ["config", "--add", "remote.origin.fetch", mainFetchRefspec]);
 
-          const driver = yield* GitVcsDriver.GitVcsDriver;
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          let pushFetchCalls = 0;
+          const spawner = ChildProcessSpawner.make((command) => {
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+              pushFetchCalls++;
+            }
+            return delegate.spawn(command);
+          });
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          );
           const branch = "feature/single-branch-push";
           const expectedGlobRefspec = `+refs/heads/${branch}*:refs/remotes/origin/${branch}*`;
           yield* git(cwd, ["checkout", "-b", branch]);
@@ -11701,6 +11711,11 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             upstreamBranch: `origin/${branch}`,
             setUpstream: true,
           });
+          assert.equal(pushFetchCalls, 0);
+          assert.equal(
+            yield* git(cwd, ["rev-parse", `refs/remotes/origin/${branch}`]),
+            yield* git(cwd, ["rev-parse", "HEAD"]),
+          );
           assert.equal(yield* git(cwd, ["config", `branch.${branch}.remote`]), "origin");
           assert.equal(
             yield* git(cwd, ["config", `branch.${branch}.merge`]),

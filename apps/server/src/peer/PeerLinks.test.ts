@@ -715,6 +715,48 @@ it.effect("never follows a peer's redirect with the pairing code", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+const serveHtmlStatus = (status: number, body: string) =>
+  serveRaw(() =>
+    Effect.succeed(HttpServerResponse.text(body, { status, contentType: "text/html" })),
+  );
+
+it.live(
+  "classifies gateway and offline origin HTTP answers as unreachable without echoing the body",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const body = "<html><body>cloudflare 530 origin down</body></html>";
+        for (const status of [530, 502]) {
+          const url = yield* serveHtmlStatus(status, body);
+          const a = yield* makeA(laptop);
+          const failed = yield* a.links
+            .link({ url, pairingCode: "test-code", access: "auto" })
+            .pipe(Effect.flip);
+          expect(failed.reason).toBe("unreachable");
+          expect(failed.message).toContain(`HTTP ${status}`);
+          expect(failed.message).not.toContain("<html>");
+          expect(failed.message).not.toContain("cloudflare");
+        }
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("keeps non-T3 HTML answers at HTTP 200 and 404 as not_a_t3_environment", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const body = "<html><body>not t3 code</body></html>";
+      for (const status of [200, 404]) {
+        const url = yield* serveHtmlStatus(status, body);
+        const a = yield* makeA(laptop);
+        const failed = yield* a.links
+          .link({ url, pairingCode: "test-code", access: "auto" })
+          .pipe(Effect.flip);
+        expect(failed.reason).toBe("not_a_t3_environment");
+      }
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("never sends a link's token to an address that stops answering as that peer", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1214,6 +1256,7 @@ it.live(
               }),
             finishTunnelClaim: () => Effect.void,
             disconnectEnvironment: () => Effect.void,
+            closeTunnel: () => Effect.void,
             closeAllTunnels: Effect.void,
             markTunnelsUnverified: Effect.void,
           }),

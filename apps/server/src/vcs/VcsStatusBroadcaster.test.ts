@@ -1246,6 +1246,7 @@ describe("VcsStatusBroadcaster", () => {
 
   it.effect("marks background poll spans routine but not an explicit refresh", () => {
     const routineReads: Array<boolean> = [];
+    const backgroundReads: Array<boolean> = [];
     const state: Parameters<typeof layerTestFor>[0] = {
       currentLocalStatus: baseLocalStatus,
       currentRemoteStatus: baseRemoteStatus,
@@ -1253,21 +1254,22 @@ describe("VcsStatusBroadcaster", () => {
       remoteStatusCalls: 0,
       localInvalidationCalls: 0,
       remoteInvalidationCalls: 0,
-      beforeRemoteStatus: Effect.flatMap(References.TracerSpanAnnotations, (annotations) =>
-        Effect.sync(() => {
-          routineReads.push(annotations["t3.trace.routine"] === true);
-        }),
-      ),
+      beforeRemoteStatus: Effect.gen(function* () {
+        const annotations = yield* References.TracerSpanAnnotations;
+        routineReads.push(annotations["t3.trace.routine"] === true);
+        backgroundReads.push(yield* VcsProcess.Background);
+      }),
     };
 
     return Effect.gen(function* () {
       const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
       yield* broadcaster.refreshStatus("/repo");
       assert.deepStrictEqual(routineReads, [false]);
+      assert.deepStrictEqual(backgroundReads, [false]);
 
       const subscribed = yield* Deferred.make<void>();
       const remoteUpdates = yield* Queue.unbounded<void>();
-      yield* broadcaster.streamStatus({ cwd: "/repo" }).pipe(
+      const warmSubscription = yield* broadcaster.streamStatus({ cwd: "/repo" }).pipe(
         Stream.runForEach((event) => {
           if (event._tag === "snapshot") return Deferred.succeed(subscribed, undefined);
           if (event._tag === "remoteUpdated") return Queue.offer(remoteUpdates, undefined);
@@ -1277,10 +1279,29 @@ describe("VcsStatusBroadcaster", () => {
       );
       yield* Deferred.await(subscribed);
       routineReads.length = 0;
+      backgroundReads.length = 0;
       state.currentRemoteStatus = remoteStatusWithPr;
       yield* TestClock.adjust("30 seconds");
       yield* Queue.take(remoteUpdates);
       assert.isTrue(routineReads.length > 0 && routineReads.every(Boolean));
+      assert.isTrue(backgroundReads.length > 0 && backgroundReads.every(Boolean));
+      yield* Fiber.interrupt(warmSubscription);
+
+      // A cold subscription's initial remote read stays foreground; its next periodic poll yields.
+      backgroundReads.length = 0;
+      const coldUpdates = yield* Queue.unbounded<void>();
+      yield* broadcaster.streamStatus({ cwd: "/repo-cold" }).pipe(
+        Stream.runForEach((event) =>
+          event._tag === "remoteUpdated" ? Queue.offer(coldUpdates, undefined) : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      yield* Queue.take(coldUpdates);
+      assert.deepStrictEqual(backgroundReads, [false]);
+      state.currentRemoteStatus = baseRemoteStatus;
+      yield* TestClock.adjust("30 seconds");
+      yield* Queue.take(coldUpdates);
+      assert.deepStrictEqual(backgroundReads, [false, true]);
     }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
   });
 

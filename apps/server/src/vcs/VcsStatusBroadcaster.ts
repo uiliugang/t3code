@@ -42,6 +42,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import * as VcsProcess from "./VcsProcess.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
@@ -1062,11 +1063,15 @@ export const make = Effect.gen(function* () {
         return activeInterval;
       }
 
-      const exit = yield* refreshRemoteStatus(cwd, {
+      const refresh = refreshRemoteStatus(cwd, {
         refreshUpstream: !Duration.isZero(configuredInterval),
         policyCwds: [...demandCwds.keys()],
         inputsAtLocalRead: inputsAtLocalReadRef,
-      }).pipe(Effect.exit);
+      });
+      // Initial thread-open reads stay foreground; periodic polls yield to interactive CLI work.
+      const exit = yield* (
+        needsInitialRefresh ? refresh : Effect.provideService(refresh, VcsProcess.Background, true)
+      ).pipe(Effect.exit);
       const changes = activity.changes;
       if (Exit.isSuccess(exit)) {
         yield* Ref.set(needsInitialRefreshRef, false);

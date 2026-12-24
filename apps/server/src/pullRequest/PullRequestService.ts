@@ -267,6 +267,13 @@ export class PullRequestService extends Context.Service<
      */
     readonly linkStack: (
       input: PullRequestRef,
+      options?: {
+        readonly created?: {
+          readonly headRefName: string;
+          readonly baseRefName: string;
+          readonly baseDefaultBranch: string;
+        };
+      },
     ) => Effect.Effect<PullRequestStack | null, PullRequestError>;
     readonly subscribeMerges: Effect.Effect<
       Stream.Stream<PullRequestMergeEvent>,
@@ -2193,84 +2200,111 @@ const make = Effect.gen(function* () {
     string,
     { readonly at: number; readonly result: ResolvedViewer }
   >();
+  const lookupViewerFromRoots = (input: {
+    readonly host: string;
+    readonly kind: SourceControlProviderKind;
+    readonly origin: string;
+    readonly inferredOrigin?: true | undefined;
+    readonly scope: string;
+    readonly repository: string | null;
+    readonly roots: ReadonlyArray<string>;
+    readonly allowPaused: boolean;
+  }): Effect.Effect<ResolvedViewer> => {
+    const identity = {
+      host: input.host,
+      kind: input.kind,
+      origin: input.origin,
+      inferredOrigin: input.inferredOrigin,
+      scope: input.scope,
+    };
+    return registry.get(input.kind).pipe(
+      Effect.flatMap((registered) => {
+        if (registered === null) {
+          return Effect.die(new Error(`Missing pull request provider: ${input.kind}`));
+        }
+        const api = withRateLimitBackoff(registered, input.host, rateLimits, {
+          viewerAllowsPause: input.allowPaused,
+          origin: input.origin,
+          inferredOrigin: input.inferredOrigin,
+        });
+        return Effect.firstSuccessOf(
+          input.roots.map((cwd) =>
+            Effect.suspend(() =>
+              api.getViewer({
+                cwd,
+                host: input.host,
+                ...(input.repository === null ? {} : { repository: input.repository }),
+              }),
+            ).pipe(
+              Effect.map(Result.succeed),
+              Effect.catchIf(
+                (error) => error.meituanSignIn !== undefined,
+                (error) => Effect.succeed(Result.fail(error)),
+              ),
+            ),
+          ),
+        ).pipe(
+          Effect.flatMap(Effect.fromResult),
+          Effect.map((viewer) => ({
+            ...identity,
+            viewer: viewer as string | null,
+            error: null as PullRequestProviderError | null,
+          })),
+          Effect.tap((result) =>
+            Effect.map(Clock.currentTimeMillis, (at) =>
+              viewersByAccount.set(accountKey({ ...identity, credentialScope: identity.scope }), {
+                at,
+                result,
+              }),
+            ),
+          ),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ...identity,
+              viewer: null,
+              error,
+            }),
+          ),
+        );
+      }),
+    );
+  };
+  const viewerFlightRoots = new Map<string, ReadonlyArray<string>>();
   const viewerFlights = yield* Cache.makeWith(
-    (key: string): Effect.Effect<ResolvedViewer> => {
-      const [host, kind, origin, scope, repository, roots, inferred, allowPaused] = JSON.parse(
-        key,
-      ) as [
+    (
+      key: string,
+    ): Effect.Effect<{
+      readonly resolved: ResolvedViewer;
+      readonly triedRoots: ReadonlyArray<string>;
+    }> => {
+      const [host, kind, origin, scope, repository, inferred, allowPaused] = JSON.parse(key) as [
         string,
         SourceControlProviderKind,
         string,
         string,
         string | null,
-        ReadonlyArray<string>,
         boolean,
         boolean,
       ];
-      return registry.get(kind).pipe(
-        Effect.flatMap((registered) => {
-          if (registered === null) {
-            return Effect.die(new Error(`Missing pull request provider: ${kind}`));
-          }
-          const api = withRateLimitBackoff(registered, host, rateLimits, {
-            viewerAllowsPause: allowPaused,
-            origin,
-            inferredOrigin: inferred ? true : undefined,
-          });
-          const identity = {
-            host,
-            kind,
-            origin,
-            inferredOrigin: inferred ? (true as const) : undefined,
-            scope,
-          };
-          return Effect.firstSuccessOf(
-            roots.map((cwd) =>
-              Effect.suspend(() =>
-                api.getViewer({
-                  cwd,
-                  host,
-                  ...(repository === null ? {} : { repository }),
-                }),
-              ).pipe(
-                Effect.map(Result.succeed),
-                Effect.catchIf(
-                  (error) => error.meituanSignIn !== undefined,
-                  (error) => Effect.succeed(Result.fail(error)),
-                ),
-              ),
-            ),
-          ).pipe(
-            Effect.flatMap(Effect.fromResult),
-            Effect.map((viewer) => ({
-              ...identity,
-              viewer: viewer as string | null,
-              error: null as PullRequestProviderError | null,
-            })),
-            Effect.tap((result) =>
-              Effect.map(Clock.currentTimeMillis, (at) =>
-                viewersByAccount.set(accountKey({ ...identity, credentialScope: identity.scope }), {
-                  at,
-                  result,
-                }),
-              ),
-            ),
-            Effect.catch((error) =>
-              Effect.succeed({
-                ...identity,
-                viewer: null,
-                error,
-              }),
-            ),
-          );
-        }),
-      );
+      const triedRoots = viewerFlightRoots.get(key) ?? [];
+      return lookupViewerFromRoots({
+        host,
+        kind,
+        origin,
+        inferredOrigin: inferred ? true : undefined,
+        scope,
+        repository,
+        roots: triedRoots,
+        allowPaused,
+      }).pipe(Effect.map((resolved) => ({ resolved, triedRoots })));
     },
     {
       capacity: VIEWER_CACHE_CAPACITY,
       // Share cold-page lookups briefly; keep failures retryable.
       timeToLive: (exit) =>
-        Exit.isSuccess(exit) && exit.value.error === null ? Duration.seconds(1) : Duration.zero,
+        Exit.isSuccess(exit) && exit.value.resolved.error === null
+          ? Duration.seconds(1)
+          : Duration.zero,
     },
   );
 
@@ -2293,26 +2327,59 @@ const make = Effect.gen(function* () {
           const roots =
             (scope === "" ? viewerRoots.get(projectSourceKey(first)) : undefined) ??
             candidates.map(({ project }) => project.workspaceRoot);
+          const uniqueRoots = [...new Set(roots)].sort();
           // A scoped provider names the account of the repository it is asked about.
           const repository =
             scope === "" ? null : candidates.map((project) => project.repository).toSorted()[0]!;
           const allowPaused = options?.allowPaused === true;
+          // Omit roots from the flight key so concurrent per-project lists share one viewer probe
+          // per account; if that probe fails without an account-wide sign-in error, callers with
+          // untried roots fall back to their remaining checkouts.
           const key = JSON.stringify([
             host,
             kind,
             origin,
             scope,
             repository,
-            [...new Set(roots)].sort(),
             inferredOrigin === true,
             allowPaused,
           ]);
-          if (allowPaused) return Cache.get(viewerFlights, key);
+          const runFlight = Effect.suspend(() => {
+            viewerFlightRoots.delete(key);
+            if (viewerFlightRoots.size >= VIEWER_CACHE_CAPACITY) {
+              const oldest = viewerFlightRoots.keys().next().value;
+              if (oldest !== undefined) viewerFlightRoots.delete(oldest);
+            }
+            viewerFlightRoots.set(key, uniqueRoots);
+            return Cache.get(viewerFlights, key);
+          }).pipe(
+            Effect.flatMap(({ resolved, triedRoots }) => {
+              if (resolved.error === null || resolved.error.meituanSignIn !== undefined) {
+                return Effect.succeed(resolved);
+              }
+              const tried = new Set(triedRoots);
+              const remainingRoots = uniqueRoots.filter((cwd) => !tried.has(cwd));
+              if (remainingRoots.length === 0) {
+                return Effect.succeed(resolved);
+              }
+              return lookupViewerFromRoots({
+                host,
+                kind,
+                origin,
+                inferredOrigin,
+                scope,
+                repository,
+                roots: remainingRoots,
+                allowPaused,
+              });
+            }),
+          );
+          if (allowPaused) return runFlight;
           // Check pauses outside the shared lookup so background reads cannot spawn repeated failing CLIs and extend the pause.
           return rateLimits
             .check(pullRequestRateLimitKey(kind, host, inferredOrigin ? undefined : origin))
             .pipe(
-              Effect.flatMap(() => Cache.get(viewerFlights, key)),
+              Effect.andThen(runFlight),
               Effect.catch((error) =>
                 Effect.succeed<ResolvedViewer>({
                   host,
@@ -2848,13 +2915,16 @@ const make = Effect.gen(function* () {
       if (group === undefined) together.set(key, [project]);
       else group.push(project);
     }
-    const reads: Array<Effect.Effect<ReadonlyArray<RepositoryBatch>>> = separate.map((project) =>
-      readRepository(project).pipe(Effect.map((batch) => [batch])),
-    );
+    // Schedule batched cross-repository searches ahead of per-repository reads so fast
+    // GraphQL providers are not head-of-line blocked behind REPOSITORY_CONCURRENCY CLI repos.
+    const reads: Array<Effect.Effect<ReadonlyArray<RepositoryBatch>>> = [];
     for (const group of together.values()) {
       for (let start = 0; start < group.length; start += REPOSITORY_SEARCH_CHUNK) {
         reads.push(readTogether(group.slice(start, start + REPOSITORY_SEARCH_CHUNK)));
       }
+    }
+    for (const project of separate) {
+      reads.push(readRepository(project).pipe(Effect.map((batch) => [batch])));
     }
     const batches = (yield* Effect.all(reads, { concurrency: REPOSITORY_CONCURRENCY })).flat();
 
@@ -3117,7 +3187,7 @@ const make = Effect.gen(function* () {
 
   const linkStack: PullRequestService["Service"]["linkStack"] = Effect.fn(
     "PullRequestService.linkStack",
-  )(function* (input) {
+  )(function* (input, options) {
     const { project, ref } = yield* resolveCanonicalRef(input);
     const link = project.api.linkChangeRequestStack;
     // Hosts without a link step stack a PR on another's head branch themselves.
@@ -3127,6 +3197,7 @@ const make = Effect.gen(function* () {
       repository: project.repository,
       host: project.host,
       number: ref.number,
+      ...(options?.created === undefined ? {} : { created: options.created }),
     }).pipe(Effect.mapError(toPullRequestError("linkStack")), Effect.map(toStack));
     // Every layer's cached stack read is now stale, not just this one's.
     for (const layer of stack?.layers ?? [])
@@ -3369,6 +3440,12 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const unsupportedDiffFileContentsError = () =>
+    new PullRequestOperationError({
+      operation: "diffFileContents",
+      detail: "This host cannot expand unchanged pull request lines.",
+    });
+
   const readDiffFileContents: PullRequestService["Service"]["diffFileContents"] = (input) =>
     requireProject(input).pipe(
       Effect.flatMap((project) => {
@@ -3384,12 +3461,7 @@ const make = Effect.gen(function* () {
               oldPath: input.oldPath,
               newPath: input.newPath,
             }).pipe(Effect.mapError(toPullRequestError("diffFileContents")))
-          : Effect.fail(
-              new PullRequestOperationError({
-                operation: "diffFileContents",
-                detail: "This host cannot expand unchanged pull request lines.",
-              }),
-            );
+          : Effect.fail(unsupportedDiffFileContentsError());
       }),
     );
 
@@ -5385,7 +5457,11 @@ const make = Effect.gen(function* () {
     return { stats: [...held, ...result.stats] };
   });
 
-  const forgetProviderReads = (scope?: { readonly repository: string; readonly number?: number }) =>
+  const forgetProviderReads = (scope?: {
+    readonly repository?: string;
+    readonly number?: number;
+    readonly preserveAuth?: boolean;
+  }) =>
     Effect.forEach(
       registry.loaded(),
       (provider) => provider.forgetChangeRequestReads?.(scope) ?? Effect.void,
@@ -5641,6 +5717,7 @@ const make = Effect.gen(function* () {
     clearFullWorkspaceRepoIndex();
     clearFallbackRouteProjects();
     viewersByAccount.clear();
+    viewerFlightRoots.clear();
     yield* Cache.invalidateAll(viewerFlights);
     if (options?.notifyReaders) {
       yield* emitRefresh(undefined, "invalidate");
@@ -5660,7 +5737,8 @@ const make = Effect.gen(function* () {
     // Everything the provider holds, not just the project's repository: a turn can touch a
     // change request reached through another repository, and no epoch may move until those
     // reads are gone, or a reader in between keeps the old one under the new epoch.
-    yield* forgetProviderReads();
+    // Keep cached auth probes warm: finishing a turn does not change host authentication.
+    yield* forgetProviderReads({ preserveAuth: true });
     // The epochs below move only this project's repositories, and the pull request a turn
     // edited with the host's CLI can be in any other, also one this project has no remote for.
     yield* Cache.invalidateAll(detailCache);
@@ -6057,21 +6135,27 @@ const make = Effect.gen(function* () {
   // PR read access does not grant arbitrary repository reads with the project credential; restrict to changed files.
   const listedActivity = credentialCached(activity);
   const diffFileContents: PullRequestService["Service"]["diffFileContents"] = (input) =>
-    withListedCommit("diffFileContents", input, listedActivity).pipe(
-      Effect.flatMap((input) =>
-        changesFile(input).pipe(
-          Effect.flatMap((changed) =>
-            changed
-              ? readDiffFileContents(input)
-              : Effect.fail(
-                  new PullRequestOperationError({
-                    operation: "diffFileContents",
-                    detail: "This file is not part of the change request.",
-                    reason: "not-found",
-                  }),
+    requireProject(input).pipe(
+      Effect.flatMap((project) =>
+        project.api.capabilities.diff && project.api.getDiffFileContents
+          ? withListedCommit("diffFileContents", input, listedActivity).pipe(
+              Effect.flatMap((listedInput) =>
+                changesFile(listedInput).pipe(
+                  Effect.flatMap((changed) =>
+                    changed
+                      ? readDiffFileContents(listedInput)
+                      : Effect.fail(
+                          new PullRequestOperationError({
+                            operation: "diffFileContents",
+                            detail: "This file is not part of the change request.",
+                            reason: "not-found",
+                          }),
+                        ),
+                  ),
                 ),
-          ),
-        ),
+              ),
+            )
+          : Effect.fail(unsupportedDiffFileContentsError()),
       ),
     );
 

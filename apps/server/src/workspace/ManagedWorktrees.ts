@@ -332,22 +332,10 @@ const make = Effect.gen(function* () {
     const rows = yield* sql<{
       payload_json: string;
     }>`
-      SELECT payload_json
-      FROM managed_worktree_snapshots
-      WHERE instr(payload_json, json_quote(${threadId})) > 0
-        AND CASE
-          WHEN json_valid(payload_json) THEN
-            CASE
-              WHEN json_type(payload_json, '$.threads') = 'array' THEN
-                EXISTS (
-                  SELECT 1
-                  FROM json_each(payload_json, '$.threads')
-                  WHERE type = 'object' AND json_extract(value, '$.id') = ${threadId}
-                )
-              ELSE 0
-            END
-          ELSE 0
-        END
+      SELECT s.payload_json
+      FROM managed_worktree_snapshot_threads AS st
+      JOIN managed_worktree_snapshots AS s ON s.group_id = st.group_id
+      WHERE st.thread_id = ${threadId}
       LIMIT 1
     `.pipe(NodeSqliteClient.readOnly);
     const row = rows[0];
@@ -1149,6 +1137,20 @@ const make = Effect.gen(function* () {
     }
     return false;
   });
+  const worktreeStatusArgs = (options: {
+    readonly includeIgnored: boolean;
+    readonly includeUntracked: boolean;
+  }) => [
+    "status",
+    "--porcelain",
+    "-z",
+    // Git's `--untracked-files=no` silently suppresses `--ignored` output.
+    options.includeUntracked || options.includeIgnored
+      ? "--untracked-files=normal"
+      : "--untracked-files=no",
+    ...(options.includeIgnored ? ["--ignored"] : []),
+    "--ignore-submodules=none",
+  ];
   const INSPECTION_FAILURE_WARNING_COOLDOWN_MS = 30 * 60_000;
   const inspectionFailureWarnings = new Map<
     string,
@@ -1157,9 +1159,15 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("ManagedWorktrees.inspect")(function* (
     group: Group,
     context: Effect.Success<ReturnType<typeof inspectionContext>>,
-    keepWhen?: WorktreeKeepWhen,
-    skipBlockedInspection = false,
+    options?: {
+      readonly keepWhen?: WorktreeKeepWhen | undefined;
+      readonly skipBlockedInspection?: boolean | undefined;
+      readonly reportIgnoredFiles?: boolean | undefined;
+    },
   ) {
+    const keepWhen = options?.keepWhen;
+    const skipBlockedInspection = options?.skipBlockedInspection ?? false;
+    const reportIgnoredFiles = options?.reportIgnoredFiles ?? true;
     const { projectRows, projectPaths, scopes, managedRoots } = context;
     const owner = group.threads.find((thread) => thread.deletedAt === null) ?? group.threads[0]!;
     const project = projectRows.find((item) => item.projectId === owner.projectId);
@@ -1292,14 +1300,10 @@ const make = Effect.gen(function* () {
             const status = yield* git.execute({
               operation: "ManagedWorktrees.inspect",
               cwd: checkout,
-              args: [
-                "status",
-                "--porcelain",
-                "-z",
-                "--untracked-files=normal",
-                "--ignored",
-                "--ignore-submodules=none",
-              ],
+              args: worktreeStatusArgs({
+                includeIgnored: reportIgnoredFiles || keepWhen === "any-local-files",
+                includeUntracked: keepWhen !== "tracked-changes",
+              }),
               appendTruncationMarker: true,
             });
             if (status.stdoutTruncated)
@@ -1310,11 +1314,17 @@ const make = Effect.gen(function* () {
               reason ??= "This worktree has local changes or untracked files.";
           }
           if (skipBlockedInspection && reason !== null) return;
-          const ref = yield* git.execute({
-            operation: "ManagedWorktrees.branch",
-            cwd: checkout,
-            args: ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
-          });
+          const [ref, hasSubmodules] = yield* Effect.all(
+            [
+              git.execute({
+                operation: "ManagedWorktrees.branch",
+                cwd: checkout,
+                args: ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
+              }),
+              reason === null ? hasSubmoduleFiles(identity) : Effect.succeed(false),
+            ],
+            { concurrency: 2 },
+          );
           const refLines = ref.stdout
             .trim()
             .split(/\r?\n/)
@@ -1339,7 +1349,7 @@ const make = Effect.gen(function* () {
             ref: `refs/t3/worktree-cleanup/${group.id}/${identities.length}`,
             removed: false,
           });
-          if (reason === null && (yield* hasSubmoduleFiles(identity)))
+          if (reason === null && hasSubmodules)
             reason ??= "Worktrees containing submodules must be cleaned manually.";
         }).pipe(Effect.result);
         if (checked._tag === "Failure") {
@@ -1516,12 +1526,11 @@ const make = Effect.gen(function* () {
     return yield* Effect.forEach(
       filteredGroups,
       (group) =>
-        inspect(
-          group,
-          context,
-          resolveGroupKeepWhen(group, input.resolveKeepWhen),
-          input.skipBlockedInspection,
-        ).pipe(
+        inspect(group, context, {
+          keepWhen: resolveGroupKeepWhen(group, input.resolveKeepWhen),
+          skipBlockedInspection: input.skipBlockedInspection,
+          reportIgnoredFiles: !input.skipBlockedInspection,
+        }).pipe(
           Effect.map((result) => (result.excluded ? null : result.report)),
           Effect.catch((cause) =>
             Effect.succeed({
@@ -1612,7 +1621,10 @@ const make = Effect.gen(function* () {
                         ? {}
                         : { registrationTargets: current }),
                     });
-                    const checked = yield* inspect(current, checkedContext, options?.keepWhen);
+                    const checked = yield* inspect(current, checkedContext, {
+                      keepWhen: options?.keepWhen,
+                      reportIgnoredFiles: options === undefined && !input.deleteIgnoredFiles,
+                    });
                     if (checked.report.fingerprint !== target.fingerprint)
                       return yield* new ManagedWorktreeError({
                         detail: "The worktree changed since inspection. Refresh and confirm again.",
@@ -1667,14 +1679,12 @@ const make = Effect.gen(function* () {
                       const status = yield* git.execute({
                         operation: "ManagedWorktrees.recheck",
                         cwd: resource.identity.checkoutRoot,
-                        args: [
-                          "status",
-                          "--porcelain",
-                          "-z",
-                          "--untracked-files=normal",
-                          "--ignored",
-                          "--ignore-submodules=none",
-                        ],
+                        args: worktreeStatusArgs({
+                          includeIgnored:
+                            options?.keepWhen === "any-local-files" ||
+                            (options?.keepWhen === undefined && !input.deleteIgnoredFiles),
+                          includeUntracked: options?.keepWhen !== "tracked-changes",
+                        }),
                         appendTruncationMarker: true,
                       });
                       if (

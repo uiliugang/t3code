@@ -250,7 +250,10 @@ const make = Effect.gen(function* () {
     isSkillManagerError(cause)
       ? cause
       : new SkillManagerError({ operation: "package", reason: "io", cause });
-  const metadata = Effect.fn("SkillPackages.metadata")(readMetadata, Effect.mapError(mapError));
+  const metadata = Effect.fn("SkillPackages.metadata", { attributes: routineSpan })(
+    readMetadata,
+    Effect.mapError(mapError),
+  );
   const inspect = Effect.fn("SkillPackages.inspect")(function* (
     directory: string,
     destination?: string,

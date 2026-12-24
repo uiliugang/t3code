@@ -209,15 +209,16 @@ export const make = Effect.gen(function* () {
     );
 
   const forgetChangeRequestReads = (scope?: {
-    readonly repository: string;
+    readonly repository?: string;
     readonly number?: number;
     readonly host?: string;
+    readonly preserveAuth?: boolean;
   }) =>
     Cache.keys(mergeRequestDetails).pipe(
       Effect.flatMap((keys) =>
         Effect.forEach(
           Array.from(keys).filter((key) => {
-            if (scope === undefined) return true;
+            if (scope?.repository === undefined) return true;
             const [, repository, number, host] = JSON.parse(key) as [
               string,
               string,

@@ -23,7 +23,6 @@ it.effect("exposes only the card destination and leaves the installed CLI untouc
 }`;
     yield* fs.writeFileString(entry, "");
     yield* fs.writeFileString(service, source);
-    yield* fs.writeFileString(manifest, '{"name":"@sailor/dumbo-cdp","version":"0.6.6"}');
     const body = { type: 12, data: "{}" };
     const url = "https://dev.sankuai.com/code/repo-detail/group/repo/pr/123/overview";
     const packet = {
@@ -31,26 +30,60 @@ it.effect("exposes only the card destination and leaves the installed CLI untouc
       body,
       extension: JSON.stringify({ businessInfo: { url }, dynamicContent: { hidden: true } }),
     };
-    const enhanced = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const enhancedEntry = yield* prepareEnhancedDumboWeb(entry);
-        const patched = yield* fs.readFileString(
-          path.join(path.dirname(enhancedEntry), "..", "lib", "service.mjs"),
-        );
-        const moduleUrl = `data:text/javascript,${encodeURIComponent(patched)}`;
-        const { normalizeMessage } = yield* Effect.promise(() => import(moduleUrl));
-        assert.deepStrictEqual(normalizeMessage(packet), {
-          body,
-          extension: { businessInfo: { url } },
-        });
-        assert.deepStrictEqual(normalizeMessage({ ...packet, extension: "{" }), { body });
-        assert.deepStrictEqual(normalizeMessage({ ...packet, type: 6 }), { body });
-        return enhancedEntry;
-      }),
-    );
-    assert.isFalse(yield* fs.exists(enhanced));
+    for (const version of ["0.6.6", "0.6.7"]) {
+      yield* fs.writeFileString(manifest, JSON.stringify({ name: "@sailor/dumbo-cdp", version }));
+      const enhanced = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const enhancedEntry = yield* prepareEnhancedDumboWeb(entry);
+          const patched = yield* fs.readFileString(
+            path.join(path.dirname(enhancedEntry), "..", "lib", "service.mjs"),
+          );
+          const moduleUrl = `data:text/javascript,${encodeURIComponent(patched)}`;
+          const { normalizeMessage } = yield* Effect.promise(() => import(moduleUrl));
+          assert.deepStrictEqual(normalizeMessage(packet), {
+            body,
+            extension: { businessInfo: { url } },
+          });
+          assert.deepStrictEqual(normalizeMessage({ ...packet, extension: "{" }), { body });
+          assert.deepStrictEqual(normalizeMessage({ ...packet, type: 6 }), { body });
+          return enhancedEntry;
+        }),
+      );
+      assert.isFalse(yield* fs.exists(enhanced));
+    }
     assert.strictEqual(yield* fs.readFileString(service), source);
+
+    yield* fs.writeFileString(manifest, '{"name":"@sailor/other","version":"0.6.7"}');
+    assert.strictEqual((yield* Effect.result(prepareEnhancedDumboWeb(entry)))._tag, "Failure");
+
+    yield* fs.writeFileString(manifest, '{"name":"@sailor/dumbo-cdp","version":"invalid"}');
+    assert.strictEqual((yield* Effect.result(prepareEnhancedDumboWeb(entry)))._tag, "Failure");
+
     yield* fs.writeFileString(manifest, '{"name":"@sailor/dumbo-cdp","version":"0.6.7"}');
+    yield* fs.writeFileString(
+      service,
+      `export function normalizeMessage(message, ownUid) {
+  return {
+    text: "",
+  };
+}
+export function other(message) {
+  return {
+    body: message.body ?? null,
+  };
+}`,
+    );
+    assert.strictEqual((yield* Effect.result(prepareEnhancedDumboWeb(entry)))._tag, "Failure");
+
+    yield* fs.writeFileString(
+      service,
+      `export function normalizeMessage(message, ownUid) {
+  return {
+    body: message.body ?? null,
+    extension: message.extension ?? null,
+  };
+}`,
+    );
     assert.strictEqual((yield* Effect.result(prepareEnhancedDumboWeb(entry)))._tag, "Failure");
   }).pipe(Effect.provide(NodeServices.layer)),
 );

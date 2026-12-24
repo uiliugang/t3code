@@ -2981,6 +2981,14 @@
   "65dacd78e64ee408": "This browser cannot decode this device's stream (WebCodecs unavailable).",
   "d3136d981487784d": "Your DNS or firewall may be blocking T3 Connect. Try another network, such as a different Wi-Fi or mobile data.",
   "6fe2a1d2cdd2b639": "It may be overloaded, asleep, or off the network.",
+  "4a82f0704f16f0fe": "This environment does not support this issue operation.",
+  "f46c9beff0d3c881": "Configure an issue source for this project first.",
+  "0abec7a49393f0a2": "This transition is no longer available. Refresh the issue.",
+  "2b2681449e7bb730": "Some issue fields need attention. Check the highlighted fields.",
+  "1a83a3575921be3e": "The request may have succeeded. Check the source before submitting again.",
+  "58d90a37cb666e21": "Could not resolve this project's repository. Check that its workspace exists and is a Git repository.",
+  "001f94e6b3902ad3": "Could not discover issue sources for this repository. Check its issue associations or configure a source in Requirements settings.",
+  "19d71c2192b36785": "Could not access issues on this environment. Check the connection or try again.",
   "94bf1f38fc8b649e": [["host"], " did not confirm the message within 60 seconds."],
   "de6597021374ac5e": "Side chat task",
   "36d7672a82a22cbf": "Forked task",
@@ -8829,9 +8837,17 @@
   "4e3a85674f172e22": ["Switch Bot machine, ", ["label"], ", error elsewhere"],
   "ecb4062235b4012f": ["Switch Bot machine, ", ["label"]],
   "7e4f44908182a9ec": "Switch Bot machine",
+  "349ff72f09dfbd99": [["label"], ", offline"],
   "de5e64de23cfb2a5": [["label"], ", ", ["count"], " pending, error"],
   "1dee0764e5b3c403": [["label"], ", ", ["count"], " pending"],
   "66c6ece3071da3ba": [["label"], ", error"],
+  "e0e1b05a295f14ac": "Offline",
+  "5a9826a78cce7d62": ["Connected · ", ["count"], " pending · Error"],
+  "8f0d74136c458bce": "Connected · Error",
+  "dd008d300fd8da1a": ["Connected · ", ["count"], " pending"],
+  "4b0ef52b4752c1fd": "Connected · Needs attention",
+  "39b414501927b688": "Connected · Running",
+  "f57498bc178084b1": "Connected · Idle",
   "e6720d8d5c524542": "ONES",
   "0438e13b334d9ae7": "GitHub",
   "dbeaf897cd7b5927": [
@@ -9155,9 +9171,68 @@
   "b2586530fba35e8e": "Supervised tasks",
   "869e07928ed8d357": "View",
   "a5dcda70e2f4395f": [["running"], " active · ", ["pending"], " needs your call"],
+  "b8ad64aebdaecc72": [["running"], " active · ", ["failed"], " failed"],
+  "5779b5c3c1b75982": [["running"], " active · Error"],
   "66c20b263c2283d8": [["active"], " active"],
   "c6d0a5732e68519a": [["total"], " supervised · All clear"],
   "9b6508414d225974": "Standing by",
+  "73181721c4381b46": [
+    ["pending"],
+    " waiting for your call · ",
+    ["failed"],
+    " failed · Click to inspect"
+  ],
+  "8258de0bf1fab10e": [
+    ["pending"],
+    " waiting for your call · Supervision error · Click to inspect"
+  ],
+  "ecd5fa1e65f2fb3f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " supervised task failed"],
+        "other": [["count"], " supervised tasks failed"]
+      }
+    ],
+    " · Click to inspect"
+  ],
+  "6a4a48ccc11638b3": "Supervision error detected · Click to inspect",
+  "15bdb7597cf553f2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " item needs your call"],
+        "other": [["count"], " items need your call"]
+      }
+    ],
+    " · Click to inspect"
+  ],
+  "3b0a6be7b1a4cc62": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " supervised task running"],
+        "other": [["count"], " supervised tasks running"]
+      }
+    ],
+    " · Click to inspect"
+  ],
+  "8fe59e9a1d2c1861": [
+    "Supervising ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " task"],
+        "other": [["count"], " tasks"]
+      }
+    ],
+    " · All clear"
+  ],
+  "68e39fd8fd0743da": "No supervised tasks yet · Click to open mission panel",
   "0c003ac70be5809a": "Toggle mission panel",
   "30744965b7824336": "Off",
   "88f29e56d5447e8d": "Stopping...",
@@ -15362,7 +15437,6 @@
   "d5110e041bd41b25": "Snooze options",
   "ce4c1599719b5fd0": "Word wrap",
   "50ae4184e50fc9f0": "Composer context",
-  "7ab7e47220db2448": "Default diff file state",
   "0b43be447a3118f6": "File tree layout",
   "705185649eb930eb": "Diff whitespace changes",
   "19951ac86bb7bbd7": "Diff layout",
@@ -15495,7 +15569,6 @@
   "390d94095c04309a": "Reset file tree layout to default",
   "4bc8c3519ef58ed0": "Set whether the diff panel ignores whitespace-only edits by default.",
   "98342a19dc0f7bb5": "Reset diff whitespace changes to default",
-  "ff16061e72d7207b": "Reset default diff file state to default",
   "5343a6d5a58c9fee": "Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
   "04f0afcb696860e0": "Reset proactive panels to default",
   "1108860eb12b1a2c": "Open subagents, pull requests, and changes panels proactively",
@@ -16793,7 +16866,6 @@
   "91e5a5c66217e7d0": "output token paragraph buffered wait turn legacy",
   "952373cdc545df22": "Hide whitespace changes",
   "70b8c36ffa9244b8": "diff ignore spaces edits default",
-  "3d6868c98d7d9bc1": "collapsed expanded collapse expand files pull request pr code tab",
   "569646fa8c570d95": "stacked split side by side unified inline view",
   "3133a2e1b82d6c7a": "vertical horizontal top bottom side by side file tree directory explorer browser diff panel",
   "03f05e395eb0ecad": "proactive automatically open subagents agents diff pull request pr right panel agent completion",

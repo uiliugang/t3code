@@ -1,4 +1,5 @@
-import { isMsg, mSource, type M, type Msg } from "gt-i18n";
+import { RequirementIssueError } from "@t3tools/contracts";
+import { isMsg, msg, mSource, type M, type Msg } from "gt-i18n";
 import * as Schema from "effect/Schema";
 
 /** What `msg()` returns: plain text, or an object that carries the text's values or context. */
@@ -38,10 +39,47 @@ export function translatableMessage(...text: MarkedText): {
   return { message: markedTextEnglish(text), i18nMessage: text };
 }
 
+const isRequirementIssueError = Schema.is(RequirementIssueError);
+
+function requirementIssueErrorI18nMessage(error: RequirementIssueError): MarkedText {
+  switch (error.reason) {
+    case "unsupported":
+      return [msg("This environment does not support this issue operation.")];
+    case "invalid-target":
+      return [msg("Configure an issue source for this project first.")];
+    case "invalid-state":
+      return [msg("This transition is no longer available. Refresh the issue.")];
+    case "validation":
+      return [msg("Some issue fields need attention. Check the highlighted fields.")];
+    case "outcome-unknown":
+      return [msg("The request may have succeeded. Check the source before submitting again.")];
+    default:
+      if (error.operation === "repository") {
+        return [
+          msg(
+            "Could not resolve this project's repository. Check that its workspace exists and is a Git repository.",
+          ),
+        ];
+      }
+      if (error.operation === "discovery") {
+        return [
+          msg(
+            "Could not discover issue sources for this repository. Check its issue associations or configure a source in Requirements settings.",
+          ),
+        ];
+      }
+      return [
+        msg("Could not access issues on this environment. Check the connection or try again."),
+      ];
+  }
+}
+
 export function errorI18nMessage(error: unknown): MarkedText | undefined {
-  if (typeof error !== "object" || error === null || !("i18nMessage" in error)) return undefined;
-  const text = error.i18nMessage;
-  return isMarkedText(text) ? text : undefined;
+  if (typeof error === "object" && error !== null && "i18nMessage" in error) {
+    const text = error.i18nMessage;
+    if (isMarkedText(text)) return text;
+  }
+  return isRequirementIssueError(error) ? requirementIssueErrorI18nMessage(error) : undefined;
 }
 
 /**

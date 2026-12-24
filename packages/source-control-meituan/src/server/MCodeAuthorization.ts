@@ -14,8 +14,10 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Hash from "effect/Hash";
 import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
 import { definition } from "../shared/definition.ts";
@@ -33,6 +35,25 @@ const failure = (
   reason: "failed" | "cancelled" | "not-started" | "unsupported" = "failed",
 ) => new SourceControlSignInError({ provider: definition.kind, host: HOST, reason, detail });
 
+class MCodeProbeKey {
+  readonly epoch: number;
+  readonly revision: number;
+  readonly cwd: string;
+  constructor(epoch: number, revision: number, cwd: string) {
+    this.epoch = epoch;
+    this.revision = revision;
+    this.cwd = cwd;
+  }
+  [Equal.symbol](that: unknown): boolean {
+    return (
+      that instanceof MCodeProbeKey && this.epoch === that.epoch && this.revision === that.revision
+    );
+  }
+  [Hash.symbol](): number {
+    return Hash.string(`${this.epoch}:${this.revision}`);
+  }
+}
+
 export const make = Effect.gen(function* () {
   const host = yield* SourceControlHost.SourceControlHost;
   const cli = yield* Effect.serviceOption(MCodeCli.MCodeCli);
@@ -48,11 +69,8 @@ export const make = Effect.gen(function* () {
   let state: NonNullable<SourceControlProviderDiscoveryItem["authorization"]> = { status: "idle" };
   let probeEpoch = 0;
   const probeCache = yield* Cache.makeWith(
-    (key: string) => {
-      const firstSep = key.indexOf("\0");
-      const secondSep = key.indexOf("\0", firstSep + 1);
-      const cwd = secondSep >= 0 ? key.slice(secondSep + 1) : key;
-      return probeSourceControlProvider({
+    (key: MCodeProbeKey) =>
+      probeSourceControlProvider({
         spec: MCodeCli.discovery,
         process: {
           run: (input) =>
@@ -61,7 +79,7 @@ export const make = Effect.gen(function* () {
               env: { ...input.env, MCODE_HOST },
             }),
         },
-        cwd,
+        cwd: key.cwd,
       }).pipe(
         Effect.map((item) => ({
           ...item,
@@ -70,8 +88,7 @@ export const make = Effect.gen(function* () {
               ? { status: "succeeded" as const }
               : state,
         })),
-      );
-    },
+      ),
     {
       capacity: PROBE_CACHE_CAPACITY,
       // Cache only authenticated successes; failures, offline status and pending signs retry at once.
@@ -197,7 +214,7 @@ export const make = Effect.gen(function* () {
     type: "managed-cli",
     probe: Effect.fn("MCodeAuthorization.probe")(function* (cwd) {
       const revision = Option.isSome(cli) ? yield* cli.value.cacheRevision() : 0;
-      return yield* Cache.get(probeCache, `${probeEpoch}\0${revision}\0${cwd}`);
+      return yield* Cache.get(probeCache, new MCodeProbeKey(probeEpoch, revision, cwd));
     }),
     refineUnknownRemote: () => Effect.succeed(null),
   };

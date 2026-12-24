@@ -175,6 +175,14 @@ it.effect.each(["notes", "web"] as const)(
   (refProject) =>
     Effect.gen(function* () {
       let body = "Old description";
+      const forgetScopes: Array<
+        | {
+            readonly repository?: string;
+            readonly number?: number;
+            readonly preserveAuth?: boolean;
+          }
+        | undefined
+      > = [];
       const service = yield* makeService({
         projects: [
           project({ id: "notes", title: "notes", workspaceRoot: "/notes" }),
@@ -183,6 +191,10 @@ it.effect.each(["notes", "web"] as const)(
         providers: [
           fakePullRequestProvider(SourceControlProviderKind.make("github"), {
             getChangeRequest: () => Effect.sync(() => hostedChangeRequest(body)),
+            forgetChangeRequestReads: (scope) =>
+              Effect.sync(() => {
+                forgetScopes.push(scope);
+              }),
           }),
         ],
       });
@@ -198,6 +210,13 @@ it.effect.each(["notes", "web"] as const)(
       body = "New description";
       yield* service.refreshAfterTurn("notes" as ProjectId);
       assert.strictEqual((yield* service.detail(ref)).body, "New description");
+      assert.isTrue(
+        forgetScopes.some(
+          (scope) => scope?.repository === undefined && scope?.preserveAuth === true,
+        ),
+      );
+      yield* service.invalidate({});
+      assert.strictEqual(forgetScopes.at(-1), undefined);
     }),
 );
 
@@ -779,6 +798,65 @@ it.effect("reads each repository as the account its scope names", () =>
       ["me/blog"],
     ]);
   }),
+);
+
+it.effect(
+  "starts batched cross-repository searches without waiting behind REPOSITORY_CONCURRENCY per-repository reads",
+  () =>
+    Effect.gen(function* () {
+      const releasePerRepo = yield* Deferred.make<void>();
+      const batchedStarted = yield* Deferred.make<void>();
+      const perRepoProjects = Array.from({ length: 13 }, (_, index) =>
+        project({
+          id: `m${index + 1}`,
+          title: `repo-${index + 1}`,
+          workspaceRoot: `/m/${index + 1}`,
+          repository: `group/repo-${index + 1}`,
+          provider: SourceControlProviderKind.make("gitlab"),
+        }),
+      );
+      const service = yield* makeService({
+        projects: [
+          ...perRepoProjects,
+          project({
+            id: "g1",
+            title: "t3code",
+            workspaceRoot: "/g/1",
+            repository: "acme/web",
+            provider: SourceControlProviderKind.make("github"),
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("gitlab"), {
+            listChangeRequests: () =>
+              Deferred.await(releasePerRepo).pipe(
+                Effect.as({ items: [], truncated: false, continues: false }),
+              ),
+          }),
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequestsAcross: () =>
+              Deferred.succeed(batchedStarted, undefined).pipe(
+                Effect.as({
+                  items: [batchedChangeRequest(7, "acme/web", "2026-07-02T00:00:00Z")],
+                  truncated: false,
+                }),
+              ),
+          }),
+        ],
+      });
+
+      const listing = yield* service
+        .list({ state: "open", involvement: "all" })
+        .pipe(Effect.forkChild);
+      // The batched GitHub read must start even while all per-repository reads are still blocked.
+      yield* Deferred.await(batchedStarted);
+      yield* Deferred.succeed(releasePerRepo, undefined);
+      const result = yield* Fiber.join(listing);
+      assert.deepStrictEqual(
+        result.entries.map((entry) => entry.number),
+        [7],
+      );
+    }),
 );
 
 it.effect("reads nothing from a host with no implementation, but reports it", () =>
@@ -5582,6 +5660,36 @@ it.effect("authorizes cold source reads with paginated paths without fetching pa
   }),
 );
 
+it.effect("rejects diffFileContents before reading activity or diff on unsupported hosts", () =>
+  Effect.gen(function* () {
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestActivity: () => Effect.die("Unsupported host must not read activity"),
+          getDiff: () => Effect.die("Unsupported host must not read diff"),
+          getDiffFilePaths: () => Effect.die("Unsupported host must not list diff file paths"),
+        }),
+      ],
+    });
+    const error = yield* service
+      .diffFileContents({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+        commit: "a".repeat(40),
+        changeType: "change",
+        oldPath: "a.ts",
+        newPath: "a.ts",
+      })
+      .pipe(Effect.flip);
+    assert.strictEqual(error._tag, "PullRequestOperationError");
+    if (error._tag === "PullRequestOperationError") {
+      assert.strictEqual(error.detail, "This host cannot expand unchanged pull request lines.");
+    }
+  }),
+);
+
 const activityListing = (
   ...oids: ReadonlyArray<string>
 ): Pick<PullRequestProviderApi, "getChangeRequestActivity"> => ({
@@ -7999,5 +8107,133 @@ it.effect(
       const failed = yield* service.assignDefaultReviewers(ref).pipe(Effect.result);
       assert.strictEqual(failed._tag, "Failure");
       assert.strictEqual(requestedPayloads.length, 1);
+    }),
+);
+
+it.effect(
+  "coalesces concurrent per-project getViewer probes on the same host and falls back to untried roots on failure",
+  () =>
+    Effect.gen(function* () {
+      const kind = SourceControlProviderKind.make("meituan");
+      const firstStarted = yield* Deferred.make<void>();
+      const releaseFirst = yield* Deferred.make<void>();
+      const viewerCalls: string[] = [];
+
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "service-a",
+            workspaceRoot: "/repo-a",
+            repository: "team/service-a",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+          project({
+            id: "p2",
+            title: "service-b",
+            workspaceRoot: "/repo-b",
+            repository: "team/service-b",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: ({ cwd }) =>
+              Effect.gen(function* () {
+                viewerCalls.push(cwd);
+                if (viewerCalls.length === 1) {
+                  yield* Deferred.succeed(firstStarted, undefined);
+                  yield* Deferred.await(releaseFirst);
+                }
+                return "octocat";
+              }),
+            listChangeRequests: () =>
+              Effect.succeed({ items: [], truncated: false, continues: false }),
+          }),
+        ],
+      });
+
+      const first = yield* service
+        .list({ state: "merged", projectId: "p1" as ProjectId })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(firstStarted);
+      const second = yield* service
+        .list({ state: "merged", projectId: "p2" as ProjectId })
+        .pipe(Effect.forkChild);
+      yield* Deferred.succeed(releaseFirst, undefined);
+
+      const [firstResult, secondResult] = yield* Effect.all([
+        Fiber.join(first),
+        Fiber.join(second),
+      ]);
+      assert.strictEqual(firstResult.viewers["git.sankuai.com"], "octocat");
+      assert.strictEqual(secondResult.viewers["git.sankuai.com"], "octocat");
+      assert.strictEqual(viewerCalls.length, 1);
+
+      // If the coalesced root fails without an account-wide sign-in error,
+      // another concurrent project falls back to its own checkout root and succeeds.
+      viewerCalls.length = 0;
+      const fallbackStarted = yield* Deferred.make<void>();
+      const releaseFallback = yield* Deferred.make<void>();
+      const fallbackService = yield* makeService({
+        projects: [
+          project({
+            id: "p1",
+            title: "service-a",
+            workspaceRoot: "/repo-a",
+            repository: "team/service-a",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+          project({
+            id: "p2",
+            title: "service-b",
+            workspaceRoot: "/repo-b",
+            repository: "team/service-b",
+            provider: kind,
+            host: "git.sankuai.com",
+          }),
+        ],
+        providers: [
+          fakePullRequestProvider(kind, {
+            getViewer: ({ cwd }) =>
+              Effect.gen(function* () {
+                viewerCalls.push(cwd);
+                if (cwd === "/repo-a") {
+                  yield* Deferred.succeed(fallbackStarted, undefined);
+                  yield* Deferred.await(releaseFallback);
+                  return yield* new PullRequestProviderError({
+                    provider: kind,
+                    operation: "getViewer",
+                    reason: "failed",
+                    detail: "Directory unreadable.",
+                  });
+                }
+                return "octocat";
+              }),
+            listChangeRequests: () =>
+              Effect.succeed({ items: [], truncated: false, continues: false }),
+          }),
+        ],
+      });
+
+      const failedFirst = yield* fallbackService
+        .list({ state: "merged", projectId: "p1" as ProjectId })
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(fallbackStarted);
+      const recoveredSecond = yield* fallbackService
+        .list({ state: "merged", projectId: "p2" as ProjectId })
+        .pipe(Effect.forkChild);
+      yield* Deferred.succeed(releaseFallback, undefined);
+
+      const [firstFailure, secondRecovered] = yield* Effect.all([
+        Fiber.join(failedFirst),
+        Fiber.join(recoveredSecond),
+      ]);
+      assert.strictEqual(firstFailure._tag, "PullRequestOperationError");
+      assert.strictEqual(secondRecovered.viewers["git.sankuai.com"], "octocat");
+      assert.deepStrictEqual(viewerCalls, ["/repo-a", "/repo-b"]);
     }),
 );

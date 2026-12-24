@@ -41,56 +41,95 @@ const MCODE_OIDC_REFRESH_COOLDOWN_MS = 10 * 60_000;
 const MCODE_OIDC_JWT_EXPIRY_MARGIN_MS = 5 * 60_000;
 
 // Keep refresh inside the installed CLI runtime so its SDK and encrypted token store stay aligned,
-// while skipping network refresh when the stored access token is already fresh.
+// while skipping redundant network refreshes and MOA probes when the stored token is already fresh.
 const oidcRefreshBootstrap = `
 ${ssoReportSuppressSnippet}
 const { createRequire } = require("node:module");
 const path = require("node:path");
 const cli = process.argv[1];
+const cliArgs = process.argv.slice(2);
 const cliRequire = createRequire(cli);
+function isAuthLoginCommand(args) {
+  let index = 0;
+  while (index < args.length && (args[index] === "-v" || args[index] === "--verbose")) index++;
+  return args[index] === "auth" && args[index + 1] === "login";
+}
+function isTokenFresh(token, now) {
+  if (
+    !token ||
+    token.error ||
+    typeof token.access_token !== "string" ||
+    token.access_token.trim().length === 0
+  ) {
+    return false;
+  }
+  if (typeof token.expires_at === "number" && Number.isFinite(token.expires_at)) {
+    return token.expires_at - now > ${MCODE_OIDC_JWT_EXPIRY_MARGIN_MS};
+  }
+  const parts = token.access_token.split(".");
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+      if (typeof payload?.exp === "number" && Number.isFinite(payload.exp)) {
+        return payload.exp * 1000 - now > ${MCODE_OIDC_JWT_EXPIRY_MARGIN_MS};
+      }
+    } catch {}
+  }
+  const freshAt = typeof token.modified_at === "number" ? token.modified_at : 0;
+  return freshAt > 0 && now - freshAt < ${MCODE_OIDC_REFRESH_COOLDOWN_MS};
+}
 (async () => {
   try {
     const { TokenStorage } = cliRequire(path.join(path.dirname(cli), "sso/storage.js"));
     const storage = new TokenStorage("f32a546874");
     let saved = storage.loadFromMcode();
-    if (saved?.refresh_token) {
-      const hasAccessToken = typeof saved.access_token === "string" && saved.access_token.trim().length > 0;
-      let needsRefresh = !hasAccessToken;
-      if (!needsRefresh) {
-        let checkedExp = false;
-        const parts = saved.access_token.split(".");
-        if (parts.length === 3) {
-          try {
-            const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
-            if (typeof payload?.exp === "number") {
-              checkedExp = true;
-              needsRefresh = payload.exp * 1000 - Date.now() <= ${MCODE_OIDC_JWT_EXPIRY_MARGIN_MS};
-            }
-          } catch {}
-        }
-        if (!checkedExp) {
-          const freshAt = typeof saved.modified_at === "number" ? saved.modified_at : 0;
-          needsRefresh = !freshAt || Date.now() - freshAt >= ${MCODE_OIDC_REFRESH_COOLDOWN_MS};
-        }
-      }
-      if (needsRefresh) {
-        const { SSOCliClient, SSOAccessEnvType } = cliRequire("@mtfe/sso-web-oidc-cli");
-        const sdk = new SSOCliClient({
-          clientId: "f32a546874",
-          accessEnv: SSOAccessEnvType.product,
-          tokenStorage: {
-            get: async () => saved,
-            set: async (token) => { saved = { ...saved, ...token, modified_at: Date.now() }; storage.save(saved); },
+    if (saved?.refresh_token && !isTokenFresh(saved, Date.now())) {
+      const { SSOCliClient, SSOAccessEnvType } = cliRequire("@mtfe/sso-web-oidc-cli");
+      let persisted = false;
+      const sdk = new SSOCliClient({
+        clientId: "f32a546874",
+        accessEnv: SSOAccessEnvType.product,
+        tokenStorage: {
+          get: async () => saved,
+          set: async (token) => {
+            persisted = true;
+            saved = { ...saved, ...token, modified_at: Date.now() };
+            storage.save(saved);
           },
-        });
-        await sdk.refresh();
+        },
+      });
+      const refreshed = await sdk.refresh();
+      if (
+        !persisted &&
+        refreshed &&
+        typeof refreshed === "object" &&
+        typeof refreshed.access_token === "string" &&
+        refreshed.access_token.trim().length > 0 &&
+        !refreshed.error
+      ) {
+        saved = { ...saved, ...refreshed, modified_at: Date.now() };
+        storage.save(saved);
       }
     }
+    if (
+      !isAuthLoginCommand(cliArgs) &&
+      process.env.MCODE_FORCE_MOA !== "1" &&
+      !process.env.MCODE_SKIP_MOA &&
+      isTokenFresh(saved, Date.now())
+    ) {
+      process.env.MCODE_SKIP_MOA = "1";
+    }
   } catch {}
-  process.argv = [process.execPath, cli, ...process.argv.slice(2)];
+  process.argv = [process.execPath, cli, ...cliArgs];
   await import(require("node:url").pathToFileURL(cli).href);
 })().catch(() => { process.exitCode = 1; });
 `;
+
+export function isMCodeAuthLoginArgs(args: ReadonlyArray<string>): boolean {
+  let index = 0;
+  while (index < args.length && (args[index] === "-v" || args[index] === "--verbose")) index++;
+  return args[index] === "auth" && args[index + 1] === "login";
+}
 
 export function mcodeCommandNeedsMoa(input: SourceControlProcessInput) {
   return (

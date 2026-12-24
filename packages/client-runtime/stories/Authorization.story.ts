@@ -925,6 +925,46 @@ describe("Spec: Authorization, DPoP Renewal, and Relay Auth", () => {
         Auth.expectCounts(box, { wsTicketFetchesDelta: 0 }),
         Auth.setRelay(box, { connectFault: null }),
 
+        // Stale endpoint whose relay returns the same hostname reuses the concurrent descriptor probe once.
+        Auth.setRelayDpop(box, { endpointNeedsDiscovery: true }),
+        Auth.rememberCounts(box),
+        Auth.authorize(box, {
+          mode: "dpop",
+          expectHttpBaseUrl: "https://stale-matrix.example.test",
+        }),
+        Auth.expectCounts(box, {
+          relayConnectsDelta: 1,
+          descriptorFetchesDelta: 1,
+          tokenExchangesDelta: 1,
+        }),
+
+        // Stale endpoint falls back to a post-bootstrap descriptor fetch when the initial probe fails transiently.
+        Auth.setRelayDpop(box, { endpointNeedsDiscovery: true }),
+        Story.do("fail only the first descriptor probe with 502", (state) => {
+          const host = state.host(box);
+          let remaining = 1;
+          host.setHttpHandler("/.well-known/t3/environment", () => {
+            if (remaining > 0) {
+              remaining -= 1;
+              return Effect.succeed(new Response("bad gateway", { status: 502 }));
+            }
+            return Effect.succeed(Response.json(host.descriptor));
+          });
+        }),
+        Auth.rememberCounts(box),
+        Auth.authorize(box, {
+          mode: "dpop",
+          expectHttpBaseUrl: "https://stale-matrix.example.test",
+        }),
+        Auth.expectCounts(box, {
+          relayConnectsDelta: 1,
+          descriptorFetchesDelta: 2,
+          tokenExchangesDelta: 1,
+        }),
+        Story.do("clear custom descriptor handler", (state) => {
+          state.host(box).setHttpHandler("/.well-known/t3/environment", undefined);
+        }),
+
         // Failed LAN ticket (502) using cached Connect credential preserves via:"direct" and httpStatus:502 with 0 relay calls.
         Auth.setRelayDpop(box, { endpointNeedsDiscovery: false }),
         Auth.rememberCounts(box),

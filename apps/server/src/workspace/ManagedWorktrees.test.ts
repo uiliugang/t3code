@@ -38,6 +38,8 @@ import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionMana
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { planWorkspaceBinding } from "../orchestration-v2/WorkspaceBinding.ts";
 import { workspaceFixture, workspaceThreadFixture } from "../../testkit/workspaceFixtures.ts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { runMigrations } from "../persistence/Migrations.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1589,6 +1591,7 @@ it.live(
       });
       let inspectCalls = 0;
       const operations: string[] = [];
+      const inspectArgs: Array<ReadonlyArray<string>> = [];
       const layer = context.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -1609,6 +1612,9 @@ it.live(
                 execute: (input) =>
                   Effect.sync(() => {
                     operations.push(input.operation);
+                    if (input.operation === "ManagedWorktrees.inspect") {
+                      inspectArgs.push(input.args);
+                    }
                   }).pipe(Effect.andThen(git.execute(input))),
               }),
             ),
@@ -1646,6 +1652,7 @@ it.live(
         }
 
         operations.length = 0;
+        inspectArgs.length = 0;
         const [dirtyBlocked] = yield* service.list({
           skipBlockedInspection: true,
           resolveKeepWhen: () => "uncommitted-changes",
@@ -1653,10 +1660,17 @@ it.live(
         assert.equal(dirtyBlocked?.status, "blocked");
         assert.equal(dirtyBlocked?.reason, "This worktree has local changes or untracked files.");
         assert.include(operations, "ManagedWorktrees.inspect");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => !args.includes("--ignored") && args.includes("--untracked-files=normal"),
+          ),
+        );
         assert.notInclude(operations, "ManagedWorktrees.branch");
         assert.notInclude(operations, "ManagedWorktrees.submodules");
 
         operations.length = 0;
+        inspectArgs.length = 0;
         const [trackedOnly] = yield* service.list({
           skipBlockedInspection: true,
           resolveKeepWhen: () => "tracked-changes",
@@ -1664,14 +1678,54 @@ it.live(
         assert.equal(trackedOnly?.status, "ready");
         assert.isTrue(trackedOnly?.resources.every((resource) => resource.branchSource === "git"));
         assert.include(operations, "ManagedWorktrees.inspect");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => !args.includes("--ignored") && args.includes("--untracked-files=no"),
+          ),
+        );
         assert.include(operations, "ManagedWorktrees.branch");
 
         operations.length = 0;
+        inspectArgs.length = 0;
+        const [anyLocal] = yield* service.list({
+          skipBlockedInspection: true,
+          resolveKeepWhen: () => "any-local-files",
+        });
+        assert.equal(anyLocal?.status, "blocked");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => args.includes("--ignored") && args.includes("--untracked-files=normal"),
+          ),
+        );
+
+        operations.length = 0;
+        inspectArgs.length = 0;
+        const [manualTrackedOnly] = yield* service.list({
+          resolveKeepWhen: () => "tracked-changes",
+        });
+        assert.equal(manualTrackedOnly?.status, "ready");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => args.includes("--ignored") && args.includes("--untracked-files=normal"),
+          ),
+        );
+
+        operations.length = 0;
+        inspectArgs.length = 0;
         const [manualDirty] = yield* service.list({});
         assert.equal(manualDirty?.status, "blocked");
         assert.equal(manualDirty?.reason, "This worktree has local changes or untracked files.");
         assert.isTrue(manualDirty?.resources.every((resource) => resource.branchSource === "git"));
         assert.include(operations, "ManagedWorktrees.inspect");
+        assert.isNotEmpty(inspectArgs);
+        assert.isTrue(
+          inspectArgs.every(
+            (args) => args.includes("--ignored") && args.includes("--untracked-files=normal"),
+          ),
+        );
         assert.include(operations, "ManagedWorktrees.branch");
         assert.notInclude(operations, "ManagedWorktrees.submodules");
         for (const untrackedFile of untrackedFiles) {
@@ -1942,6 +1996,22 @@ it.live(
           assert.equal(entry.connection, "reader");
         }
 
+        const threadLookup = queries.find((entry) =>
+          entry.query.includes("FROM managed_worktree_snapshot_threads AS st"),
+        );
+        assert.isDefined(threadLookup);
+        const threadLookupPlan = (yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${threadLookup!.query}`,
+        ))
+          .map((row) => row.detail)
+          .join("\n");
+        assert.include(threadLookupPlan, "SEARCH st USING PRIMARY KEY (thread_id=?)");
+        assert.include(
+          threadLookupPlan,
+          "SEARCH s USING INDEX sqlite_autoindex_managed_worktree_snapshots_1 (group_id=?)",
+        );
+        assert.notInclude(threadLookupPlan, "SCAN managed_worktree_snapshots");
+
         const scopeReads = queries.filter((entry) =>
           entry.query.includes("orchestration_v2_projection_checkpoint_scopes"),
         );
@@ -1952,6 +2022,95 @@ it.live(
         assert.notMatch(scopeReads[0]!.query, /(?:SELECT|,)\s*(?:s\.)?payload_json\b/i);
       }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(readerInfrastructure), Effect.scoped),
+);
+
+it.effect("maintains managed_worktree_snapshot_threads across backfill and snapshot writes", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 199 });
+    const snapshot = (threads: ReadonlyArray<unknown>) =>
+      JSON.stringify({ id: "group", threads, resources: [] });
+    yield* sql`INSERT INTO managed_worktree_snapshots (group_id, payload_json) VALUES
+        ('stock', ${snapshot([{ id: "legacy" }, { id: "" }, { id: "  " }, { id: 42 }, {}, null])}),
+        ('stock-invalid', '{not-json')`;
+    yield* runMigrations();
+    const rows = () =>
+      sql<{ thread_id: string; group_id: string }>`
+          SELECT thread_id, group_id FROM managed_worktree_snapshot_threads
+          ORDER BY thread_id, group_id
+        `;
+    assert.deepStrictEqual(yield* rows(), [{ thread_id: "legacy", group_id: "stock" }]);
+
+    yield* sql`INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES ('group', ${snapshot([{ id: "a" }, { id: "b" }])})`;
+    assert.deepStrictEqual(yield* rows(), [
+      { thread_id: "a", group_id: "group" },
+      { thread_id: "b", group_id: "group" },
+      { thread_id: "legacy", group_id: "stock" },
+    ]);
+
+    yield* sql`INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES ('group', ${snapshot([{ id: "b" }, { id: "b" }, { id: "c" }])})
+        ON CONFLICT(group_id) DO UPDATE SET payload_json = excluded.payload_json`;
+    assert.deepStrictEqual(yield* rows(), [
+      { thread_id: "b", group_id: "group" },
+      { thread_id: "c", group_id: "group" },
+      { thread_id: "legacy", group_id: "stock" },
+    ]);
+
+    yield* sql`UPDATE managed_worktree_snapshots SET payload_json = '{not-json'
+        WHERE group_id = 'group'`;
+    assert.deepStrictEqual(yield* rows(), [{ thread_id: "legacy", group_id: "stock" }]);
+
+    yield* sql`UPDATE managed_worktree_snapshots SET payload_json = ${snapshot([{ id: "d" }])}
+        WHERE group_id = 'group'`;
+    assert.deepStrictEqual(yield* rows(), [
+      { thread_id: "d", group_id: "group" },
+      { thread_id: "legacy", group_id: "stock" },
+    ]);
+
+    yield* sql`INSERT INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES ('invalid-insert', '{not-json')`;
+    assert.deepStrictEqual(yield* rows(), [
+      { thread_id: "d", group_id: "group" },
+      { thread_id: "legacy", group_id: "stock" },
+    ]);
+
+    // INSERT OR REPLACE replaces the row without firing the delete trigger when
+    // recursive_triggers is OFF, so the insert trigger must clear stale index rows itself.
+    yield* sql`INSERT OR REPLACE INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES ('group', ${snapshot([{ id: "e" }, { id: "f" }])})`;
+    assert.deepStrictEqual(yield* rows(), [
+      { thread_id: "e", group_id: "group" },
+      { thread_id: "f", group_id: "group" },
+      { thread_id: "legacy", group_id: "stock" },
+    ]);
+
+    yield* sql`INSERT OR REPLACE INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES ('group', '{not-json')`;
+    assert.deepStrictEqual(yield* rows(), [{ thread_id: "legacy", group_id: "stock" }]);
+
+    yield* sql`INSERT OR REPLACE INTO managed_worktree_snapshots (group_id, payload_json)
+        VALUES ('group', ${snapshot([{ id: "g" }])})`;
+    assert.deepStrictEqual(yield* rows(), [
+      { thread_id: "g", group_id: "group" },
+      { thread_id: "legacy", group_id: "stock" },
+    ]);
+
+    yield* sql`UPDATE managed_worktree_snapshots SET group_id = 'renamed'
+        WHERE group_id = 'group'`;
+    assert.deepStrictEqual(yield* rows(), [
+      { thread_id: "g", group_id: "renamed" },
+      { thread_id: "legacy", group_id: "stock" },
+    ]);
+
+    yield* sql`UPDATE OR REPLACE managed_worktree_snapshots SET group_id = 'stock'
+        WHERE group_id = 'renamed'`;
+    assert.deepStrictEqual(yield* rows(), [{ thread_id: "g", group_id: "stock" }]);
+
+    yield* sql`DELETE FROM managed_worktree_snapshots WHERE group_id = 'stock'`;
+    assert.deepStrictEqual(yield* rows(), []);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
 it.live(

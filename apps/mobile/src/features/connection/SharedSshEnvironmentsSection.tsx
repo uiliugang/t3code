@@ -11,7 +11,7 @@ import {
   type SshEnvironmentSummary,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { T, Var, useGT } from "gt-react-native";
+import { T, Var, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -26,12 +26,14 @@ import { useEnvironmentScope } from "../../state/session";
 import { sshEnvironments } from "../../state/sshEnvironments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
+import { formatSharedSshError } from "./sharedSshError";
 
 export function SharedSshEnvironmentsSection(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const config = useEnvironmentServerConfig(props.environmentId);
   const supported = config?.environment.capabilities.sshBridge === true;
   const canWrite = useEnvironmentScope(props.environmentId, AuthAccessWriteScope);
@@ -59,7 +61,7 @@ export function SharedSshEnvironmentsSection(props: {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [manualBridgeId, setManualBridgeId] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState("");
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{ readonly error: unknown } | null>(null);
 
   if (!supported) return null;
 
@@ -81,7 +83,7 @@ export function SharedSshEnvironmentsSection(props: {
   if (sharedItems.length === 0 && hostedItems.length === 0) return null;
 
   const handleConnect = async (item: SharedSshEnvironmentSummary, pairingCode?: string) => {
-    setErrorMessage(null);
+    setActionError(null);
     setConnectingBridgeId(item.bridgeId);
     const result = await connectBridged({
       viaEnvironmentId: props.environmentId,
@@ -96,12 +98,12 @@ export function SharedSshEnvironmentsSection(props: {
       setManualBridgeId(null);
       setManualCode("");
     } else if (!isAtomCommandInterrupted(result)) {
-      setErrorMessage(String(squashAtomCommandFailure(result)));
+      setActionError({ error: squashAtomCommandFailure(result) });
     }
   };
 
   const handleToggleShare = async (item: SshEnvironmentSummary, enabled: boolean) => {
-    setErrorMessage(null);
+    setActionError(null);
     setTogglingId(item.id);
     const result = await setBridgeEnabled({
       environmentId: props.environmentId,
@@ -109,14 +111,18 @@ export function SharedSshEnvironmentsSection(props: {
     });
     setTogglingId(null);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      setErrorMessage(String(squashAtomCommandFailure(result)));
+      setActionError({ error: squashAtomCommandFailure(result) });
     }
   };
+
+  const errorMessage = actionError === null ? null : formatSharedSshError(actionError.error, m);
 
   return (
     <View className="mt-5 gap-4">
       {errorMessage ? (
-        <Text className="px-1 text-xs text-danger-foreground">{errorMessage}</Text>
+        <Text accessibilityLiveRegion="polite" className="px-1 text-xs text-danger-foreground">
+          {errorMessage}
+        </Text>
       ) : null}
 
       {sharedItems.length > 0 ? (

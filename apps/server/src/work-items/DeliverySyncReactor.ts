@@ -252,14 +252,16 @@ export const layer = Layer.effect(
         scope: delivery.issue.repository,
         id: delivery.issue.id,
       };
-      let detail = yield* issues.read({
-        ...target,
-        includeTransitions: false,
-        ...(bypassIssueCache ? { forceRefresh: true } : {}),
-      });
+      const readIssueBasic = () =>
+        issues.read({
+          ...target,
+          includeTransitions: false,
+          ...(bypassIssueCache ? { forceRefresh: true } : {}),
+        });
       if (delivery.reopenRequest) {
         if (delivery.reopenRequest.scopeRevision !== scope.revision)
           return { kind: "skipped" } as const;
+        const detail = yield* readIssueBasic();
         const current = yield* items.get(item.id);
         if (current.version !== item.version) return { kind: "skipped" } as const;
         if (detail.stateCategory === "done")
@@ -289,12 +291,9 @@ export const layer = Layer.effect(
         onWritten?.(item);
         return { kind: "synced" } as const;
       }
-      const sourceThreads = yield* Effect.forEach(item.sources, (source) =>
-        threads.getThreadShell(source.threadId),
-      );
-      const planResults = releaseSkipped
-        ? []
-        : yield* Effect.forEach(
+      const readPlanResults = releaseSkipped
+        ? Effect.succeed([])
+        : Effect.forEach(
             delivery.evidence.planIds,
             (planId) =>
               mcm.read(planId, scope.changedServices, { forceRefresh }).pipe(
@@ -324,16 +323,12 @@ export const layer = Layer.effect(
               ),
             { concurrency: 2 },
           );
-      const releases = releaseSkipped
-        ? delivery.evidence.releases
-        : planResults.flatMap((entry) => entry.releases);
-      const missingPlans = releaseSkipped
-        ? []
-        : planResults.flatMap((entry) => (entry.missing === null ? [] : [entry.missing]));
-      const hadCompleteRelease = delivery.evidence.releases.length > 0;
-      const evidence = {
-        ...delivery.evidence,
-        pullRequests: yield* Effect.forEach(
+      const readPullRequests = Effect.gen(function* () {
+        if (scope.requiredPullRequests.length === 0) return [];
+        const sourceThreads = yield* Effect.forEach(item.sources, (source) =>
+          threads.getThreadShell(source.threadId),
+        );
+        return yield* Effect.forEach(
           scope.requiredPullRequests,
           (url) =>
             resolveRequiredPullRequestMerged(item, sourceThreads, url, forceRefresh).pipe(
@@ -346,7 +341,24 @@ export const layer = Layer.effect(
               })),
             ),
           { concurrency: 2 },
-        ),
+        );
+      });
+      // Issue, MCM plan, and PR state reads are independent on the normal confirmed path.
+      const [initialDetail, planResults, pullRequests] = yield* Effect.all(
+        [readIssueBasic(), readPlanResults, readPullRequests],
+        { concurrency: "unbounded" },
+      );
+      let detail = initialDetail;
+      const releases = releaseSkipped
+        ? delivery.evidence.releases
+        : planResults.flatMap((entry) => entry.releases);
+      const missingPlans = releaseSkipped
+        ? []
+        : planResults.flatMap((entry) => (entry.missing === null ? [] : [entry.missing]));
+      const hadCompleteRelease = delivery.evidence.releases.length > 0;
+      const evidence = {
+        ...delivery.evidence,
+        pullRequests,
         releases,
       };
       if (
@@ -661,102 +673,148 @@ export const layer = Layer.effect(
                 (row) => lastDrainedId === undefined || row.id > lastDrainedId,
               );
               const ordered = start < 0 ? rows : [...rows.slice(start), ...rows.slice(0, start)];
-              for (let offset = 0; offset < ordered.length; offset += 2) {
+              type DueEntry = {
+                readonly item: WorkItem;
+                readonly backoff: SyncFailureBackoff | undefined;
+              };
+              let cursor = 0;
+              while (cursor < ordered.length) {
                 if ((yield* Clock.currentTimeMillis) >= deadline) break;
-                const batch = ordered.slice(offset, offset + 2);
+                let visitedLastId: WorkItemId | undefined;
                 // Release the manual-refresh lock between batches; never interrupt external writes.
                 yield* serial.withPermits(1)(
-                  Effect.forEach(
-                    batch,
-                    ({ id }) =>
-                      Effect.gen(function* () {
-                        const item = yield* items.get(id);
-                        const now = yield* Clock.currentTimeMillis;
-                        const backoff = failureBackoffByItemId.get(item.id);
+                  Effect.gen(function* () {
+                    // Pack up to 2 due items per batch so skipped steady-poll/backoff rows do not
+                    // leave concurrency slots idle and force extra sequential waves.
+                    const batch: Array<DueEntry> = [];
+                    while (cursor < ordered.length && batch.length < 2) {
+                      const { id } = ordered[cursor++]!;
+                      visitedLastId = id;
+                      const loaded = yield* items.get(id).pipe(Effect.result);
+                      if (loaded._tag === "Failure") {
+                        yield* Effect.logWarning("delivery.load-failed", {
+                          id,
+                          cause: loaded.failure,
+                        });
+                        continue;
+                      }
+                      const item = loaded.success;
+                      if (item.delivery === undefined || item.archived) continue;
+                      const now = yield* Clock.currentTimeMillis;
+                      const backoff = failureBackoffByItemId.get(item.id);
+                      if (
+                        backoff !== undefined &&
+                        backoff.version === item.version &&
+                        now < backoff.nextAttemptAtMs
+                      ) {
+                        continue;
+                      }
+                      failureBackoffByItemId.delete(item.id);
+                      if (respectSteadyPollInterval) {
+                        const steady = steadyPollByItemId.get(item.id);
                         if (
-                          backoff !== undefined &&
-                          backoff.version === item.version &&
-                          now < backoff.nextAttemptAtMs
+                          steady !== undefined &&
+                          steady.version === item.version &&
+                          now < steady.nextPollAtMs
                         ) {
-                          return;
-                        }
-                        failureBackoffByItemId.delete(item.id);
-                        if (respectSteadyPollInterval) {
-                          const steady = steadyPollByItemId.get(item.id);
-                          if (
-                            steady !== undefined &&
-                            steady.version === item.version &&
-                            now < steady.nextPollAtMs
-                          ) {
-                            if (steady.kind === "settled" || steady.kind === "awaiting_release")
-                              return;
-                            const currentPrKey = yield* loadMergedPullRequestKey(item);
-                            if (currentPrKey === steady.prKey) return;
+                          if (steady.kind === "settled" || steady.kind === "awaiting_release") {
+                            continue;
                           }
+                          const currentPrKey = yield* loadMergedPullRequestKey(item).pipe(
+                            Effect.result,
+                          );
+                          if (currentPrKey._tag === "Failure") {
+                            yield* Effect.logWarning("delivery.pr-snapshot-check-failed", {
+                              id: item.id,
+                              cause: currentPrKey.failure,
+                            });
+                            continue;
+                          }
+                          if (currentPrKey.success === steady.prKey) continue;
                         }
-                        steadyPollByItemId.delete(item.id);
-                        // Track the latest version this attempt itself wrote. A version beyond it
-                        // can only come from a concurrent external edit.
-                        const attempt = { item };
-                        const outcome: RefreshOutcome = yield* refresh(
-                          item,
-                          (written) => {
-                            attempt.item = written;
-                          },
-                          { forceRefresh: false },
-                        ).pipe(
-                          Effect.catch((cause) =>
-                            Effect.gen(function* () {
-                              yield* Effect.logWarning("delivery.sync-failed", {
-                                id: item.id,
-                                cause,
-                              });
-                              const syncError = syncErrorMessage(cause);
-                              let current = yield* items.get(WorkItemId.make(item.id));
-                              // The user may have fixed the item while this attempt was in flight.
-                              // A newer version owns its own state, so never stamp this failure on it
-                              // or park it behind the old version's backoff.
-                              if (current.version !== attempt.item.version)
-                                return { kind: "skipped" as const };
-                              if (
-                                current.delivery !== undefined &&
-                                current.delivery.syncError !== syncError
-                              ) {
-                                current = yield* items.recordDelivery(current.id, current.version, {
-                                  ...current.delivery,
-                                  syncError,
+                      }
+                      steadyPollByItemId.delete(item.id);
+                      if (
+                        item.delivery.scope.confirmedRevision !== item.delivery.scope.revision &&
+                        !item.delivery.reopenRequest &&
+                        item.delivery.scope.requiredPullRequests.length === 0
+                      ) {
+                        continue;
+                      }
+                      batch.push({ item, backoff });
+                    }
+                    if (batch.length === 0) return;
+                    yield* Effect.forEach(
+                      batch,
+                      ({ item, backoff }) =>
+                        Effect.gen(function* () {
+                          // Track the latest version this attempt itself wrote. A version beyond it
+                          // can only come from a concurrent external edit.
+                          const attempt = { item };
+                          const outcome: RefreshOutcome = yield* refresh(
+                            item,
+                            (written) => {
+                              attempt.item = written;
+                            },
+                            { forceRefresh: false },
+                          ).pipe(
+                            Effect.catch((cause) =>
+                              Effect.gen(function* () {
+                                yield* Effect.logWarning("delivery.sync-failed", {
+                                  id: item.id,
+                                  cause,
                                 });
-                              }
+                                const syncError = syncErrorMessage(cause);
+                                let current = yield* items.get(WorkItemId.make(item.id));
+                                // The user may have fixed the item while this attempt was in flight.
+                                // A newer version owns its own state, so never stamp this failure on it
+                                // or park it behind the old version's backoff.
+                                if (current.version !== attempt.item.version)
+                                  return { kind: "skipped" as const };
+                                if (
+                                  current.delivery !== undefined &&
+                                  current.delivery.syncError !== syncError
+                                ) {
+                                  current = yield* items.recordDelivery(
+                                    current.id,
+                                    current.version,
+                                    {
+                                      ...current.delivery,
+                                      syncError,
+                                    },
+                                  );
+                                }
+                                yield* recordFailureBackoff(
+                                  item.id,
+                                  item.version,
+                                  current.version,
+                                  backoff,
+                                  cause,
+                                );
+                                return { kind: "skipped" as const };
+                              }),
+                            ),
+                          );
+                          if (outcome.kind === "synced") {
+                            yield* recordSteadyPoll(attempt.item);
+                          } else if (outcome.kind === "partial_missing_plans") {
+                            const current = yield* items.get(WorkItemId.make(item.id));
+                            if (current.version === attempt.item.version) {
                               yield* recordFailureBackoff(
                                 item.id,
                                 item.version,
                                 current.version,
                                 backoff,
-                                cause,
+                                outcome.error,
                               );
-                              return { kind: "skipped" as const };
-                            }),
-                          ),
-                        );
-                        if (outcome.kind === "synced") {
-                          yield* recordSteadyPoll(attempt.item);
-                        } else if (outcome.kind === "partial_missing_plans") {
-                          const current = yield* items.get(WorkItemId.make(item.id));
-                          if (current.version === attempt.item.version) {
-                            yield* recordFailureBackoff(
-                              item.id,
-                              item.version,
-                              current.version,
-                              backoff,
-                              outcome.error,
-                            );
+                            }
                           }
-                        }
-                      }).pipe(Effect.ignoreCause({ log: true })),
-                    { concurrency: 2 },
-                  ),
+                        }).pipe(Effect.ignoreCause({ log: true })),
+                      { concurrency: 2 },
+                    );
+                  }),
                 );
-                lastDrainedId = batch.at(-1)?.id;
+                if (visitedLastId !== undefined) lastDrainedId = visitedLastId;
               }
             }),
           )

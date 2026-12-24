@@ -196,6 +196,7 @@ const managerShape = (
   ensureEnvironment,
   finishTunnelClaim: () => Effect.void,
   disconnectEnvironment: () => Effect.void,
+  closeTunnel: () => Effect.void,
   closeAllTunnels: Effect.void,
   markTunnelsUnverified: Effect.void,
 });

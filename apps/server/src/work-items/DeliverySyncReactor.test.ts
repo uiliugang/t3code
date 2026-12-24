@@ -30,6 +30,7 @@ import { TestClock } from "effect/testing";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as Providers from "../sourceControl/SourceControlProviderRegistry.ts";
+import { OrchestratorProjectionError } from "../orchestration-v2/Orchestrator.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as Issues from "../sourceControl/IssueService.ts";
 import * as MeituanExternalStatusCache from "../persistence/MeituanExternalStatusCache.ts";
@@ -426,8 +427,14 @@ function setup(
   };
 }
 
-function backlog(read: (id: string) => Effect.Effect<void, RequirementIssueError>) {
-  const base = setup("github");
+function backlog(
+  read: (id: string) => Effect.Effect<void, RequirementIssueError>,
+  options?: {
+    readonly mergedCount?: number;
+    readonly getThreadShell?: Threads.ThreadManagementService["Service"]["getThreadShell"];
+  },
+) {
+  const base = setup("github", options?.mergedCount);
   const items = new Map<WorkItemId, WorkItem>();
   const deps = Layer.unwrap(
     Effect.gen(function* () {
@@ -437,7 +444,7 @@ function backlog(read: (id: string) => Effect.Effect<void, RequirementIssueError
           getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
         }),
         Layer.mock(Threads.ThreadManagementService)({
-          getThreadShell: (id) => Effect.succeed(liveThreadShell(id)),
+          getThreadShell: options?.getThreadShell ?? ((id) => Effect.succeed(liveThreadShell(id))),
         }),
         Layer.mock(Mcm.McmReleaseService)({}),
         Layer.mock(Issues.IssueService)({
@@ -478,6 +485,7 @@ function backlog(read: (id: string) => Effect.Effect<void, RequirementIssueError
         const item = {
           ...base.item(),
           id,
+          sources: [{ threadId: ThreadId.make(`source-${id}`), title: `Source ${id}` }],
           delivery: {
             ...base.item().delivery!,
             issue: {
@@ -531,6 +539,92 @@ it.effect("yields between delivery batches without interrupting them, then resum
       expect(reads.slice(6)).toEqual(["3", "4", "5"]);
     }).pipe(Effect.provide(test.layer));
   }).pipe(Effect.scoped),
+);
+
+it.effect("packs due delivery items into full concurrency batches across skipped rows", () =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<string>();
+    const release = yield* Deferred.make<void>();
+    const reads: string[] = [];
+    let holdSecondDrain = false;
+    const test = backlog((id) =>
+      Effect.gen(function* () {
+        reads.push(id);
+        if (!holdSecondDrain) {
+          if (id === "2")
+            return yield* new RequirementIssueError({ operation: "read", reason: "unavailable" });
+          return;
+        }
+        yield* Queue.offer(started, id);
+        if (id === "1" || id === "3") yield* Deferred.await(release);
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      yield* sync.drain();
+      yield* TestClock.adjust("0 seconds");
+      yield* test.seed;
+      // Put item "2" into failure backoff while leaving "1", "3", "4", "5" due.
+      yield* sync.drain();
+      expect(reads).toEqual(["1", "2", "3", "4", "5"]);
+
+      holdSecondDrain = true;
+      const drain = yield* sync.drain().pipe(Effect.forkChild);
+      // Both "1" and "3" must start before release, skipping backed-off "2" instead of wasting a slot.
+      expect(yield* Queue.take(started)).toBe("1");
+      expect(yield* Queue.take(started)).toBe("3");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(drain);
+      expect(reads.slice(5)).toEqual(["1", "3", "4", "5"]);
+    }).pipe(Effect.provide(test.layer));
+  }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "isolates thread-shell read errors during steady-poll batch packing without dropping packed or later items",
+  () =>
+    Effect.gen(function* () {
+      const reads: string[] = [];
+      let failThread2 = false;
+      const test = backlog(
+        (id) =>
+          Effect.sync(() => {
+            reads.push(id);
+          }),
+        {
+          mergedCount: 0,
+          getThreadShell: (threadId) =>
+            failThread2 && threadId === ThreadId.make("source-2")
+              ? Effect.fail(new OrchestratorProjectionError({ threadId }))
+              : Effect.succeed(liveThreadShell(threadId)),
+        },
+      );
+      yield* Effect.gen(function* () {
+        const sync = yield* DeliverySync.DeliverySyncReactor;
+        yield* sync.drain();
+        yield* TestClock.adjust("0 seconds");
+        yield* test.seed;
+        // Put items 1..5 into awaiting_merge steady poll (5-minute cadence).
+        yield* sync.drain();
+        expect(reads).toEqual(["1", "2", "3", "4", "5"]);
+
+        // Make items "1" and "3" due again via version bump while "2" fails getThreadShell during
+        // the background drain's steady-poll PR snapshot check.
+        const itemsService = yield* WorkItems.WorkItemService;
+        for (const id of ["1", "3"] as const) {
+          const current = yield* itemsService.get(WorkItemId.make(id));
+          yield* itemsService.recordDelivery(current.id, current.version, {
+            ...current.delivery!,
+            syncError: null,
+          });
+        }
+        failThread2 = true;
+
+        // Trigger the background drain (respectSteadyPollInterval = true).
+        yield* TestClock.adjust("1 minute");
+        expect(reads.slice(5)).toEqual(["1", "3"]);
+      }).pipe(Effect.provide(test.layer));
+    }).pipe(Effect.scoped),
 );
 
 it.effect("allows manual delivery refresh before the rest of a slow backlog", () =>
@@ -2424,4 +2518,62 @@ it.effect(
       expect(test.mcmReads()).toBe(0);
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
+);
+
+it.effect(
+  "reads external issue, MCM plans, and pull request state concurrently during refresh",
+  () =>
+    Effect.gen(function* () {
+      const issueStarted = yield* Deferred.make<void>();
+      const mcmStarted = yield* Deferred.make<void>();
+      const prStarted = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let releaseReadGate = true;
+      const prs = [
+        "https://git.sankuai.com/projects/acme/repos/api/pull-requests/1",
+        "https://git.sankuai.com/projects/acme/repos/worker/pull-requests/2",
+      ];
+      const test = setup("meituan", 0, false, "meituanIntegrationEnabled", {
+        prs,
+        sourcePullRequestLinks: false,
+        summary: (input) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(prStarted, undefined);
+            yield* Deferred.await(release);
+            return {
+              number: input.number,
+              state: "merged",
+            } as PullRequestSummary;
+          }),
+      });
+      test.publish(2);
+      test.onRead(() =>
+        releaseReadGate
+          ? Effect.gen(function* () {
+              releaseReadGate = false;
+              yield* Deferred.succeed(issueStarted, undefined);
+              yield* Deferred.await(release);
+            })
+          : Effect.void,
+      );
+      test.onMcmRead(() =>
+        Effect.gen(function* () {
+          yield* Deferred.succeed(mcmStarted, undefined);
+          yield* Deferred.await(release);
+        }),
+      );
+      return yield* Effect.gen(function* () {
+        const sync = yield* DeliverySync.DeliverySyncReactor;
+        yield* insertWorkItem(test.item());
+        const drain = yield* sync.drain().pipe(Effect.forkChild);
+        // All three external reads must enter before any of them completes.
+        yield* Deferred.await(issueStarted);
+        yield* Deferred.await(mcmStarted);
+        yield* Deferred.await(prStarted);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(drain);
+        expect(test.closed()).toBe(1);
+        expect(test.item().delivery?.syncedRevision).toBe(1);
+      }).pipe(Effect.provide(test.layer), Effect.scoped);
+    }),
 );

@@ -592,6 +592,7 @@ describe("pullRequestRepositoryReviewers", () => {
         };
 
         let detailCalls = 0;
+        let viewerCalls = 0;
         let lastDetailRef: PullRequestRef | undefined;
         const assigned: Array<ReadonlyArray<string>> = [];
         let detailValue = makeDetail({
@@ -613,7 +614,11 @@ describe("pullRequestRepositoryReviewers", () => {
               lastDetailRef = ref;
               return detailValue;
             }),
-          viewerOf: () => Effect.succeed("alice"),
+          viewerOf: () =>
+            Effect.sync(() => {
+              viewerCalls += 1;
+              return "alice";
+            }),
           requestReviewers: ({ reviewers }) =>
             Effect.sync(() => {
               assigned.push(reviewers);
@@ -646,10 +651,18 @@ describe("pullRequestRepositoryReviewers", () => {
           checksState: "passing" as const,
         };
 
-        // 1. Unconfigured GitHub repo: zero detail calls.
+        // 1. Unconfigured GitHub repo: zero viewer and detail calls (both summary and detail paths).
+        const { viewer: _ignoredViewer, ...detailWithoutViewer } = detailValue;
         assert.isFalse(
           yield* service.maybeAutoAssignDefaultReviewers({ reference: ref, summary: baseSummary }),
         );
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: detailWithoutViewer,
+          }),
+        );
+        assert.equal(viewerCalls, 0);
         assert.equal(detailCalls, 0);
 
         // Configure manual reviewers on GitHub repo.
@@ -660,7 +673,13 @@ describe("pullRequestRepositoryReviewers", () => {
           manualReviewers: ["bob"],
         });
 
-        // 2. Pending or failing checks (with no ignored checks): zero detail calls.
+        // 2. Pending or failing checks (with no ignored checks) or missing author: zero viewer and detail calls.
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            summary: { ...baseSummary, author: null },
+          }),
+        );
         assert.isFalse(
           yield* service.maybeAutoAssignDefaultReviewers({
             reference: ref,
@@ -673,15 +692,26 @@ describe("pullRequestRepositoryReviewers", () => {
             summary: { ...baseSummary, checksState: "failing" },
           }),
         );
+        assert.isFalse(
+          yield* service.maybeAutoAssignDefaultReviewers({
+            reference: ref,
+            detail: {
+              ...detailWithoutViewer,
+              checks: [makeCheck("CI", "pending")],
+            },
+          }),
+        );
+        assert.equal(viewerCalls, 0);
         assert.equal(detailCalls, 0);
 
-        // 3. Already approved or changes-requested: skipped on summary, detail, and hint.
+        // 3. Already approved or changes-requested: skipped on summary, detail, and hint with zero viewer calls.
         assert.isFalse(
           yield* service.maybeAutoAssignDefaultReviewers({
             reference: ref,
             summary: { ...baseSummary, reviewDecision: "approved" },
           }),
         );
+        assert.equal(viewerCalls, 0);
         assert.equal(detailCalls, 0);
         const approvedDetail = { ...detailValue, reviewDecision: "approved" as const };
         assert.isUndefined(
@@ -701,6 +731,7 @@ describe("pullRequestRepositoryReviewers", () => {
             summary: { ...baseSummary, reviewDecision: "review-required" },
           }),
         );
+        assert.equal(viewerCalls, 1);
         assert.equal(detailCalls, 1);
         assert.isUndefined(lastDetailRef?.allowStale);
         assert.deepEqual(assigned, [["bob"]]);

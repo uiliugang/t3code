@@ -8,6 +8,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 
 import { cn } from "../../lib/utils";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface BotEnvironmentSwitcherItem {
   readonly environmentId: EnvironmentId;
@@ -20,12 +21,34 @@ interface ScheduledTimer {
   readonly id: number;
 }
 
-const DOT_CLASS: Readonly<Record<BotEnvironmentSwitcherTone, string>> = {
+const DOT_CLASS: Readonly<Record<Exclude<BotEnvironmentSwitcherTone, "idle">, string>> = {
   danger: "bg-destructive",
   attention: "bg-warning",
-  working: "bg-success",
-  idle: "bg-muted-foreground/50",
+  working: "bg-info",
+  offline: "bg-muted-foreground/40",
 };
+
+function formatEnvironmentStatusTooltip(
+  status: BotEnvironmentSwitcherStatus,
+  gt: ReturnType<typeof useGT>,
+): string {
+  switch (status.tone) {
+    case "offline":
+      return gt({ context: "bot environment switcher tooltip" })`Offline`;
+    case "danger":
+      return status.pendingCount > 0
+        ? gt`Connected · ${{ count: status.pendingCount }} pending · Error`
+        : gt`Connected · Error`;
+    case "attention":
+      return status.pendingCount > 0
+        ? gt`Connected · ${{ count: status.pendingCount }} pending`
+        : gt`Connected · Needs attention`;
+    case "working":
+      return gt`Connected · Running`;
+    case "idle":
+      return gt`Connected · Idle`;
+  }
+}
 
 const HOVER_OPEN_DELAY_MS = 120;
 const HOVER_CLOSE_DELAY_MS = 220;
@@ -286,20 +309,28 @@ export function BotEnvironmentSwitcher({
       onKeyDown={handleKeyDown}
       className="inline-flex h-7 min-w-0 max-w-full shrink items-center overflow-hidden rounded-lg bg-muted/60 p-0.5 [-webkit-app-region:no-drag]"
     >
-      <button
-        ref={activeButtonRef}
-        type="button"
-        data-bot-machine-trigger
-        aria-expanded={expanded}
-        aria-controls={panelId}
-        aria-label={activeLabel}
-        onClick={handleActivePillClick}
-        className="inline-flex h-6 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-md bg-background px-2 text-xs font-medium text-foreground shadow-2xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      <SharedTooltipTrigger
+        side="bottom"
+        label={formatEnvironmentStatusTooltip(activeItem.status, gt)}
+        render={
+          <button
+            ref={activeButtonRef}
+            type="button"
+            data-bot-machine-trigger
+            aria-expanded={expanded}
+            aria-controls={panelId}
+            aria-label={activeLabel}
+            onClick={handleActivePillClick}
+            className="inline-flex h-6 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-md bg-background px-2 text-xs font-medium text-foreground shadow-2xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          />
+        }
       >
-        <span
-          aria-hidden
-          className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[activeItem.status.tone])}
-        />
+        {activeItem.status.tone !== "idle" ? (
+          <span
+            aria-hidden
+            className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[activeItem.status.tone])}
+          />
+        ) : null}
         <span data-privacy="project" className="min-w-0 max-w-28 truncate">
           {activeItem.label}
         </span>
@@ -318,7 +349,7 @@ export function BotEnvironmentSwitcher({
         ) : !expanded && otherHasDanger ? (
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-destructive" />
         ) : null}
-      </button>
+      </SharedTooltipTrigger>
 
       <div
         id={panelId}
@@ -342,30 +373,41 @@ export function BotEnvironmentSwitcher({
           {otherItems.map((item) => {
             const pending = item.status.pendingCount;
             const optionLabel =
-              pending > 0 && item.status.tone === "danger"
-                ? gt`${{ label: item.label }}, ${{ count: pending }} pending, error`
-                : pending > 0
-                  ? gt`${{ label: item.label }}, ${{ count: pending }} pending`
-                  : item.status.tone === "danger"
-                    ? gt`${{ label: item.label }}, error`
-                    : item.label;
+              item.status.tone === "offline"
+                ? gt`${{ label: item.label }}, offline`
+                : pending > 0 && item.status.tone === "danger"
+                  ? gt`${{ label: item.label }}, ${{ count: pending }} pending, error`
+                  : pending > 0
+                    ? gt`${{ label: item.label }}, ${{ count: pending }} pending`
+                    : item.status.tone === "danger"
+                      ? gt`${{ label: item.label }}, error`
+                      : item.label;
             return (
-              <button
+              <SharedTooltipTrigger
                 key={item.environmentId}
-                type="button"
-                data-bot-machine-option
-                tabIndex={expanded ? 0 : -1}
-                aria-label={optionLabel}
-                onClick={() => {
-                  collapse();
-                  onSelectEnvironment(item.environmentId);
-                }}
-                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-background/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                side="bottom"
+                disabled={!expanded}
+                label={formatEnvironmentStatusTooltip(item.status, gt)}
+                render={
+                  <button
+                    type="button"
+                    data-bot-machine-option
+                    tabIndex={expanded ? 0 : -1}
+                    aria-label={optionLabel}
+                    onClick={() => {
+                      collapse();
+                      onSelectEnvironment(item.environmentId);
+                    }}
+                    className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground outline-none transition-colors hover:bg-background/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  />
+                }
               >
-                <span
-                  aria-hidden
-                  className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[item.status.tone])}
-                />
+                {item.status.tone !== "idle" ? (
+                  <span
+                    aria-hidden
+                    className={cn("size-1.5 shrink-0 rounded-full", DOT_CLASS[item.status.tone])}
+                  />
+                ) : null}
                 <span data-privacy="project" className="max-w-28 truncate">
                   {item.label}
                 </span>
@@ -382,7 +424,7 @@ export function BotEnvironmentSwitcher({
                     {formatPendingBadge(pending)}
                   </span>
                 ) : null}
-              </button>
+              </SharedTooltipTrigger>
             );
           })}
         </div>

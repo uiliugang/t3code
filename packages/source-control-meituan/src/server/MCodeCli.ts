@@ -135,8 +135,11 @@ export class MCodeCli extends Context.Service<
       schema: Schema.Codec<A, unknown, never, never>,
     ) => Effect.Effect<A, MCodeError>;
     /** Drop cached read results for one repository, or every scope when omitted. */
-    readonly invalidate: (repository?: string) => Effect.Effect<void>;
-    /** Monotonic revision bumped whenever global invalidation drops cached auth or read state. */
+    readonly invalidate: (
+      repository?: string,
+      options?: { readonly preserveAuth?: boolean },
+    ) => Effect.Effect<void>;
+    /** Monotonic revision bumped whenever cached auth state is invalidated. */
     readonly cacheRevision: () => Effect.Effect<number>;
   }
 >()("@t3tools/source-control-meituan/server/MCodeCli") {}
@@ -274,6 +277,7 @@ class MCodeReadKey {
       that instanceof MCodeReadKey &&
       this.globalGeneration === that.globalGeneration &&
       this.scopeGeneration === that.scopeGeneration &&
+      this.scope === that.scope &&
       this.cwd === that.cwd &&
       this.maxOutputBytes === that.maxOutputBytes &&
       this.argsJson === that.argsJson
@@ -281,7 +285,7 @@ class MCodeReadKey {
   }
   [Hash.symbol](): number {
     return Hash.string(
-      `${this.globalGeneration}:${this.scopeGeneration}:${this.cwd}:${this.maxOutputBytes}:${this.argsJson}`,
+      `${this.globalGeneration}:${this.scopeGeneration}:${this.scope}:${this.cwd}:${this.maxOutputBytes}:${this.argsJson}`,
     );
   }
 }
@@ -299,6 +303,7 @@ const make = Effect.gen(function* () {
         env: { MCODE_HOST: "http://git.sankuai.com" },
         maxOutputBytes: outputLimit(input),
         classifyFailure: (stderr) => {
+          signInIssue = undefined;
           if (/all tokens are invalid or expired/iu.test(stderr)) {
             signInIssue = "unverified";
           } else if (
@@ -339,6 +344,7 @@ const make = Effect.gen(function* () {
       );
   });
   let globalGeneration = 0;
+  let authGeneration = 0;
   const scopeGeneration = new Map<string, number>();
   const keysByScope = new Map<string, Set<MCodeReadKey>>();
   const cache = yield* Cache.makeWith((key: MCodeReadKey) => execute(key.input), {
@@ -363,7 +369,7 @@ const make = Effect.gen(function* () {
   });
   const readKey = (classified: MCodeCommandClassification, input: CommandInput) =>
     new MCodeReadKey(
-      globalGeneration,
+      classified.scope === "auth" ? authGeneration : globalGeneration,
       scopeGeneration.get(classified.scope) ?? 0,
       classified.scope,
       classified.ignoreCwd ? "" : input.cwd,
@@ -381,12 +387,26 @@ const make = Effect.gen(function* () {
     }
     return key;
   };
-  const invalidate = (repository?: string): Effect.Effect<void> =>
+  const invalidate = (
+    repository?: string,
+    options?: { readonly preserveAuth?: boolean },
+  ): Effect.Effect<void> =>
     Effect.suspend(() => {
       if (repository === undefined) {
-        // Global invalidation is part of every key, so it drops repo-scoped reads too. Clear the
-        // whole cache: the bookkeeping set may have pruned keys that are still live.
         globalGeneration += 1;
+        if (options?.preserveAuth === true) {
+          // Non-auth keys include globalGeneration, so bumping it drops all PR/repo reads even if
+          // pruned from keysByScope, while keeping cached auth status and probe revisions intact.
+          const keys: Array<MCodeReadKey> = [];
+          for (const [scope, scopeKeys] of keysByScope) {
+            if (scope === "auth") continue;
+            keys.push(...scopeKeys);
+            keysByScope.delete(scope);
+          }
+          return Effect.forEach(keys, (key) => Cache.invalidate(cache, key), { discard: true });
+        }
+        // Full invalidation drops auth too; clear the whole cache so pruned keys cannot linger.
+        authGeneration += 1;
         keysByScope.clear();
         return Cache.invalidateAll(cache);
       }
@@ -453,7 +473,7 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-  const cacheRevision = () => Effect.sync(() => globalGeneration);
+  const cacheRevision = () => Effect.sync(() => authGeneration);
   return MCodeCli.of({ run, json, invalidate, cacheRevision });
 });
 

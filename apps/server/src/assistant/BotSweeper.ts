@@ -44,6 +44,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import {
   normalizeThreadPullRequestKey,
   threadPullRequestKeyOf,
@@ -565,97 +566,118 @@ const make = Effect.gen(function* () {
 
   const sweepAuthoredPullRequests = Effect.fn("BotSweeper.sweepAuthoredPullRequests", {
     attributes: routineSpan,
-  })(function* () {
-    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
-    if (settings === null || !settings.botEnabled || settings.botThreadId === null) {
-      return;
-    }
-    if (!(yield* backgroundPolicy.shouldRunHostWork)) return;
+  })(
+    function* () {
+      const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
+      if (settings === null || !settings.botEnabled || settings.botThreadId === null) {
+        return;
+      }
+      if (!(yield* backgroundPolicy.shouldRunHostWork)) return;
 
-    const botThreadId = settings.botThreadId;
-    const botShell = yield* projections
-      .getThreadShell(botThreadId)
-      .pipe(Effect.orElseSucceed(() => null));
-    // A deleted or archived Bot thread has nothing to supervise, and watching it would fail.
-    if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) return;
-    // Merged links are pruned even with global supervision off; it only gates discovery below.
-    yield* pruneMergedBotPullRequests(botThreadId, botShell);
-    if (!settings.botGlobalSupervision) return;
+      const botThreadId = settings.botThreadId;
+      const botShell = yield* projections
+        .getThreadShell(botThreadId)
+        .pipe(Effect.orElseSucceed(() => null));
+      // A deleted or archived Bot thread has nothing to supervise, and watching it would fail.
+      if (botShell === null || botShell.deletedAt !== null || botShell.archivedAt !== null) return;
+      // Merged links are pruned even with global supervision off; it only gates discovery below.
+      yield* pruneMergedBotPullRequests(botThreadId, botShell);
+      if (!settings.botGlobalSupervision) return;
 
-    const botWorkspaceDir = path.resolve(yield* resolveBotWorkspaceDir(settings, botShell));
-    const projectShells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
-    const candidateProjects = projectShells.filter(
-      (project) =>
-        project.repositoryIdentity != null &&
-        path.resolve(project.workspaceRoot) !== botWorkspaceDir,
-    );
-    if (candidateProjects.length === 0) return;
-
-    const snapshot = yield* projections
-      .getShellSnapshot({ location: "active" })
-      .pipe(Effect.orElseSucceed(() => null));
-    const activeThreads =
-      snapshot === null
-        ? []
-        : snapshot.threads.filter(
-            (thread) => thread.deletedAt === null && thread.archivedAt === null,
-          );
-
-    const actionableOrphanPrs: Array<ActionableOrphanPullRequest> = [];
-
-    yield* pullRequests.withSharedProjectReads(
-      Effect.forEach(
-        candidateProjects,
+      const botWorkspaceDir = path.resolve(yield* resolveBotWorkspaceDir(settings, botShell));
+      const projectShells = yield* projects.listShells().pipe(Effect.orElseSucceed(() => []));
+      const candidateProjects = projectShells.filter(
         (project) =>
-          Effect.gen(function* () {
-            const listed = yield* pullRequests
-              .list(
-                {
-                  projectId: project.id,
-                  state: "open",
-                  involvement: "authored",
-                  limit: PR_DISCOVERY_LIMIT,
-                },
-                project.workspaceRoot,
-              )
-              .pipe(Effect.orElseSucceed(() => null));
-            if (listed === null) return;
+          project.repositoryIdentity != null &&
+          path.resolve(project.workspaceRoot) !== botWorkspaceDir,
+      );
+      if (candidateProjects.length === 0) return;
 
-            for (const pr of listed.entries) {
-              if (pr.state !== "open" || pr.isDraft === true) continue;
-              const repoLower = pr.repository.toLowerCase();
-              const prKey = `${project.id}:${repoLower}#${pr.number}`;
+      const snapshot = yield* projections
+        .getShellSnapshot({ location: "active" })
+        .pipe(Effect.orElseSucceed(() => null));
+      const activeThreads =
+        snapshot === null
+          ? []
+          : snapshot.threads.filter(
+              (thread) => thread.deletedAt === null && thread.archivedAt === null,
+            );
 
-              const alreadyWatched = activeThreads.some((thread) =>
-                threadPullRequestsOf(thread).some(
-                  (link) =>
-                    link.watch != null &&
-                    link.repository.toLowerCase() === repoLower &&
-                    link.number === pr.number,
-                ),
-              );
-              if (alreadyWatched) {
-                continue;
-              }
+      const actionableOrphanPrs: Array<ActionableOrphanPullRequest> = [];
 
-              const matchingBranchThread = activeThreads
-                .filter(
-                  (thread) =>
-                    thread.projectId === project.id &&
-                    thread.branch === pr.headBranch &&
-                    isSupervisedTopLevelThread(thread, settings),
+      yield* pullRequests.withSharedProjectReads(
+        Effect.forEach(
+          candidateProjects,
+          (project) =>
+            Effect.gen(function* () {
+              const listed = yield* pullRequests
+                .list(
+                  {
+                    projectId: project.id,
+                    state: "open",
+                    involvement: "authored",
+                    limit: PR_DISCOVERY_LIMIT,
+                  },
+                  project.workspaceRoot,
                 )
-                .toSorted(
-                  (left, right) =>
-                    (toEpochMillis(right.updatedAt) ?? 0) - (toEpochMillis(left.updatedAt) ?? 0),
-                )[0];
+                .pipe(Effect.orElseSucceed(() => null));
+              if (listed === null) return;
 
-              if (matchingBranchThread !== undefined) {
-                const attachKey = `${matchingBranchThread.id}:${prKey}`;
-                if (autoAttachedWatches.has(attachKey)) continue;
-                yield* pullRequestWatches
+              for (const pr of listed.entries) {
+                if (pr.state !== "open" || pr.isDraft === true) continue;
+                const repoLower = pr.repository.toLowerCase();
+                const prKey = `${project.id}:${repoLower}#${pr.number}`;
+
+                const alreadyWatched = activeThreads.some((thread) =>
+                  threadPullRequestsOf(thread).some(
+                    (link) =>
+                      link.watch != null &&
+                      link.repository.toLowerCase() === repoLower &&
+                      link.number === pr.number,
+                  ),
+                );
+                if (alreadyWatched) {
+                  continue;
+                }
+
+                const matchingBranchThread = activeThreads
+                  .filter(
+                    (thread) =>
+                      thread.projectId === project.id &&
+                      thread.branch === pr.headBranch &&
+                      isSupervisedTopLevelThread(thread, settings),
+                  )
+                  .toSorted(
+                    (left, right) =>
+                      (toEpochMillis(right.updatedAt) ?? 0) - (toEpochMillis(left.updatedAt) ?? 0),
+                  )[0];
+
+                if (matchingBranchThread !== undefined) {
+                  const attachKey = `${matchingBranchThread.id}:${prKey}`;
+                  if (autoAttachedWatches.has(attachKey)) continue;
+                  yield* pullRequestWatches
+                    .setWatching({
+                      threadId: matchingBranchThread.id,
+                      projectId: project.id,
+                      target: { url: pr.url },
+                      watching: true,
+                    })
+                    .pipe(
+                      Effect.tap(() =>
+                        Effect.sync(() => {
+                          autoAttachedWatches.add(attachKey);
+                        }),
+                      ),
+                      Effect.ignore,
+                    );
+                  continue;
+                }
+
+                const orphanAttachKey = `${botThreadId}:${prKey}`;
+                if (autoAttachedWatches.has(orphanAttachKey)) continue;
+                const attached = yield* pullRequestWatches
                   .setWatching({
-                    threadId: matchingBranchThread.id,
+                    threadId: botThreadId,
                     projectId: project.id,
                     target: { url: pr.url },
                     watching: true,
@@ -663,58 +685,44 @@ const make = Effect.gen(function* () {
                   .pipe(
                     Effect.tap(() =>
                       Effect.sync(() => {
-                        autoAttachedWatches.add(attachKey);
+                        autoAttachedWatches.add(orphanAttachKey);
                       }),
                     ),
-                    Effect.ignore,
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
                   );
-                continue;
+                if (!attached) continue;
+
+                const issues = actionableIssuesForPullRequest(pr);
+                if (issues.length > 0) {
+                  actionableOrphanPrs.push({ project, pr, issues });
+                }
               }
+            }),
+          { discard: true },
+        ),
+      );
 
-              const orphanAttachKey = `${botThreadId}:${prKey}`;
-              if (autoAttachedWatches.has(orphanAttachKey)) continue;
-              const attached = yield* pullRequestWatches
-                .setWatching({
-                  threadId: botThreadId,
-                  projectId: project.id,
-                  target: { url: pr.url },
-                  watching: true,
-                })
-                .pipe(
-                  Effect.tap(() =>
-                    Effect.sync(() => {
-                      autoAttachedWatches.add(orphanAttachKey);
-                    }),
-                  ),
-                  Effect.as(true),
-                  Effect.orElseSucceed(() => false),
-                );
-              if (!attached) continue;
-
-              const issues = actionableIssuesForPullRequest(pr);
-              if (issues.length > 0) {
-                actionableOrphanPrs.push({ project, pr, issues });
-              }
-            }
-          }),
-        { discard: true },
-      ),
-    );
-
-    if (actionableOrphanPrs.length > 0) {
-      const summary =
-        actionableOrphanPrs.length === 1
-          ? `Discovered PR ${actionableOrphanPrs[0]!.pr.repository}#${actionableOrphanPrs[0]!.pr.number} needing attention`
-          : `Discovered ${actionableOrphanPrs.length} authored PRs needing attention`;
-      yield* dispatchMonitorWake({
-        botThreadId,
-        kind: "pr-discovery",
-        outcome: "failed",
-        summary,
-        text: formatOrphanPrWake(settings.botName, actionableOrphanPrs, settings.botAutoRemediate),
-      });
-    }
-  });
+      if (actionableOrphanPrs.length > 0) {
+        const summary =
+          actionableOrphanPrs.length === 1
+            ? `Discovered PR ${actionableOrphanPrs[0]!.pr.repository}#${actionableOrphanPrs[0]!.pr.number} needing attention`
+            : `Discovered ${actionableOrphanPrs.length} authored PRs needing attention`;
+        yield* dispatchMonitorWake({
+          botThreadId,
+          kind: "pr-discovery",
+          outcome: "failed",
+          summary,
+          text: formatOrphanPrWake(
+            settings.botName,
+            actionableOrphanPrs,
+            settings.botAutoRemediate,
+          ),
+        });
+      }
+    },
+    Effect.provideService(VcsProcess.Background, true),
+  );
 
   const sweepStaleRuns = Effect.fn("BotSweeper.sweepStaleRuns", {
     attributes: routineSpan,

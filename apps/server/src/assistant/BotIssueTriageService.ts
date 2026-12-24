@@ -55,6 +55,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as WorkItemService from "../work-items/WorkItemService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { isMainWorktreeBase, worktreeMainBranchError } from "../git/worktreeBranchPolicy.ts";
 import { resolveBotModelSelection, resolveRuntimeModeForProvider } from "./BotService.ts";
 import { BOT_FOLDER } from "./botCharter.ts";
@@ -406,7 +407,10 @@ const make = Effect.gen(function* () {
           ...(excludeProjectIds.size > 0 ? { excludeProjectIds: [...excludeProjectIds] } : {}),
           ...(cursors === undefined ? {} : { cursors }),
         })
-        .pipe(Effect.orElseSucceed(() => null));
+        .pipe(
+          Effect.provideService(VcsProcess.Background, true),
+          Effect.orElseSucceed(() => null),
+        );
       if (result === null) {
         baselineComplete = false;
         break;
@@ -898,7 +902,10 @@ const make = Effect.gen(function* () {
               limit: LIST_LIMIT,
               ...(excludeProjectIds.size > 0 ? { excludeProjectIds: [...excludeProjectIds] } : {}),
             })
-            .pipe(Effect.orElseSucceed(() => null));
+            .pipe(
+              Effect.provideService(VcsProcess.Background, true),
+              Effect.orElseSucceed(() => null),
+            );
           if (result === null) return 0;
 
           const tracked = yield* trackedDeliveryUrls();

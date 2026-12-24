@@ -68,6 +68,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { forkParked, ServerActivation } from "../serverActivation.ts";
 import * as SshBridgeTickets from "./SshBridgeTickets.ts";
 
 const RemoteHostHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
@@ -90,6 +91,7 @@ interface SshEnvironmentRow {
   readonly label: string;
   readonly machine: string | null;
   readonly bridge_enabled: number;
+  readonly desired_connected: number;
   readonly password_secret_name: string | null;
   readonly host_session_secret_name: string | null;
   readonly created_at: string;
@@ -121,6 +123,7 @@ interface ActiveTunnelState {
   localPort: number;
   remotePort: number;
   remoteServerKind: "external" | "managed" | null;
+  keepAlive: boolean;
   activeConnections: number;
   lastActivityMs: number;
 }
@@ -343,6 +346,14 @@ const make = Effect.gen(function* () {
 
   const serviceScope = yield* Effect.scope;
   const activeTunnels = new Map<string, ActiveTunnelState>();
+  const hostSessionScopes = new Map<
+    string,
+    {
+      readonly token: string;
+      readonly serverVersion: string;
+      readonly scopes: ReadonlySet<string>;
+    }
+  >();
   const inFlightWakeups = new Map<
     string,
     {
@@ -350,25 +361,32 @@ const make = Effect.gen(function* () {
       readonly fiber: Fiber.Fiber<void, never>;
     }
   >();
+  const inFlightRestores = new Map<string, Fiber.Fiber<void, never>>();
   const tokenLastUsedWriteMs = new Map<string, number>();
   const ensureLock = yield* KeyedLock.make<string>();
   const invalidationPubSub = yield* PubSub.unbounded<BridgeInvalidationEvent>();
   const utf8Encoder = new TextEncoder();
   const utf8Decoder = new TextDecoder();
 
-  const cancelInFlightWakeup = Effect.fn("ServerSshEnvironmentManager.cancelInFlightWakeup")(
+  const cancelInFlightConnect = Effect.fn("ServerSshEnvironmentManager.cancelInFlightConnect")(
     function* (id: string) {
       const pending = inFlightWakeups.get(id);
-      if (pending === undefined) return;
-      inFlightWakeups.delete(id);
-      yield* Deferred.fail(
-        pending.deferred,
-        new SshEnvironmentError({
-          reason: "bridge_disabled",
-          message: "SSH tunnel startup was cancelled.",
-        }),
-      ).pipe(Effect.ignore);
-      yield* Fiber.interrupt(pending.fiber);
+      if (pending !== undefined) {
+        inFlightWakeups.delete(id);
+        yield* Deferred.fail(
+          pending.deferred,
+          new SshEnvironmentError({
+            reason: "bridge_disabled",
+            message: "SSH tunnel startup was cancelled.",
+          }),
+        ).pipe(Effect.ignore);
+        yield* Fiber.interrupt(pending.fiber);
+      }
+      const restore = inFlightRestores.get(id);
+      if (restore !== undefined) {
+        inFlightRestores.delete(id);
+        yield* Fiber.interrupt(restore);
+      }
     },
   );
 
@@ -488,6 +506,7 @@ const make = Effect.gen(function* () {
       readonly issuePairingToken?: boolean | undefined;
       readonly bypassUnreachableBackoff?: boolean | undefined;
       readonly targetVersion?: string | undefined;
+      readonly markDesiredConnected?: boolean | undefined;
     },
   ) {
     const liveRow = yield* readRowById(row.id);
@@ -498,6 +517,9 @@ const make = Effect.gen(function* () {
       });
     }
     const current = liveRow.value;
+    if (options?.targetVersion !== undefined) {
+      hostSessionScopes.delete(current.id);
+    }
     const target = rowTarget(current);
     const bootstrap = yield* tunnelManager
       .ensureEnvironment(target, {
@@ -537,11 +559,18 @@ const make = Effect.gen(function* () {
     const nowIso = DateTime.formatIso(yield* DateTime.now);
     const machine = resolveEnvironmentMachineKind({ environment: descriptor });
     const nextLabel = descriptor.label || current.label;
+    // Do not persist unattended auto-reconnect for a one-time unsaved password.
+    const usesUnsavedPassword =
+      (options?.password?.length ?? 0) > 0 && current.password_secret_name === null;
+    const markDesiredConnected =
+      options?.markDesiredConnected === true && !usesUnsavedPassword ? 1 : 0;
+    const keepAlive = options?.markDesiredConnected === true || current.desired_connected === 1;
     yield* sql`
       UPDATE ssh_environments
       SET environment_id = ${descriptor.environmentId},
           label = ${nextLabel},
           machine = ${machine},
+          desired_connected = CASE WHEN ${markDesiredConnected} = 1 THEN 1 ELSE desired_connected END,
           last_reached_at = ${nowIso},
           last_error = NULL,
           updated_at = ${nowIso}
@@ -560,6 +589,7 @@ const make = Effect.gen(function* () {
       prev.localPort = localPort;
       prev.remotePort = remotePort;
       prev.remoteServerKind = bootstrap.remoteServerKind ?? null;
+      prev.keepAlive = keepAlive;
       prev.lastActivityMs = nowMs;
     } else {
       activeTunnels.set(row.id, {
@@ -568,6 +598,7 @@ const make = Effect.gen(function* () {
         localPort,
         remotePort,
         remoteServerKind: bootstrap.remoteServerKind ?? null,
+        keepAlive,
         activeConnections: 0,
         lastActivityMs: nowMs,
       });
@@ -604,11 +635,12 @@ const make = Effect.gen(function* () {
         },
   ) {
     const selfDescriptor = yield* environment.getDescriptor;
-    const { bootstrap, environmentId, label } = yield* ensureLock.withLock(
+    const { bootstrap, descriptor, environmentId, label } = yield* ensureLock.withLock(
       row.id,
       ensureTunnelLocked(row),
     );
     let currentHttpBaseUrl = bootstrap.httpBaseUrl;
+    let currentServerVersion = descriptor.serverVersion;
 
     const bootstrapHostSession = Effect.fn("ServerSshEnvironmentManager.bootstrapHostSession")(
       function* () {
@@ -617,6 +649,7 @@ const make = Effect.gen(function* () {
           ensureTunnelLocked(row, { issuePairingToken: true }),
         );
         currentHttpBaseUrl = refreshed.bootstrap.httpBaseUrl;
+        currentServerVersion = refreshed.descriptor.serverVersion;
         const pairingToken = refreshed.bootstrap.pairingToken;
         if (!pairingToken) {
           return yield* new SshEnvironmentError({
@@ -655,9 +688,15 @@ const make = Effect.gen(function* () {
             UPDATE ssh_environments SET host_session_secret_name = ${secretName} WHERE id = ${row.id}
           `.pipe(Effect.catch(failStorage));
         }
+        const scopes = new Set(exchanged.scope.split(/\s+/u).filter(Boolean));
+        hostSessionScopes.set(row.id, {
+          token: exchanged.access_token,
+          serverVersion: currentServerVersion,
+          scopes,
+        });
         return {
           token: exchanged.access_token,
-          scopes: new Set(exchanged.scope.split(/\s+/u).filter(Boolean)),
+          scopes,
         };
       },
     );
@@ -666,90 +705,117 @@ const make = Effect.gen(function* () {
       row.host_session_secret_name === null
         ? Option.none()
         : yield* readSecretString(row.host_session_secret_name);
-    const initialSession =
-      Option.isSome(existingToken) && existingToken.value.length > 0
-        ? { token: existingToken.value, scopes: null as ReadonlySet<string> | null }
-        : yield* bootstrapHostSession();
+    const cachedScopes = hostSessionScopes.get(row.id);
+    const hasExistingToken = Option.isSome(existingToken) && existingToken.value.length > 0;
+    const initialSession = hasExistingToken
+      ? {
+          token: existingToken.value,
+          scopes:
+            cachedScopes !== undefined &&
+            cachedScopes.token === existingToken.value &&
+            cachedScopes.serverVersion === currentServerVersion
+              ? cachedScopes.scopes
+              : null,
+        }
+      : yield* bootstrapHostSession();
 
-    // Shared helper inside `callRemotePairingEndpoint`; its span already covers both attempts.
-    const narrowClientScopes = Effect.fnUntraced(function* (
-      hostScopes: ReadonlySet<string> | null,
-    ) {
-      if ("purpose" in payload || hostScopes === null) return payload;
+    const narrowClientScopes = (hostScopes: ReadonlySet<string> | null) => {
+      if ("purpose" in payload || hostScopes === null) return Option.some(payload);
       const narrowed = payload.scopes.filter((scope) => hostScopes.has(scope));
-      if (narrowed.length === 0) {
-        return yield* new SshEnvironmentError({
-          reason: "pairing_failed",
-          message: "Remote SSH host session holds none of the requested client scopes.",
-        });
-      }
-      return { label: payload.label, scopes: narrowed };
-    });
+      return narrowed.length === 0
+        ? Option.none()
+        : Option.some({ label: payload.label, scopes: narrowed });
+    };
 
-    const invoke = (bearer: string, httpBaseUrl: string, hostScopes: ReadonlySet<string> | null) =>
-      narrowClientScopes(hostScopes).pipe(
-        Effect.flatMap((effectivePayload) =>
-          remoteApiClient(httpBaseUrl).pipe(
-            Effect.flatMap((apiClient) =>
-              apiClient.auth
-                .pairingCredential({
-                  headers: { authorization: `Bearer ${bearer}` },
-                  payload:
-                    "purpose" in effectivePayload
-                      ? {
-                          label: effectivePayload.label,
-                          access: effectivePayload.access,
-                          purpose: "peer-link",
-                        }
-                      : { label: effectivePayload.label, scopes: effectivePayload.scopes },
-                })
-                .pipe(Effect.timeout(Duration.seconds(10))),
-            ),
-          ),
+    const failNoClientScopes = () =>
+      new SshEnvironmentError({
+        reason: "pairing_failed",
+        message: "Remote SSH host session holds none of the requested client scopes.",
+      });
+
+    const invokePayload = (bearer: string, httpBaseUrl: string, effectivePayload: typeof payload) =>
+      remoteApiClient(httpBaseUrl).pipe(
+        Effect.flatMap((apiClient) =>
+          apiClient.auth
+            .pairingCredential({
+              headers: { authorization: `Bearer ${bearer}` },
+              payload:
+                "purpose" in effectivePayload
+                  ? {
+                      label: effectivePayload.label,
+                      access: effectivePayload.access,
+                      purpose: "peer-link",
+                    }
+                  : { label: effectivePayload.label, scopes: effectivePayload.scopes },
+            })
+            .pipe(Effect.timeout(Duration.seconds(10))),
         ),
       );
 
-    const issued = yield* invoke(
-      initialSession.token,
-      currentHttpBaseUrl,
-      initialSession.scopes,
-    ).pipe(
-      Effect.catch((firstError) =>
-        Effect.gen(function* () {
-          if (isSshEnvironmentError(firstError)) return yield* firstError;
-          // If B revoked, expired, or lacks newly added scopes on A's cached host session,
-          // re-bootstrap once over SSH.
-          const isAuthRejection =
-            (firstError !== null &&
-              typeof firstError === "object" &&
-              "_tag" in firstError &&
-              (firstError._tag === "EnvironmentAuthInvalidError" ||
-                firstError._tag === "EnvironmentScopeRequiredError")) ||
-            (HttpClientError.isHttpClientError(firstError) &&
-              firstError.reason._tag === "StatusCodeError" &&
-              firstError.reason.response.status === 401);
-          if (!isAuthRejection) {
-            return yield* new SshEnvironmentError({
-              reason: "pairing_failed",
-              message: "Remote SSH server refused to issue a pairing credential.",
-              cause: firstError,
-            });
-          }
-          const refreshed = yield* bootstrapHostSession();
-          return yield* invoke(refreshed.token, currentHttpBaseUrl, refreshed.scopes).pipe(
-            Effect.mapError((cause) =>
-              isSshEnvironmentError(cause)
-                ? cause
-                : new SshEnvironmentError({
-                    reason: "pairing_failed",
-                    message: "Remote SSH server refused to issue a pairing credential.",
-                    cause,
-                  }),
-            ),
-          );
-        }),
-      ),
-    );
+    const bootstrapAndInvoke = () =>
+      bootstrapHostSession().pipe(
+        Effect.flatMap((refreshed) =>
+          Option.match(narrowClientScopes(refreshed.scopes), {
+            onNone: () => Effect.fail(failNoClientScopes()),
+            onSome: (effectivePayload) =>
+              invokePayload(refreshed.token, currentHttpBaseUrl, effectivePayload).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new SshEnvironmentError({
+                      reason: "pairing_failed",
+                      message: "Remote SSH server refused to issue a pairing credential.",
+                      cause,
+                    }),
+                ),
+              ),
+          }),
+        ),
+      );
+
+    const initialPayload = narrowClientScopes(initialSession.scopes);
+    const issued = Option.isNone(initialPayload)
+      ? hasExistingToken
+        ? yield* bootstrapAndInvoke()
+        : yield* failNoClientScopes()
+      : yield* invokePayload(initialSession.token, currentHttpBaseUrl, initialPayload.value).pipe(
+          Effect.catch((firstError) =>
+            Effect.gen(function* () {
+              // If B revoked, expired, lacks newly added scopes on A's cached host session,
+              // or is an older server rejecting unknown client scopes with 400 before we know
+              // B's granted scope set, re-bootstrap once over SSH and narrow scopes.
+              const isAuthRejection =
+                (firstError !== null &&
+                  typeof firstError === "object" &&
+                  "_tag" in firstError &&
+                  (firstError._tag === "EnvironmentAuthInvalidError" ||
+                    firstError._tag === "EnvironmentScopeRequiredError")) ||
+                (HttpClientError.isHttpClientError(firstError) &&
+                  firstError.reason._tag === "StatusCodeError" &&
+                  firstError.reason.response.status === 401);
+              const isUnknownScopeRejection =
+                !("purpose" in payload) &&
+                initialSession.scopes === null &&
+                ((firstError !== null &&
+                  typeof firstError === "object" &&
+                  "_tag" in firstError &&
+                  firstError._tag === "EnvironmentRequestInvalidError" &&
+                  "reason" in firstError &&
+                  (firstError.reason === "invalid_scope" ||
+                    firstError.reason === "scope_not_granted")) ||
+                  (HttpClientError.isHttpClientError(firstError) &&
+                    firstError.reason._tag === "StatusCodeError" &&
+                    firstError.reason.response.status === 400));
+              if (!isAuthRejection && !isUnknownScopeRejection) {
+                return yield* new SshEnvironmentError({
+                  reason: "pairing_failed",
+                  message: "Remote SSH server refused to issue a pairing credential.",
+                  cause: firstError,
+                });
+              }
+              return yield* bootstrapAndInvoke();
+            }),
+          ),
+        );
 
     return {
       environmentId,
@@ -759,12 +825,16 @@ const make = Effect.gen(function* () {
     };
   });
 
-  // Periodically close idle SSH tunnels that have no active proxied WS/SSE sockets.
+  // Periodically close idle on-demand SSH tunnels without stopping the remote server.
   yield* Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const staleIds: Array<string> = [];
     for (const [id, state] of activeTunnels) {
-      if (state.activeConnections <= 0 && nowMs - state.lastActivityMs >= IDLE_TUNNEL_GRACE_MS) {
+      if (
+        !state.keepAlive &&
+        state.activeConnections <= 0 &&
+        nowMs - state.lastActivityMs >= IDLE_TUNNEL_GRACE_MS
+      ) {
         staleIds.push(id);
       }
     }
@@ -782,6 +852,7 @@ const make = Effect.gen(function* () {
             const checkNowMs = yield* Clock.currentTimeMillis;
             if (
               current === undefined ||
+              current.keepAlive ||
               current.activeConnections > 0 ||
               checkNowMs - current.lastActivityMs < IDLE_TUNNEL_GRACE_MS
             ) {
@@ -789,13 +860,68 @@ const make = Effect.gen(function* () {
             }
             activeTunnels.delete(id);
             yield* tunnelManager
-              .disconnectEnvironment(rowTarget(row.value))
+              .closeTunnel(rowTarget(row.value))
               .pipe(Effect.provide(sshRuntimeContext), Effect.ignore);
           }),
         )
         .pipe(Effect.ignore);
     }
-  }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
+  }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), forkParked);
+
+  // Only long-lived server runtimes provide `ServerActivation`; CLI commands leave it unset.
+  if ((yield* ServerActivation) !== undefined) {
+    const restoreDesiredConnections = Effect.gen(function* () {
+      const rows = yield* sql<SshEnvironmentRow>`
+        SELECT * FROM ssh_environments WHERE desired_connected = 1 ORDER BY label, created_at, id
+      `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.orElseSucceed(() => []),
+      );
+      if (rows.length === 0) return;
+      yield* Effect.forEach(
+        rows,
+        (row) =>
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkIn(
+              ensureLock
+                .withLock(
+                  row.id,
+                  Effect.gen(function* () {
+                    if (activeTunnels.has(row.id)) return;
+                    const liveRow = yield* readRowById(row.id);
+                    if (Option.isNone(liveRow) || liveRow.value.desired_connected !== 1) return;
+                    yield* ensureTunnelLocked(liveRow.value);
+                  }),
+                )
+                .pipe(
+                  Effect.tapError((error) =>
+                    Effect.logWarning("Failed to restore hosted SSH environment on startup", {
+                      id: row.id,
+                      label: row.label,
+                      reason: error.reason,
+                      message: error.message,
+                    }),
+                  ),
+                  Effect.ignore,
+                ),
+              serviceScope,
+            );
+            inFlightRestores.set(row.id, fiber);
+            yield* Fiber.await(fiber).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (inFlightRestores.get(row.id) === fiber) {
+                    inFlightRestores.delete(row.id);
+                  }
+                }),
+              ),
+            );
+          }),
+        { concurrency: 4 },
+      );
+    }).pipe(Effect.withSpan("ServerSshEnvironmentManager.restoreDesiredConnections"));
+    yield* forkParked(restoreDesiredConnections);
+  }
 
   const list: ServerSshEnvironmentManager["Service"]["list"] = Effect.gen(function* () {
     const rows = yield* readAllRows;
@@ -860,11 +986,11 @@ const make = Effect.gen(function* () {
     yield* sql`
       INSERT INTO ssh_environments (
         id, alias, hostname, username, port, environment_id, label, machine,
-        bridge_enabled, password_secret_name, host_session_secret_name,
+        bridge_enabled, desired_connected, password_secret_name, host_session_secret_name,
         created_at, updated_at, last_reached_at, last_error
       ) VALUES (
         ${id}, ${target.alias}, ${target.hostname}, ${target.username}, ${target.port},
-        NULL, ${label}, NULL, ${bridgeEnabled}, ${passwordSecretName}, NULL,
+        NULL, ${label}, NULL, ${bridgeEnabled}, 0, ${passwordSecretName}, NULL,
         ${nowIso}, ${nowIso}, NULL, NULL
       )
     `.pipe(
@@ -915,7 +1041,7 @@ const make = Effect.gen(function* () {
   const remove: ServerSshEnvironmentManager["Service"]["remove"] = Effect.fn(
     "ServerSshEnvironmentManager.remove",
   )(function* (id) {
-    yield* cancelInFlightWakeup(id);
+    yield* cancelInFlightConnect(id);
     return yield* ensureLock.withLock(
       id,
       Effect.gen(function* () {
@@ -927,6 +1053,7 @@ const make = Effect.gen(function* () {
         yield* sql`DELETE FROM ssh_environments WHERE id = ${id}`.pipe(Effect.catch(failStorage));
         yield* PubSub.publish(invalidationPubSub, { type: "bridge_disabled", bridgeId: id });
         activeTunnels.delete(id);
+        hostSessionScopes.delete(id);
         yield* tunnelManager
           .disconnectEnvironment(rowTarget(row))
           .pipe(Effect.provide(sshRuntimeContext), Effect.ignore);
@@ -953,6 +1080,7 @@ const make = Effect.gen(function* () {
         password: input.password,
         bypassUnreachableBackoff: input.bypassUnreachableBackoff,
         targetVersion: input.targetVersion,
+        markDesiredConnected: true,
       }),
     );
     const refreshed = yield* readRowById(input.id);
@@ -962,13 +1090,20 @@ const make = Effect.gen(function* () {
   const disconnect: ServerSshEnvironmentManager["Service"]["disconnect"] = Effect.fn(
     "ServerSshEnvironmentManager.disconnect",
   )(function* (id) {
-    yield* cancelInFlightWakeup(id);
+    yield* cancelInFlightConnect(id);
     yield* ensureLock.withLock(
       id,
       Effect.gen(function* () {
         const rowOpt = yield* readRowById(id);
         activeTunnels.delete(id);
+        hostSessionScopes.delete(id);
         if (Option.isNone(rowOpt)) return;
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`
+          UPDATE ssh_environments
+          SET desired_connected = 0, updated_at = ${nowIso}
+          WHERE id = ${id}
+        `.pipe(Effect.catch(failStorage));
         yield* tunnelManager
           .disconnectEnvironment(rowTarget(rowOpt.value))
           .pipe(Effect.provide(sshRuntimeContext), Effect.mapError(toSshConnectError));
