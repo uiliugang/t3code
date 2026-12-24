@@ -33,6 +33,7 @@ import {
   PositiveInt,
   ProjectId,
   WorkspaceRevisionId,
+  WorkspaceRootId,
   ExecutionResourceId,
   ProviderSessionId,
   ProviderThreadId,
@@ -969,6 +970,8 @@ export type OrchestrationV2RunBackgroundWorkCancelled =
 const WorktreeLaunchStrategy = Schema.Struct({
   type: Schema.Literal("worktree"),
   baseRef: GitRefName,
+  sharedBaseRef: Schema.optional(GitRefName),
+  baseRefByRootId: Schema.optional(Schema.Record(WorkspaceRootId, GitRefName)),
   branch: Schema.optional(GitRefName),
   startFromOrigin: Schema.optional(Schema.Boolean),
   repositories: Schema.optional(

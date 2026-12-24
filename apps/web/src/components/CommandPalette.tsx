@@ -8,7 +8,7 @@ import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { threadPullRequestLinkMode } from "@t3tools/client-runtime/thread-pull-request-compatibility";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 
-import { effectiveBotName, isMeituanServiceEnabled } from "@t3tools/contracts";
+import { effectiveBotName, isMeituanServiceEnabled, resolveWorkspaceCwd } from "@t3tools/contracts";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -1985,9 +1985,7 @@ function OpenCommandPaletteDialog(props: {
           input: {
             instanceId: thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId,
             cwd:
-              thread.workspace?.bindings.find(
-                (binding) => binding.rootId === thread.workspace?.primaryRootId,
-              )?.executionPath ??
+              (thread.workspace ? resolveWorkspaceCwd(thread.workspace) : undefined) ??
               thread.worktreePath ??
               thread.projectWorkspaceRoot ??
               project.workspaceRoot,

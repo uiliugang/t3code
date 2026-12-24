@@ -1,4 +1,4 @@
-import type { EditorId } from "@t3tools/contracts";
+import { resolveWorkspaceSummaryBinding, type EditorId } from "@t3tools/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type { ProjectId } from "@t3tools/contracts";
 import type { ProjectScript } from "@t3tools/contracts";
@@ -128,9 +128,9 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
   const configuredRoots = (
     thread?.workspaceConfiguration ?? project?.workspaceConfig
   )?.roots.filter((root) => root.defaultSelected);
-  const primaryResourceId = workspace?.bindings.find(
-    (binding) => binding.rootId === workspace.primaryRootId,
-  )?.resourceId;
+  const summaryResourceId = workspace
+    ? (resolveWorkspaceSummaryBinding(workspace)?.resourceId ?? workspace.resources[0]?.id)
+    : undefined;
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const issuesPlacement = useClientSettings((settings) => settings.branchIssuesPlacement);
   const showIssues = visible.issues && !(props.draftId && props.envMode === "worktree");
@@ -478,7 +478,7 @@ function ThreadDetailsPanelContents(props: ThreadDetailsPanelProps) {
                     keybindings: props.keybindings,
                     availableEditors: props.availableEditors,
                     enableShortcut:
-                      props.openInShortcutEnabled && resource.id === primaryResourceId,
+                      props.openInShortcutEnabled && resource.id === summaryResourceId,
                   }}
                   showOpenInPicker={show.openIn}
                   showBranch={visible.branch}

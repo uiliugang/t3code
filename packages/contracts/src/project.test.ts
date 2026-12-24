@@ -13,6 +13,11 @@ import {
 } from "./workspaceFolders.ts";
 
 import {
+  resolveWorkspaceCwd,
+  resolveWorkspaceSummaryBinding,
+  ThreadWorkspaceRevision,
+} from "./workspace.ts";
+import {
   ProjectFaviconPath,
   ReceivedProjectIcon,
   ProjectReadFileError,
@@ -55,25 +60,94 @@ describe("project workspace configuration", () => {
     },
   ];
 
-  it("preserves repository identity and the expected configuration version across RPC decoding", () => {
-    const input = {
+  it("accepts multi-root configs without primaryRootId and preserves legacy primaryRootId decoding", () => {
+    const withoutPrimary = {
+      workspaceConfig: { roots },
+      expectedWorkspaceVersion: 2,
+    };
+    expect(decodeProjectUpdatePayload(withoutPrimary)).toEqual(withoutPrimary);
+    const legacy = {
       workspaceConfig: { primaryRootId: "frontend", roots },
       expectedWorkspaceVersion: 2,
     };
-    expect(decodeProjectUpdatePayload(input)).toEqual(input);
+    expect(decodeProjectUpdatePayload(legacy)).toEqual(legacy);
   });
 
-  it("rejects ambiguous roots and a missing or unselected primary root", () => {
+  it("rejects ambiguous roots and configs with no selected root", () => {
     for (const workspaceConfig of [
-      { primaryRootId: "missing", roots },
-      { primaryRootId: "frontend", roots: [roots[0], roots[0]] },
-      { primaryRootId: "frontend", roots: [roots[0], { ...roots[1], alias: "frontend" }] },
-      { primaryRootId: "frontend", roots: [{ ...roots[0], defaultSelected: false }, roots[1]] },
+      { roots: [roots[0], roots[0]] },
+      { roots: [roots[0], { ...roots[1], alias: "frontend" }] },
+      {
+        roots: [
+          { ...roots[0], defaultSelected: false },
+          { ...roots[1], defaultSelected: false },
+        ],
+      },
     ]) {
       expect(() =>
         decodeProjectUpdatePayload({ workspaceConfig, expectedWorkspaceVersion: 0 }),
       ).toThrow();
     }
+  });
+
+  it("decodes new container-based and legacy primaryRootId workspace revisions cleanly", () => {
+    const decodeRevision = Schema.decodeUnknownSync(ThreadWorkspaceRevision);
+    const makeResource = (id: string, checkoutRoot: string) => ({
+      id,
+      storeId: `git:${id}`,
+      name: id,
+      checkoutRoot,
+      identity: {
+        checkoutRoot,
+        gitDir: `${checkoutRoot}/.git`,
+        commonDir: `${checkoutRoot}/.git`,
+        gitDirIdentity: "g",
+        commonDirIdentity: "c",
+      },
+      ownership: "borrowed",
+      generation: 1,
+    });
+    const makeBinding = (rootId: string, resourceId: string, executionPath: string) => ({
+      rootId,
+      alias: rootId,
+      description: "",
+      accessIntent: "write",
+      resourceId,
+      relativeSubpath: "",
+      sourcePathAtBind: executionPath,
+      executionPath,
+      launchBaseRef: "main",
+      launchBaseCommit: "abc",
+      launchBranch: "main",
+    });
+    const modern = decodeRevision({
+      id: "rev-modern",
+      projectId: "proj-1",
+      sourceProjectVersion: 1,
+      previousRevisionId: null,
+      containerPath: "/state/workspaces/sessions/rev-modern",
+      mode: "existing",
+      resources: [makeResource("r1", "/repos/web"), makeResource("r2", "/repos/api")],
+      bindings: [makeBinding("web", "r1", "/repos/web"), makeBinding("api", "r2", "/repos/api")],
+      createdAt: "2026-12-24T00:00:00.000Z",
+    });
+    expect(resolveWorkspaceSummaryBinding(modern)).toBeUndefined();
+    expect(resolveWorkspaceCwd(modern)).toBe("/state/workspaces/sessions/rev-modern");
+
+    const legacy = decodeRevision({
+      id: "rev-legacy",
+      projectId: "proj-1",
+      sourceProjectVersion: 1,
+      previousRevisionId: null,
+      primaryRootId: "api",
+      containerPath: null,
+      mode: "existing",
+      resources: [makeResource("r1", "/repos/web"), makeResource("r2", "/repos/api")],
+      bindings: [makeBinding("web", "r1", "/repos/web"), makeBinding("api", "r2", "/repos/api")],
+      createdAt: "2026-12-24T00:00:00.000Z",
+    });
+    expect(resolveWorkspaceSummaryBinding(legacy)?.rootId).toBe("api");
+    expect(resolveWorkspaceCwd(legacy)).toBe("/repos/api");
   });
 });
 

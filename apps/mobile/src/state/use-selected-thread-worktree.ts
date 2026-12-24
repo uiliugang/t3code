@@ -1,6 +1,6 @@
 import { useThreadRepository } from "./use-thread-repository";
 import type { ThreadRepositorySelection } from "./use-thread-repository";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { resolveWorkspaceCwd, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 
 import { useProject, useQuietThreadShell } from "./entities";
@@ -51,8 +51,7 @@ export function useThreadCwd(ref: ScopedThreadRef | null): string | null {
   );
   const workspace = shell?.workspace ?? detailThread?.workspace;
   return (
-    workspace?.bindings.find((binding) => binding.rootId === workspace.primaryRootId)
-      ?.executionPath ??
+    (workspace ? resolveWorkspaceCwd(workspace) : undefined) ??
     resolvePreferredThreadWorktreePath({
       threadShellWorktreePath: shell?.worktreePath ?? null,
       threadDetailWorktreePath: detailWorktreePath,

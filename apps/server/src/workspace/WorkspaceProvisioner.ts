@@ -78,6 +78,7 @@ export const Preparation = Schema.Struct({
   projectId: ProjectId,
   config: ProjectWorkspaceConfig,
   mode: Schema.Literals(["existing", "isolated"]),
+  containerPath: Schema.optional(Schema.NullOr(Schema.String)),
   generatedBranchName: Schema.optional(
     Schema.Struct({ branch: Schema.String, exactName: Schema.Boolean }),
   ),
@@ -259,14 +260,20 @@ export const layer = Layer.effect(
                 const submodules = projectSettings?.worktreeSubmodules ?? null;
                 const carryChanges =
                   input.strategy.type === "worktree" && input.carryChanges === true;
+                const selectedRoots = config.roots.filter((root) => root.defaultSelected);
+                const isSingleRoot = selectedRoots.length === 1;
                 const carryCheckoutByRootId = new Map<string, string>();
                 const launchRoots = [];
                 const baseRefs = new Map<string, string>();
                 for (const root of config.roots) {
                   const carryBinding = carryChanges
-                    ? input.carrySourceWorkspace?.bindings.find(
+                    ? (input.carrySourceWorkspace?.bindings.find(
                         (binding) => binding.rootId === root.id,
-                      )
+                      ) ??
+                      input.carrySourceWorkspace?.bindings.find(
+                        (binding) =>
+                          path.resolve(binding.sourcePathAtBind) === path.resolve(root.sourcePath),
+                      ))
                     : undefined;
                   const carryResource =
                     carryBinding === undefined
@@ -277,7 +284,7 @@ export const layer = Layer.effect(
                   const carryCwd = carryChanges
                     ? input.carrySourceWorkspace !== undefined
                       ? (carryResource?.checkoutRoot ?? carryBinding?.executionPath ?? null)
-                      : root.id === config.primaryRootId && input.carrySourceWorktreePath != null
+                      : isSingleRoot && input.carrySourceWorktreePath != null
                         ? input.carrySourceWorktreePath
                         : root.sourcePath
                     : null;
@@ -291,8 +298,29 @@ export const layer = Layer.effect(
                       : null;
                   let baseRef = carryChanges
                     ? (root.defaultBaseRef ?? "HEAD")
-                    : root.id === config.primaryRootId && input.strategy.type === "worktree"
-                      ? input.strategy.baseRef
+                    : input.strategy.type === "worktree"
+                      ? (input.strategy.baseRefByRootId?.[root.id] ??
+                        (input.strategy.sharedBaseRef !== undefined &&
+                        root.defaultSelected &&
+                        (yield* git
+                          .execute({
+                            operation: "WorkspaceProvisioner.checkSharedBaseRef",
+                            cwd: root.sourcePath,
+                            args: [
+                              "rev-parse",
+                              "--verify",
+                              "--quiet",
+                              "--end-of-options",
+                              `${input.strategy.sharedBaseRef}^{commit}`,
+                            ],
+                            allowNonZeroExit: true,
+                            routine: true,
+                          })
+                          .pipe(Effect.map((result) => result.exitCode === 0)))
+                          ? input.strategy.sharedBaseRef
+                          : isSingleRoot
+                            ? input.strategy.baseRef
+                            : (root.defaultBaseRef ?? "HEAD")))
                       : (taskBranch?.branch ?? root.defaultBaseRef ?? "HEAD");
                   let recordedBaseRef = baseRef;
                   if (carryChanges && carryCwd !== null && root.defaultSelected) {
@@ -423,7 +451,6 @@ export const layer = Layer.effect(
                       detail: "The selected checkout branch changed. Prepare the checkout again.",
                     });
                   const selected = yield* resolver.resolve({
-                    primaryRootId: config.primaryRootId,
                     roots: config.roots.map((root) => {
                       const binding = resolved.bindings.find((item) => item.rootId === root.id);
                       return binding
@@ -449,6 +476,17 @@ export const layer = Layer.effect(
                   for (const binding of resolved.bindings) baseRefs.set(binding.rootId, "HEAD");
                 }
                 const isolated = input.strategy.type === "worktree";
+                let containerPath = isolated
+                  ? path.join(worktreesDirectory, `workspace-${token}`)
+                  : resolved.bindings.length >= 2
+                    ? path.join(serverConfig.stateDir, "workspaces", "sessions", token)
+                    : null;
+                if (containerPath !== null) {
+                  yield* fs.makeDirectory(containerPath, { recursive: true });
+                  containerPath = yield* fs
+                    .realPath(containerPath)
+                    .pipe(Effect.orElseSucceed(() => containerPath));
+                }
                 const generatedBranchName =
                   isolated &&
                   (input.strategy.branch === undefined ||
@@ -465,7 +503,7 @@ export const layer = Layer.effect(
                 for (const [index, source] of resolved.resources.entries()) {
                   const binding = resolved.bindings.find((item) => item.resourceId === source.id)!;
                   const targetPath = isolated
-                    ? path.join(worktreesDirectory, `workspace-${token}`, directoryNames[index]!)
+                    ? path.join(containerPath!, directoryNames[index]!)
                     : source.checkoutRoot;
                   const carryCheckoutRoot = carryChanges
                     ? carryCheckoutByRootId.get(binding.rootId)
@@ -504,6 +542,7 @@ export const layer = Layer.effect(
                   projectId: input.projectId,
                   config,
                   mode: isolated || existingIsolated ? "isolated" : "existing",
+                  containerPath,
                   ...(generatedBranchName === undefined ? {} : { generatedBranchName }),
                   bindings: resolved.bindings.map((binding) => ({
                     ...binding,
@@ -702,7 +741,6 @@ export const layer = Layer.effect(
                     ),
                   )!;
                   const resolved = yield* resolver.resolve({
-                    primaryRootId: root.id,
                     roots: [
                       {
                         ...root,
@@ -928,19 +966,17 @@ export const layer = Layer.effect(
                 projectId: state.projectId,
                 sourceProjectVersion: state.config.version,
                 previousRevisionId: null,
-                primaryRootId: state.config.primaryRootId,
+                containerPath: state.containerPath ?? null,
                 mode: state.mode,
                 resources,
                 bindings,
                 createdAt: state.createdAt,
               });
-              const primary = bindings.find(
-                (binding) => binding.rootId === state.config.primaryRootId,
-              );
+              const single = bindings.length === 1 ? bindings[0] : undefined;
               yield* tracker.update(input.threadId, (snapshot) => ({
                 ...snapshot,
-                worktreePath: primary?.executionPath ?? null,
-                branch: primary?.launchBranch ?? null,
+                worktreePath: single?.executionPath ?? workspace.containerPath ?? null,
+                branch: single?.launchBranch ?? null,
               }));
               const cancel = Effect.forEach(
                 terminalIds,

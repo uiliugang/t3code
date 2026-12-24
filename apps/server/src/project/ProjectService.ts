@@ -41,6 +41,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ServerConfig from "../config.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -308,6 +309,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const serverConfig = yield* ServerConfig.ServerConfig;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
     Effect.provide(ProcessRunner.layer),
@@ -803,20 +805,66 @@ export const make = Effect.gen(function* () {
           ),
         );
 
+  const isMultiRootConfig = (config: ProjectWorkspaceConfigInput | undefined) =>
+    config !== undefined && config.roots.length >= 2;
+  const managedMultiRootWorkspaceRoot = (projectId: ProjectId) =>
+    path.join(serverConfig.stateDir, "workspaces", "projects", projectId);
+  const rootSetSignature = (
+    roots: ReadonlyArray<{
+      readonly sourcePath: string;
+      readonly accessIntent: string;
+      readonly defaultBaseRef?: string | undefined;
+    }>,
+  ) =>
+    roots
+      .map((root) =>
+        JSON.stringify([root.sourcePath, root.accessIntent, root.defaultBaseRef ?? "HEAD"]),
+      )
+      .sort()
+      .join("\n");
+  const findMatchingMultiRootProject = Effect.fn("ProjectService.findMatchingMultiRootProject")(
+    function* (workspaceConfig: ProjectWorkspaceConfigInput) {
+      const targetSignature = rootSetSignature(workspaceConfig.roots);
+      const rows = yield* projects
+        .list()
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectOperationError({ operation: "list-projects", cause }),
+          ),
+        );
+      for (const row of rows) {
+        if (row.deletedAt !== null || !isMultiRootConfig(row.workspaceConfig)) continue;
+        const rowRoots = yield* Effect.forEach(row.workspaceConfig!.roots, (root) =>
+          normalizeWorkspaceRoot({ workspaceRoot: root.sourcePath }).pipe(
+            Effect.map((sourcePath) => ({ ...root, sourcePath })),
+            Effect.orElseSucceed(() => root),
+          ),
+        );
+        if (rootSetSignature(rowRoots) === targetSignature) return row;
+      }
+      return undefined;
+    },
+  );
+
   const create: ProjectService["Service"]["create"] = Effect.fn("ProjectService.create")(
     function* (input) {
       const workspaceConfig =
         input.workspaceConfig === undefined
           ? undefined
           : yield* normalizeWorkspaceConfig(input.projectId, input.workspaceConfig);
-      const requestedRoot =
-        workspaceConfig?.roots.find((root) => root.id === workspaceConfig.primaryRootId)
-          ?.sourcePath ?? input.workspaceRoot;
+      if (workspaceConfig !== undefined && isMultiRootConfig(workspaceConfig)) {
+        const existing = yield* findMatchingMultiRootProject(workspaceConfig);
+        if (existing !== undefined) return yield* hydrate(existing);
+      }
+      const multiRoot = isMultiRootConfig(workspaceConfig);
+      const requestedRoot = multiRoot
+        ? managedMultiRootWorkspaceRoot(input.projectId)
+        : (workspaceConfig?.roots[0]?.sourcePath ?? input.workspaceRoot);
       yield* rejectWindowsWorkspacePath(input.projectId, requestedRoot);
       const workspaceRoot = yield* normalizeWorkspaceRoot({
         projectId: input.projectId,
         workspaceRoot: requestedRoot,
-        createIfMissing: input.createWorkspaceRootIfMissing ?? false,
+        createIfMissing: multiRoot || (input.createWorkspaceRootIfMissing ?? false),
       });
       yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
       for (const root of workspaceConfig?.roots ?? []) {
@@ -877,10 +925,13 @@ export const make = Effect.gen(function* () {
         previousRoot,
         ...(existing.value.workspaceConfig?.roots.map((root) => root.sourcePath) ?? []),
       ]);
-      const requestedSourcePath =
-        input.workspaceConfig?.roots.find(
-          (root) => root.id === input.workspaceConfig?.primaryRootId,
-        )?.sourcePath ?? input.workspaceRoot;
+      const nextIsMultiRoot = isMultiRootConfig(input.workspaceConfig);
+      const prevIsMultiRoot = isMultiRootConfig(existing.value.workspaceConfig);
+      const requestedSourcePath = nextIsMultiRoot
+        ? prevIsMultiRoot
+          ? undefined
+          : managedMultiRootWorkspaceRoot(input.projectId)
+        : (input.workspaceConfig?.roots[0]?.sourcePath ?? input.workspaceRoot);
       if (requestedSourcePath !== undefined && requestedSourcePath !== previousRoot) {
         yield* rejectWindowsWorkspacePath(input.projectId, requestedSourcePath);
       }
@@ -889,14 +940,20 @@ export const make = Effect.gen(function* () {
           ? undefined
           : yield* normalizeWorkspaceConfig(input.projectId, input.workspaceConfig, previousRoots);
       const requestedRoot =
-        workspaceConfig?.roots.find((root) => root.id === workspaceConfig.primaryRootId)
-          ?.sourcePath ?? input.workspaceRoot;
+        workspaceConfig === undefined
+          ? input.workspaceRoot
+          : isMultiRootConfig(workspaceConfig)
+            ? prevIsMultiRoot
+              ? undefined
+              : managedMultiRootWorkspaceRoot(input.projectId)
+            : workspaceConfig.roots[0]?.sourcePath;
       const workspaceRoot =
         requestedRoot === undefined
           ? previousRoot
           : yield* normalizeWorkspaceRoot({
               projectId: input.projectId,
               workspaceRoot: requestedRoot,
+              createIfMissing: isMultiRootConfig(workspaceConfig) && !prevIsMultiRoot,
             });
       if (workspaceRoot !== previousRoot) {
         const shell = yield* threadProjections.getShellSnapshot().pipe(

@@ -11,6 +11,7 @@ import {
   type OrchestrationProjectShell,
   type PullRequestState,
   type PullRequestWatchUntil,
+  resolveWorkspaceSummaryBinding,
   type OrchestrationV2ThreadShell,
   type ThreadId,
   type ThreadPullRequestLink,
@@ -292,9 +293,10 @@ function projectForPullRequest(
 function boundRepository(thread: OrchestrationV2ThreadShell, alias?: string) {
   const workspace = thread.workspace;
   if (workspace === undefined) return undefined;
-  const binding = workspace.bindings.find((entry) =>
-    alias === undefined ? entry.rootId === workspace.primaryRootId : entry.alias === alias,
-  );
+  const binding =
+    alias === undefined
+      ? resolveWorkspaceSummaryBinding(workspace)
+      : workspace.bindings.find((entry) => entry.alias === alias);
   const resource = workspace.resources.find((entry) => entry.id === binding?.resourceId);
   return binding && resource ? { workspace, binding, resource } : undefined;
 }

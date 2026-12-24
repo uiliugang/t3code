@@ -5720,10 +5720,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? {
                 ...thread.workspaceConfiguration,
                 roots: thread.workspaceConfiguration.roots.map((root) =>
-                  root.id === thread.workspaceConfiguration?.primaryRootId &&
-                  root.sourcePath === repairFrom
-                    ? { ...root, sourcePath: projectRoot }
-                    : root,
+                  root.sourcePath === repairFrom ? { ...root, sourcePath: projectRoot } : root,
                 ),
               }
             : command.worktreePath === null

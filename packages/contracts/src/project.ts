@@ -62,12 +62,12 @@ export const ProjectWorkspaceRoot = Schema.Struct({
 export type ProjectWorkspaceRoot = typeof ProjectWorkspaceRoot.Type;
 
 const workspaceConfigFields = {
-  primaryRootId: WorkspaceRootId,
+  primaryRootId: Schema.optional(Schema.NullOr(WorkspaceRootId)),
   roots: Schema.Array(ProjectWorkspaceRoot).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
 };
 const validWorkspaceRoots = Schema.makeFilter(
   (config: {
-    readonly primaryRootId: WorkspaceRootId;
+    readonly primaryRootId?: WorkspaceRootId | null | undefined;
     readonly roots: ReadonlyArray<ProjectWorkspaceRoot>;
   }) => {
     if (new Set(config.roots.map((root) => root.id)).size !== config.roots.length) {
@@ -77,8 +77,8 @@ const validWorkspaceRoots = Schema.makeFilter(
       return "Workspace root aliases must be unique.";
     }
     return (
-      config.roots.some((root) => root.id === config.primaryRootId && root.defaultSelected) ||
-      "The primary workspace root must exist and be selected."
+      config.roots.some((root) => root.defaultSelected) ||
+      "At least one workspace root must be selected."
     );
   },
 );

@@ -69,7 +69,6 @@ export class WorkspaceRepositoryResolver extends Context.Service<
       selectedRootIds?: ReadonlyArray<WorkspaceRootId>,
     ) => Effect.Effect<
       {
-        readonly primaryRootId: WorkspaceRootId;
         readonly resources: ReadonlyArray<WorkspaceExecutionResource>;
         readonly bindings: ReadonlyArray<WorkspaceRootBinding>;
       },
@@ -348,7 +347,7 @@ const make = Effect.gen(function* () {
       selectedRootIds ?? config.roots.filter((root) => root.defaultSelected).map((root) => root.id),
     );
     if (
-      !selected.has(config.primaryRootId) ||
+      selected.size === 0 ||
       [...selected].some((id) => !config.roots.some((root) => root.id === id))
     ) {
       return yield* new WorkspaceRootConflictError({
@@ -450,7 +449,7 @@ const make = Effect.gen(function* () {
         }
       }
     }
-    return { primaryRootId: config.primaryRootId, resources: resolved, bindings };
+    return { resources: resolved, bindings };
   });
 
   const verifyRepository = Effect.fn("WorkspaceRepositoryResolver.verifyRepository", {

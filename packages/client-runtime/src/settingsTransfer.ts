@@ -826,7 +826,10 @@ export function projectConfigurationsForImport(
   return definitions.map((definition) => {
     const { issueSources, workspace } = definition;
     if (!issueSources?.length) return definition;
-    const remote = workspace.roots.find((root) => root.id === workspace.primaryRootId)?.remoteUrl;
+    const remote =
+      workspace.roots.length === 1
+        ? workspace.roots[0]?.remoteUrl
+        : workspace.roots.find((root) => root.remoteUrl !== null)?.remoteUrl;
     const provider = remote ? sourceControlClients.recognizeRemote(remote)?.kind : undefined;
     if (
       !provider ||

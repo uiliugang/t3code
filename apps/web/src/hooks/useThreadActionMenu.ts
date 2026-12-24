@@ -20,6 +20,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   effectiveBotName,
+  resolveWorkspaceCwd,
   type ScopedThreadRef,
   type ThreadId,
   type ContextMenuSource,
@@ -446,9 +447,7 @@ export function useThreadActionMenu(input: {
         }
         case "copy-path": {
           const workspacePath =
-            thread.workspace?.bindings.find(
-              (binding) => binding.rootId === thread.workspace?.primaryRootId,
-            )?.executionPath ??
+            (thread.workspace ? resolveWorkspaceCwd(thread.workspace) : undefined) ??
             thread.worktreePath ??
             thread.projectWorkspaceRoot ??
             projectCwd;
