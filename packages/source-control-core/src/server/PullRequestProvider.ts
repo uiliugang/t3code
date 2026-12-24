@@ -493,6 +493,8 @@ export interface PullRequestProviderApi {
   ) => Effect.Effect<
     Omit<PullRequestChecks, "observedAt" | "checks"> & {
       readonly checks: ReadonlyArray<ProviderCheck>;
+      /** Fresh full detail already fetched while reading checks, when available. */
+      readonly detail?: ProviderChangeRequestDetail | undefined;
     },
     PullRequestProviderError
   >;

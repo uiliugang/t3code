@@ -300,7 +300,12 @@ describe("gitHubViewerPermissions", () => {
       if (readChecks === undefined) return yield* Effect.die("checks read missing");
       expect(
         yield* readChecks({ cwd: "/w", repository: "acme/web", host: "github.com", number: 7 }),
-      ).toEqual({ state: detail.state, checks: detail.checks, workflowApprovalsRequired: 1 });
+      ).toEqual({
+        state: detail.state,
+        checks: detail.checks,
+        workflowApprovalsRequired: 1,
+        detail,
+      });
       expect(detail.workflowApprovalsRequired).toBe(1);
       expect(detail.checks).toEqual([
         {
@@ -609,6 +614,27 @@ it.effect(
         description: "This workflow run has not finished.",
         url: "https://github.com/acme/web/actions/runs/401",
       });
+      expect(checks.detail).toBeDefined();
+
+      const cachedProvider = yield* make.pipe(
+        Effect.provide(
+          mockApi({
+            revalidateChecks: () =>
+              Effect.succeed({
+                state: "open" as const,
+                checks: [],
+                workflowApprovalsRequired: 0,
+              }),
+          }),
+        ),
+      );
+      const cachedChecks = yield* cachedProvider.getChangeRequestChecks!({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      expect(cachedChecks.detail).toBeUndefined();
     }),
 );
 

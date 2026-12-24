@@ -89,15 +89,14 @@ export const makeChecksRevalidator = Effect.gen(function* () {
       })),
     { capacity: 128, timeToLive: () => "30 minutes" },
   );
-  return (
+  return <
+    T extends Pick<GitHubPullRequestDetail, "state" | "checks" | "headSha"> & {
+      readonly workflowApprovalsRequired?: number;
+    },
+  >(
     input: ProviderRepositoryRef & { readonly number: number },
-    read: Effect.Effect<
-      Pick<GitHubPullRequestDetail, "state" | "checks" | "headSha"> & {
-        workflowApprovalsRequired?: number;
-      },
-      GitHubPullRequestApiError
-    >,
-  ) =>
+    read: Effect.Effect<T, GitHubPullRequestApiError>,
+  ): Effect.Effect<T | PullRequestChecks, GitHubPullRequestApiError> =>
     Effect.gen(function* () {
       const host = normalizeHost(input.host);
       const existingPin = yield* GitHubRequestPolicy.PinnedGitHubCredential;
@@ -362,7 +361,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
               ? value
               : null;
           entry.readAt = now;
-          return value;
+          return fresh;
         }),
       );
     });
