@@ -136,12 +136,12 @@ type ProviderRetryItem = ProviderErrorItem & {
 };
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
-const WORKING_RUN_STATUSES: ReadonlySet<string> = new Set([
+const WORKING_RUN_STATUSES: ReadonlyArray<OrchestrationV2Run["status"]> = [
   "preparing",
   "starting",
   "running",
   "waiting",
-]);
+];
 
 const ACTIVE_SUBAGENT_STATUSES = OrchestrationV2Subagent.fields.status.literals.filter(
   isOrchestrationV2WorkActive,
@@ -2683,7 +2683,7 @@ export const layerWithOptions = (
       );
 
       // Provider clients list a delegated child as an ordinary conversation, so a
-      // finished one is archived once its parent has the result.
+      // terminal one is archived once its delivery is settled or disposed.
       const delegatedChildArchive = Effect.fn("ProviderSessionManager.delegatedChildArchive")(
         function* (threadId: ThreadId) {
           const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
@@ -2702,13 +2702,18 @@ export const layerWithOptions = (
           if (
             task?.origin !== "app_owned" ||
             task.childThreadId !== threadId ||
-            task.status !== "completed"
+            (task.status !== "completed" &&
+              task.status !== "failed" &&
+              task.status !== "cancelled" &&
+              task.status !== "interrupted")
           ) {
             return undefined;
           }
           const delivery = task.completionDelivery?.state;
           if (delivery === "pending" || delivery === "claimed") return "awaiting_delivery";
-          return delivery === "delivered" || delivery === "acknowledged" ? "ready" : undefined;
+          return delivery === "delivered" || delivery === "acknowledged" || delivery === "disposed"
+            ? "ready"
+            : undefined;
         },
         (effect) => effect.pipe(Effect.orElseSucceed(() => undefined)),
       );
@@ -4343,11 +4348,12 @@ export const layerWithOptions = (
                 // Runs, not the shell's activeRunId: the shell omits silent runs such as idle
                 // compaction. Background work outlives its run and still needs the process.
                 Effect.zipWith(
-                  projectionStore.getThreadRecords(threadId, ["runs"]),
+                  projectionStore.getThreadRecords(threadId, ["runs"], {
+                    runStatuses: WORKING_RUN_STATUSES,
+                  }),
                   projectionStore.getThreadShell(threadId),
                   ({ runs }, shell) =>
-                    runs.some((run) => WORKING_RUN_STATUSES.has(run.status)) ||
-                    (shell?.pendingBackgroundTasks?.length ?? 0) > 0,
+                    runs.length > 0 || (shell?.pendingBackgroundTasks?.length ?? 0) > 0,
                 ).pipe(
                   // An unreadable thread may still be working; never kill it unseen.
                   Effect.orElseSucceed(() => true),

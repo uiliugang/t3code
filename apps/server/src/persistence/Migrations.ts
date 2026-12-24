@@ -217,6 +217,11 @@ import Migration0197 from "./Migrations/197_RunProviderInstanceIndex.ts";
 import Migration0198 from "./Migrations/198_WorkflowStepThreadIndexes.ts";
 import Migration0199 from "./Migrations/199_SshEnvironmentDesiredConnected.ts";
 import Migration0200 from "./Migrations/200_ManagedWorktreeSnapshotThreadIndex.ts";
+import Migration0201 from "./Migrations/201_ProviderAutoUpdateReleases.ts";
+import Migration0202 from "./Migrations/202_ScheduledTaskCreatedFrom.ts";
+import Migration0203 from "./Migrations/203_ContextHandoffWindowIndex.ts";
+import Migration0204 from "./Migrations/204_ScopedMessageSearchThreadTriggers.ts";
+import Migration0205 from "./Migrations/205_RefreshEscapeSearchText.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -422,6 +427,11 @@ const migrationEntries = [
   [198, "WorkflowStepThreadIndexes", Migration0198],
   [199, "SshEnvironmentDesiredConnected", Migration0199],
   [200, "ManagedWorktreeSnapshotThreadIndex", Migration0200],
+  [201, "ProviderAutoUpdateReleases", Migration0201],
+  [202, "ScheduledTaskCreatedFrom", Migration0202],
+  [203, "ContextHandoffWindowIndex", Migration0203],
+  [204, "ScopedMessageSearchThreadTriggers", Migration0204],
+  [205, "RefreshEscapeSearchText", Migration0205],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -430,7 +440,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 80, 92, 93, 96, 97, 99, 104, 106, 108, 112, 151, 154, 157, 162, 171,
-  173, 174, 175, 185,
+  173, 174, 175, 185, 205,
 ]);
 
 const makeMigrationLoader = (throughId?: number) =>
