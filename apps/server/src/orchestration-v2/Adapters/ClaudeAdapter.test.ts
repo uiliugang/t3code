@@ -2453,6 +2453,76 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
   );
 
   it.effect.each([
+    { when: "while its launching turn still runs", background: true },
+    { when: "after its turn ended", background: true },
+    { when: "during a later turn", background: true },
+    { when: "in the foreground of its turn", background: false },
+  ] as const)("asks for a subagent's tool $when", ({ when, background }) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({ runtimePolicy: { runtimeMode: "approval-required" } });
+      yield* h.startTurn("Clean up in the background.");
+      yield* h.claude.emitAndWait(
+        F.taskStarted({
+          taskId: "cleaner",
+          toolUseId: "toolu-cleaner",
+          description: "Clean the build",
+          taskType: "local_agent",
+          isBackgrounded: background,
+        }),
+      );
+      if (when === "after its turn ended" || when === "during a later turn") yield* h.finishTurn();
+      if (when === "during a later turn") {
+        yield* h.startTurn("Something else.", { attemptId: RunAttemptId.make("attempt-later") });
+      }
+
+      const ask = (toolUseID: string) =>
+        h.claude
+          .requestToolPermission({
+            toolName: "Bash",
+            toolInput: { command: "rm -rf build" },
+            toolUseID,
+            agentID: "cleaner",
+          })
+          .pipe(Effect.forkScoped);
+      const accepted = yield* ask("toolu-first");
+      const first = yield* h.harness.awaitRequest();
+      const card = yield* h.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "approval_request" && e.turnItem.requestId === first.id,
+      );
+      const node = h.harness.eventsOf("node.updated").find((e) => e.node.id === first.nodeId)?.node;
+      const subagent = h.harness.eventsOf("subagent.updated").at(-1)?.subagent;
+      if (background) {
+        // No turn owns it, so no turn's end can drop it and no other turn can show it as its own.
+        assert.isNull(first.providerTurnId);
+        assert.isNull(card.turnItem.runId);
+        assert.isNull(node?.runId);
+        assert.equal(node?.parentNodeId, subagent?.id);
+        assert.equal(
+          card.turnItem.type === "approval_request" ? card.turnItem.appName : undefined,
+          "Clean the build",
+        );
+      } else {
+        assert.equal(first.providerTurnId, h.lastProviderTurn().id);
+        assert.isNotNull(card.turnItem.runId);
+      }
+      yield* h.runtime.respondToRuntimeRequest({ requestId: first.id, decision: "accept" });
+      assert.equal((yield* Fiber.join(accepted))?.behavior, "allow");
+
+      // Claude withdraws the request when the subagent stops or its process exits.
+      const withdrawn = yield* ask("toolu-second");
+      const second = yield* h.harness.awaitRequest((r) => r.id !== first.id);
+      yield* Fiber.interrupt(withdrawn);
+      const closed = yield* h.harness.awaitEventOf(
+        "runtime_request.updated",
+        (e) => e.runtimeRequest.id === second.id && e.runtimeRequest.status === "cancelled",
+      );
+      // The session stores a request that has no provider turn only when the event names a thread.
+      assert.equal(closed.threadId, background ? h.threadId : undefined);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
     { reported: "auto", when: "runs in Auto" },
     { reported: "default", when: "cannot run in Auto" },
   ] as const)("asks about a tool Claude sends back when the thread $when", ({ reported }) =>
@@ -3978,6 +4048,16 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // regression: #63203 Claude Code reports T3's own move as "manually backgrounded by user"
+  it.effect("tells Claude that T3 can cause a move reported as backgrounded by the user", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness({});
+      yield* (yield* McpProviderSessions.McpProviderSessions).set(makeMcpSession(h.threadId));
+      yield* h.startTurn("Run the slow build in the foreground.");
+      const systemPrompt = h.claude.latestOptions()?.systemPrompt as { readonly append?: string };
+      assert.match(systemPrompt.append ?? "", /backgrounded by (the )?user/i);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
   // regression: #23948 steers stay pending until command_lifecycle: started and keep the turn open
   it.effect("keeps a steer pending until Claude starts it", () =>
     Effect.gen(function* () {
@@ -9405,8 +9485,26 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           [routing.childThreadId],
         );
 
+        for (const frame of [
+          F.taskNotification({
+            taskId: TASK_ID,
+            toolUseId: LAUNCH,
+            summary: "LATE",
+            runId: "run-1",
+          }),
+          F.bgTasksChanged([agentEntry("run-2")]),
+        ]) {
+          yield* h.claude.emitAndWait(frame);
+        }
+        assert.isTrue(yield* h.hasPendingBackgroundWork);
+
         yield* h.claude.emitAndWait(
-          F.taskNotification({ taskId: TASK_ID, toolUseId: LAUNCH, summary: "DONE" }),
+          F.taskNotification({
+            taskId: TASK_ID,
+            toolUseId: LAUNCH,
+            summary: "DONE",
+            runId: "run-2",
+          }),
         );
         yield* h.harness.awaitEventOf("subagent.updated", (e) => e.subagent.result === "DONE");
         yield* h.harness.awaitEventOf("message.updated", (e) => e.message.text === "DONE");
@@ -9414,7 +9512,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         assert.deepEqual(
           subagentRouting(h.harness.events(), [])
             .assistantTexts(routing.childThreadId)
-            .filter((t) => t === "WAITING" || t === "DONE"),
+            .filter((t) => t === "WAITING" || t === "LATE" || t === "DONE"),
           ["WAITING", "DONE"],
         );
       }).pipe(Effect.provide(layerAdapterTest)),
