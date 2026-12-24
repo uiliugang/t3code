@@ -2745,6 +2745,11 @@ it.live(
         assert.strictEqual(listedAll.length, 1);
         assert.isTrue(recordedCalls.some((call) => targetRepos.has(call.cwd)));
         assert.isFalse(recordedCalls.some((call) => call.cwd === unrelatedRepo));
+        const listAllCall = recordedCalls.find((call) => targetRepos.has(call.cwd));
+        assert.isDefined(listAllCall?.options?.matchPath);
+        assert.isTrue(listAllCall!.options!.matchPath!(listedAll[0]!.resources[0]!.path));
+        assert.isFalse(listAllCall!.options!.matchPath!(workspace.bindings[0]!.sourcePathAtBind));
+        assert.isFalse(listAllCall!.options!.matchPath!(unrelatedRepo));
 
         // (b) Cross-project worktree under the target project triggers fallback scan and resolves as registered.
         const crossCheckout = path.join(temp, "worktrees", "cross-project-worktree");
