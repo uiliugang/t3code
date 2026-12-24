@@ -6409,6 +6409,10 @@ describe("orphan worktree reports", () => {
         const nonGitRoot = yield* fixture.fs.realPath(
           yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-non-git-" }),
         );
+        const standaloneRepo = yield* fixture.fs.realPath(
+          yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-standalone-repo-" }),
+        );
+        yield* fixture.command(standaloneRepo, ["init"]);
         const repoSubdir = path.join(fixture.repo, "packages", "app");
         yield* fixture.fs.makeDirectory(repoSubdir, { recursive: true });
         const symlinkParent = yield* fixture.fs.realPath(
@@ -6435,7 +6439,7 @@ describe("orphan worktree reports", () => {
 
         fixture.setThreads([]);
         fixture.setStoredWorktreePaths([fixture.worktree, activeWorktree]);
-        fixture.setProjectRoots([nonGitRoot, repoSubdir, repoSymlink]);
+        fixture.setProjectRoots([nonGitRoot, standaloneRepo, repoSubdir, repoSymlink]);
 
         const report = yield* fixture.service.runNow;
         expect(fixture.worktreeListCalls().map((called) => path.resolve(called))).toEqual([

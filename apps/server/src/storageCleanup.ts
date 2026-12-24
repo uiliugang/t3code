@@ -1129,16 +1129,34 @@ const make = Effect.gen(function* () {
         current = parent;
       }
     });
+    const hasNoLinkedWorktrees = Effect.fnUntraced(function* (gitRoot: string) {
+      const gitDir = path.join(gitRoot, ".git");
+      const stat = yield* fs.lstat(gitDir).pipe(Effect.orElseSucceed(() => null));
+      if (stat === null || stat.type !== "Directory") return false;
+      if (yield* fs.exists(path.join(gitDir, "commondir")).pipe(Effect.orElseSucceed(() => true))) {
+        return false;
+      }
+      return yield* fs.readDirectory(path.join(gitDir, "worktrees")).pipe(
+        Effect.map((entries) => entries.length === 0),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(true)),
+        Effect.orElseSucceed(() => false),
+      );
+    });
     const readGitRoots = yield* Effect.cached(
       Effect.gen(function* () {
-        const gitRoots = new Map<string, string>();
+        const seen = new Set<string>();
+        const gitRoots: string[] = [];
         for (const { realPath } of resolvedProjects) {
           const gitRoot = yield* gitRepositoryRoot(realPath);
           if (gitRoot === null) continue;
           const key = pathKey(gitRoot);
-          if (!gitRoots.has(key)) gitRoots.set(key, realPath);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (!(yield* hasNoLinkedWorktrees(gitRoot))) {
+            gitRoots.push(realPath);
+          }
         }
-        return [...gitRoots.values()];
+        return gitRoots;
       }),
     );
     const readRegistrations = yield* Effect.cached(
