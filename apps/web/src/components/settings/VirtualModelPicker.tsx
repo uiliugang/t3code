@@ -58,7 +58,7 @@ export function VirtualModelPicker({ role }: { role: VirtualModelRole }) {
     role === "defaultModelSelection" ||
     role === "fallbackModelSelection" ||
     role === "reviewGuideModelSelection";
-  const disabledReason = useScopedModelDisabledReason(settings, targets.entries, !agent);
+  const disabledReason = useScopedModelDisabledReason(role, settings, targets.entries);
   const [open, setOpen] = useState(false);
   const [direct, setDirect] = useState(false);
   const [query, setQuery] = useState("");

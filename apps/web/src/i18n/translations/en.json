@@ -8303,6 +8303,12 @@
   "8df2dbefb38f01e9": "Setting not saved",
   "98fbae839ccbf26f": ["Could not save on ", ["label"], ": ", ["error"]],
   "b17960a16cc445b4": "The save failed. Try reconnecting and saving again.",
+  "9b85cddd49582738": [
+    "Model unavailable on ",
+    ["environments"],
+    ". Kept the existing selection there."
+  ],
+  "e52765b6de6e856c": "Apply to all",
   "5ddd22b70b76ed3e": "Open in side panel",
   "d8110806b37e275e": "Could not create thread",
   "47ceb9578c6420dc": "Failed to update auto-settle",
