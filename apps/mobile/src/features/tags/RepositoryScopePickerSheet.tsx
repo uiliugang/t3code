@@ -191,7 +191,7 @@ export function RepositoryScopePickerSheet(props: {
     setSubmitting(true);
     setError(null);
 
-    try {
+    const submitSelection = async () => {
       if (selectedEntries.length === 0) {
         const result = await openScratch({ environmentId: targetEnvironmentId, input: {} });
         if (result._tag === "Failure") {
@@ -322,10 +322,12 @@ export function RepositoryScopePickerSheet(props: {
         initialScratchTagIds: null,
       });
       props.onClose();
-    } catch (cause) {
+    };
+
+    await submitSelection().catch((cause) => {
       Dialog.alert(gt`Could not start thread`, errorDisplayMessage(cause, m) ?? gt`Try again.`);
       setSubmitting(false);
-    }
+    });
   };
 
   const handleEnvironmentScopeChange = (nextScope: EnvironmentId | "all") => {
