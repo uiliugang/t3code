@@ -34,6 +34,36 @@ it.effect("runs throughput aggregation on a reader connection", () =>
       spans.map((span) => span.attributes.get("db.connection")),
       ["reader"],
     );
+    spans.length = 0;
+    const earlierDay = UsageDay.make("2026-10-31");
+    assert.isUndefined(
+      yield* readUsageOutputThroughput(
+        { sinceDay: day, untilDay: earlierDay, timeZone: "UTC" },
+        new Map(),
+      ).pipe(
+        Effect.provideService(Statement.CurrentTransformer, observe),
+        Effect.provideService(Statement.SpanPropagationEnabled, true),
+        Effect.provide(Sqlite.layerFromPath(path.join(directory, "test.sqlite"))),
+      ),
+    );
+    assert.isUndefined(
+      yield* readUsageOutputThroughput(
+        {
+          sinceDay: earlierDay,
+          untilDay: day,
+          resolution: "hour",
+          sinceTime: "2026-10-31T00:00:00Z",
+          untilTime: "2026-11-01T01:00:00Z",
+          timeZone: "UTC",
+        },
+        new Map(),
+      ).pipe(
+        Effect.provideService(Statement.CurrentTransformer, observe),
+        Effect.provideService(Statement.SpanPropagationEnabled, true),
+        Effect.provide(Sqlite.layerFromPath(path.join(directory, "test.sqlite"))),
+      ),
+    );
+    assert.lengthOf(spans, 0);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

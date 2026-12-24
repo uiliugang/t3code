@@ -57,7 +57,10 @@ import {
   UsageAggregator,
   type PreAggregatedFileRollup,
 } from "./usageAggregation.ts";
-import { readUsageOutputThroughput } from "./usageOutputThroughput.ts";
+import {
+  readUsageOutputThroughputRows,
+  summarizeUsageOutputThroughput,
+} from "./usageOutputThroughput.ts";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
 import {
   createOverrideRateTable,
@@ -2392,22 +2395,31 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     provisional: boolean,
   ) {
-    const { summary, fromMemory } = yield* scanSummary(input, settings, provisional);
-    // With nothing marked refreshing the client would keep a saved answer as final.
-    const scanned =
-      fromMemory && !summary.sources.some((source) => source.refreshing === true)
+    const scan = Effect.gen(function* () {
+      const { summary, fromMemory } = yield* scanSummary(input, settings, provisional);
+      // With nothing marked refreshing the client would keep a saved answer as final.
+      return fromMemory && !summary.sources.some((source) => source.refreshing === true)
         ? (yield* scanSummary(input, settings, false)).summary
         : summary;
-    const outputThroughput = yield* readUsageOutputThroughput(
-      input,
-      resolveModelAliases(settings.usageModelAliases),
-      scanned.buckets,
-    ).pipe(
+    });
+    // The throughput SQL query is independent of scanned buckets; run it alongside the transcript
+    // scan and apply Antigravity model-name matching once both settle.
+    const throughputRows = readUsageOutputThroughputRows(input).pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
       Effect.catch((error) =>
         Effect.logWarning("Could not read output throughput", error).pipe(Effect.as(undefined)),
       ),
     );
+    const [scanned, rows] = yield* Effect.all([scan, throughputRows], { concurrency: 2 });
+    const outputThroughput =
+      rows === undefined
+        ? undefined
+        : summarizeUsageOutputThroughput(
+            rows,
+            input,
+            resolveModelAliases(settings.usageModelAliases),
+            scanned.buckets,
+          );
     return outputThroughput === undefined ? scanned : { ...scanned, outputThroughput };
   });
 
