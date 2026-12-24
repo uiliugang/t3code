@@ -6027,6 +6027,7 @@ const make = Effect.gen(function* () {
           headBranch: confirmed.headBranch,
           url: confirmed.url,
         });
+        if (input.replyWithSummary === true) return confirmed;
       }
     }
     return input.replyWithSummary === true ? summary : undefined;

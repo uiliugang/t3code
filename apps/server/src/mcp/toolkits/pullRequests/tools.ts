@@ -616,6 +616,7 @@ export const ListPullRequestsResult = Schema.Struct({
   ),
   truncated: Schema.Boolean,
   nextCursor: Schema.NullOr(Schema.String),
+  note: Schema.optional(Schema.String),
 });
 export type ListPullRequestsResult = typeof ListPullRequestsResult.Type;
 
@@ -830,7 +831,7 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
     method: Schema.optional(PullRequestMergeMethod),
     auto: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Merge when required checks pass, including later pushes.",
+        description: "Merge when required checks pass. GitLab: a push cancels.",
       }),
     ),
     stack: Schema.optional(
