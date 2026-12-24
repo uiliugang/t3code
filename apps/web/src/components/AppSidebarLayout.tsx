@@ -32,7 +32,10 @@ import { isModelPickerOpen } from "../modelPickerVisibility";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn } from "../lib/utils";
-import { useMacosWindowControlsVisible } from "../lib/windowControlsOverlay";
+import {
+  useMacosWindowControlsVisible,
+  useMacosWindowFullscreen,
+} from "../lib/windowControlsOverlay";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../hooks/useSettings";
 import {
@@ -423,6 +426,7 @@ export function AppSidebarLayout({
     }
     setSidebarWidth(resolveInitialThreadSidebarWidth(null));
   };
+  const isWindowFullscreen = useMacosWindowFullscreen();
   const showMacosWindowControls = useMacosWindowControlsVisible();
   const windowControlsInsetStyle = (
     showMacosWindowControls ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET } : {}
@@ -438,10 +442,10 @@ export function AppSidebarLayout({
       <SidebarProvider
         className="h-(--app-viewport-height)! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
+        data-window-fullscreen={isWindowFullscreen ? "" : undefined}
         storageKey="chat_thread_sidebar_open"
         style={sidebarProviderStyle}
       >
-        <SidebarControl showSidebar={showSidebar} />
         {showSidebar ? (
           <>
             <SidebarBrandWidthProbe onWidthChange={setBrandWidth} />
@@ -473,6 +477,9 @@ export function AppSidebarLayout({
         {children}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
+        {/* Electron collects -webkit-app-region in DOM order ignoring z-index, so this
+            fixed no-drag toggle must follow Sidebar and workspace drag-region headers. */}
+        <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>
