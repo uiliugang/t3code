@@ -4,7 +4,6 @@ import {
   type DesktopPortForward,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -88,12 +87,10 @@ class PortForwardLocalityError extends Schema.TaggedError<PortForwardLocalityErr
   }
 }
 
-// A probe can fail while the environment is briefly unreachable (a reconnect race); retry it.
-const LOCALITY_RETRY_SCHEDULE = Schedule.exponential("1 second").pipe(
-  Schedule.modifyDelay(({ duration }) =>
-    Effect.succeed(Duration.min(duration, Duration.seconds(30))),
-  ),
-);
+// A probe can fail while the environment is briefly unreachable (a reconnect race); retry a
+// bounded number of times so persistent tunnel failures settle to "unknown" until reconnect.
+const LOCALITY_RETRY_TIMES = 5;
+const LOCALITY_RETRY_SCHEDULE = Schedule.exponential("1 second");
 
 const localityResultAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
@@ -108,8 +105,7 @@ const localityResultAtom = Atom.family((environmentId: EnvironmentId) =>
       try: () => bridge.sharesLoopback(environmentId),
       catch: (cause) => new PortForwardLocalityError({ environmentId, cause }),
     }).pipe(
-      // oxlint-disable-next-line t3code/no-unbounded-retry -- locality probe rides out reconnect races; the atom is rebuilt per connection and disposed when idle
-      Effect.retry(LOCALITY_RETRY_SCHEDULE),
+      Effect.retry({ schedule: LOCALITY_RETRY_SCHEDULE, times: LOCALITY_RETRY_TIMES }),
       Effect.map((shares): ForwardLocality => (shares ? "local" : "remote")),
     );
   }).pipe(
