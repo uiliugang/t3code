@@ -264,4 +264,33 @@ it.layer(NodeServices.layer)("build-cli-archive notarization", (it) => {
         assert.isEmpty(notarySubcommands(stub.calls));
       }).pipe(Effect.scoped),
   );
+
+  it.effect(
+    "signs macOS CLI archives with --timestamp without hardened runtime or notarization in Apple Development mode",
+    () =>
+      Effect.gen(function* () {
+        const content = yield* makeContent();
+        const stub = stubSpawner(() => ({ exitCode: 0 }));
+        yield* withStubs(
+          signMacArchiveContents({
+            repoRoot: content.root,
+            contentDir: content.contentDir,
+            executablePath: content.executablePath,
+            notarySubmissionFile: Option.none(),
+          }),
+          stub,
+          {
+            ...signedEnv,
+            T3CODE_CLI_MAC_SIGN_IDENTITY: "ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+            T3CODE_CLI_MAC_APPLE_DEVELOPMENT: "true",
+          },
+        );
+        const codesignCalls = stub.calls.filter((argv) => argv[0] === "codesign");
+        assert.equal(codesignCalls.length, 1);
+        assert.include(codesignCalls[0] ?? [], "--timestamp");
+        assert.notInclude(codesignCalls[0] ?? [], "--timestamp=none");
+        assert.notInclude(codesignCalls[0] ?? [], "runtime");
+        assert.isEmpty(notarySubcommands(stub.calls));
+      }).pipe(Effect.scoped),
+  );
 });

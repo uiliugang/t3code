@@ -9,7 +9,9 @@ export function resolveMacSignOptions(
   options: SignOptions,
   env: NodeJS.ProcessEnv = process.env,
 ): SignOptions {
-  if (env.T3CODE_DESKTOP_MAC_SELF_SIGNED !== "true") {
+  const isSelfSigned = env.T3CODE_DESKTOP_MAC_SELF_SIGNED === "true";
+  const isAppleDevelopment = env.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT === "true";
+  if (!isSelfSigned && !isAppleDevelopment) {
     return { ...options, batchCodesignCalls: true };
   }
 
@@ -22,7 +24,7 @@ export function resolveMacSignOptions(
     optionsForFile: (filePath: string, context: OptionsForFileOptions): PerFileSignOptions => ({
       ...(baseOptionsForFile ? baseOptionsForFile(filePath, context) : {}),
       hardenedRuntime: false,
-      timestamp: "none",
+      ...(isSelfSigned ? { timestamp: "none" } : {}),
     }),
   };
 }

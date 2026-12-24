@@ -37,6 +37,7 @@ export interface DesktopSettings {
   readonly tailscaleServePort: number;
   readonly updateChannel: DesktopUpdateChannel;
   readonly updateChannelConfiguredByUser: boolean;
+  readonly autoInstallUpdates: boolean;
 }
 
 export interface DesktopSettingsChange {
@@ -75,6 +76,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   tailscaleServePort: DEFAULT_TAILSCALE_SERVE_PORT,
   updateChannel: "latest",
   updateChannelConfiguredByUser: false,
+  autoInstallUpdates: false,
 };
 
 const DesktopWindowBoundsDocument = Schema.Struct({
@@ -100,6 +102,7 @@ const DesktopSettingsDocument = Schema.Struct({
   tailscaleServePort: optionalReadableKey(Schema.Number),
   updateChannel: optionalReadableKey(DesktopUpdateChannelSchema),
   updateChannelConfiguredByUser: optionalReadableKey(Schema.Boolean),
+  autoInstallUpdates: optionalReadableKey(Schema.Boolean),
 });
 
 type DesktopSettingsDocument = typeof DesktopSettingsDocument.Type;
@@ -165,6 +168,9 @@ export class DesktopAppSettings extends Context.Service<
     readonly setUpdateChannel: (
       channel: DesktopUpdateChannel,
     ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
+    readonly setAutoInstallUpdates: (
+      enabled: boolean,
+    ) => Effect.Effect<DesktopSettingsChange, DesktopSettingsWriteError>;
   }
 >()("@t3tools/desktop/settings/DesktopAppSettings") {}
 
@@ -215,6 +221,7 @@ function normalizeDesktopSettingsDocument(
       ? Option.getOrElse(parsedUpdateChannel, () => defaultSettings.updateChannel)
       : defaultSettings.updateChannel,
     updateChannelConfiguredByUser,
+    autoInstallUpdates: parsed.autoInstallUpdates === true,
   };
 }
 
@@ -256,6 +263,9 @@ function toDesktopSettingsDocument(
   }
   if (settings.updateChannelConfiguredByUser !== defaults.updateChannelConfiguredByUser) {
     document.updateChannelConfiguredByUser = settings.updateChannelConfiguredByUser;
+  }
+  if (settings.autoInstallUpdates !== defaults.autoInstallUpdates) {
+    document.autoInstallUpdates = settings.autoInstallUpdates;
   }
   return document;
 }
@@ -315,6 +325,15 @@ function setUpdateChannel(
         ...settings,
         updateChannel: requestedChannel,
         updateChannelConfiguredByUser: true,
+      };
+}
+
+function setAutoInstallUpdates(settings: DesktopSettings, enabled: boolean): DesktopSettings {
+  return settings.autoInstallUpdates === enabled
+    ? settings
+    : {
+        ...settings,
+        autoInstallUpdates: enabled,
       };
 }
 
@@ -524,6 +543,11 @@ export const make = Effect.gen(function* () {
 
       return yield* persist((settings) => setUpdateChannel(settings, channel));
     }),
+    setAutoInstallUpdates: Effect.fn("desktop.settings.setAutoInstallUpdates")(function* (enabled) {
+      yield* Effect.annotateCurrentSpan({ enabled });
+
+      return yield* persist((settings) => setAutoInstallUpdates(settings, enabled));
+    }),
     setCloudSandboxEnabled: Effect.fn("desktop.settings.setCloudSandboxEnabled")(
       function (enabled) {
         return persist((settings) => setCloudSandboxEnabled(settings, enabled));
@@ -577,6 +601,11 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
         setUpdateChannel: Effect.fn("DesktopAppSettings.setUpdateChannel")(function (channel) {
           return update((settings) => setUpdateChannel(settings, channel));
         }),
+        setAutoInstallUpdates: Effect.fn("DesktopAppSettings.setAutoInstallUpdates")(
+          function (enabled) {
+            return update((settings) => setAutoInstallUpdates(settings, enabled));
+          },
+        ),
         setCloudSandboxEnabled: Effect.fn("DesktopAppSettings.setCloudSandboxEnabled")(
           function (enabled) {
             return update((settings) => setCloudSandboxEnabled(settings, enabled));

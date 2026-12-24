@@ -32,6 +32,7 @@ const DesktopSettingsPatch = Schema.Struct({
   tailscaleServePort: Schema.optionalKey(Schema.Number),
   updateChannel: Schema.optionalKey(Schema.Literals(["latest", "nightly"])),
   updateChannelConfiguredByUser: Schema.optionalKey(Schema.Boolean),
+  autoInstallUpdates: Schema.optionalKey(Schema.Boolean),
   wslBackendEnabled: Schema.optionalKey(Schema.Boolean),
   wslMode: Schema.optionalKey(Schema.Literals(["local", "wsl"])),
   wslDistro: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -253,6 +254,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 8443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: false,
+          autoInstallUpdates: false,
         } satisfies DesktopAppSettings.DesktopSettings);
       }),
     ),
@@ -331,6 +333,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "nightly",
           updateChannelConfiguredByUser: false,
+          autoInstallUpdates: false,
         } satisfies DesktopAppSettings.DesktopSettings);
       }),
       { appVersion: "0.0.17-nightly.20260415.1" },
@@ -356,6 +359,29 @@ describe("DesktopSettings", () => {
     ),
   );
 
+  it.effect("persists autoInstallUpdates and defaults legacy installs to disabled", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const environment = yield* DesktopEnvironment.DesktopEnvironment;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        assert.isFalse((yield* settings.load).autoInstallUpdates);
+
+        assert.isTrue((yield* settings.setAutoInstallUpdates(true)).changed);
+        assert.isFalse((yield* settings.setAutoInstallUpdates(true)).changed);
+        assert.isTrue((yield* settings.load).autoInstallUpdates);
+
+        const persisted = yield* decodeDesktopSettingsPatch(
+          yield* fileSystem.readFileString(environment.desktopSettingsPath),
+        );
+        assert.isTrue(persisted.autoInstallUpdates);
+
+        assert.isTrue((yield* settings.setAutoInstallUpdates(false)).changed);
+        assert.isFalse((yield* settings.load).autoInstallUpdates);
+      }),
+    ),
+  );
+
   it.effect("preserves explicit stable update channel on nightly builds", () =>
     withSettings(
       Effect.gen(function* () {
@@ -377,6 +403,7 @@ describe("DesktopSettings", () => {
           tailscaleServePort: 443,
           updateChannel: "latest",
           updateChannelConfiguredByUser: true,
+          autoInstallUpdates: false,
         } satisfies DesktopAppSettings.DesktopSettings);
       }),
       { appVersion: "0.0.17-nightly.20260415.1" },

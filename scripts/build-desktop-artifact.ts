@@ -169,6 +169,7 @@ interface BuildCliInput {
   readonly keepStage: Option.Option<boolean>;
   readonly signed: Option.Option<boolean>;
   readonly selfSigned?: Option.Option<boolean>;
+  readonly appleDevelopment?: Option.Option<boolean>;
   readonly verbose: Option.Option<boolean>;
   readonly mockUpdates: Option.Option<boolean>;
   readonly mockUpdateServerPort: Option.Option<number>;
@@ -194,7 +195,7 @@ export class ConflictingMacSigningModeError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("ConflictingMacSigningModeError", {}) {
   override get message(): string {
-    return "Cannot enable both --signed (Apple Developer ID) and --self-signed macOS signing.";
+    return "Cannot enable more than one macOS signing mode (--signed, --apple-development, --self-signed).";
   }
 }
 
@@ -766,6 +767,7 @@ interface ResolvedBuildOptions {
   readonly keepStage: boolean;
   readonly signed: boolean;
   readonly selfSigned: boolean;
+  readonly appleDevelopment: boolean;
   readonly verbose: boolean;
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
@@ -1396,6 +1398,9 @@ const BuildEnvConfig = Config.all({
   keepStage: Config.Boolean("T3CODE_DESKTOP_KEEP_STAGE").pipe(Config.withDefault(false)),
   signed: Config.Boolean("T3CODE_DESKTOP_SIGNED").pipe(Config.withDefault(false)),
   selfSigned: Config.Boolean("T3CODE_DESKTOP_MAC_SELF_SIGNED").pipe(Config.withDefault(false)),
+  appleDevelopment: Config.Boolean("T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT").pipe(
+    Config.withDefault(false),
+  ),
   verbose: Config.Boolean("T3CODE_DESKTOP_VERBOSE").pipe(Config.withDefault(false)),
   mockUpdates: Config.Boolean("T3CODE_DESKTOP_MOCK_UPDATES").pipe(Config.withDefault(false)),
   mockUpdateServerPort: Config.String("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(Config.option),
@@ -1476,7 +1481,11 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
   const keepStage = resolveBooleanFlag(input.keepStage, env.keepStage);
   const signed = resolveBooleanFlag(input.signed, env.signed);
   const selfSigned = resolveBooleanFlag(input.selfSigned ?? Option.none(), env.selfSigned);
-  if (signed && selfSigned) {
+  const appleDevelopment = resolveBooleanFlag(
+    input.appleDevelopment ?? Option.none(),
+    env.appleDevelopment,
+  );
+  if ([signed, selfSigned, appleDevelopment].filter(Boolean).length > 1) {
     return yield* new ConflictingMacSigningModeError();
   }
   const verbose = resolveBooleanFlag(input.verbose, env.verbose);
@@ -1503,6 +1512,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     keepStage,
     signed,
     selfSigned,
+    appleDevelopment,
     verbose,
     mockUpdates,
     mockUpdateServerPort,
@@ -2409,6 +2419,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   arch?: typeof BuildArch.Type,
   selfSigned = false,
+  appleDevelopment = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2421,7 +2432,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     electronFuses: {
       enableNodeCliInspectArguments: false,
       // Nothing signs an unsigned macOS build after the flip, which voids its ad hoc signature.
-      resetAdHocDarwinSignature: platform === "mac" && !signed && !selfSigned,
+      resetAdHocDarwinSignature: platform === "mac" && !signed && !selfSigned && !appleDevelopment,
     },
     files: [
       ...DESKTOP_FILE_EXCLUSIONS,
@@ -2518,14 +2529,20 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ],
       ...(signed
         ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") }
-        : selfSigned
+        : appleDevelopment
           ? {
               sign: path.join(repoRoot, "scripts/sign-macos.ts"),
               hardenedRuntime: false,
               notarize: false,
-              timestamp: "none",
             }
-          : { identity: "-", hardenedRuntime: false, notarize: false }),
+          : selfSigned
+            ? {
+                sign: path.join(repoRoot, "scripts/sign-macos.ts"),
+                hardenedRuntime: false,
+                notarize: false,
+                timestamp: "none",
+              }
+            : { identity: "-", hardenedRuntime: false, notarize: false }),
       ...(macPasskeySigning
         ? {
             entitlements: macPasskeySigning.entitlementsPath,
@@ -3111,6 +3128,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       options.arch,
       options.selfSigned,
+      options.appleDevelopment,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -3157,6 +3175,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     platform: options.platform,
     signed: options.signed,
     selfSigned: options.selfSigned,
+    appleDevelopment: options.appleDevelopment,
     verbose: options.verbose,
     packageManager: rootPackageJson.packageManager,
   });
@@ -3274,6 +3293,7 @@ export function prepareElectronBuilderEnv(
     readonly platform: typeof BuildPlatform.Type;
     readonly signed: boolean;
     readonly selfSigned: boolean;
+    readonly appleDevelopment?: boolean;
     readonly verbose: boolean;
     readonly packageManager: string;
   },
@@ -3292,23 +3312,32 @@ export function prepareElectronBuilderEnv(
     // fpm uses system xz through tar; threading cuts compression time on many-core runners.
     buildEnv.XZ_DEFAULTS = "-T0";
   }
-  if (!options.signed && !options.selfSigned) {
+  if (!options.signed && !options.selfSigned && !options.appleDevelopment) {
     buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = "false";
     delete buildEnv.CSC_LINK;
     delete buildEnv.CSC_KEY_PASSWORD;
     delete buildEnv.CSC_NAME;
     delete buildEnv.CSC_KEYCHAIN;
     delete buildEnv.T3CODE_DESKTOP_MAC_SELF_SIGNED;
+    delete buildEnv.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT;
+    for (const key of APPLE_NOTARIZATION_ENV_KEYS) {
+      delete buildEnv[key];
+    }
+  } else if (options.appleDevelopment) {
+    buildEnv.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT = "true";
+    delete buildEnv.T3CODE_DESKTOP_MAC_SELF_SIGNED;
     for (const key of APPLE_NOTARIZATION_ENV_KEYS) {
       delete buildEnv[key];
     }
   } else if (options.selfSigned) {
     buildEnv.T3CODE_DESKTOP_MAC_SELF_SIGNED = "true";
+    delete buildEnv.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT;
     for (const key of APPLE_NOTARIZATION_ENV_KEYS) {
       delete buildEnv[key];
     }
   } else {
     delete buildEnv.T3CODE_DESKTOP_MAC_SELF_SIGNED;
+    delete buildEnv.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT;
   }
 
   if (options.verbose) {
@@ -3407,6 +3436,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   selfSigned: Flag.Boolean("self-signed").pipe(
     Flag.withDescription(
       "Sign macOS builds with a self-signed certificate without notarization (env: T3CODE_DESKTOP_MAC_SELF_SIGNED).",
+    ),
+    Flag.optional,
+  ),
+  appleDevelopment: Flag.Boolean("apple-development").pipe(
+    Flag.withDescription(
+      "Sign macOS builds with an Apple Development certificate without notarization (env: T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT).",
     ),
     Flag.optional,
   ),

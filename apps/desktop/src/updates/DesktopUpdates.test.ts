@@ -1136,3 +1136,286 @@ describe("DesktopUpdates under a managed policy", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 });
+
+describe("DesktopUpdates auto-install", () => {
+  it.effect("auto-installs a same-track update found during startup poll when enabled", () => {
+    let harness!: ReturnType<typeof makeHarness>;
+    harness = makeHarness({
+      appVersion: "1.2.3-nightly.20261222.1",
+      savedAutoInstall: true,
+      checkForUpdates: Effect.sync(() => {
+        harness.emit("update-available", { version: "1.2.3-nightly.20261223.2" });
+      }),
+      downloadUpdate: Effect.sync(() => {
+        harness.emit("update-downloaded", { version: "1.2.3-nightly.20261223.2" });
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        assert.isTrue((yield* updates.getState).autoInstall);
+
+        yield* TestClock.adjust("15 seconds");
+        yield* flushCallbacks;
+        yield* flushCallbacks;
+        yield* flushCallbacks;
+
+        assert.equal(harness.checkCount(), 1);
+        assert.equal(harness.downloadCount(), 1);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("immediately checks, downloads, and installs when auto-install is toggled on", () => {
+    let harness!: ReturnType<typeof makeHarness>;
+    harness = makeHarness({
+      appVersion: "1.2.3-nightly.20261222.1",
+      checkForUpdates: Effect.sync(() => {
+        harness.emit("update-available", { version: "1.2.3-nightly.20261223.2" });
+      }),
+      downloadUpdate: Effect.sync(() => {
+        harness.emit("update-downloaded", { version: "1.2.3-nightly.20261223.2" });
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        assert.isFalse((yield* updates.getState).autoInstall);
+
+        const toggled = yield* updates.setAutoInstall(true);
+        assert.isTrue(toggled.autoInstall);
+
+        yield* flushCallbacks;
+        yield* flushCallbacks;
+        yield* flushCallbacks;
+        yield* flushCallbacks;
+
+        assert.equal(harness.checkCount(), 1);
+        assert.equal(harness.downloadCount(), 1);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("does not auto-install a version whose previous install did not apply", () => {
+    let harness!: ReturnType<typeof makeHarness>;
+    harness = makeHarness({
+      appVersion: "1.2.3-nightly.20261222.1",
+      savedAutoInstall: true,
+      installRecord: JSON.stringify({
+        fromVersion: "1.2.3-nightly.20261222.1",
+        targetVersion: "1.2.3-nightly.20261223.2",
+      }),
+      checkForUpdates: Effect.sync(() => {
+        harness.emit("update-available", { version: "1.2.3-nightly.20261223.2" });
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        yield* TestClock.adjust("15 seconds");
+        yield* flushCallbacks;
+        yield* flushCallbacks;
+
+        assert.equal(harness.checkCount(), 1);
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal(harness.quitAndInstalls(), 0);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect(
+    "does not auto-install cross-track updates or interfere with explicit download()",
+    () => {
+      let harness!: ReturnType<typeof makeHarness>;
+      harness = makeHarness({
+        appVersion: "1.2.3",
+        savedAutoInstall: true,
+        checkForUpdates: Effect.sync(() => {
+          harness.emit("update-available", { version: "1.2.4" });
+        }),
+        downloadUpdate: Effect.sync(() => {
+          harness.emit("update-downloaded", { version: "1.2.4" });
+        }),
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+
+          // Remote updates use check("remote-update") + download() and expect to wait at downloaded.
+          yield* updates.check("remote-update");
+          yield* flushCallbacks;
+          const downloadResult = yield* updates.download;
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+
+          assert.isTrue(downloadResult.completed);
+          assert.equal((yield* updates.getState).status, "downloaded");
+          assert.equal(harness.quitAndInstalls(), 0);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+
+  it.effect("does not auto-install when the saved track differs from the running build", () => {
+    let harness!: ReturnType<typeof makeHarness>;
+    harness = makeHarness({
+      appVersion: "1.2.3-nightly.20261222.1",
+      savedChannel: "latest",
+      savedAutoInstall: true,
+      checkForUpdates: Effect.sync(() => {
+        harness.emit("update-available", { version: "1.2.4" });
+      }),
+      downloadUpdate: Effect.sync(() => {
+        harness.emit("update-downloaded", { version: "1.2.4" });
+      }),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        yield* TestClock.adjust("15 seconds");
+        yield* flushCallbacks;
+        yield* flushCallbacks;
+
+        assert.equal(harness.downloadCount(), 0);
+        assert.equal(harness.quitAndInstalls(), 0);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("installs when auto-install is toggled on mid-download and cancels if turned off", () =>
+    Effect.gen(function* () {
+      const releaseFirst = yield* Deferred.make<void>();
+      let firstHarness!: ReturnType<typeof makeHarness>;
+      firstHarness = makeHarness({
+        appVersion: "1.2.3-nightly.20261222.1",
+        checkForUpdates: Effect.sync(() => {
+          firstHarness.emit("update-available", { version: "1.2.3-nightly.20261223.2" });
+        }),
+        downloadUpdate: Deferred.await(releaseFirst).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              firstHarness.emit("update-downloaded", { version: "1.2.3-nightly.20261223.2" });
+            }),
+          ),
+        ),
+      });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* updates.check("web-ui");
+          const downloadFiber = yield* Effect.forkChild(updates.download);
+          yield* flushCallbacks;
+          assert.equal((yield* updates.getState).status, "downloading");
+
+          yield* updates.setAutoInstall(true);
+          yield* flushCallbacks;
+          yield* Deferred.succeed(releaseFirst, undefined);
+          yield* Fiber.join(downloadFiber);
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+
+          assert.equal(firstHarness.quitAndInstalls(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), firstHarness.layer)));
+
+      const releaseSecond = yield* Deferred.make<void>();
+      let secondHarness!: ReturnType<typeof makeHarness>;
+      secondHarness = makeHarness({
+        appVersion: "1.2.3-nightly.20261222.1",
+        savedAutoInstall: true,
+        checkForUpdates: Effect.sync(() => {
+          secondHarness.emit("update-available", { version: "1.2.3-nightly.20261223.2" });
+        }),
+        downloadUpdate: Deferred.await(releaseSecond).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              secondHarness.emit("update-downloaded", { version: "1.2.3-nightly.20261223.2" });
+            }),
+          ),
+        ),
+      });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+          yield* TestClock.adjust("15 seconds");
+          yield* flushCallbacks;
+          assert.equal((yield* updates.getState).status, "downloading");
+
+          yield* updates.setAutoInstall(false);
+          yield* Deferred.succeed(releaseSecond, undefined);
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+
+          assert.equal((yield* updates.getState).status, "downloaded");
+          assert.equal(secondHarness.quitAndInstalls(), 0);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), secondHarness.layer)));
+    }),
+  );
+
+  it.effect(
+    "does not retry-loop auto-install after an install failure for the same version",
+    () => {
+      let harness!: ReturnType<typeof makeHarness>;
+      harness = makeHarness({
+        appVersion: "1.2.3-nightly.20261222.1",
+        savedAutoInstall: true,
+        checkForUpdates: Effect.sync(() => {
+          harness.emit("update-available", { version: "1.2.3-nightly.20261223.2" });
+        }),
+        downloadUpdate: Effect.sync(() => {
+          harness.emit("update-downloaded", { version: "1.2.3-nightly.20261223.2" });
+        }),
+        quitAndInstall: Effect.fail(
+          new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+            channel: "nightly",
+            isSilent: true,
+            isForceRunAfter: true,
+            cause: new Error("signature mismatch"),
+          }),
+        ),
+      });
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const updates = yield* DesktopUpdates.DesktopUpdates;
+          yield* updates.configure;
+
+          yield* TestClock.adjust("15 seconds");
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+          assert.equal(harness.quitAndInstalls(), 1);
+          assert.equal((yield* updates.getState).errorContext, "install");
+
+          // Next hourly poll must not loop on the failed version.
+          yield* TestClock.adjust("1 hour");
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+          yield* flushCallbacks;
+          assert.equal(harness.quitAndInstalls(), 1);
+        }),
+      ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+    },
+  );
+});

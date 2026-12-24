@@ -130,11 +130,23 @@ export class DesktopUpdateChannelPersistenceError extends Schema.TaggedError<
   }
 }
 
+export class DesktopUpdateAutoInstallPersistenceError extends Schema.TaggedError<
+  DesktopUpdateAutoInstallPersistenceError,
+  { readonly brand: unique symbol }
+>()("DesktopUpdateAutoInstallPersistenceError", {
+  enabled: Schema.Boolean,
+  cause: Schema.instanceOf(DesktopAppSettings.DesktopSettingsWriteError),
+}) {
+  override get message(): string {
+    return `Failed to persist the desktop auto-install setting (${this.enabled ? "enabled" : "disabled"}).`;
+  }
+}
+
 export class DesktopUpdatePollerError extends Schema.TaggedError<
   DesktopUpdatePollerError,
   { readonly brand: unique symbol }
 >()("DesktopUpdatePollerError", {
-  poller: Schema.Literals(["startup", "poll", "resume"]),
+  poller: Schema.Literals(["startup", "poll", "resume", "auto-install"]),
   cause: Schema.Defect(),
 }) {
   override get message(): string {
@@ -219,6 +231,9 @@ export class DesktopUpdates extends Context.Service<
       channel: DesktopUpdateChannel,
       options?: { readonly minimumVersion?: string | undefined },
     ) => Effect.Effect<DesktopUpdateState, DesktopUpdateSetChannelError>;
+    readonly setAutoInstall: (
+      enabled: boolean,
+    ) => Effect.Effect<DesktopUpdateState, DesktopUpdateAutoInstallPersistenceError>;
     /** `allowDowngrade` is for a guarded track switch, which checked that older release. */
     readonly check: (
       reason: string,
@@ -423,6 +438,9 @@ export const make = Effect.gen(function* () {
   const lastCheckFailedRef = yield* Ref.make(false);
   const lastLoggedDownloadMilestoneRef = yield* Ref.make(-1);
   const notAppliedVersionRef = yield* Ref.make(Option.none<string>());
+  const autoInstallAttemptedVersionRef = yield* Ref.make(Option.none<string>());
+  const pendingAutoInstallRef = yield* Ref.make(false);
+  const configureScopeRef = yield* Ref.make(Option.none<Scope.Scope>());
   let previousInstallTarget: string | undefined;
   const downloadedFileRef = yield* Ref.make(Option.none<string>());
   // The release a track switch's database check cleared. A build crosses to another track only
@@ -766,6 +784,7 @@ export const make = Effect.gen(function* () {
         );
         // That earlier result can be older than the version a recovery must restore.
         if (!checked && minimumVersion !== undefined) {
+          yield* Ref.set(pendingAutoInstallRef, false);
           yield* failDownload(`Could not check for ${minimumVersion} again.`);
           return { accepted: true, completed: false };
         }
@@ -777,10 +796,12 @@ export const make = Effect.gen(function* () {
           state.availableVersion === null ||
           !acceptsSameTrackRelease(state.availableVersion, minimumVersion))
       ) {
+        yield* Ref.set(pendingAutoInstallRef, false);
         yield* failDownload(`The update feed no longer offers ${minimumVersion}.`);
         return { accepted: true, completed: false };
       }
       if (state.status !== "available") {
+        yield* Ref.set(pendingAutoInstallRef, false);
         return { accepted: true, completed: false };
       }
       yield* setState(reduceDesktopUpdateStateOnDownloadStart(state));
@@ -794,6 +815,7 @@ export const make = Effect.gen(function* () {
       Effect.catchTags({
         ElectronUpdaterDownloadUpdateError: Effect.fn("desktop.updates.handleDownloadFailure")(
           function* (error) {
+            yield* Ref.set(pendingAutoInstallRef, false);
             const cause = describeUpdateErrorCause(error.cause);
             yield* updateState((current) =>
               reduceDesktopUpdateStateOnDownloadFailure(current, `${error.message} ${cause}`),
@@ -808,7 +830,10 @@ export const make = Effect.gen(function* () {
         ),
       }),
       Effect.onInterrupt(() =>
-        updateState((current) => (current.status === "downloading" ? state : current)).pipe(
+        Ref.set(pendingAutoInstallRef, false).pipe(
+          Effect.andThen(
+            updateState((current) => (current.status === "downloading" ? state : current)),
+          ),
           Effect.asVoid,
         ),
       ),
@@ -818,6 +843,7 @@ export const make = Effect.gen(function* () {
         }
         const error = new DesktopUpdateUnexpectedActionError({ action: "download", cause });
         return Effect.gen(function* () {
+          yield* Ref.set(pendingAutoInstallRef, false);
           yield* updateState((current) =>
             reduceDesktopUpdateStateOnDownloadFailure(current, error.message),
           );
@@ -909,9 +935,10 @@ export const make = Effect.gen(function* () {
   );
 
   const baseUpdateState = (channel: DesktopUpdateChannel, disabledReason: Option.Option<string>) =>
-    Ref.get(notAppliedVersionRef).pipe(
-      Effect.map((notAppliedVersion) => ({
+    Effect.all([Ref.get(notAppliedVersionRef), desktopSettings.get]).pipe(
+      Effect.map(([notAppliedVersion, settings]) => ({
         ...createBaseUpdateState(channel, disabledReason, manualInstall, environment),
+        autoInstall: settings.autoInstallUpdates,
         // Callers fall back to the channel's reason only when nothing else turns updates off.
         ...(Option.isSome(disabledReason) &&
         disabledReason.value === Option.getOrUndefined(channelBlockedReason(channel))
@@ -1172,6 +1199,93 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const isEligibleForAutoInstall = (
+    state: DesktopUpdateState,
+    version: string | null,
+    autoInstallEnabled: boolean,
+  ): version is string =>
+    autoInstallEnabled &&
+    state.enabled &&
+    !manualInstall &&
+    version !== null &&
+    desktopUpdateChannelOf(environment.appVersion) === state.channel &&
+    desktopUpdateChannelOf(version) === state.channel &&
+    version !== previousInstallTarget;
+
+  const waitForActiveDownloadToFinish = Effect.scoped(
+    Effect.gen(function* () {
+      const completions = yield* PubSub.subscribe(finishedUpdateActions);
+      let active = yield* Ref.get(activeUpdateActionRef);
+      while (Option.isSome(active) && active.value === "download") {
+        const finished = yield* PubSub.take(completions).pipe(
+          Effect.timeoutOption(UPDATE_CHECK_WAIT),
+        );
+        if (Option.isNone(finished)) return false;
+        active = yield* Ref.get(activeUpdateActionRef);
+      }
+      return true;
+    }),
+  );
+
+  const maybeAutoInstallDownloadedUpdate = Effect.fn("desktop.updates.maybeAutoInstall")(function* (
+    reason: string,
+  ) {
+    if (!(yield* waitForActiveDownloadToFinish)) return;
+    if (yield* Ref.get(desktopState.quitting)) return;
+    const settings = yield* desktopSettings.get;
+    const state = yield* Ref.get(updateStateRef);
+    const version = state.status === "downloaded" ? state.downloadedVersion : null;
+    if (!isEligibleForAutoInstall(state, version, settings.autoInstallUpdates)) return;
+
+    const claimed = yield* Ref.modify(autoInstallAttemptedVersionRef, (attempted) =>
+      Option.contains(attempted, version)
+        ? ([false, attempted] as const)
+        : ([true, Option.some(version)] as const),
+    );
+    if (!claimed) return;
+
+    yield* logUpdaterInfo("auto-installing downloaded update", { reason, version });
+    const result = yield* installWithExpectedVersion(version);
+    if (!result.accepted && !result.failed) {
+      yield* Ref.modify(autoInstallAttemptedVersionRef, (attempted) =>
+        Option.contains(attempted, version)
+          ? ([undefined, Option.none<string>()] as const)
+          : ([undefined, attempted] as const),
+      );
+    }
+  });
+
+  const downloadAndMaybeAutoInstall = Effect.fn("desktop.updates.downloadAndMaybeAutoInstall")(
+    function* (reason: string) {
+      const downloaded = yield* downloadAvailableUpdate(false);
+      if (!downloaded.completed) return;
+      yield* maybeAutoInstallDownloadedUpdate(reason);
+    },
+  );
+
+  const forkInConfigureScope = (effect: Effect.Effect<void>) =>
+    Ref.get(configureScopeRef).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (scope) =>
+            effect.pipe(
+              Effect.catchCause((cause) => {
+                if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+                const error = new DesktopUpdatePollerError({ poller: "auto-install", cause });
+                return logUpdaterError(error.message, {
+                  errorTag: error._tag,
+                  cause: describeUpdateErrorCause(error.cause),
+                  poller: error.poller,
+                });
+              }),
+              Effect.forkIn(scope),
+              Effect.asVoid,
+            ),
+        }),
+      ),
+    );
+
   // A check can fire before the network is back, as right after a wake. It gets one retry.
   const pollForUpdates = Effect.fn("desktop.updates.pollForUpdates")(function* (
     poller: DesktopUpdatePollerError["poller"],
@@ -1185,7 +1299,38 @@ export const make = Effect.gen(function* () {
     }
     const state = yield* Ref.get(updateStateRef);
     if (state.status === "available" && state.availableVersion !== previousInstallTarget) {
-      yield* downloadAvailableUpdate(false);
+      yield* downloadAndMaybeAutoInstall(poller);
+      return;
+    }
+    yield* maybeAutoInstallDownloadedUpdate(poller);
+  });
+
+  const driveAutoInstallForCurrentState = Effect.fn("desktop.updates.driveAutoInstall")(function* (
+    reason: string,
+  ) {
+    const settings = yield* desktopSettings.get;
+    if (!settings.autoInstallUpdates) return;
+    const state = yield* Ref.get(updateStateRef);
+    if (!state.enabled || manualInstall) return;
+    if (desktopUpdateChannelOf(environment.appVersion) !== state.channel) return;
+
+    if (state.status === "downloaded") {
+      yield* maybeAutoInstallDownloadedUpdate(reason);
+      return;
+    }
+    if (state.status === "downloading") {
+      yield* Ref.set(pendingAutoInstallRef, true);
+      return;
+    }
+    if (state.status === "available") {
+      if (!isEligibleForAutoInstall(state, state.availableVersion, settings.autoInstallUpdates)) {
+        return;
+      }
+      yield* downloadAndMaybeAutoInstall(reason);
+      return;
+    }
+    if (state.status === "idle" || state.status === "up-to-date" || state.status === "error") {
+      yield* pollForUpdates("auto-install");
     }
   });
 
@@ -1408,6 +1553,9 @@ export const make = Effect.gen(function* () {
           yield* Ref.set(downloadedFileRef, Option.fromNullishOr(info.downloadedFile));
           yield* setState(reduceDesktopUpdateStateOnDownloadComplete(state, info.version));
           yield* logUpdaterInfo("update downloaded", { version: info.version });
+          if (yield* Ref.getAndSet(pendingAutoInstallRef, false)) {
+            yield* forkInConfigureScope(maybeAutoInstallDownloadedUpdate("update-downloaded"));
+          }
         }),
       ),
       Effect.catchCause((cause) => {
@@ -1442,6 +1590,9 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((state) => resolveStateDisabledReason(state.channel)),
     ),
     configure: Effect.gen(function* () {
+      const configureScope = yield* Scope.Scope;
+      yield* Ref.set(configureScopeRef, Option.some(configureScope));
+      yield* Effect.addFinalizer(() => Ref.set(configureScopeRef, Option.none()));
       const context = yield* Effect.context<never>();
       // Runs synchronously up to the first await, so a check's outcome is applied before the
       // check's promise resolves and wakes the actions waiting on it.
@@ -1592,6 +1743,7 @@ export const make = Effect.gen(function* () {
         );
 
         const disabledReason = yield* resolveDisabledReason;
+        yield* Ref.set(pendingAutoInstallRef, false);
         yield* setState(yield* baseUpdateState(nextChannel, disabledReason));
 
         if (Option.isSome(disabledReason) || !(yield* Ref.get(updaterConfiguredRef))) {
@@ -1608,6 +1760,26 @@ export const make = Effect.gen(function* () {
         return yield* Ref.get(updateStateRef);
       }).pipe(Effect.ensuring(finishUpdateAction("channel")));
     }),
+    setAutoInstall: Effect.fn("desktop.updates.setAutoInstall")(function* (enabled: boolean) {
+      yield* Effect.annotateCurrentSpan({ enabled });
+      yield* desktopSettings
+        .setAutoInstallUpdates(enabled)
+        .pipe(
+          Effect.mapError(
+            (cause) => new DesktopUpdateAutoInstallPersistenceError({ enabled, cause }),
+          ),
+        );
+      if (enabled) {
+        yield* Ref.set(autoInstallAttemptedVersionRef, Option.none());
+      } else {
+        yield* Ref.set(pendingAutoInstallRef, false);
+      }
+      const nextState = yield* updateState((current) => ({ ...current, autoInstall: enabled }));
+      if (enabled && nextState.enabled && (yield* Ref.get(updaterConfiguredRef))) {
+        yield* forkInConfigureScope(driveAutoInstallForCurrentState("auto-install-toggle"));
+      }
+      return nextState;
+    }),
     check: Effect.fn("desktop.updates.check")(function* (
       reason: string,
       options?: { readonly allowDowngrade?: boolean },
@@ -1620,12 +1792,23 @@ export const make = Effect.gen(function* () {
         };
       }
       const checked = yield* checkForUpdates(reason, "acquire", options?.allowDowngrade === true);
+      if (checked && reason !== "remote-update") {
+        const settings = yield* desktopSettings.get;
+        const current = yield* Ref.get(updateStateRef);
+        if (
+          settings.autoInstallUpdates &&
+          (current.status === "available" || current.status === "downloaded")
+        ) {
+          yield* forkInConfigureScope(driveAutoInstallForCurrentState(reason));
+        }
+      }
       return {
         checked,
         state: yield* Ref.get(updateStateRef),
       };
     }),
     download: Effect.gen(function* () {
+      yield* Ref.set(pendingAutoInstallRef, false);
       const result = yield* downloadAvailableUpdate(true);
       return {
         accepted: result.accepted,

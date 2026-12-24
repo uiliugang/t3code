@@ -839,7 +839,7 @@ it("publishes nightlies as prereleases without touching stable latest or OTA poi
   assert.include(otaAssets.if, "needs.prepare.outputs.release_channel == 'stable'");
 });
 
-it("enables macOS self-signed signing and updater artifacts only for nightly releases", () => {
+it("enables macOS Apple Development or self-signed signing and updater artifacts only for nightly releases", () => {
   const workflow = readWorkflow();
   assert.notProperty(workflow.jobs.macos.env, "T3CODE_DESKTOP_DISABLE_UPDATE_FEED");
 
@@ -847,37 +847,79 @@ it("enables macOS self-signed signing and updater artifacts only for nightly rel
   assert.ok(signingStep?.run);
   assert.equal(signingStep.env?.RELEASE_CHANNEL, "${{ needs.prepare.outputs.release_channel }}");
   assert.include(signingStep.run, 'if [[ "$RELEASE_CHANNEL" != "nightly" ]]; then');
+  assert.include(signingStep.run, "MACOS_APPLE_DEV_P12_BASE64");
   assert.include(signingStep.run, "apps/desktop/certs/fork-macos-codesign.cer");
   assert.include(signingStep.run, "MACOS_SELF_SIGNED_P12_BASE64");
   assert.include(signingStep.run, "T3CODE_CLI_MAC_SIGN_IDENTITY=$expected_sha1");
+  assert.include(signingStep.run, "T3CODE_CLI_MAC_APPLE_DEVELOPMENT=true");
+  assert.include(signingStep.run, "T3CODE_CLI_MAC_APPLE_DEVELOPMENT=false");
+  assert.include(signingStep.run, "T3CODE_CLI_MAC_SELF_SIGNED=false");
   assert.include(signingStep.run, "T3CODE_CLI_MAC_SELF_SIGNED=true");
+  assert.include(signingStep.run, "AppleWWDRCAG3.cer");
 
   const dmgStep = workflow.jobs.macos.steps.find((step) => step.name === "Build Apple Silicon DMG");
   assert.ok(dmgStep?.env);
-  const withSigning = {
+  const withAppleDev = {
     ...context(
       "workflow_dispatch",
       "refs/heads/main",
       { publish_nightly: true },
       { release_channel: "nightly" },
     ),
-    steps: { macos_signing: { outputs: { enabled: "true" } } },
+    steps: { macos_signing: { outputs: { enabled: "true", mode: "apple-development" } } },
+  };
+  const withSelfSigned = {
+    ...context(
+      "workflow_dispatch",
+      "refs/heads/main",
+      { publish_nightly: true },
+      { release_channel: "nightly" },
+    ),
+    steps: { macos_signing: { outputs: { enabled: "true", mode: "self-signed" } } },
   };
   const withoutSigning = {
     ...context("push", "refs/tags/v0.2.8", {}, { release_channel: "stable" }),
-    steps: { macos_signing: { outputs: { enabled: "false" } } },
+    steps: { macos_signing: { outputs: { enabled: "false", mode: "ad-hoc" } } },
   };
   assert.equal(
     evaluate(
       dmgStep.env.T3CODE_DESKTOP_DISABLE_UPDATE_FEED ?? "",
-      withSigning as ReturnType<typeof context>,
+      withAppleDev as ReturnType<typeof context>,
+    ),
+    "false",
+  );
+  assert.equal(
+    evaluate(
+      dmgStep.env.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT ?? "",
+      withAppleDev as ReturnType<typeof context>,
+    ),
+    "true",
+  );
+  assert.equal(
+    evaluate(
+      dmgStep.env.T3CODE_DESKTOP_MAC_SELF_SIGNED ?? "",
+      withAppleDev as ReturnType<typeof context>,
+    ),
+    "false",
+  );
+  assert.equal(
+    evaluate(
+      dmgStep.env.T3CODE_DESKTOP_DISABLE_UPDATE_FEED ?? "",
+      withSelfSigned as ReturnType<typeof context>,
+    ),
+    "false",
+  );
+  assert.equal(
+    evaluate(
+      dmgStep.env.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT ?? "",
+      withSelfSigned as ReturnType<typeof context>,
     ),
     "false",
   );
   assert.equal(
     evaluate(
       dmgStep.env.T3CODE_DESKTOP_MAC_SELF_SIGNED ?? "",
-      withSigning as ReturnType<typeof context>,
+      withSelfSigned as ReturnType<typeof context>,
     ),
     "true",
   );
@@ -887,6 +929,13 @@ it("enables macOS self-signed signing and updater artifacts only for nightly rel
       withoutSigning as ReturnType<typeof context>,
     ),
     "true",
+  );
+  assert.equal(
+    evaluate(
+      dmgStep.env.T3CODE_DESKTOP_MAC_APPLE_DEVELOPMENT ?? "",
+      withoutSigning as ReturnType<typeof context>,
+    ),
+    "false",
   );
   assert.equal(
     evaluate(
@@ -900,7 +949,8 @@ it("enables macOS self-signed signing and updater artifacts only for nightly rel
     (step) => step.with?.name === "fork-macos-arm64-updater",
   );
   assert.ok(updaterUpload?.if);
-  assert.equal(evaluate(updaterUpload.if, withSigning as ReturnType<typeof context>), true);
+  assert.equal(evaluate(updaterUpload.if, withAppleDev as ReturnType<typeof context>), true);
+  assert.equal(evaluate(updaterUpload.if, withSelfSigned as ReturnType<typeof context>), true);
   assert.equal(evaluate(updaterUpload.if, withoutSigning as ReturnType<typeof context>), false);
   const updaterPaths = String(updaterUpload.with?.path ?? "");
   assert.include(updaterPaths, "release/*.zip");
@@ -911,6 +961,8 @@ it("enables macOS self-signed signing and updater artifacts only for nightly rel
     (step) => step.name === "Verify packaged desktop starts",
   );
   assert.ok(verifyStep?.run);
+  assert.include(verifyStep.run, "Authority=Apple Development:");
+  assert.include(verifyStep.run, "TeamIdentifier=${MACOS_NIGHTLY_TEAM_ID}");
   assert.include(verifyStep.run, "test ! -f release/latest-mac.yml");
   assert.include(verifyStep.run, "test ! -f release/nightly-mac.yml");
   assert.include(
@@ -948,6 +1000,8 @@ it("enables macOS self-signed signing and updater artifacts only for nightly rel
         env: {
           ...process.env,
           RELEASE_CHANNEL: channel,
+          MACOS_APPLE_DEV_P12_BASE64: "",
+          MACOS_APPLE_DEV_P12_PASSWORD: "",
           MACOS_SELF_SIGNED_P12_BASE64: "",
           MACOS_SELF_SIGNED_P12_PASSWORD: "",
           GITHUB_OUTPUT: outputPath,
@@ -957,12 +1011,51 @@ it("enables macOS self-signed signing and updater artifacts only for nightly rel
         },
       });
       assert.equal(result.status, 0, result.stderr);
-      assert.include(NodeFS.readFileSync(outputPath, "utf8"), "enabled=false");
+      const output = NodeFS.readFileSync(outputPath, "utf8");
+      assert.include(output, "enabled=false");
+      assert.include(output, "mode=ad-hoc");
       assert.equal(NodeFS.readFileSync(envPath, "utf8").trim(), "");
       assert.equal(
         NodeFS.readFileSync(summaryPath, "utf8").includes("macOS nightly signing: `ad-hoc`"),
         expectSummary,
       );
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Partial signing secrets must fail fast instead of silently falling back to another mode.
+  for (const [name, partialEnv] of [
+    ["apple-development", { MACOS_APPLE_DEV_P12_BASE64: "Zm9v", MACOS_APPLE_DEV_P12_PASSWORD: "" }],
+    ["self-signed", { MACOS_SELF_SIGNED_P12_BASE64: "Zm9v", MACOS_SELF_SIGNED_P12_PASSWORD: "" }],
+  ] as const) {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), `fork-macos-partial-${name}-`));
+    const outputPath = NodePath.join(dir, "output");
+    const envPath = NodePath.join(dir, "env");
+    const summaryPath = NodePath.join(dir, "summary");
+    NodeFS.writeFileSync(outputPath, "");
+    NodeFS.writeFileSync(envPath, "");
+    NodeFS.writeFileSync(summaryPath, "");
+    try {
+      const result = NodeChildProcess.spawnSync("bash", ["-c", signingStep.run], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          RELEASE_CHANNEL: "nightly",
+          MACOS_APPLE_DEV_P12_BASE64: "",
+          MACOS_APPLE_DEV_P12_PASSWORD: "",
+          MACOS_SELF_SIGNED_P12_BASE64: "",
+          MACOS_SELF_SIGNED_P12_PASSWORD: "",
+          ...partialEnv,
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_ENV: envPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          RUNNER_TEMP: dir,
+        },
+      });
+      assert.equal(result.status, 1, `expected partial ${name} secrets to fail fast`);
+      assert.include(result.stderr, "::error::");
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
