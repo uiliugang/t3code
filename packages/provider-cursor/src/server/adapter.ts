@@ -1,6 +1,5 @@
 import type {
   AgentMessage,
-  AgentOptions,
   InteractionUpdate,
   McpServerConfig,
   RunResult,
@@ -250,7 +249,7 @@ export function makeCursorAgentOptions(input: {
   readonly sdkModels?: ReadonlyArray<SDKModel>;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly threadId: ThreadId;
-}): AgentOptions {
+}): CursorAgentSdk.CursorAgentSdkOpenInput["options"] {
   const policy = cursorRuntimeAgentPolicy(input.runtimePolicy);
   return {
     model: cursorSdkModelSelection(input.modelSelection, input.models, input.sdkModels),
