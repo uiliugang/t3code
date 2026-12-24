@@ -1998,9 +1998,9 @@ export function ThreadsSettingsPanel() {
     defaultTextGenerationModelSelection(settings),
   );
   const textGenerationModelDisabledReason = useScopedModelDisabledReason(
+    "textGenerationModelSelection",
     settings,
     textGenerationModelInstanceEntries,
-    true,
   );
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);
 

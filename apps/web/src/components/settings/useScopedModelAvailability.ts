@@ -1,14 +1,20 @@
 import {
+  type ClientSettings,
+  DEFAULT_SERVER_SETTINGS,
   isProviderCheckoutInvestigationCapable,
+  type ProviderDriverKind,
   type ProviderInstanceId,
+  type ServerProvider,
+  type ServerSettings,
+  type ServerSettingsPatch,
+  type SettingsModelSelection,
   textGeneratorForSelection,
   type UnifiedSettings,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react";
-import { memoize } from "effect/Function";
+import * as Equal from "effect/Equal";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { mergeEnvironmentSettings } from "../../hooks/useSettings";
+import { getClientSettings, mergeEnvironmentSettings } from "../../hooks/useSettings";
 import {
   getCustomModelOptionsByInstance,
   getTextGenerationModelOptionsByInstance,
@@ -18,90 +24,125 @@ import {
   deriveProviderInstanceEntries,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
-import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
+import { readEnvironmentProviders, useEnvironmentProviders } from "../../state/environments";
+import type { ScopedSettingsTarget } from "./scopedSettings";
 import { useSettingsScope } from "./SettingsScopeContext";
 
-export function useScopedModelDisabledReason(
-  settings: UnifiedSettings,
-  entries: readonly ProviderInstanceEntry[],
-  textGeneration = false,
-  requireCheckoutInvestigation = false,
-) {
-  const t = useUiTranslation();
-  const gt = useGT();
-  const { targets } = useSettingsScope();
-  const { environments } = useEnvironments();
-  const providersByEnvironment = useEnvironmentProviders();
+type ModelSettingKey = Extract<keyof ServerSettings, `${string}ModelSelection`>;
+
+const isModelSettingKey = (key: string): key is ModelSettingKey => key.endsWith("ModelSelection");
+
+function lacksModel(
+  { settings, projectId }: ScopedSettingsTarget,
+  providers: readonly ServerProvider[] | undefined,
+  key: ModelSettingKey,
+  { instanceId, model }: Pick<SettingsModelSelection, "instanceId" | "model">,
+  source: {
+    readonly settings: Pick<ServerSettings, "textGenerators">;
+    readonly driver: ProviderDriverKind | undefined;
+  },
+  clientSettings: ClientSettings,
+): boolean {
+  const textGeneration = key !== "defaultModelSelection" && key !== "fallbackModelSelection";
+  if (textGeneration) {
+    const shownGenerator = textGeneratorForSelection(source.settings, instanceId);
+    const generator = textGeneratorForSelection(settings, instanceId);
+    if (shownGenerator !== undefined || generator !== undefined) {
+      // Only the shown environment's model list is loaded; elsewhere it must reach the same API.
+      return (
+        !generator?.enabled ||
+        generator.kind !== shownGenerator?.kind ||
+        generator.baseUrl !== shownGenerator.baseUrl
+      );
+    }
+  }
+  if (!providers) return false;
+  const eligibleProviders =
+    key === "reviewGuideModelSelection"
+      ? providers.filter(isProviderCheckoutInvestigationCapable)
+      : providers;
+  const entry = applyProviderInstanceSettings(
+    deriveProviderInstanceEntries(eligibleProviders),
+    settings,
+    projectId,
+  ).find((option) => option.instanceId === instanceId);
   const optionsForInstance = textGeneration
     ? getTextGenerationModelOptionsByInstance
     : getCustomModelOptionsByInstance;
-  const catalogFor = memoize((candidate: (typeof targets)[number]) => {
-    const providers = providersByEnvironment.get(candidate.environmentId);
-    if (!providers) return null;
-    const eligibleProviders = requireCheckoutInvestigation
-      ? providers.filter(isProviderCheckoutInvestigationCapable)
-      : providers;
-    const options = optionsForInstance(
-      mergeEnvironmentSettings(candidate.settings, settings),
-      eligibleProviders,
-    );
-    return new Map(
-      applyProviderInstanceSettings(
-        deriveProviderInstanceEntries(eligibleProviders),
-        candidate.settings,
-        candidate.projectId,
-      ).map((entry) => [
-        entry.instanceId,
-        {
-          entry,
-          models: new Set(
-            options
-              .get(entry.instanceId)
-              ?.filter((option) => !option.isUnavailable)
-              .map((option) => option.slug),
-          ),
-        },
-      ]),
-    );
-  });
-  return (instanceId: ProviderInstanceId, model: string): string | null => {
-    const sourceEntry = entries.find((entry) => entry.instanceId === instanceId);
-    const shownGenerator = textGeneratorForSelection(settings, instanceId);
-    for (const candidate of targets) {
-      const environment = environments.find(
-        (entry) => entry.environmentId === candidate.environmentId,
-      );
-      const unavailable = environment
-        ? t(
-            "This model is unavailable on {environment}. Select that environment to choose its model separately.",
-            { environment: environment.label },
-          )
-        : gt`This model is unavailable on a selected environment. Select that environment to choose its model separately.`;
-      const generator = textGeneratorForSelection(candidate.settings, instanceId);
-      if (shownGenerator !== undefined || generator !== undefined) {
-        // Only the shown environment's model list is loaded; elsewhere it must reach the same API.
-        if (
-          !generator?.enabled ||
-          generator.kind !== shownGenerator?.kind ||
-          generator.baseUrl !== shownGenerator.baseUrl
-        ) {
-          return unavailable;
-        }
-        continue;
-      }
-      if (!environment?.serverConfig) continue;
-      const catalog = catalogFor(candidate);
-      if (!catalog) continue;
-      const option = catalog.get(instanceId);
+  const options = optionsForInstance(
+    mergeEnvironmentSettings(settings, clientSettings),
+    eligibleProviders,
+  ).get(instanceId);
+  return (
+    !entry?.enabled ||
+    !entry.isAvailable ||
+    (source.driver !== undefined && entry.driverKind !== source.driver) ||
+    !options?.some((option) => option.slug === model && !option.isUnavailable)
+  );
+}
+
+/** The targets that cannot run a model `patch` sets, read when it is saved. */
+export function targetsLackingModel(
+  targets: readonly ScopedSettingsTarget[],
+  source: ScopedSettingsTarget,
+  patch: ServerSettingsPatch,
+): readonly ScopedSettingsTarget[] {
+  return Object.keys(patch)
+    .filter(isModelSettingKey)
+    .flatMap((key) => {
+      const value = patch[key];
+      const { instanceId, model } = value ?? {};
+      // A reset goes everywhere: a server without the default model falls back by itself.
       if (
-        !option?.entry.enabled ||
-        !option.entry.isAvailable ||
-        option.entry.driverKind !== sourceEntry?.driverKind ||
-        !option.models.has(model)
+        instanceId === undefined ||
+        model === undefined ||
+        Equal.equals(value, DEFAULT_SERVER_SETTINGS[key])
       ) {
-        return unavailable;
+        return [];
       }
-    }
-    return null;
+      const driver = readEnvironmentProviders(source.environmentId)?.find(
+        (provider) => provider.instanceId === instanceId,
+      )?.driver;
+      return targets.filter((target) =>
+        lacksModel(
+          target,
+          readEnvironmentProviders(target.environmentId),
+          key,
+          { instanceId, model },
+          { settings: source.settings, driver },
+          getClientSettings(),
+        ),
+      );
+    });
+}
+
+/** Why no selected environment can run a model. Saving skips the ones that lack it. */
+export function useScopedModelDisabledReason(
+  key: ModelSettingKey,
+  settings: UnifiedSettings,
+  entries: readonly ProviderInstanceEntry[],
+) {
+  const t = useUiTranslation();
+  const { targets } = useSettingsScope();
+  const providersByEnvironment = useEnvironmentProviders();
+  return (instanceId: ProviderInstanceId, model: string): string | null => {
+    const driver = entries.find((entry) => entry.instanceId === instanceId)?.driverKind;
+    const first = targets[0];
+    return first !== undefined &&
+      targets.every((target) =>
+        lacksModel(
+          target,
+          providersByEnvironment.get(target.environmentId),
+          key,
+          { instanceId, model },
+          { settings, driver },
+          settings,
+        ),
+      )
+      ? t(
+          "This model is unavailable on {environment}. Select that environment to choose its model separately.",
+          { environment: first.label },
+        )
+      : null;
   };
 }

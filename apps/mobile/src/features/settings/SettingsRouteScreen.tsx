@@ -209,6 +209,12 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
               ]
             : []),
           {
+            id: "SettingsAccess",
+            icon: "person.2",
+            label: gt`Pairing & access`,
+            target: "SettingsAccess",
+          },
+          {
             id: "SettingsSharingAccess",
             icon: "square.and.arrow.up",
             label: t("Sharing & access"),

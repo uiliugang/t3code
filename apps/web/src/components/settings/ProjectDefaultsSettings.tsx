@@ -122,7 +122,11 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     ? resolveProjectSettings(target.settings, null, null, null).settings
     : null;
 
-  const modelDisabledReasonForScope = useScopedModelDisabledReason(settings, entries);
+  const modelDisabledReasonForScope = useScopedModelDisabledReason(
+    "defaultModelSelection",
+    settings,
+    entries,
+  );
   const projectRequiresMultipleRoots =
     isProjectScope &&
     scope.members.some((member) => workspaceConfigRequiresMultipleRoots(member.workspaceConfig));

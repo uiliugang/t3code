@@ -891,6 +891,54 @@
     "./bot-ledger": {
       "types": "./src/botLedger.ts",
       "default": "./src/botLedger.ts"
+    },
+    "./environment-access": {
+      "types": "./src/environmentAccess.ts",
+      "default": "./src/environmentAccess.ts"
+    },
+    "./qr-code-path": {
+      "types": "./src/qrCodePath.ts",
+      "default": "./src/qrCodePath.ts"
+    },
+    "./provider-environment-variables": {
+      "types": "./src/providerEnvironmentVariables.ts",
+      "default": "./src/providerEnvironmentVariables.ts"
+    },
+    "./provider-instance-draft": {
+      "types": "./src/providerInstanceDraft.ts",
+      "default": "./src/providerInstanceDraft.ts"
+    },
+    "./provider-instance-saves": {
+      "types": "./src/providerInstanceSaves.ts",
+      "default": "./src/providerInstanceSaves.ts"
+    },
+    "./provider-instance-settings": {
+      "types": "./src/providerInstanceSettings.ts",
+      "default": "./src/providerInstanceSettings.ts"
+    },
+    "./provider-install": {
+      "types": "./src/providerInstall.ts",
+      "default": "./src/providerInstall.ts"
+    },
+    "./provider-secret-forms": {
+      "types": "./src/providerSecretForms.ts",
+      "default": "./src/providerSecretForms.ts"
+    },
+    "./provider-settings-form": {
+      "types": "./src/providerSettingsForm.ts",
+      "default": "./src/providerSettingsForm.ts"
+    },
+    "./provider-status": {
+      "types": "./src/providerStatus.ts",
+      "default": "./src/providerStatus.ts"
+    },
+    "./provider-update": {
+      "types": "./src/providerUpdate.ts",
+      "default": "./src/providerUpdate.ts"
+    },
+    "./chat-gpt-accounts": {
+      "types": "./src/chatGptAccounts.ts",
+      "default": "./src/chatGptAccounts.ts"
     }
   },
   "scripts": {
