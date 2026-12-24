@@ -364,9 +364,11 @@ export const makeStdioRoute = Effect.fn("McpGateway.makeStdioRoute")(function* <
               if (!request) continue;
               calls++;
               yield* Effect.tryPromise({
-                try: () => child.ask({ ...request, id: `refresh:${session}:${method}` }),
+                try: (signal) =>
+                  child.ask({ ...request, id: `refresh:${session}:${method}` }, signal),
                 catch: () => "refresh" as const,
               }).pipe(
+                Effect.timeout(startupMs),
                 Effect.flatMap((response) => record(request, response)),
                 Effect.ignore,
                 Effect.ensuring(

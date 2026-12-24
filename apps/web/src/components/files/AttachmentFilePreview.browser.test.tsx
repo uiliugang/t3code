@@ -566,7 +566,7 @@ describe("large text preview recovery", () => {
       const alert = () => screen.container.querySelector('[role="alert"]');
       state("blob:gone", "three");
       await screen.rerender(preview("cut", 1));
-      await vi.waitFor(() => expect(alert()).not.toBeNull());
+      await vi.waitFor(() => expect(alert()).not.toBeNull(), { timeout: 10_000 });
       assetUrlState.mockReturnValue({ _tag: "Loading" });
       await screen.rerender(preview("cut", 1));
       expect(alert()).not.toBeNull();

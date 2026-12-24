@@ -28,7 +28,13 @@ const decodeItem = Schema.decodeUnknownOption(Schema.fromJsonString(Orchestratio
 const encodeItem = Schema.encodeSync(Schema.fromJsonString(OrchestrationV2TurnItemJson));
 
 /** Names the row that holds the newest compaction whose earlier output is already gone. */
-export const expiredOutputMark = (threadId: string) => `expired-output:${threadId}`;
+export const expiredOutputMark = (threadId: string, providerThreadId?: string | null) =>
+  providerThreadId === undefined
+    ? `expired-output:${threadId}`
+    : `expired-output:${threadId}:${providerThreadId ?? ""}`;
+
+/** Prefix matching every per-session expired-output watermark belonging to `threadId`. */
+export const expiredOutputMarkPrefix = (threadId: string) => `expired-output:${threadId}:`;
 
 /** CTE of threads whose history a live run fork, or a fork of it, still shows, or a pending merge-back reads. */
 export const shownThreads = (sql: SqlClient.SqlClient) => sql`shown(thread_id) AS (
@@ -186,38 +192,42 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
     )`;
     const threads = yield* sql<{
       readonly thread_id: string;
+      readonly provider_thread_id: string | null;
       readonly after: number;
       readonly before: number;
     }>`
       SELECT * FROM (
-        SELECT thread.thread_id,
+        SELECT
+          compaction.thread_id,
+          compaction.provider_thread_id,
           COALESCE((
             SELECT last_sequence FROM orchestration_v2_projection_metadata
-            WHERE projection_name = ${expiredOutputMark("")} || thread.thread_id
+            WHERE projection_name = ${expiredOutputMark("")} || compaction.thread_id || ':' || COALESCE(compaction.provider_thread_id, '')
           ), -1) AS after,
-          (
-            SELECT MAX(compaction.ordinal) FROM orchestration_v2_projection_turn_items AS compaction
-              INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
-            WHERE compaction.thread_id = thread.thread_id AND ${oldCompaction}
-          ) AS before
+          MAX(compaction.ordinal) AS before
         FROM orchestration_v2_projection_threads AS thread
+        JOIN orchestration_v2_projection_turn_items AS compaction
+          INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+          ON compaction.thread_id = thread.thread_id
         WHERE thread.deleted_at IS NULL AND NOT ${protectedThread}
+          AND ${oldCompaction}
+        GROUP BY compaction.thread_id, compaction.provider_thread_id
       ) WHERE before > after
     `.pipe(NodeSqliteClient.readOnly);
     let expired = 0;
-    for (const { thread_id: threadId, after, before } of threads) {
+    for (const { thread_id: threadId, provider_thread_id: providerThreadId, before } of threads) {
       yield* betweenPages;
       const mark = (ordinal: number) => sql`
         INSERT INTO orchestration_v2_projection_metadata (
           projection_name, schema_version, last_sequence, updated_at
         ) VALUES (
-          ${expiredOutputMark(threadId)}, ${ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION},
+          ${expiredOutputMark(threadId, providerThreadId)}, ${ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION},
           ${ordinal}, ${DateTime.formatIso(now)}
         )
         ON CONFLICT (projection_name) DO UPDATE SET
           last_sequence = excluded.last_sequence, updated_at = excluded.updated_at
       `;
-      for (let cursor = after; ;) {
+      for (let cursor = -1; ;) {
         const rows = yield* sql<{
           readonly row_id: number;
           readonly ordinal: number;
@@ -227,6 +237,7 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
           FROM orchestration_v2_projection_turn_items AS item
             INDEXED BY orchestration_v2_projection_turn_items_window_ordinal_idx
           WHERE thread_id = ${threadId} AND ordinal > ${cursor} AND ordinal < ${before}
+            AND item.provider_thread_id IS ${providerThreadId}
             AND inline_work_output >= 0
             AND type IN ('command_execution', 'dynamic_tool')
             AND octet_length(payload_json) > ${MIN_EXPIRED_ITEM_BYTES} AND ${unread}
@@ -239,6 +250,7 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
           if (item.value.type !== "command_execution" && item.value.type !== "dynamic_tool")
             return [];
           const payload = encodeItem(expireToolItemOutput(item.value));
+          if (payload === row.payload_json) return [];
           return [
             sql`
             UPDATE orchestration_v2_projection_turn_items AS item SET payload_json = ${payload}
@@ -253,7 +265,10 @@ export const makeStepRetention = (sql: SqlClient.SqlClient) => {
         });
         const done = rows.length < OUTPUT_PAGE_SIZE;
         cursor = rows.at(-1)?.ordinal ?? cursor;
-        yield* sql.batch([...updates, mark(done ? before : cursor)]).pipe(sql.withTransaction);
+        const batch = done ? [...updates, mark(before)] : updates;
+        if (batch.length > 0) {
+          yield* sql.batch(batch).pipe(sql.withTransaction);
+        }
         expired += updates.length;
         yield* Effect.yieldNow;
         yield* betweenPages;

@@ -49,12 +49,15 @@ describe("Codex orchestration context", () => {
       .map(([, entry]) => entry.value)
       .join("\n");
 
-    NodeAssert.ok(orchestration.includes("use your native tool when the child uses your provider"));
+    NodeAssert.ok(orchestration.includes("use your native tool for a child on your provider"));
     NodeAssert.ok(orchestration.includes("`run_in_background:false`"));
     NodeAssert.ok(orchestration.includes("for another provider's model (native types too)"));
     NodeAssert.ok(orchestration.includes("children past native slots"));
     NodeAssert.ok(
       orchestration.includes("Background agent: `delegate_task`, never a background `Agent`."),
+    );
+    NodeAssert.ok(
+      orchestration.includes("Send async `delegate_task`s before any blocking `Agent`."),
     );
     NodeAssert.ok(orchestration.includes("Reviews/re-checks: new `delegate_task`"));
     NodeAssert.ok(orchestration.includes("never `t3_thread_send`"));

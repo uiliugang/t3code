@@ -650,6 +650,31 @@ it.effect("output from before a compaction shrinks two days later, once", () =>
     assert.deepInclude(tool, { output: { threadId: "thread:linked" }, outputExpired: true });
     assert.isBelow(JSON.stringify(tool).length, 6_000);
     assert.equal((yield* pruneSteps).expiredOutputCount, 0);
+
+    // Later compactions still expire an older other-session tool call and a late-finishing command.
+    const later = DateTime.add(now, { days: 2, minutes: 5 });
+    yield* ingest([
+      turnItemUpdatedEvent("event:compaction-other", {
+        ...base("compaction-other", 8),
+        type: "compaction",
+        driver: TEST_PROVIDER_DRIVER,
+        providerThreadId: ProviderThreadId.make("provider-thread:other"),
+        updatedAt: later,
+      }),
+      turnItemUpdatedEvent("event:compaction-second", {
+        ...base("compaction-second", 9),
+        type: "compaction",
+        driver: TEST_PROVIDER_DRIVER,
+        updatedAt: later,
+      }),
+    ]);
+    yield* TestClock.adjust("49 hours");
+    assert.equal((yield* pruneSteps).expiredOutputCount, 3);
+    const afterSecond = yield* read;
+    assert.deepInclude(afterSecond[3], { outputExpired: true });
+    assert.isBelow(JSON.stringify(afterSecond[4]).length, 6_000);
+    assert.isBelow(JSON.stringify(afterSecond[6]).length, 6_000);
+    assert.equal((yield* pruneSteps).expiredOutputCount, 0);
   }).pipe(Effect.provide(layerTest)),
 );
 

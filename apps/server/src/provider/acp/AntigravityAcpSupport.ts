@@ -304,17 +304,13 @@ function resolveAntigravityModel(input: {
   readonly model: string | null | undefined;
   readonly defaultModel?: string | undefined;
 }): string | undefined {
-  const modelConfig = input.configOptions.find((option) => option.id === "model");
-  const current = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
   if (input.model && input.model !== ANTIGRAVITY_DEFAULT_MODEL) return input.model;
-  if (!input.defaultModel) return current;
+  if (!input.defaultModel) return undefined;
   const listed = antigravityModelOptions(input.configOptions).map((option) => option.value);
   // A 1.3 ID also sets a thinking level, so the alias selects the family the picker shows.
-  return (
-    (listed.includes(input.defaultModel)
-      ? input.defaultModel
-      : legacyAntigravityFamily(listed, input.defaultModel)) ?? current
-  );
+  return listed.includes(input.defaultModel)
+    ? input.defaultModel
+    : legacyAntigravityFamily(listed, input.defaultModel);
 }
 
 /** Never replace a saved selection with the default returned by a cold resume. */
@@ -322,7 +318,7 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
   function* <E>(input: {
     readonly runtime: Pick<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
-      "getConfigOptions" | "setModel" | "setConfigOption"
+      "getConfigOptions" | "setConfigOption"
     > & {
       readonly configOptionChanges?: AcpSessionRuntime.AcpSessionRuntime["Service"]["configOptionChanges"];
     };

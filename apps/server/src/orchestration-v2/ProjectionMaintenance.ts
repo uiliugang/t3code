@@ -21,7 +21,12 @@ import {
   hasInlineToolOutputImage,
   isPreservedRichDynamicToolItem,
 } from "./WireProjection.ts";
-import { expiredOutputMark, makeStepRetention, shownThreads } from "./StepRetention.ts";
+import {
+  expiredOutputMark,
+  expiredOutputMarkPrefix,
+  makeStepRetention,
+  shownThreads,
+} from "./StepRetention.ts";
 
 export class ProjectionMaintenanceError extends Schema.TaggedError<
   ProjectionMaintenanceError,
@@ -792,9 +797,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             last_error = NULL
           WHERE thread_id = ${threadId} AND status = 'failed' AND ${stillDeleted}
         `;
+        const markPrefix = expiredOutputMarkPrefix(threadId);
         yield* sql`
           DELETE FROM orchestration_v2_projection_metadata
-          WHERE projection_name = ${expiredOutputMark(threadId)} AND ${stillDeleted}
+          WHERE (
+            projection_name = ${expiredOutputMark(threadId)}
+            OR substr(projection_name, 1, ${markPrefix.length}) = ${markPrefix}
+          ) AND ${stillDeleted}
         `;
         // Its v1 events then go with the imported-history prune, and no import refills it.
         yield* sql`
@@ -888,9 +897,11 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 last_error = NULL
               WHERE thread_id = ${threadId} AND status = 'failed'
             `;
+            const markPrefix = expiredOutputMarkPrefix(threadId);
             yield* sql`
               DELETE FROM orchestration_v2_projection_metadata
               WHERE projection_name = ${expiredOutputMark(threadId)}
+                OR substr(projection_name, 1, ${markPrefix.length}) = ${markPrefix}
             `;
             yield* sql`
               UPDATE orchestration_v2_legacy_imports

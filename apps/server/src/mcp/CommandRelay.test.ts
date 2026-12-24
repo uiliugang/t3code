@@ -310,3 +310,72 @@ it.effect("stops polling a rested shared stdio client until another request wake
     route.close();
   }),
 );
+
+it.effect("times out a hung background catalog refresh so a shared stdio client can rest", () =>
+  Effect.gen(function* () {
+    const running = new Set<number>();
+    let started = 0;
+    let refreshAborted = false;
+    const server = {
+      name: "stale-refresh",
+      transport: { type: "stdio" as const, command: "stale-refresh-mcp", args: [], env: [] },
+    };
+    const initial = {
+      handshake: { protocolVersion: "2025-06-18", capabilities: { tools: {} } },
+      stateless: false,
+      pages: { [JSON.stringify(["tools/list", null])]: { result: { tools: [{ name: "ping" }] } } },
+    };
+    const route = yield* makeStdioRoute(
+      server,
+      async () => {
+        const id = ++started;
+        running.add(id);
+        return {
+          get closed() {
+            return !running.has(id);
+          },
+          close: () => void running.delete(id),
+          send: () => {},
+          initialize: async () => initial.handshake,
+          ask: (message, signal) => {
+            if (message.method === "tools/list") {
+              return new Promise((_resolve, reject) => {
+                signal?.addEventListener(
+                  "abort",
+                  () => {
+                    refreshAborted = true;
+                    reject(new Error("aborted"));
+                  },
+                  { once: true },
+                );
+              });
+            }
+            return Promise.resolve({ result: { content: [] } });
+          },
+        };
+      },
+      initial,
+      () => "client-refresh",
+      Effect.void,
+      5_000,
+      () => Effect.void,
+      true,
+    );
+    const init = yield* route.handle("POST", undefined, rpc("initialize"));
+    const session = init.headers["mcp-session-id"];
+    yield* route.handle("POST", session, rpc("tools/list"));
+    assert.equal(started, 0);
+
+    yield* route.handle("POST", session, rpc("tools/call", { name: "ping", arguments: {} }));
+    assert.equal(started, 1);
+    assert.isTrue(route.busy());
+    assert.isFalse(refreshAborted);
+
+    yield* TestClock.adjust("5 seconds");
+    assert.isTrue(refreshAborted);
+    assert.isFalse(route.busy());
+
+    route.close();
+    assert.equal(running.size, 0);
+  }),
+);

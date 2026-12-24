@@ -449,15 +449,12 @@ describe("AgentDevice startup", () => {
           false,
           environment,
         );
-        const platform = yield* HostProcess.Platform;
         hub.cameraHelp = "emulated none";
         hub.running = false;
         yield* host.ensureReady(() => Effect.void);
         hub.running = true;
         expect(hub.spawnedEnvironments.at(-1)?.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(
-          platform === "darwin"
-            ? "-gpu host -camera-front emulated -camera-back emulated"
-            : "-camera-front emulated -camera-back emulated",
+          "-gpu host -camera-front emulated -camera-back emulated",
         );
 
         // A live hub with an unchanged emulator answers without probing it.
@@ -470,7 +467,7 @@ describe("AgentDevice startup", () => {
         hub.cameraHelp = "emulated imagefile:<filename> none";
         yield* host.ensureReady(() => Effect.void);
         expect(hub.spawnedEnvironments.at(-1)?.EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS).toBe(
-          platform === "darwin" ? "-gpu host" : undefined,
+          "-gpu host",
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

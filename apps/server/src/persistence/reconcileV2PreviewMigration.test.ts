@@ -107,6 +107,11 @@ describe("V2 preview upgrade", () => {
           [198, "WorkflowStepThreadIndexes"],
           [199, "SshEnvironmentDesiredConnected"],
           [200, "ManagedWorktreeSnapshotThreadIndex"],
+          [201, "ProviderAutoUpdateReleases"],
+          [202, "ScheduledTaskCreatedFrom"],
+          [203, "ContextHandoffWindowIndex"],
+          [204, "ScopedMessageSearchThreadTriggers"],
+          [205, "RefreshEscapeSearchText"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -185,6 +190,11 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowStepThreadIndexes" },
             { name: "SshEnvironmentDesiredConnected" },
             { name: "ManagedWorktreeSnapshotThreadIndex" },
+            { name: "ProviderAutoUpdateReleases" },
+            { name: "ScheduledTaskCreatedFrom" },
+            { name: "ContextHandoffWindowIndex" },
+            { name: "ScopedMessageSearchThreadTriggers" },
+            { name: "RefreshEscapeSearchText" },
           ],
         );
         assert.deepStrictEqual(
@@ -279,6 +289,11 @@ describe("V2 preview upgrade", () => {
                 [198, "WorkflowStepThreadIndexes"],
                 [199, "SshEnvironmentDesiredConnected"],
                 [200, "ManagedWorktreeSnapshotThreadIndex"],
+                [201, "ProviderAutoUpdateReleases"],
+                [202, "ScheduledTaskCreatedFrom"],
+                [203, "ContextHandoffWindowIndex"],
+                [204, "ScopedMessageSearchThreadTriggers"],
+                [205, "RefreshEscapeSearchText"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -341,6 +356,11 @@ describe("V2 preview upgrade", () => {
                 [198, "WorkflowStepThreadIndexes"],
                 [199, "SshEnvironmentDesiredConnected"],
                 [200, "ManagedWorktreeSnapshotThreadIndex"],
+                [201, "ProviderAutoUpdateReleases"],
+                [202, "ScheduledTaskCreatedFrom"],
+                [203, "ContextHandoffWindowIndex"],
+                [204, "ScopedMessageSearchThreadTriggers"],
+                [205, "RefreshEscapeSearchText"],
               ],
         );
         assert.deepStrictEqual(
@@ -407,6 +427,11 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowStepThreadIndexes" },
             { name: "SshEnvironmentDesiredConnected" },
             { name: "ManagedWorktreeSnapshotThreadIndex" },
+            { name: "ProviderAutoUpdateReleases" },
+            { name: "ScheduledTaskCreatedFrom" },
+            { name: "ContextHandoffWindowIndex" },
+            { name: "ScopedMessageSearchThreadTriggers" },
+            { name: "RefreshEscapeSearchText" },
           ],
         );
         assert.deepStrictEqual(
@@ -574,6 +599,11 @@ describe("V2 preview upgrade", () => {
         [198, "WorkflowStepThreadIndexes"],
         [199, "SshEnvironmentDesiredConnected"],
         [200, "ManagedWorktreeSnapshotThreadIndex"],
+        [201, "ProviderAutoUpdateReleases"],
+        [202, "ScheduledTaskCreatedFrom"],
+        [203, "ContextHandoffWindowIndex"],
+        [204, "ScopedMessageSearchThreadTriggers"],
+        [205, "RefreshEscapeSearchText"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -802,6 +832,11 @@ describe("V2 preview upgrade", () => {
         [198, "WorkflowStepThreadIndexes"],
         [199, "SshEnvironmentDesiredConnected"],
         [200, "ManagedWorktreeSnapshotThreadIndex"],
+        [201, "ProviderAutoUpdateReleases"],
+        [202, "ScheduledTaskCreatedFrom"],
+        [203, "ContextHandoffWindowIndex"],
+        [204, "ScopedMessageSearchThreadTriggers"],
+        [205, "RefreshEscapeSearchText"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
