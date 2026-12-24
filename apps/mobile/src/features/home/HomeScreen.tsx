@@ -70,6 +70,7 @@ import { createEditableThreadGroupIdsCache } from "../threads/threadList";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
+import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
@@ -110,6 +111,7 @@ import { useThreadListShelfPreferences } from "../threads/use-thread-list-shelf-
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
   buildHomeProjectScopes,
+  homeProjectDisplayNamesByKey,
   homeProjectIconFallbacksByKey,
   type HomeProjectScope,
   type HomeProjectSortOrder,
@@ -430,21 +432,11 @@ export function HomeScreen(props: HomeScreenProps) {
   // One selected project scope drives folder grouping; several selections show every folder.
   const v2ScopedProjectGroup =
     selectedProjectScopes.length === 1 ? (selectedProjectScopes[0] ?? null) : null;
-  const v2ProjectTitleByProjectKey = useMemo(
-    () =>
-      new Map(
-        projectScopes.flatMap((scope) =>
-          scope.projectRefs.map(
-            (projectRef) =>
-              [
-                scopedProjectKey(projectRef.environmentId, projectRef.projectId),
-                scope.title,
-              ] as const,
-          ),
-        ),
-      ),
-    [projectScopes],
+  const projectDisplayNameByKey = useMemo(
+    () => homeProjectDisplayNamesByKey(projects, projectScopes),
+    [projects, projectScopes],
   );
+  const v2ProjectTitleByProjectKey = projectDisplayNameByKey;
   const environmentLabelsById = useSavedEnvironmentLabels();
   const {
     search: threadSearch,
@@ -665,7 +657,12 @@ export function HomeScreen(props: HomeScreenProps) {
     v2ScopedProjectGroup?.key ?? null,
     () => listRef.current?.getState(),
   );
-  useThreadJumpShortcuts(threadListItems, selectThread, props.onSelectPendingTask);
+  const jumpHintByKey = useThreadJumpShortcuts(
+    threadListItems,
+    props.visible,
+    selectThread,
+    props.onSelectPendingTask,
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the list's visible range after commit to enable swipe gestures on those rows
   useEffect(() => {
     if (swipeEnabled) activateVisibleRows(homeListItems);
@@ -682,6 +679,17 @@ export function HomeScreen(props: HomeScreenProps) {
   };
 
   const renderV2Item = ({ item }: { readonly item: HomeListItem }) => {
+    // Pending rows place their own hint, below the section divider they may start with.
+    const jumpHint = item.type === "list-pending" ? undefined : jumpHintByKey?.get(item.key);
+    // Always a fragment, so the hint coming and going never remounts the row under it.
+    return (
+      <>
+        {renderV2Row(item)}
+        {jumpHint ? <ThreadJumpHintBadge label={jumpHint} /> : null}
+      </>
+    );
+  };
+  const renderV2Row = (item: HomeListItem) => {
     if (item.type === "list-shelf-spacer") {
       return <ThreadListShelfSpacer store={shelfAnchor.store} />;
     }
@@ -703,6 +711,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }
           project={projectByKey.get(pendingScopeKey) ?? null}
           projectTitle={v2ProjectTitleByProjectKey.get(pendingScopeKey)}
+          projectDisplayName={projectDisplayNameByKey.get(pendingScopeKey) ?? null}
           projectIconFallbacks={projectIconFallbacksByKey.get(pendingScopeKey)}
           environmentLabel={
             environmentLabelsById.size > 1
@@ -711,6 +720,7 @@ export function HomeScreen(props: HomeScreenProps) {
           }
           environmentMachine={machineByEnvironmentId.get(item.pendingTask.environmentId)}
           showPendingDivider={item.showPendingDivider}
+          jumpHint={jumpHintByKey?.get(item.key)}
           showTrailingDivider={item.showTrailingDivider}
           onSelectPendingTask={props.onSelectPendingTask}
           onDeletePendingTask={props.onDeletePendingTask}
@@ -833,6 +843,10 @@ export function HomeScreen(props: HomeScreenProps) {
         timeLabel={item.timeLabel}
         showTrailingDivider={item.showTrailingDivider}
         project={projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ?? null}
+        projectDisplayName={
+          projectDisplayNameByKey.get(scopedProjectKey(thread.environmentId, thread.projectId)) ??
+          null
+        }
         projectIconFallbacks={projectIconFallbacksByKey.get(
           scopedProjectKey(thread.environmentId, thread.projectId),
         )}
@@ -893,6 +907,7 @@ export function HomeScreen(props: HomeScreenProps) {
 
   // extraData changes invalidate every visible row; put reorder support and the minute clock on items to limit updates.
   const v2ExtraData = {
+    jumpHintByKey,
     listedThreadGroups,
     editableThreadGroupIds,
     snoozeMenuLocale,
