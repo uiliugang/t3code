@@ -12301,14 +12301,16 @@ it.effect(
         yield* fixture.command(fixture.worktree, ["add", "."]);
         yield* fixture.command(fixture.worktree, ["commit", "-m", "wip"]);
 
+        let branchChecks = 0;
         let patchChecks = 0;
         fixture.setBeforeGitExecute((input) =>
           Effect.sync(() => {
+            if (input.operation === "StorageCleanup.integratedBranch") branchChecks++;
             if (input.operation === "StorageCleanup.integratedPatches") patchChecks++;
           }),
         );
 
-        // Active (unsettled) thread with no merged PR skips patch-equivalence rev-list entirely.
+        // Active (unsettled) thread with no merged PR skips ancestry and patch-equivalence checks entirely.
         fixture.setThreads([
           shell({
             branch: "feature",
@@ -12318,9 +12320,10 @@ it.effect(
           }),
         ]);
         yield* fixture.service.runNow;
+        expect(branchChecks).toBe(0);
         expect(patchChecks).toBe(0);
 
-        // Settled thread with worktreeUnchanged evaluates integratedPatches once across automatic sweeps.
+        // Settled thread with worktreeUnchanged evaluates ancestry and integratedPatches once across automatic sweeps.
         fixture.setThreads([
           shell({
             branch: "feature",
@@ -12335,14 +12338,17 @@ it.effect(
           Stream.runDrain,
         );
         yield* fixture.service.drain;
+        expect(branchChecks).toBe(1);
         expect(patchChecks).toBe(1);
 
         yield* TestClock.adjust("31 minutes");
         yield* fixture.service.drain;
+        expect(branchChecks).toBe(1);
         expect(patchChecks).toBe(1);
 
         // Manual run bypasses and clears the cross-sweep cache.
         yield* fixture.service.runNow;
+        expect(branchChecks).toBe(2);
         expect(patchChecks).toBe(2);
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
     ),
