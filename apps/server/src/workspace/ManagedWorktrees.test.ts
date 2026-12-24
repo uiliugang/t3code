@@ -2714,6 +2714,31 @@ it.live(
       });
       yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at) VALUES ('unrelated-project', 'Unrelated project', ${unrelatedRepo}, '[]', '2026-10-28T00:00:00Z', '2026-10-28T00:00:00Z')`;
 
+      const standaloneProjectRepo = path.join(temp, "standalone-no-worktrees");
+      yield* fs.makeDirectory(standaloneProjectRepo, { recursive: true });
+      yield* git.execute({
+        operation: "test",
+        cwd: standaloneProjectRepo,
+        args: ["init", "-b", "main"],
+      });
+      yield* fs.writeFileString(path.join(standaloneProjectRepo, "README.md"), "standalone\n");
+      yield* git.execute({ operation: "test", cwd: standaloneProjectRepo, args: ["add", "."] });
+      yield* git.execute({
+        operation: "test",
+        cwd: standaloneProjectRepo,
+        args: [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "-m",
+          "initial",
+        ],
+      });
+      const canonicalStandaloneProjectRepo = yield* fs.realPath(standaloneProjectRepo);
+      yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at) VALUES ('standalone-project', 'Standalone project', ${canonicalStandaloneProjectRepo}, '[]', '2026-10-28T00:00:00Z', '2026-10-28T00:00:00Z')`;
+
       const recordedCalls: Array<{
         cwd: string;
         options: GitVcsDriver.ListWorktreePathsOptions | undefined;
@@ -2779,6 +2804,22 @@ it.live(
           1,
         );
         assert.strictEqual(recordedCalls.filter((call) => call.cwd === unrelatedRepo).length, 1);
+        assert.strictEqual(
+          recordedCalls.filter((call) => call.cwd === canonicalStandaloneProjectRepo).length,
+          0,
+        );
+
+        // Residual scans also skip standalone repositories whose .git/worktrees is missing or empty.
+        yield* fs.makeDirectory(path.join(canonicalStandaloneProjectRepo, ".git", "worktrees"), {
+          recursive: true,
+        });
+        recordedCalls.length = 0;
+        yield* service.listResiduals;
+        assert.isTrue(recordedCalls.some((call) => call.cwd === unrelatedRepo));
+        assert.strictEqual(
+          recordedCalls.filter((call) => call.cwd === canonicalStandaloneProjectRepo).length,
+          0,
+        );
 
         const standalone = path.join(temp, "worktrees", "standalone");
         const source = workspace.bindings[0]!.sourcePathAtBind;

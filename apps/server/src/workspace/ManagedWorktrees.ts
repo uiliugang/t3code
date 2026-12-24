@@ -974,7 +974,24 @@ const make = Effect.gen(function* () {
               targetPathSet.has(physical) ||
               targetContainers.some((container) => contains(container, physical));
           })();
+    const managedRoots = yield* roots(resolveCanonical);
     // Shares the enclosing ManagedWorktrees.inspectionContext span while scanning repository batches.
+    const hasNoLinkedWorktrees = Effect.fnUntraced(function* (directory: string) {
+      const gitDir = path.join(directory, ".git");
+      const stat = yield* fs.lstat(gitDir).pipe(Effect.orElseSucceed(() => null));
+      if (stat === null || stat.type !== "Directory") return false;
+      if (!(yield* fs.exists(path.join(gitDir, "HEAD")).pipe(Effect.orElseSucceed(() => false)))) {
+        return false;
+      }
+      if (yield* fs.exists(path.join(gitDir, "commondir")).pipe(Effect.orElseSucceed(() => true))) {
+        return false;
+      }
+      return yield* fs.readDirectory(path.join(gitDir, "worktrees")).pipe(
+        Effect.map((entries) => entries.length === 0),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(true)),
+        Effect.orElseSucceed(() => false),
+      );
+    });
     const scanSources = Effect.fnUntraced(function* (
       rawSources: ReadonlyArray<string>,
       scanned: Set<string>,
@@ -996,6 +1013,11 @@ const make = Effect.gen(function* () {
             // `git worktree list` returns every worktree of the repository, so skip sources
             // already covered by an earlier repository scan in this same inspection pass.
             if (registeredPaths.has(source)) return;
+            const sourceMayMatch =
+              matchPath !== undefined
+                ? matchPath(source)
+                : managedRoots.some((root) => contains(root, source));
+            if (!sourceMayMatch && (yield* hasNoLinkedWorktrees(source))) return;
             const entry = yield* git
               .listWorktreePaths(source, matchPath ? { matchPath } : undefined)
               .pipe(Effect.option);
@@ -1124,7 +1146,7 @@ const make = Effect.gen(function* () {
       verifyRepositoryCached,
       verifyPathsCached,
       idleSnapshot: yield* loadIdleSnapshot(resolveCanonical, threads, options?.targetThreadIds),
-      managedRoots: yield* roots(resolveCanonical),
+      managedRoots,
     };
   });
   const removeEmptyWorkspaceContainer = Effect.fn("ManagedWorktrees.removeEmptyWorkspaceContainer")(
