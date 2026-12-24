@@ -134,10 +134,11 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         });
       }
       const workspaceLineage = workspaceThread.lineage;
-      // The remote parent delegated the source thread, not its forks.
+      // The remote parent delegated the source thread, and an agent launched it, not its forks.
       // Nor is a fork a step of the run its source was one of, or part of its move.
       const {
         delegatedFrom: _delegatedFrom,
+        launchedFrom: _launchedFrom,
         workflowRun: _workflowRun,
         handoff: _handoff,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
