@@ -242,7 +242,7 @@ describe("applyAntigravityAcpModelSelection", () => {
       });
 
       expect(model).toBe("gemini-saved");
-      expect(selections).toEqual(["gemini-saved"]);
+      expect(selections).toEqual(["model=gemini-saved"]);
     }),
   );
 
@@ -258,7 +258,7 @@ describe("applyAntigravityAcpModelSelection", () => {
         });
 
         expect(model).toBe("gemini-default");
-        expect(selections).toEqual([]);
+        expect(selections).toEqual(["model=gemini-default"]);
       }),
   );
 
@@ -272,7 +272,7 @@ describe("applyAntigravityAcpModelSelection", () => {
         mapError: (cause) => cause,
       });
       expect(model).toBe("gemini-saved");
-      expect(selections).toEqual(["gemini-saved"]);
+      expect(selections).toEqual(["model=gemini-saved"]);
 
       const { runtime: other, selections: otherSelections } = makeModelRuntime();
       const fallback = yield* applyAntigravityAcpModelSelection({
@@ -282,7 +282,7 @@ describe("applyAntigravityAcpModelSelection", () => {
         mapError: (cause) => cause,
       });
       expect(fallback).toBe("gemini-default");
-      expect(otherSelections).toEqual([]);
+      expect(otherSelections).toEqual(["model=gemini-default"]);
 
       // A runtime 1.3 ID also sets a thinking level, so the alias selects its listed family.
       const { runtime: legacy, selections: legacySelections } = makeModelRuntime();
@@ -293,7 +293,7 @@ describe("applyAntigravityAcpModelSelection", () => {
         mapError: (cause) => cause,
       });
       expect(family).toBe("gemini-saved");
-      expect(legacySelections).toEqual(["gemini-saved"]);
+      expect(legacySelections).toEqual(["model=gemini-saved"]);
     }),
   );
 
@@ -372,7 +372,7 @@ describe("applyAntigravityAcpModelSelection", () => {
       );
 
       expect(model).toBe("gemini-saved");
-      expect(selections).toEqual(["gemini-saved"]);
+      expect(selections).toEqual(["model=gemini-saved"]);
     }),
   );
 
@@ -452,7 +452,7 @@ describe("applyAntigravityAcpModelSelection", () => {
 
       expect(result).toBe("gemini-saved");
       expect(state.reads).toBe(2);
-      expect(selections).toEqual(["gemini-saved"]);
+      expect(selections).toEqual(["model=gemini-saved"]);
     }),
   );
 });

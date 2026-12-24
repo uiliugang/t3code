@@ -54,22 +54,13 @@ const make = Effect.gen(function* () {
   ) {
     const command = yield* resolveSpawnCommand(transport.command, transport.args, { env });
     // Its own scope: an agent several threads share must not hold one thread's servers.
-    const scoped =
-      platform === "win32"
-        ? undefined
-        : yield* agentScope.wrap({ ...command, name: "mcp", shared: true, env });
-    const child = scoped
-      ? launch(scoped.command, scoped.args, {
-          cwd,
-          env,
-          detached: true,
-          stdio: ["pipe", "pipe", "ignore"],
-        })
-      : LaunchedChild.spawnNative(command.command, command.args, {
-          cwd,
-          env,
-          stdio: ["pipe", "pipe", "ignore"],
-        });
+    const scoped = yield* agentScope.wrap({ ...command, name: "mcp", shared: true, env });
+    const child = launch(scoped.command, scoped.args, {
+      cwd,
+      env,
+      detached: true,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
     child.stderr?.resume();
     child.once("spawn", () => {
       const unregister =
