@@ -652,6 +652,9 @@ const make = Effect.gen(function* () {
         expiresAt: row.value.expiresAt,
         lastConnectedAt: row.value.lastConnectedAt,
         connected,
+        ...(row.value.proofKeyThumbprint
+          ? { proofKeyThumbprint: row.value.proofKeyThumbprint }
+          : {}),
       }),
     );
   });
@@ -817,6 +820,7 @@ const make = Effect.gen(function* () {
           expiresAt: sessionExpiresAt,
           lastConnectedAt: null,
           connected: false,
+          ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
         }),
       );
 
@@ -1183,6 +1187,7 @@ const make = Effect.gen(function* () {
           expiresAt: row.expiresAt,
           lastConnectedAt: row.lastConnectedAt,
           connected: connectedSessions.has(row.sessionId),
+          ...(row.proofKeyThumbprint ? { proofKeyThumbprint: row.proofKeyThumbprint } : {}),
         }),
       );
     },
