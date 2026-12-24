@@ -10,6 +10,7 @@ import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";
 
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -20,9 +21,17 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { SshCopyCommandButton } from "../settings/SshCopyCommandButton";
+import {
+  CLOUD_IDE_DEFAULT_PORT,
+  CLOUD_IDE_TOKEN_LOOKUP_COMMAND,
+} from "../settings/sshOnboarding.constants";
 
 function describeSshTarget(request: DesktopSshPasswordPromptRequest): string {
-  return request.username ? `${request.username}@${request.destination}` : request.destination;
+  const base = request.username
+    ? `${request.username}@${request.destination}`
+    : request.destination;
+  return request.port != null && request.port !== 22 ? `${base}:${request.port}` : base;
 }
 
 function formatRemainingSeconds(seconds: number): string {
@@ -94,7 +103,14 @@ function ActiveSshPasswordPrompt({
 }) {
   const m = useMessages();
   const gt = useGT();
+  const isCloudIdePort = request.port === CLOUD_IDE_DEFAULT_PORT;
+  const canInstallPublicKey =
+    request.canInstallPublicKey === true &&
+    typeof window.desktopBridge?.installSshPublicKey === "function";
   const [password, setPassword] = useState("");
+  const [installPublicKey, setInstallPublicKey] = useState(
+    isCloudIdePort && request.canInstallPublicKey === true,
+  );
   const [isResponding, setIsResponding] = useState(false);
   const [responseError, setResponseError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -131,7 +147,13 @@ function ActiveSshPasswordPrompt({
     setIsResponding(true);
     setResponseError(null);
     const result = await settlePromise(async () =>
-      window.desktopBridge?.resolveSshPasswordPrompt(requestId, nextPassword),
+      window.desktopBridge?.resolveSshPasswordPrompt(
+        requestId,
+        nextPassword,
+        nextPassword !== null && canInstallPublicKey && installPublicKey
+          ? { installPublicKey: true }
+          : undefined,
+      ),
     );
     if (AsyncResult.isSuccess(result) || nextPassword === null) {
       removeSshPasswordPrompt(requestId);
@@ -193,20 +215,29 @@ function ActiveSshPasswordPrompt({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-medium text-foreground">{request.prompt}</p>
-                {remainingLabel ? (
-                  <span
-                    className={
-                      isExpired
-                        ? "shrink-0 text-xs font-medium text-destructive"
-                        : "shrink-0 text-xs text-muted-foreground"
-                    }
-                  >
-                    {isExpired ? gt`Expired` : remainingLabel}
-                  </span>
-                ) : null}
+                <div className="flex shrink-0 items-center gap-2">
+                  {isCloudIdePort ? (
+                    <SshCopyCommandButton
+                      command={CLOUD_IDE_TOKEN_LOOKUP_COMMAND}
+                      label={gt`Copy token command`}
+                    />
+                  ) : null}
+                  {remainingLabel ? (
+                    <span
+                      className={
+                        isExpired
+                          ? "shrink-0 text-xs font-medium text-destructive tabular-nums"
+                          : "shrink-0 text-xs text-muted-foreground tabular-nums"
+                      }
+                    >
+                      {isExpired ? gt`Expired` : remainingLabel}
+                    </span>
+                  ) : null}
+                </div>
               </div>
               <Input
                 ref={inputRef}
+                aria-label={gt`SSH password`}
                 autoComplete="current-password"
                 disabled={isResponding || isExpired}
                 name="ssh-password"
@@ -215,6 +246,18 @@ function ActiveSshPasswordPrompt({
                 onChange={(event) => setPassword(event.target.value)}
               />
             </div>
+            {canInstallPublicKey ? (
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm text-foreground">
+                <Checkbox
+                  checked={installPublicKey}
+                  disabled={isResponding || isExpired}
+                  onCheckedChange={(checked) => setInstallPublicKey(checked === true)}
+                />
+                <span>
+                  <T>Install local SSH public key after sign-in for passwordless access</T>
+                </span>
+              </label>
+            ) : null}
             {visibleResponseError ? (
               <p className="text-sm text-destructive">{visibleResponseError}</p>
             ) : (

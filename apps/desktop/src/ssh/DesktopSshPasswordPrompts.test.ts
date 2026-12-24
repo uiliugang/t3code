@@ -191,4 +191,97 @@ describe("DesktopSshPasswordPrompts", () => {
       }).pipe(Effect.provide(layer(testWindow.window)));
     },
   );
+
+  it.effect("returns the public-key install choice and prompt target for each request", () => {
+    const testWindow = makeTestWindow();
+
+    return Effect.gen(function* () {
+      const prompts = yield* DesktopSshPasswordPrompts.DesktopSshPasswordPrompts;
+      const fiber = yield* prompts
+        .requestWithOptions({
+          destination: "192.0.2.10",
+          hostname: "192.0.2.10",
+          username: "root",
+          port: 8089,
+          prompt: "Enter the SSH password or verification code for root@192.0.2.10.",
+          attempt: 1,
+          canInstallPublicKey: true,
+        })
+        .pipe(Effect.forkScoped);
+
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      const sent = testWindow.sentMessages[0];
+      assert.ok(sent);
+      const request = sent.args[0] as {
+        readonly requestId: string;
+        readonly canInstallPublicKey?: boolean;
+      };
+      assert.equal(request.canInstallPublicKey, true);
+
+      yield* prompts.resolve({
+        requestId: request.requestId,
+        password: "secret",
+        installPublicKey: true,
+      });
+      assert.deepEqual(yield* Fiber.join(fiber), {
+        password: "secret",
+        installPublicKey: true,
+        hostname: "192.0.2.10",
+        port: 8089,
+        username: "root",
+      });
+    }).pipe(Effect.provide(layer(testWindow.window)));
+  });
+
+  it.effect("clears the public-key install choice when a retry unchecks it", () => {
+    const testWindow = makeTestWindow();
+
+    return Effect.gen(function* () {
+      const prompts = yield* DesktopSshPasswordPrompts.DesktopSshPasswordPrompts;
+      const first = yield* prompts
+        .requestWithOptions({
+          destination: "192.0.2.10",
+          hostname: "192.0.2.10",
+          username: "root",
+          port: 8089,
+          prompt: "Enter the SSH password or verification code for root@192.0.2.10.",
+          attempt: 1,
+          canInstallPublicKey: true,
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      const firstRequest = testWindow.sentMessages[0]!.args[0] as { readonly requestId: string };
+      yield* prompts.resolve({
+        requestId: firstRequest.requestId,
+        password: "first-secret",
+        installPublicKey: true,
+      });
+      assert.equal((yield* Fiber.join(first)).installPublicKey, true);
+
+      const second = yield* prompts
+        .requestWithOptions({
+          destination: "192.0.2.10",
+          hostname: "192.0.2.10",
+          username: "root",
+          port: 8089,
+          prompt: "Enter the SSH password or verification code for root@192.0.2.10.",
+          attempt: 2,
+          canInstallPublicKey: true,
+        })
+        .pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      yield* Effect.yieldNow;
+      const secondRequest = testWindow.sentMessages.filter(
+        (message) => message.channel === SSH_PASSWORD_PROMPT_CHANNEL,
+      )[1]!.args[0] as { readonly requestId: string };
+      yield* prompts.resolve({
+        requestId: secondRequest.requestId,
+        password: "second-secret",
+        installPublicKey: false,
+      });
+      assert.equal((yield* Fiber.join(second)).installPublicKey, false);
+    }).pipe(Effect.provide(layer(testWindow.window)));
+  });
 });

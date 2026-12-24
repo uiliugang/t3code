@@ -63,6 +63,7 @@ import * as DesktopPreReadyPlatform from "./app/DesktopPreReadyPlatform.ts";
 import * as DesktopShellEnvironment from "./shell/DesktopShellEnvironment.ts";
 import * as DesktopSshEnvironment from "./ssh/DesktopSshEnvironment.ts";
 import * as DesktopCloudSandbox from "./ssh/DesktopCloudSandbox.ts";
+import * as DesktopSshHostKeyPrompts from "./ssh/DesktopSshHostKeyPrompts.ts";
 import * as DesktopSshPasswordPrompts from "./ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopState from "./app/DesktopState.ts";
 import * as DesktopLegacyLocalStorage from "./app/DesktopLegacyLocalStorage.ts";
@@ -168,6 +169,7 @@ const layerDesktopFoundation = Layer.mergeAll(
 ).pipe(Layer.provideMerge(layerDesktopEnvironment));
 
 const layerDesktopSsh = layerDesktopSshEnvironment.pipe(
+  Layer.provideMerge(DesktopSshHostKeyPrompts.layer()),
   Layer.provideMerge(DesktopSshPasswordPrompts.layer()),
   Layer.provideMerge(DesktopCloudSandbox.layer),
   Layer.provide(DesktopAppSettings.layer),

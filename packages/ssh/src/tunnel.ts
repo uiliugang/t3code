@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import {
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
+  SshOnboardingErrorCode,
 } from "@t3tools/contracts";
 import type {
   DesktopSshEnvironmentBootstrap,
@@ -33,8 +34,10 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -49,9 +52,10 @@ import {
   controlMasterArgs,
   findLiveControlPath,
   getLastNonEmptyOutputLine,
+  inspectSshConfigAlias,
   remoteStateKey,
   resolveSshCommand,
-  resolveSshTarget,
+  resolveSshTargetWithRouting,
   runSshCommand,
   shellSingleQuote,
   sshTargetLogFields,
@@ -255,6 +259,7 @@ function sshRunnerLogFields(runner: RemoteT3RunnerOptions | undefined) {
 interface SshAuthOperationInput<T> {
   readonly key: string;
   readonly target: DesktopSshEnvironmentTarget;
+  readonly initialUsesSshConfigProxy?: boolean;
   readonly password?: SshConnectionPassword;
   readonly operation: (
     authOptions: SshAuth.SshAuthOptions,
@@ -266,9 +271,19 @@ type SshConnectionPassword = {
   readonly source: "cloud-sandbox" | "manual";
 };
 
+interface CachedSshAuthSecret {
+  readonly secret: string;
+  readonly usesSshConfigProxy: boolean;
+  readonly alias: string;
+  readonly hostname: string;
+  readonly port: number;
+  readonly username: string | null;
+}
+
 interface SshAuthAttemptInput<T> extends SshAuthOperationInput<T> {
   readonly promptCount: number;
   readonly authSecret: string | null;
+  readonly hostKeyPrompted?: boolean;
 }
 
 export interface SshEnvironmentManagerShape {
@@ -2699,7 +2714,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   const tunnelClaims = new Map<string, SshTunnelEntry>();
   const pendingClaims = new Map<SshTunnelEntry, { claims: Set<string>; retained: boolean }>();
   const targetLocks = yield* KeyedLock.make<string>();
-  const authSecrets = new Map<string, string>();
+  const authSecrets = new Map<string, CachedSshAuthSecret>();
   const resolveLauncherId = options.resolveLauncherId ?? Effect.succeed(null);
   // Target -> short circuit opened by a failure that never reached the remote.
   const unreachableTargets = new Map<string, UnreachableTargetRecord>();
@@ -2831,13 +2846,157 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     for (const entry of tunnels.values()) unverifiedTunnels.add(entry);
   });
 
+  const connectionAliasFor = (target: DesktopSshEnvironmentTarget) =>
+    target.alias.trim() || target.hostname.trim();
+
+  const normalizedConnectionAliasFor = (target: DesktopSshEnvironmentTarget) =>
+    connectionAliasFor(target).toLowerCase();
+
+  const invalidateStaleAuthSecretsForAlias = (alias: string, keepKey?: string): void => {
+    const normalized = alias.trim().toLowerCase();
+    if (normalized.length === 0) return;
+    for (const [cachedKey, cached] of authSecrets) {
+      if (cached.alias === normalized && cachedKey !== keepKey) {
+        authSecrets.delete(cachedKey);
+      }
+    }
+  };
+
+  const matchesCachedAuthTarget = (
+    cached: CachedSshAuthSecret,
+    target: DesktopSshEnvironmentTarget,
+    initialUsesSshConfigProxy: boolean,
+  ): boolean =>
+    cached.usesSshConfigProxy === initialUsesSshConfigProxy &&
+    cached.hostname.toLowerCase() === target.hostname.toLowerCase() &&
+    cached.port === (target.port ?? 22) &&
+    cached.username === target.username;
+
+  // A cached password belongs to the exact route it was verified against. Any route,
+  // endpoint, or account change drops it before it can be reused.
+  const readCachedAuthSecret = (
+    key: string,
+    target: DesktopSshEnvironmentTarget,
+    initialUsesSshConfigProxy: boolean,
+  ): CachedSshAuthSecret | null => {
+    const cached = authSecrets.get(key);
+    if (cached === undefined) return null;
+    if (matchesCachedAuthTarget(cached, target, initialUsesSshConfigProxy)) return cached;
+    authSecrets.delete(key);
+    return null;
+  };
+
+  const cacheAuthSecret = (
+    key: string,
+    target: DesktopSshEnvironmentTarget,
+    initialUsesSshConfigProxy: boolean,
+    secret: string,
+  ): void => {
+    // Proxied hosts never receive a password from T3's cache.
+    if (initialUsesSshConfigProxy) return;
+    authSecrets.set(key, {
+      secret,
+      usesSshConfigProxy: initialUsesSshConfigProxy,
+      alias: normalizedConnectionAliasFor(target),
+      hostname: target.hostname,
+      port: target.port ?? 22,
+      username: target.username,
+    });
+  };
+
+  const proxyPasswordUnsupportedError = (target: DesktopSshEnvironmentTarget) =>
+    new SshPasswordPromptError({
+      message: `[${SshOnboardingErrorCode.proxyPasswordUnsupported}] SSH target "${connectionAliasFor(target)}" uses a ProxyJump or ProxyCommand route, which does not support automatic password entry. Use SSH key authentication instead.`,
+    });
+
+  const inspectConnectionAlias = (
+    target: DesktopSshEnvironmentTarget,
+    options?: { readonly username?: string | null; readonly pinnedHostname?: string },
+  ) =>
+    inspectSshConfigAlias(connectionAliasFor(target), {
+      username: options?.username ?? target.username ?? null,
+      ...(target.port === null ? {} : { port: target.port }),
+      ...(options?.pinnedHostname === undefined ? {} : { pinnedHostname: options.pinnedHostname }),
+    });
+
+  const canInstallPublicKeyFor = Effect.fn("ssh/tunnel.canInstallPublicKeyFor")(function* (
+    target: DesktopSshEnvironmentTarget,
+  ) {
+    const inspection = yield* inspectConnectionAlias(target);
+    return inspection.ok && !inspection.usesSshConfigProxy;
+  });
+
+  const resolvePasswordPin = Effect.fn("ssh/tunnel.resolvePasswordPin")(function* (
+    target: DesktopSshEnvironmentTarget,
+    options?: {
+      readonly initialUsesSshConfigProxy?: boolean;
+      readonly passwordOnly?: boolean;
+    },
+  ): Effect.fn.Return<
+    { readonly passwordDestination?: string; readonly pinnedHostname?: string },
+    SshPasswordPromptError,
+    FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner
+  > {
+    const connectionAlias = connectionAliasFor(target);
+    const inspection = yield* inspectConnectionAlias(target);
+    if (!inspection.ok) {
+      return yield* new SshPasswordPromptError({
+        message: `[${SshOnboardingErrorCode.sshConfigResolveFailed}] Could not resolve SSH config for "${connectionAlias}" before sending a password${inspection.error ? `: ${inspection.error}` : "."}`,
+      });
+    }
+    const expectedHostname = target.hostname.trim().toLowerCase();
+    const resolvedHostname = inspection.target.hostname.trim().toLowerCase();
+    if (
+      expectedHostname.length === 0 ||
+      resolvedHostname.length === 0 ||
+      resolvedHostname !== expectedHostname
+    ) {
+      return yield* new SshPasswordPromptError({
+        message: `[${SshOnboardingErrorCode.targetHostnameDrift}] SSH target "${connectionAlias}" changed and now resolves to ${inspection.target.hostname}, not ${target.hostname}. Re-probe and try again.`,
+      });
+    }
+    const wasProxy = options?.initialUsesSshConfigProxy === true;
+    if (inspection.usesSshConfigProxy !== wasProxy) {
+      return yield* new SshPasswordPromptError({
+        message: `[${SshOnboardingErrorCode.targetHostnameDrift}] SSH target "${connectionAlias}" changed its routing before a password could be sent. Re-probe and try again.`,
+      });
+    }
+    // ProxyJump/ProxyCommand child processes inherit SSH_ASKPASS and the target's password,
+    // so proxied hosts must authenticate with keys instead of T3 injecting a password.
+    if (inspection.usesSshConfigProxy) {
+      return yield* proxyPasswordUnsupportedError(target);
+    }
+    // The real command pins `-o HostName=<ip>`, which can activate `Match host <ip>` blocks
+    // that route through a proxy. Re-check routing with the same pin before releasing a password.
+    const pinnedInspection = yield* inspectConnectionAlias(target, {
+      pinnedHostname: target.hostname,
+    });
+    if (!pinnedInspection.ok) {
+      return yield* new SshPasswordPromptError({
+        message: `[${SshOnboardingErrorCode.sshConfigResolveFailed}] Could not resolve SSH config for "${connectionAlias}" with the pinned hostname before sending a password${pinnedInspection.error ? `: ${pinnedInspection.error}` : "."}`,
+      });
+    }
+    const pinnedResolvedHostname = pinnedInspection.target.hostname.trim().toLowerCase();
+    if (pinnedResolvedHostname.length === 0 || pinnedResolvedHostname !== expectedHostname) {
+      return yield* new SshPasswordPromptError({
+        message: `[${SshOnboardingErrorCode.targetHostnameDrift}] SSH target "${connectionAlias}" changed and now resolves to ${pinnedInspection.target.hostname}, not ${target.hostname}. Re-probe and try again.`,
+      });
+    }
+    if (pinnedInspection.usesSshConfigProxy) {
+      return yield* proxyPasswordUnsupportedError(target);
+    }
+    return options?.passwordOnly === true
+      ? { passwordDestination: target.hostname }
+      : { pinnedHostname: target.hostname };
+  });
+
   const promptForPassword = Effect.fn("ssh/tunnel.promptForPassword")(function* (
     target: DesktopSshEnvironmentTarget,
     attempt: number,
   ): Effect.fn.Return<
     string,
     SshInvalidTargetError | SshPasswordPromptError,
-    SshAuth.SshPasswordPrompt
+    SshEnvironmentEffectContext
   > {
     const promptService = yield* SshAuth.SshPasswordPrompt;
     const hostSpec = yield* buildSshHostSpecEffect(target);
@@ -2855,10 +3014,14 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...sshTargetLogFields(target),
       attempt,
     });
+    const canInstallPublicKey = yield* canInstallPublicKeyFor(target);
     const password = yield* promptService.request({
       attempt,
-      destination: target.alias.trim() || target.hostname.trim(),
+      destination: connectionAliasFor(target),
+      hostname: target.hostname,
       username: target.username,
+      port: target.port,
+      canInstallPublicKey,
       prompt: `Enter the SSH password or verification code for ${hostSpec}.`,
     });
     if (password === null) {
@@ -2877,12 +3040,32 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     return password;
   });
 
+  const tryConfirmHostKey = Effect.fn("ssh/tunnel.tryConfirmHostKey")(function* (
+    target: DesktopSshEnvironmentTarget,
+  ) {
+    const promptOption = yield* Effect.serviceOption(SshAuth.SshHostKeyPrompt);
+    if (Option.isNone(promptOption) || !promptOption.value.isAvailable) {
+      return false;
+    }
+    return yield* promptOption.value.confirm(target);
+  });
+
   const handleSshAuthFailure = Effect.fn("ssh/tunnel.runWithSshAuthAttempt.handleFailure")(
     function* <T>(
       input: SshAuthAttemptInput<T> & {
         readonly error: SshEnvironmentEffectError;
       },
     ): Effect.fn.Return<T, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
+      if (!input.hostKeyPrompted && SshAuth.isSshHostKeyFailure(input.error)) {
+        const accepted = yield* tryConfirmHostKey(input.target);
+        if (accepted) {
+          return yield* runWithSshAuthAttempt({
+            ...input,
+            hostKeyPrompted: true,
+          });
+        }
+        return yield* input.error;
+      }
       if (!SshAuth.isSshAuthFailure(input.error)) {
         return yield* input.error;
       }
@@ -2893,6 +3076,10 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         promptCount: input.promptCount,
         cause: input.error,
       });
+      if (input.initialUsesSshConfigProxy === true) {
+        authSecrets.delete(input.key);
+        return yield* proxyPasswordUnsupportedError(input.target);
+      }
       const promptService = yield* SshAuth.SshPasswordPrompt;
       if (!promptService.isAvailable) {
         return yield* input.error;
@@ -2906,7 +3093,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
 
       const nextPromptCount = input.promptCount + 1;
       const nextAuthSecret = yield* promptForPassword(input.target, nextPromptCount);
-      authSecrets.set(input.key, nextAuthSecret);
       return yield* runWithSshAuthAttempt({
         ...input,
         promptCount: nextPromptCount,
@@ -2919,21 +3105,41 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     input: SshAuthAttemptInput<T>,
   ): Effect.fn.Return<T, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
     const promptService = yield* SshAuth.SshPasswordPrompt;
-    const authOptions =
-      input.authSecret === null
+    const initialUsesSshConfigProxy = input.initialUsesSshConfigProxy === true;
+    let authOptions: SshAuth.SshAuthOptions;
+    if (input.authSecret === null) {
+      authOptions = initialUsesSshConfigProxy
         ? {
-            batchMode: promptService.isAvailable ? ("yes" as const) : ("no" as const),
-            interactiveAuth: !promptService.isAvailable,
+            batchMode: "yes" as const,
+            interactiveAuth: false,
           }
         : {
-            authSecret: input.authSecret,
-            batchMode: "no" as const,
-            interactiveAuth: true,
+            batchMode: promptService.isAvailable ? ("yes" as const) : ("no" as const),
+            interactiveAuth: !promptService.isAvailable,
           };
+    } else {
+      const pin = yield* resolvePasswordPin(input.target, {
+        initialUsesSshConfigProxy,
+        passwordOnly: false,
+      }).pipe(Effect.tapError(() => Effect.sync(() => authSecrets.delete(input.key))));
+      authOptions = {
+        authSecret: input.authSecret,
+        batchMode: "no" as const,
+        interactiveAuth: true,
+        ...pin,
+      };
+    }
 
-    return yield* input
-      .operation(authOptions)
-      .pipe(Effect.catch((error) => handleSshAuthFailure({ ...input, error })));
+    return yield* input.operation(authOptions).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          if (input.authSecret !== null) {
+            cacheAuthSecret(input.key, input.target, initialUsesSshConfigProxy, input.authSecret);
+          }
+        }),
+      ),
+      Effect.catch((error) => handleSshAuthFailure({ ...input, error })),
+    );
   });
 
   const runWithSshAuth = Effect.fn("ssh/tunnel.runWithSshAuth")(function* <T>(
@@ -2941,36 +3147,60 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   ): Effect.fn.Return<T, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
     const password = input.password;
     if (password !== undefined) {
-      return yield* input
-        .operation({
+      const runWithPassword = Effect.fn("ssh/tunnel.runWithPassword")(function* () {
+        const pin = yield* resolvePasswordPin(input.target, {
+          ...(input.initialUsesSshConfigProxy === undefined
+            ? {}
+            : { initialUsesSshConfigProxy: input.initialUsesSshConfigProxy }),
+          passwordOnly: true,
+        }).pipe(Effect.tapError(() => Effect.sync(() => authSecrets.delete(input.key))));
+        return yield* input.operation({
           authSecret: Redacted.value(password.value),
           batchMode: "no",
           interactiveAuth: true,
-          passwordDestination: input.target.hostname,
-        })
-        .pipe(
-          Effect.catchIf(
-            SshAuth.isSshAuthFailure,
-            () =>
-              new SshPasswordPromptError({
-                message:
-                  password.source === "cloud-sandbox"
-                    ? "[ssh_cloud_sandbox_password_rejected]"
-                    : "[ssh_manual_password_rejected]",
-              }),
+          ...pin,
+        });
+      });
+      return yield* runWithPassword().pipe(
+        Effect.catchIf(SshAuth.isSshHostKeyFailure, (error) =>
+          tryConfirmHostKey(input.target).pipe(
+            Effect.flatMap((accepted) => (accepted ? runWithPassword() : Effect.fail(error))),
           ),
-        );
+        ),
+        Effect.catchIf(SshAuth.isSshAuthFailure, () =>
+          Effect.sync(() => {
+            authSecrets.delete(input.key);
+          }).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new SshPasswordPromptError({
+                  message:
+                    password.source === "cloud-sandbox"
+                      ? "[ssh_cloud_sandbox_password_rejected]"
+                      : "[ssh_manual_password_rejected]",
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
     }
+    const cached = readCachedAuthSecret(
+      input.key,
+      input.target,
+      input.initialUsesSshConfigProxy === true,
+    );
     return yield* runWithSshAuthAttempt({
       ...input,
       promptCount: 0,
-      authSecret: authSecrets.get(input.key) ?? null,
+      authSecret: cached?.secret ?? null,
     });
   });
 
   const createTunnelEntry = Effect.fn("ssh/tunnel.ensureTunnelEntry.create")(function* (input: {
     readonly key: string;
     readonly resolvedTarget: DesktopSshEnvironmentTarget;
+    readonly initialUsesSshConfigProxy: boolean;
     readonly runner?: RemoteT3RunnerOptions;
     readonly password?: SshConnectionPassword;
     readonly reportInstallProgress?: ReportInstallProgress;
@@ -2984,6 +3214,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     const remoteLaunch = yield* runWithSshAuth({
       key: input.key,
       target: input.resolvedTarget,
+      initialUsesSshConfigProxy: input.initialUsesSshConfigProxy,
       ...(input.password === undefined ? {} : { password: input.password }),
       operation: (authOptions) =>
         launchOrReuseRemoteServer(
@@ -3014,6 +3245,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     const tunnelEntry = yield* runWithSshAuth({
       key: input.key,
       target: input.resolvedTarget,
+      initialUsesSshConfigProxy: input.initialUsesSshConfigProxy,
       ...(input.password === undefined ? {} : { password: input.password }),
       operation: (authOptions) => {
         const start = (controlPath: string | null) =>
@@ -3078,22 +3310,66 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           localPort: tunnelEntry.localPort,
           remotePort: tunnelEntry.remotePort,
         });
-        const authSecret = authSecrets.get(tunnelEntry.key) ?? null;
-        const launcherId = yield* resolveLauncherId;
-        yield* stopRemoteServer(
-          tunnelEntry.target,
-          authSecret === null
-            ? {
-                batchMode: "yes",
-                interactiveAuth: false,
-              }
-            : {
-                authSecret,
-                batchMode: "no",
-                interactiveAuth: true,
-              },
-          launcherId,
+        // The alias's current config must still point at the same host and port; resolve it
+        // without forcing the tunnel's old (possibly implicit) port before reusing its password.
+        const currentInspection = yield* inspectSshConfigAlias(
+          connectionAliasFor(tunnelEntry.target),
         ).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawnerService),
+          Effect.provideService(FileSystem.FileSystem, fileSystemService),
+          Effect.provideService(Path.Path, pathService),
+          Effect.result,
+        );
+        const currentTargetMatches =
+          Result.isSuccess(currentInspection) &&
+          currentInspection.success.ok &&
+          currentInspection.success.target.hostname.trim().toLowerCase() ===
+            tunnelEntry.target.hostname.trim().toLowerCase() &&
+          (currentInspection.success.target.port ?? 22) === (tunnelEntry.target.port ?? 22);
+        if (!currentTargetMatches) {
+          invalidateStaleAuthSecretsForAlias(normalizedConnectionAliasFor(tunnelEntry.target));
+        }
+        const cachedSecret = currentTargetMatches
+          ? readCachedAuthSecret(
+              tunnelEntry.key,
+              tunnelEntry.target,
+              input.initialUsesSshConfigProxy,
+            )
+          : null;
+        const authSecret = cachedSecret?.secret ?? null;
+        const launcherId = yield* resolveLauncherId;
+        let stopAuth: SshAuth.SshAuthOptions = {
+          batchMode: "yes",
+          interactiveAuth: false,
+        };
+        if (authSecret !== null) {
+          const pinResult = yield* resolvePasswordPin(tunnelEntry.target, {
+            initialUsesSshConfigProxy: input.initialUsesSshConfigProxy,
+            passwordOnly: false,
+          }).pipe(
+            Effect.tapError(() => Effect.sync(() => authSecrets.delete(tunnelEntry.key))),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawnerService),
+            Effect.provideService(Digest.Digest, digestService),
+            Effect.provideService(FileSystem.FileSystem, fileSystemService),
+            Effect.provideService(Path.Path, pathService),
+            Effect.result,
+          );
+          if (Result.isSuccess(pinResult)) {
+            stopAuth = {
+              authSecret,
+              batchMode: "no",
+              interactiveAuth: true,
+              ...pinResult.success,
+            };
+          } else {
+            yield* Effect.logWarning("ssh.environment.tunnel.finalizer.passwordSkipped", {
+              ...sshTargetLogFields(tunnelEntry.target),
+              key: tunnelEntry.key,
+              cause: pinResult.failure,
+            });
+          }
+        }
+        yield* stopRemoteServer(tunnelEntry.target, stopAuth, launcherId).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawnerService),
           Effect.provideService(Digest.Digest, digestService),
           Effect.provideService(FileSystem.FileSystem, fileSystemService),
@@ -3119,6 +3395,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   const ensureTunnelEntry = Effect.fn("ssh/tunnel.ensureTunnelEntry")(function* (
     key: string,
     resolvedTarget: DesktopSshEnvironmentTarget,
+    initialUsesSshConfigProxy: boolean,
     runner?: RemoteT3RunnerOptions,
     password?: SshConnectionPassword,
     reportInstallProgress?: ReportInstallProgress,
@@ -3208,6 +3485,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     return yield* createTunnelEntry({
       key,
       resolvedTarget,
+      initialUsesSshConfigProxy,
       ...(runner === undefined ? {} : { runner }),
       ...(password === undefined ? {} : { password }),
       ...(reportInstallProgress === undefined ? {} : { reportInstallProgress }),
@@ -3223,14 +3501,22 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   });
 
   const resolveTargetWithKey = (target: DesktopSshEnvironmentTarget) =>
-    resolveSshTarget(target.alias || target.hostname).pipe(
-      Effect.map((baseResolved) => {
+    resolveSshTargetWithRouting(target.alias || target.hostname, {
+      username: target.username,
+      port: target.port,
+    }).pipe(
+      Effect.map((resolvedRoute) => {
+        const baseResolved = resolvedRoute.target;
         const resolvedTarget: DesktopSshEnvironmentTarget = {
           ...baseResolved,
           ...(target.username !== null ? { username: target.username } : {}),
           ...(target.port !== null ? { port: target.port } : {}),
         };
-        return { resolvedTarget, key: targetConnectionKey(resolvedTarget) };
+        return {
+          resolvedTarget,
+          key: targetConnectionKey(resolvedTarget),
+          initialUsesSshConfigProxy: resolvedRoute.usesSshConfigProxy,
+        };
       }),
     );
 
@@ -3246,7 +3532,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...sshTargetLogFields(target),
       issuePairingToken: requestOptions?.issuePairingToken === true,
     });
-    const { resolvedTarget, key } = yield* resolveTargetWithKey(target);
+    const { resolvedTarget, key, initialUsesSshConfigProxy } = yield* resolveTargetWithKey(target);
+    invalidateStaleAuthSecretsForAlias(normalizedConnectionAliasFor(resolvedTarget), key);
     yield* Effect.logDebug("ssh.environment.target.resolved", {
       ...sshTargetLogFields(resolvedTarget),
       key,
@@ -3276,6 +3563,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       Effect.gen(function* () {
         // A caller that queued behind the failure must not dial the same dead host again.
         yield* failIfTargetUnreachable(key, retryRequested);
+        readCachedAuthSecret(key, resolvedTarget, initialUsesSshConfigProxy);
         // Resolve the password only after the breaker has had its say, so a blocked call never
         // reads the sandbox credential file or unlocks the keychain.
         const password = yield* (
@@ -3307,6 +3595,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         const entry = yield* ensureTunnelEntry(
           key,
           resolvedTarget,
+          initialUsesSshConfigProxy,
           runner,
           password,
           requestOptions?.reportInstallProgress,
@@ -3330,6 +3619,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           ? yield* runWithSshAuth({
               key,
               target: entry.target,
+              initialUsesSshConfigProxy,
               ...(password === undefined ? {} : { password }),
               operation: (authOptions) =>
                 issueRemotePairingToken(entry.target, authOptions, runner),
@@ -3369,13 +3659,14 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     target: DesktopSshEnvironmentTarget,
   ): Effect.fn.Return<void, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
     yield* Effect.logInfo("ssh.environment.disconnect.start", sshTargetLogFields(target));
-    const { resolvedTarget, key } = yield* resolveTargetWithKey(target);
+    const { resolvedTarget, key, initialUsesSshConfigProxy } = yield* resolveTargetWithKey(target);
     yield* withTargetLock(
       key,
       Effect.gen(function* () {
         // An explicit disconnect is the user giving up on this attempt, so a later reconnect (for
         // example after fixing a VPN) must not inherit the stale unreachable breaker.
         unreachableTargets.delete(key);
+        invalidateStaleAuthSecretsForAlias(normalizedConnectionAliasFor(resolvedTarget));
         const entry = tunnels.get(key) ?? null;
         yield* Effect.logDebug("ssh.environment.disconnect.targetResolved", {
           ...sshTargetLogFields(resolvedTarget),
@@ -3394,6 +3685,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
         yield* runWithSshAuth({
           key,
           target: resolvedTarget,
+          initialUsesSshConfigProxy,
           operation: (authOptions) => stopRemoteServer(resolvedTarget, authOptions, launcherId),
         });
         yield* Effect.logInfo("ssh.environment.disconnect.succeeded", {

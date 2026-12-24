@@ -1,8 +1,10 @@
 import {
+  matchesCloudSandboxCredential,
   parseDesktopCloudSandboxEndpoint,
   type DesktopCloudSandboxConfig,
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -20,6 +22,8 @@ import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 const StoredCredential = Schema.Struct({
   hostname: Schema.NonEmptyString,
   port: Schema.Int,
+  username: Schema.optionalKey(Schema.NonEmptyString),
+  alias: Schema.optionalKey(Schema.NonEmptyString),
   password: Schema.RedactedFromValue(Schema.NonEmptyString),
 });
 const StoredConfigs = Schema.Array(StoredCredential);
@@ -40,8 +44,13 @@ function sameEndpoint(left: DesktopCloudSandboxConfig, right: DesktopCloudSandbo
   return left.hostname === right.hostname && left.port === right.port;
 }
 
-const metadata = (stored: typeof StoredConfigs.Type) =>
-  stored.map(({ hostname, port }) => ({ hostname, port }));
+const metadata = (stored: typeof StoredConfigs.Type): readonly DesktopCloudSandboxConfig[] =>
+  stored.map(({ hostname, port, username, alias }) => ({
+    hostname,
+    port,
+    ...(username !== undefined ? { username } : {}),
+    ...(alias !== undefined ? { alias } : {}),
+  }));
 
 export class DesktopCloudSandbox extends Context.Service<
   DesktopCloudSandbox,
@@ -49,6 +58,9 @@ export class DesktopCloudSandbox extends Context.Service<
     readonly get: Effect.Effect<readonly DesktopCloudSandboxConfig[], CloudSandboxError>;
     readonly save: (input: {
       readonly host: string;
+      readonly port?: number;
+      readonly username?: string | null;
+      readonly alias?: string | null;
       readonly previous?: DesktopCloudSandboxConfig;
       readonly password?: Redacted.Redacted<string>;
     }) => Effect.Effect<readonly DesktopCloudSandboxConfig[], CloudSandboxError>;
@@ -122,7 +134,7 @@ export const make = Effect.fn("desktop.cloudSandbox.make")(function* (
     get: read().pipe(Effect.map(metadata)),
     save: Effect.fn("desktop.cloudSandbox.save")(
       function* (input) {
-        const next = parseDesktopCloudSandboxEndpoint(input.host);
+        const next = parseDesktopCloudSandboxEndpoint(input.host, input.port ?? 22);
         if (next === null)
           return yield* new CloudSandboxError({ message: "Enter a valid SSH host and port." });
         const stored = yield* read();
@@ -134,11 +146,44 @@ export const make = Effect.fn("desktop.cloudSandbox.make")(function* (
             message: "This SSH endpoint is already configured.",
           });
         }
-        const password = input.password ?? (unchanged ? existing?.password : undefined);
+        const nextUsername =
+          input.username === undefined
+            ? unchanged
+              ? existing?.username
+              : undefined
+            : input.username?.trim() || undefined;
+        const normalizedUsername = (value: string | undefined, port: number) =>
+          value?.trim() || (port === 8089 ? "root" : undefined);
+        const retainsPassword =
+          unchanged &&
+          normalizedUsername(existing?.username, next.port) ===
+            normalizedUsername(nextUsername, next.port);
+        if (
+          unchanged &&
+          input.previous !== undefined &&
+          !retainsPassword &&
+          input.password === undefined
+        ) {
+          return yield* new CloudSandboxError({
+            message: "The username changed. Enter a password for this SSH host.",
+          });
+        }
+        const password = input.password ?? (retainsPassword ? existing?.password : undefined);
         if (password === undefined) {
           return yield* new CloudSandboxError({ message: "Enter a password for this SSH host." });
         }
-        const entry = { ...next, password };
+        const nextAlias =
+          input.alias === undefined
+            ? unchanged
+              ? existing?.alias
+              : undefined
+            : input.alias?.trim() || undefined;
+        const entry = {
+          ...next,
+          ...(nextUsername !== undefined ? { username: nextUsername } : {}),
+          ...(nextAlias !== undefined ? { alias: nextAlias } : {}),
+          password,
+        };
         const updated = stored.some((candidate) => sameEndpoint(candidate, previous))
           ? stored.map((candidate) => (sameEndpoint(candidate, previous) ? entry : candidate))
           : [...stored, entry];
@@ -188,7 +233,16 @@ export const make = Effect.fn("desktop.cloudSandbox.make")(function* (
       const stored = yield* read();
       const host = target.hostname.includes(":") ? `[${target.hostname}]` : target.hostname;
       const resolved = parseDesktopCloudSandboxEndpoint(host, target.port ?? 22);
-      return resolved ? stored.find((entry) => sameEndpoint(entry, resolved))?.password : undefined;
+      if (!resolved) return undefined;
+      const systemUsername = yield* HostProcess.Username;
+      const matched = stored.find((entry) =>
+        matchesCloudSandboxCredential(
+          entry,
+          { hostname: resolved.hostname, port: resolved.port, username: target.username },
+          systemUsername,
+        ),
+      );
+      return matched?.password;
     }),
   });
 });

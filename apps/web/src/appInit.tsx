@@ -23,6 +23,7 @@ import {
   retainThreadOverlaysForThread,
 } from "./components/chat/threadOverlayRetention";
 import { resolveWindowTitleThreadStatus } from "./components/Sidebar.logic";
+import { startSshHostKeyPromptQueue } from "./components/desktop/SshHostKeyPromptDialog";
 import { startSshPasswordPromptQueue } from "./components/desktop/SshPasswordPromptDialog";
 import { startKeybindingsUpdateToasts } from "./components/KeybindingsUpdateToast";
 
@@ -360,6 +361,7 @@ export function startAppServices(): AppRouter {
   startMainAppLocationTracking(router);
   startWorkspaceFocus(router);
   startThreadVisitedMigration(appAtomRegistry);
+  startSshHostKeyPromptQueue();
   startSshPasswordPromptQueue();
 
   return router;

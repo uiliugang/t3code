@@ -15,6 +15,16 @@ import {
   DesktopSshEnvironmentEnsureInputSchema,
   DesktopSshEnvironmentEnsureResultSchema,
   DesktopSshEnvironmentTargetSchema,
+  DesktopSshHostKeyPromptResolutionInputSchema,
+  DesktopSshInstallPublicKeyInputSchema,
+  DesktopSshInstallPublicKeyResultSchema,
+  DesktopSshManagedConfigHostSchema,
+  DesktopSshProbeInputSchema,
+  DesktopSshProbeResultSchema,
+  DesktopSshPromoteCloudSandboxInputSchema,
+  DesktopSshTrustHostKeyInputSchema,
+  DesktopSshUpsertConfigInputSchema,
+  DesktopSshUpsertConfigResultSchema,
   type DesktopSshEnvironmentTarget,
   type DesktopSshInstallProgress,
   DesktopSshHttpBaseUrlInputSchema,
@@ -41,6 +51,7 @@ import * as SshOnboardingClaims from "../SshOnboardingClaims.ts";
 import * as DesktopSshEnvironment from "../../ssh/DesktopSshEnvironment.ts";
 import * as DesktopCloudSandbox from "../../ssh/DesktopCloudSandbox.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
+import * as DesktopSshHostKeyPrompts from "../../ssh/DesktopSshHostKeyPrompts.ts";
 import * as DesktopSshPasswordPrompts from "../../ssh/DesktopSshPasswordPrompts.ts";
 
 const DesktopSshEnvironmentRequestOperation = Schema.Literals([
@@ -134,6 +145,76 @@ export const resolveSshHost = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.sshEnvironment.resolveHost")(function* (alias) {
     const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
     return yield* sshEnvironment.resolveHost(alias);
+  }),
+});
+
+export const probeSshTarget = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PROBE_SSH_TARGET_CHANNEL,
+  payload: DesktopSshProbeInputSchema,
+  result: DesktopSshProbeResultSchema,
+  handler: Effect.fn("desktop.ipc.sshEnvironment.probeTarget")(function* (input) {
+    const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+    return yield* sshEnvironment.probeTarget(input);
+  }),
+});
+
+export const trustSshHostKey = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.TRUST_SSH_HOST_KEY_CHANNEL,
+  payload: DesktopSshTrustHostKeyInputSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.sshEnvironment.trustHostKey")(function* (input) {
+    const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+    yield* sshEnvironment.trustHostKey(input);
+  }),
+});
+
+export const installSshPublicKey = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.INSTALL_SSH_PUBLIC_KEY_CHANNEL,
+  payload: DesktopSshInstallPublicKeyInputSchema,
+  result: DesktopSshInstallPublicKeyResultSchema,
+  handler: Effect.fn("desktop.ipc.sshEnvironment.installPublicKey")(function* (input) {
+    const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+    return yield* sshEnvironment.installPublicKey(input);
+  }),
+});
+
+export const listManagedSshConfigHosts = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.LIST_MANAGED_SSH_HOSTS_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.Array(DesktopSshManagedConfigHostSchema),
+  handler: Effect.fn("desktop.ipc.sshEnvironment.listManagedConfigHosts")(function* () {
+    const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+    return yield* sshEnvironment.listManagedConfigHosts();
+  }),
+});
+
+export const upsertSshConfigHost = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.UPSERT_SSH_CONFIG_HOST_CHANNEL,
+  payload: DesktopSshUpsertConfigInputSchema,
+  result: DesktopSshUpsertConfigResultSchema,
+  handler: Effect.fn("desktop.ipc.sshEnvironment.upsertConfigHost")(function* (input) {
+    const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+    return yield* sshEnvironment.upsertConfigHost(input);
+  }),
+});
+
+export const removeSshConfigHost = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.REMOVE_SSH_CONFIG_HOST_CHANNEL,
+  payload: Schema.String,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.sshEnvironment.removeConfigHost")(function* (alias) {
+    const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+    yield* sshEnvironment.removeConfigHost(alias);
+  }),
+});
+
+export const promoteCloudSandboxHost = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PROMOTE_CLOUD_SANDBOX_HOST_CHANNEL,
+  payload: DesktopSshPromoteCloudSandboxInputSchema,
+  result: DesktopSshInstallPublicKeyResultSchema,
+  handler: Effect.fn("desktop.ipc.sshEnvironment.promoteCloudSandboxHost")(function* (input) {
+    const sshEnvironment = yield* DesktopSshEnvironment.DesktopSshEnvironment;
+    return yield* sshEnvironment.promoteCloudSandboxHost(input);
   }),
 });
 
@@ -339,8 +420,26 @@ export const resolveSshPasswordPrompt = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.sshEnvironment.resolvePasswordPrompt")(function* ({
     requestId,
     password,
+    installPublicKey,
   }) {
     const prompts = yield* DesktopSshPasswordPrompts.DesktopSshPasswordPrompts;
-    yield* prompts.resolve({ requestId, password });
+    yield* prompts.resolve({
+      requestId,
+      password,
+      ...(installPublicKey === undefined ? {} : { installPublicKey }),
+    });
+  }),
+});
+
+export const resolveSshHostKeyPrompt = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.RESOLVE_SSH_HOST_KEY_PROMPT_CHANNEL,
+  payload: DesktopSshHostKeyPromptResolutionInputSchema,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.sshEnvironment.resolveHostKeyPrompt")(function* ({
+    requestId,
+    accept,
+  }) {
+    const prompts = yield* DesktopSshHostKeyPrompts.DesktopSshHostKeyPrompts;
+    yield* prompts.resolve({ requestId, accept });
   }),
 });
