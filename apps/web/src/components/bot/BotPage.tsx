@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { resolveBotEnvironmentSwitcherStatus } from "@t3tools/client-runtime/bot";
 import {
   BOT_SUPERVISION_VIEWS,
@@ -12,13 +13,16 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   botLaneTargetThreadId,
+  botLaneThreadIdFor,
   DEFAULT_BOT_ICON,
   effectiveBotName,
   type BotRouterOverviewSnapshot,
   type BotSupervisionLaneSummary,
   type EnvironmentId,
+  type OrchestrationV2ThreadFamily,
   type ServerSettings,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -35,6 +39,7 @@ import {
   takeBotHandoff,
 } from "../../lib/botHandoff";
 import { prepareBotLedgerSearchPatch } from "../../lib/botLedgerRoute";
+import { resolveBotRouteLaneTarget } from "../../lib/botThreadRoute";
 import { listBotTargets, resolveBotTarget } from "../../lib/bot";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { cn } from "../../lib/utils";
@@ -47,6 +52,7 @@ import {
 } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useThreadPopout } from "../../threadPopoutStore";
 import ChatView, { type BotDetailsPanelControls } from "../ChatView";
@@ -76,6 +82,13 @@ import {
 import { BotWatchdogPanel } from "./BotWatchdogPanel";
 import { BOT_TOPBAR_ROW_CLASS } from "./botTopbar";
 import { useBotInboxActions, type BotInboxActions } from "./useBotInboxActions";
+
+const SETTLED_LANE_FAMILY_ATOM = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily>>(
+  AsyncResult.success({ snapshotSequence: 0, threads: [] }),
+).pipe(Atom.withLabel("web-bot-lane-family:settled"));
+const UNMOUNTED_LANE_FAMILY_ATOM = Atom.make(false).pipe(
+  Atom.withLabel("web-bot-lane-family:unmounted"),
+);
 
 export function BotPage() {
   const gt = useGT();
@@ -216,6 +229,53 @@ function BotEnvironmentSession({
   });
   // `lane` may arrive already scoped (`bot:lane:<id>`) from a deep link; normalize before matching.
   const normalizedLane = lane !== null ? (botLaneTargetThreadId(lane) ?? lane) : null;
+  const requestedLaneThreadRef =
+    view === "lanes" && normalizedLane !== null
+      ? scopeThreadRef(environmentId, botLaneThreadIdFor(normalizedLane))
+      : null;
+  const requestedLaneShell = useQuietThreadShell(requestedLaneThreadRef);
+  const requestedLanePoppedOut = useThreadPopout(requestedLaneThreadRef) !== undefined;
+  const matchedLane =
+    normalizedLane !== null
+      ? lanes.find((candidate) => String(candidate.targetThreadId) === String(normalizedLane))
+      : undefined;
+  const laneInList = matchedLane !== undefined;
+  // Hold an off-shell supervision lane in the thread family registry while this view stays on it,
+  // matching BotRouterView for the main Bot thread. Read mount state even while `requestedLaneShell`
+  // is populated by a departing `ThreadRouteView` so handoff keeps the family continuously mounted.
+  const trackLaneFamilyMount =
+    requestedLaneThreadRef !== null && !requestedLanePoppedOut && matchedLane?.laneExists !== false;
+  const needsLaneFamilyLoad = trackLaneFamilyMount && requestedLaneShell === null;
+  const requestedLaneFamilyMounted = useAtomValue(
+    trackLaneFamilyMount
+      ? threadFamilies.isMountedAtom(
+          requestedLaneThreadRef.environmentId,
+          requestedLaneThreadRef.threadId,
+        )
+      : UNMOUNTED_LANE_FAMILY_ATOM,
+  );
+  useOpenThreadFamily(
+    requestedLaneThreadRef,
+    needsLaneFamilyLoad || (trackLaneFamilyMount && requestedLaneFamilyMounted),
+  );
+  const requestedLaneFamilyStatus = useAtomValue(
+    needsLaneFamilyLoad && !laneInList
+      ? threadFamilies.familyAtom(
+          requestedLaneThreadRef.environmentId,
+          requestedLaneThreadRef.threadId,
+        )
+      : SETTLED_LANE_FAMILY_ATOM,
+    threadFamilyRead,
+  );
+  const requestedLaneExists =
+    requestedLanePoppedOut ||
+    (requestedLaneShell !== null &&
+      requestedLaneShell.deletedAt == null &&
+      requestedLaneShell.archivedAt === null);
+  const requestedLanePending =
+    needsLaneFamilyLoad &&
+    !laneInList &&
+    (!requestedLaneFamilyMounted || requestedLaneFamilyStatus === "pending");
 
   const go = (next: { view: BotSupervisionView; lane?: ThreadId | null }) => {
     void navigate({
@@ -237,17 +297,13 @@ function BotEnvironmentSession({
     });
   };
 
-  const laneInList =
-    normalizedLane !== null &&
-    lanes.some((candidate) => String(candidate.targetThreadId) === String(normalizedLane));
-  // Keep a requested lane while the overview is still loading; afterward drop a lane that no longer
-  // exists (unsupervised or deleted) instead of rendering a lane that can only fail to start.
-  const routeLaneTarget =
-    reconciledOverview === null
-      ? normalizedLane
-      : laneInList
-        ? normalizedLane
-        : (lanes[0]?.targetThreadId ?? null);
+  const routeLaneTarget = resolveBotRouteLaneTarget({
+    normalizedLane,
+    overviewLoaded: reconciledOverview !== null,
+    lanes,
+    requestedLaneExists,
+    requestedLanePending,
+  });
 
   if (view === "ledger") {
     return (
@@ -275,6 +331,15 @@ function BotEnvironmentSession({
   }
 
   if (view === "lanes" && routeLaneTarget !== null) {
+    if (requestedLanePending && routeLaneTarget === normalizedLane) {
+      return (
+        <BotWorkspaceShell>
+          <div className="flex flex-1 items-center justify-center">
+            <Spinner />
+          </div>
+        </BotWorkspaceShell>
+      );
+    }
     return (
       <BotWorkspaceShell>
         <BotLaneView

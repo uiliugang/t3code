@@ -112,6 +112,7 @@ import {
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
+  botLaneTargetThreadId,
   effectiveBotName,
   missingWorkspacePath,
   sideChatContextThreadId,
@@ -5009,7 +5010,13 @@ export default function ChatView(props: ChatViewProps) {
                                 routeKind={routeKind}
                                 routeThreadRef={routeThreadRef}
                                 draftId={draftId}
-                                hideBotBadge={embedded || botPage}
+                                hideBotBadge={
+                                  embedded ||
+                                  botPage ||
+                                  isActiveBot ||
+                                  (activeThread !== undefined &&
+                                    botLaneTargetThreadId(activeThread.id) !== null)
+                                }
                                 botComposerAccessory={effectiveBotComposerAccessory}
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
