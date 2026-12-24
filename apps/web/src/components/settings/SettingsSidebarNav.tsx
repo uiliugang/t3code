@@ -30,6 +30,7 @@ import {
   Settings2Icon,
   ShieldCheckIcon,
   SmartphoneIcon,
+  TagIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -97,6 +98,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/chat": MessageSquareTextIcon,
   "/settings/diffs": FileDiffIcon,
   "/settings/projects": PanelsTopLeftIcon,
+  "/settings/tags": TagIcon,
   "/settings/requirements": ClipboardListIcon,
   "/settings/keybindings": KeyboardIcon,
   "/settings/providers": BotIcon,

@@ -73,6 +73,15 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentShell } from "../../state/shell";
 import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { settingsScopeEnvironmentLabels } from "./settingsScopeAxis";
+import { CheckIcon } from "lucide-react";
+import { isMultiRootProject } from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { projectIconSwatchClassName } from "../../projectIconColors";
+import { resolveProjectRepositoryKey, useMergedTagRegistry, useTagActions } from "../../state/tags";
+import { cn } from "~/lib/utils";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TooltipPath } from "../ui/tooltip";
 
@@ -376,6 +385,17 @@ function ProjectDetail({
   };
 
   const hasMultipleCheckouts = group.memberProjects.length > 1;
+  const tagRegistry = useMergedTagRegistry();
+  const { setRepositoryTags } = useTagActions();
+  const primarySingleRepoMember = group.memberProjects.find(
+    (member) => !member.isScratch && !isMultiRootProject(member),
+  );
+  const singleRepoKey = primarySingleRepoMember
+    ? resolveProjectRepositoryKey(primarySingleRepoMember)
+    : null;
+  const boundTagIds = new Set(
+    singleRepoKey !== null ? (tagRegistry.tagIdsByRepositoryKey.get(singleRepoKey) ?? []) : [],
+  );
   const canResetScratchTitle =
     group.memberProjects.every((member) => member.isScratch) &&
     group.memberProjects.some((member) => member.title !== SCRATCH_PROJECT_TITLE);
@@ -591,6 +611,67 @@ function ProjectDetail({
           </div>
         ) : null}
         <SettingsSection id="project-overview" title={t("Project")} hideTitle>
+          {singleRepoKey !== null ? (
+            <SettingsRow
+              title={gt`Tags`}
+              description={gt`Assign tags to group this repository across all connected environments.`}
+              control={
+                tagRegistry.tags.length === 0 ? (
+                  <span className="text-xs text-muted-foreground">{gt`No tags yet`}</span>
+                ) : (
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    {tagRegistry.tags.map((tag) => {
+                      const active = boundTagIds.has(tag.id);
+                      return (
+                        <Button
+                          key={tag.id}
+                          type="button"
+                          size="xs"
+                          variant={active ? "secondary" : "outline"}
+                          aria-pressed={active}
+                          onClick={() => {
+                            const current =
+                              tagRegistry.tagIdsByRepositoryKey.get(singleRepoKey) ?? [];
+                            const next = active
+                              ? current.filter((id) => id !== tag.id)
+                              : [...current, tag.id];
+                            void setRepositoryTags({
+                              repositoryKey: singleRepoKey,
+                              tagIds: next,
+                            }).then((result) => {
+                              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                                toastManager.add(
+                                  stackedThreadToast({
+                                    type: "error",
+                                    title: gt`Failed to update repository tags`,
+                                    description:
+                                      thrownErrorMessage(
+                                        squashAtomCommandFailure(result),
+                                        resolveMessage,
+                                      ) ?? undefined,
+                                  }),
+                                );
+                              }
+                            });
+                          }}
+                        >
+                          <span
+                            aria-hidden
+                            className={cn(
+                              "size-2 shrink-0 rounded-full",
+                              projectIconSwatchClassName(tag.color),
+                            )}
+                          />
+                          <span>#{tag.name}</span>
+                          {active ? <CheckIcon className="size-3 shrink-0" aria-hidden /> : null}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                )
+              }
+            />
+          ) : null}
           {!canEditGroup ? (
             <p className="px-3 py-2 text-sm text-muted-foreground sm:px-4">
               {group.memberProjects.length > 1

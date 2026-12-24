@@ -257,6 +257,7 @@ export function SettingsScopeSentence({
 
   const hasProjectOverride =
     pathname !== "/settings/projects" &&
+    pathname !== "/settings/tags" &&
     (scope.scope.kind === "project" || scope.scope.kind === "checkout");
   return (
     <div className={containerClassName}>

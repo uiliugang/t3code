@@ -94,6 +94,7 @@ import {
 } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { applyDraftBotSupervision } from "../../lib/botSupervisionUpdates";
+import { applyDraftScratchTags } from "../../lib/draftScratchTags";
 import {
   beginBackgroundDraftSubmissionByRef,
   clearBackgroundDraftSubmissionByRef,
@@ -1697,6 +1698,10 @@ export function useComposerSend(input: ComposerSendInput) {
       isLocalDraftThread && draftId !== null
         ? useComposerDraftStore.getState().getDraftSession(draftId)?.botSupervision
         : undefined;
+    const draftInitialScratchTagIds =
+      isLocalDraftThread && draftId !== null
+        ? useComposerDraftStore.getState().getDraftSession(draftId)?.initialScratchTagIds
+        : undefined;
     const sentDraftThreadRef = isLocalDraftThread
       ? scopeThreadRef(environmentId, threadIdForSend)
       : null;
@@ -1930,6 +1935,33 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (
+          isLocalDraftThread &&
+          targetProject.isScratch &&
+          draftInitialScratchTagIds !== undefined &&
+          draftInitialScratchTagIds.length > 0
+        ) {
+          void applyDraftScratchTags(
+            environmentId,
+            threadIdForSend,
+            draftInitialScratchTagIds,
+          ).then((tagResult) => {
+            if (
+              tagResult !== null &&
+              tagResult._tag === "Failure" &&
+              !isAtomCommandInterrupted(tagResult)
+            ) {
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title: m(msg("Failed to apply tags to scratch thread")),
+                  description:
+                    thrownErrorMessage(squashAtomCommandFailure(tagResult), m) ?? undefined,
+                }),
+              );
+            }
+          });
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

@@ -38,6 +38,7 @@ import { useSearchQueryHistoryStore } from "../../searchQueryHistoryStore";
 
 export interface SidebarThreadHeaderProps {
   projectScope: ReactNode;
+  viewOptions?: ReactNode;
   activeProjectScopeLabel?: string | null | undefined;
   onClearProjectScope?: (() => void) | undefined;
   onNewThread: (event: ReactMouseEvent) => void;
@@ -56,6 +57,7 @@ export interface SidebarThreadHeaderProps {
 
 export function SidebarThreadHeader({
   projectScope,
+  viewOptions,
   activeProjectScopeLabel,
   onClearProjectScope,
   onNewThread,
@@ -90,6 +92,7 @@ export function SidebarThreadHeader({
     <div className="flex flex-col gap-1">
       <div className="isolate flex min-w-0 items-center gap-1">
         {!expanded ? <div className="min-w-0 flex-1">{projectScope}</div> : null}
+        {!expanded && viewOptions ? viewOptions : null}
         {!expanded ? (
           <SidebarHeaderIconButton
             label={t("Search threads")}

@@ -38,7 +38,9 @@ import {
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ProjectIconColor,
   type ScopedThreadRef,
+  type TagId,
 } from "@t3tools/contracts";
 
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -141,6 +143,7 @@ import {
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import { projectIconSwatchClassName } from "../../projectIconColors";
 import { ProjectLabel } from "../ProjectLabel";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -632,6 +635,12 @@ export function SortableThreadRow(
         ? SIDEBAR_SORTABLE_DRAG_DISABLED
         : SIDEBAR_SORTABLE_DRAG_ENABLED,
     animateLayoutChanges: animateSidebarLayoutChanges,
+    data: {
+      kind: "sidebar-thread-row",
+      threadKey: scopedThreadKey(scopeThreadRef(rowProps.thread.environmentId, rowProps.thread.id)),
+      sourceTagId: rowProps.sourceTagId ?? null,
+      isScratch: rowProps.isScratch ?? false,
+    },
   });
   // dnd-kit memoizes each field but not the bag, so the memoized row would
   // rerender on every shell update without this.
@@ -935,6 +944,20 @@ type SidebarThreadRowProps = {
   onUnpin: (threadRef: ScopedThreadRef) => void;
   onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
+  /** Optional display-occurrence key for multi-homed rows (`data-sidebar-row`, focus). */
+  rowKey?: string | undefined;
+  /** Tag group containing this row occurrence (`null` for No project or non-tag sections). */
+  sourceTagId?: TagId | null | undefined;
+  /** True when this thread has 0 bound repositories (eligible for scratch tag editing/drops). */
+  isScratch?: boolean | undefined;
+  /** Additional tags shown as subtle inline labels under single-home membership mode. */
+  secondaryTags?:
+    | ReadonlyArray<{
+        readonly id: TagId;
+        readonly name: string;
+        readonly color: ProjectIconColor;
+      }>
+    | undefined;
   /** A sample row in the layout editor: no live git, pull request or issue lookups, no hover card. */
   preview?: boolean | undefined;
 };
@@ -1830,6 +1853,26 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const topTokens = tokensFor("top").filter((token) => token !== slotTime);
   // The pin sits after a leading project icon, where it sat before the line could be arranged.
   const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
+  const secondaryTagBadges =
+    props.secondaryTags && props.secondaryTags.length > 0 ? (
+      <span
+        data-testid="sidebar-row-secondary-tags"
+        className="inline-flex min-w-0 shrink items-center gap-1 overflow-hidden"
+      >
+        {props.secondaryTags.map((tag) => (
+          <span
+            key={tag.id}
+            className="inline-flex shrink-0 items-center gap-1 rounded bg-sidebar-row-hover px-1 py-px text-2xs text-sidebar-muted-foreground"
+          >
+            <span
+              aria-hidden
+              className={cn("size-1.5 rounded-full", projectIconSwatchClassName(tag.color))}
+            />
+            #{tag.name}
+          </span>
+        ))}
+      </span>
+    ) : null;
   const metaLine = bottomFolds ? null : (
     <div
       className={cn(
@@ -1843,6 +1886,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
     >
       {renderLine("bottom", tokensFor("bottom"))}
+      {secondaryTagBadges}
     </div>
   );
   const titleLineItems = renderLine("middle", tokensFor("middle"));
@@ -1940,7 +1984,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ref={rowRef}
                 role={isRenaming ? undefined : "button"}
                 tabIndex={isRenaming ? undefined : 0}
-                data-sidebar-row={threadKey}
+                data-sidebar-row={props.rowKey ?? threadKey}
                 data-sidebar-parent={props.navigationParent}
                 aria-label={accessibility.label}
                 aria-current={accessibility.current}
@@ -2005,6 +2049,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {hostPressureIcon}
               {multiline || !shows("terminals") ? null : terminalStatusIcon}
               {multiline || !shows("issues") ? null : issueBadge}
+              {multiline ? null : secondaryTagBadges}
               {isRegeneratingTitle ? (
                 <span role="status" className="sr-only">
                   <T>Regenerating title</T>
@@ -2250,7 +2295,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               ref={rowRef}
               role={isRenaming ? undefined : "button"}
               tabIndex={isRenaming ? undefined : 0}
-              data-sidebar-row={threadKey}
+              data-sidebar-row={props.rowKey ?? threadKey}
               data-sidebar-parent={props.navigationParent}
               aria-label={accessibility.label}
               aria-current={accessibility.current}

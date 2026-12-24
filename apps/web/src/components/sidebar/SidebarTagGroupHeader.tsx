@@ -1,0 +1,205 @@
+import { useDroppable } from "@dnd-kit/core";
+import type {
+  SidebarGroupDot,
+  SidebarGroupKind,
+} from "@t3tools/client-runtime/state/sidebar-tag-projection";
+import type { ContextMenuSource, TagEntity, TagId } from "@t3tools/contracts";
+import { ChevronDownIcon, FolderIcon, PinIcon, PlusIcon } from "lucide-react";
+import { msg, useGT, useMessages, type Msg } from "gt-react";
+import { memo } from "react";
+
+import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
+import { contextMenuSourceOf } from "../../contextMenuSource";
+import { projectIconSwatchClassName } from "../../projectIconColors";
+import { Button } from "../ui/button";
+
+export const TAG_GROUP_DROP_PREFIX = "tag-group-drop:";
+
+export function tagGroupDroppableId(groupKey: string): string {
+  return `${TAG_GROUP_DROP_PREFIX}${groupKey}`;
+}
+
+export function tagGroupRowId(groupKey: string): string {
+  return `group:${groupKey}`;
+}
+
+const GROUP_DOT_CLASS_NAME: Record<SidebarGroupDot, string> = {
+  attention: "bg-warning",
+  failed: "bg-error",
+  unread: "bg-success",
+  working: "bg-info",
+};
+
+const GROUP_DOT_LABEL: Record<SidebarGroupDot, string | Msg> = {
+  attention: msg({ context: "sidebar group status, read after its name" })`, needs you`,
+  failed: msg({ context: "sidebar group status, read after its name" })`, failed`,
+  unread: msg({ context: "sidebar group status, read after its name" })`, unread`,
+  working: msg({ context: "sidebar group status, read after its name" })`, working`,
+};
+
+export interface SidebarTagGroupHeaderProps {
+  readonly groupKey: string;
+  readonly kind: SidebarGroupKind;
+  readonly tagId: TagId | null;
+  readonly tag: TagEntity | null;
+  readonly repositoryKey: string | null;
+  readonly label: string;
+  readonly pinned: boolean;
+  readonly collapsed: boolean;
+  readonly totalCount: number;
+  readonly dot: SidebarGroupDot | null;
+  readonly isDropActive?: boolean;
+  readonly onToggle: (groupKey: string) => void;
+  readonly onNewThread?: (tagId: TagId | null, repositoryKey: string | null) => void;
+  readonly onContextMenu?: (
+    target: { readonly kind: SidebarGroupKind; readonly tag: TagEntity | null },
+    position: { x: number; y: number },
+    source: ContextMenuSource,
+  ) => void;
+}
+
+export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
+  groupKey,
+  kind,
+  tagId,
+  tag,
+  repositoryKey,
+  label,
+  pinned,
+  collapsed,
+  totalCount,
+  dot,
+  isDropActive,
+  onToggle,
+  onNewThread,
+  onContextMenu,
+}: SidebarTagGroupHeaderProps) {
+  const gt = useGT();
+  const m = useMessages();
+  const canAcceptTagDrop = kind === "tag" || kind === "scratch";
+  const { setNodeRef, isOver } = useDroppable({
+    id: tagGroupDroppableId(groupKey),
+    disabled: !canAcceptTagDrop,
+    data: { kind: "tag-group-drop", groupKey, tagId, groupKind: kind },
+  });
+
+  const rowId = tagGroupRowId(groupKey);
+  const showDropHighlight = canAcceptTagDrop && (isDropActive || isOver);
+  const isTag = kind === "tag" && tag !== null;
+  const isScratch = kind === "scratch";
+  const dotClass = dot ? GROUP_DOT_CLASS_NAME[dot] : null;
+  const dotLabel = dot ? m(GROUP_DOT_LABEL[dot]) : null;
+  const canCreate = kind === "tag" || kind === "repository" || kind === "untagged_repository";
+
+  return (
+    <li
+      ref={setNodeRef}
+      data-testid="sidebar-tag-group-header"
+      data-tag-group-key={groupKey}
+      data-tag-id={tagId ?? undefined}
+      data-group-kind={kind}
+      className="group/tag-group relative mt-2 list-none first:mt-0"
+    >
+      <div
+        className={cn(
+          "flex h-8 w-full items-center gap-1 rounded-(--control-radius) pe-1",
+          showDropHighlight && "bg-sidebar-row-hover ring-1 ring-inset ring-primary/70",
+        )}
+      >
+        <button
+          type="button"
+          data-sidebar-row={rowId}
+          aria-expanded={!collapsed}
+          onClick={() => onToggle(groupKey)}
+          onContextMenu={
+            onContextMenu && isTag
+              ? (event) => {
+                  event.preventDefault();
+                  onContextMenu(
+                    { kind, tag },
+                    { x: event.clientX, y: event.clientY },
+                    contextMenuSourceOf(event),
+                  );
+                }
+              : undefined
+          }
+          className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          {isTag ? (
+            <span
+              aria-hidden
+              className={cn(
+                "size-2.5 shrink-0 rounded-full",
+                projectIconSwatchClassName(tag.color),
+              )}
+            />
+          ) : (
+            <FolderIcon
+              aria-hidden
+              className={cn(
+                "size-3.5 shrink-0",
+                isScratch ? "text-sidebar-muted-foreground/70" : "text-(--sidebar-icon-color)",
+              )}
+            />
+          )}
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-sm font-medium",
+              isScratch ? "text-sidebar-muted-foreground" : "text-sidebar-foreground/90",
+            )}
+            data-privacy={isScratch || isTag ? undefined : "project"}
+            dir={textDirection(label)}
+          >
+            {isTag ? `#${label}` : label}
+          </span>
+          {pinned ? (
+            <PinIcon
+              aria-label={gt`Pinned tag`}
+              className="size-3 shrink-0 text-sidebar-muted-foreground/70"
+            />
+          ) : null}
+          {dotClass ? (
+            <span
+              data-testid="sidebar-tag-group-dot"
+              data-dot-kind={dot}
+              className={cn("size-2 shrink-0 rounded-full", dotClass)}
+              aria-label={dotLabel ?? undefined}
+            />
+          ) : null}
+          <span
+            data-testid="sidebar-tag-group-count"
+            className="shrink-0 text-xs tabular-nums text-sidebar-muted-foreground/80"
+          >
+            {totalCount}
+          </span>
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3.5 shrink-0 text-sidebar-muted-foreground/70 transition-transform duration-150 motion-reduce:transition-none",
+              collapsed && "-rotate-90",
+            )}
+          />
+        </button>
+        {canCreate && onNewThread ? (
+          <span className="shrink-0 opacity-0 transition-opacity group-hover/tag-group:opacity-100 focus-within:opacity-100">
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost-muted"
+              aria-label={
+                isTag ? gt`New thread in #${{ name: label }}` : gt`New thread in ${{ name: label }}`
+              }
+              onClick={(event) => {
+                event.stopPropagation();
+                onNewThread(tagId, repositoryKey);
+              }}
+            >
+              <PlusIcon className="size-3.5" />
+            </Button>
+          </span>
+        ) : null}
+      </div>
+    </li>
+  );
+});

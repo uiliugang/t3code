@@ -7,6 +7,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type ProjectId,
   type ScopedProjectRef,
+  type TagId,
   type T3ProjectFile,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -81,6 +82,7 @@ interface NewThreadWorkspaceOptions {
   startFromOrigin?: boolean;
   selectedProjectIds?: readonly ProjectId[] | null;
   groupTitle?: string | null;
+  initialScratchTagIds?: readonly TagId[] | null;
   workspaceExplicit?: boolean;
 }
 
@@ -94,6 +96,9 @@ function pickExplicitWorkspaceOptions(options: NewThreadWorkspaceOptions | undef
       ? { selectedProjectIds: options.selectedProjectIds }
       : {}),
     ...(options?.groupTitle !== undefined ? { groupTitle: options.groupTitle } : {}),
+    ...(options?.initialScratchTagIds !== undefined
+      ? { initialScratchTagIds: options.initialScratchTagIds }
+      : {}),
     ...(options?.workspaceExplicit ||
     options?.envMode !== undefined ||
     options?.startFromOrigin !== undefined
@@ -125,6 +130,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       logicalProjectKey?: string;
       selectedProjectIds?: readonly ProjectId[] | null;
       groupTitle?: string | null;
+      initialScratchTagIds?: readonly TagId[] | null;
       replace?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
@@ -291,6 +297,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const hasStartFromOriginOption = options?.startFromOrigin !== undefined;
     const hasSelectedProjectIdsOption = options?.selectedProjectIds !== undefined;
     const hasGroupTitleOption = options?.groupTitle !== undefined;
+    const hasInitialScratchTagIdsOption = options?.initialScratchTagIds !== undefined;
     const storedDraftThread = getDraftSessionByLogicalProjectKey(logicalProjectKey);
     const storedDraftThreadRef = storedDraftThread
       ? scopeThreadRef(storedDraftThread.environmentId, storedDraftThread.threadId)
@@ -325,7 +332,8 @@ export function createNewThreadHandler(router: AnyRouter) {
           hasEnvModeOption ||
           hasStartFromOriginOption ||
           hasSelectedProjectIdsOption ||
-          hasGroupTitleOption;
+          hasGroupTitleOption ||
+          hasInitialScratchTagIdsOption;
         let workspaceContext: NewThreadWorkspaceOptions | null = null;
         let applyProjectFile: ((draftId: DraftId) => void) | null = null;
         if (hasExplicitWorkspaceOption) {
@@ -409,7 +417,8 @@ export function createNewThreadHandler(router: AnyRouter) {
         hasEnvModeOption ||
         hasStartFromOriginOption ||
         hasSelectedProjectIdsOption ||
-        hasGroupTitleOption
+        hasGroupTitleOption ||
+        hasInitialScratchTagIdsOption
       ) {
         setDraftThreadContext(currentRouteTarget.draftId, pickExplicitWorkspaceOptions(options));
       }
@@ -444,6 +453,9 @@ export function createNewThreadHandler(router: AnyRouter) {
           ? { selectedProjectIds: options.selectedProjectIds }
           : {}),
         ...(options?.groupTitle !== undefined ? { groupTitle: options.groupTitle } : {}),
+        ...(options?.initialScratchTagIds !== undefined
+          ? { initialScratchTagIds: options.initialScratchTagIds }
+          : {}),
         ...(options?.workspaceExplicit ||
         options?.envMode !== undefined ||
         options?.startFromOrigin !== undefined

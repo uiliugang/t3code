@@ -20,6 +20,7 @@ import type { ResolvedSettingsScope } from "./settingsScope";
 
 export type SettingsPath =
   | "/settings/projects"
+  | "/settings/tags"
   | "/settings/requirements"
   | "/settings/general"
   | "/settings/diagnostics"
@@ -111,6 +112,7 @@ export interface SettingsSearchAvailability {
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diagnostics": msg("Diagnostics"),
   "/settings/projects": msg("Projects"),
+  "/settings/tags": msg("Tags & repositories"),
   "/settings/requirements": "Issue management",
   "/settings/general": msg("General"),
   "/settings/appearance": msg("Appearance"),
@@ -183,6 +185,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Code"),
     paths: [
       "/settings/projects",
+      "/settings/tags",
       "/settings/requirements",
       "/settings/source-control",
       "/settings/diffs",
@@ -2084,6 +2087,7 @@ const SEARCH_ITEMS_BY_ID = new Map(SETTINGS_SEARCH_ITEMS.map((item) => [item.id,
 const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScope | null>> = {
   "/settings/diagnostics": "environment",
   "/settings/projects": "project",
+  "/settings/tags": null,
   "/settings/requirements": "environment",
   "/settings/general": null,
   "/settings/voice": null,
