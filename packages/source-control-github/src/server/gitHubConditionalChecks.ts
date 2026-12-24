@@ -28,7 +28,14 @@ const decodeHead = Schema.decodeUnknownEffect(Schema.fromJsonString(HeadSchema))
 class ChecksUnavailable extends Schema.TaggedError<
   ChecksUnavailable,
   { readonly brand: unique symbol }
->()("ChecksUnavailable", {}) {}
+>()("ChecksUnavailable", {
+  unsupported: Schema.Boolean,
+}) {}
+
+class HeadStopped extends Schema.TaggedError<HeadStopped, { readonly brand: unique symbol }>()(
+  "HeadStopped",
+  {},
+) {}
 
 const WorkflowRunSchema = Schema.Struct({
   pull_requests: Schema.optional(Schema.Array(Schema.Struct({ number: Schema.Int }))),
@@ -122,10 +129,28 @@ export const makeChecksRevalidator = Effect.gen(function* () {
               operation: "revalidateChecks",
               status,
             });
+          type EndpointFetch =
+            | { readonly _tag: "unavailable"; readonly unsupported: boolean }
+            | { readonly _tag: "notModified"; readonly next: boolean }
+            | {
+                readonly _tag: "updated";
+                readonly validatorKey: string;
+                readonly validator: Validator;
+                readonly head?: typeof HeadSchema.Type;
+              };
+          type RevalidateEndpointsResult =
+            | {
+                readonly available: true;
+                readonly changed: boolean;
+                readonly updates: ReadonlyMap<string, Validator>;
+                readonly runPages: ReadonlyArray<string>;
+              }
+            | { readonly available: false; readonly unsupported: boolean };
+
           const get = Effect.fn("gitHubConditionalChecks.get")(function* (
             endpoint: string,
             kind?: "head" | "runs",
-          ) {
+          ): Effect.fn.Return<EndpointFetch, GitHubPullRequestApiError> {
             const validatorKey = endpoint.toLowerCase();
             const previous = entry.validators.get(validatorKey);
             const response = yield* withPin(
@@ -136,84 +161,174 @@ export const makeChecksRevalidator = Effect.gen(function* () {
                 ...(previous?.etag ? { ifNoneMatch: previous.etag } : {}),
               }),
             ).pipe(
+              Effect.map((ok) => ({ _tag: "ok" as const, response: ok })),
               Effect.catchTags({
                 GitHubApiNotFoundError: () =>
-                  Effect.sync(() => {
-                    entry.supported = false;
-                    return null;
-                  }),
+                  Effect.succeed({ _tag: "unavailable" as const, unsupported: true }),
                 GitHubApiResponseError: (error) =>
-                  Effect.sync(() => {
-                    entry.supported &&= !UNSUPPORTED_STATUSES.has(error.status);
-                    return null;
+                  Effect.succeed({
+                    _tag: "unavailable" as const,
+                    unsupported: UNSUPPORTED_STATUSES.has(error.status),
                   }),
               }),
             );
-            if (response === null) {
-              entry.value = null;
-              return null;
+            if (response._tag === "unavailable") {
+              return response;
             }
-            if (response.status === 304 && previous) return previous.next;
-            if (response.status !== 200 || response.truncated) {
-              return yield* fail(response.status);
+            const rest = response.response;
+            if (rest.status === 304 && previous) {
+              return { _tag: "notModified", next: previous.next };
             }
-            entry.value = null;
-            if (kind === "head") {
-              const decoded = yield* decodeHead(response.body).pipe(
-                Effect.mapError(() => fail(response.status)),
-              );
-              if (entry.head?.head.sha !== decoded.head.sha) entry.validators.clear();
-              entry.head = decoded;
+            if (rest.status !== 200 || rest.truncated) {
+              return yield* fail(rest.status);
             }
+            const decodedHead =
+              kind === "head"
+                ? yield* decodeHead(rest.body).pipe(Effect.mapError(() => fail(rest.status)))
+                : undefined;
             const validator: Validator = {
-              etag: response.headers["etag"]?.trim(),
-              next: /rel="next"/.test(response.headers["link"] ?? ""),
+              etag: rest.headers["etag"]?.trim(),
+              next: /rel="next"/.test(rest.headers["link"] ?? ""),
               ...(kind === "runs"
                 ? {
                     workflowRuns: Option.map(
-                      decodeWorkflowRuns(response.body),
+                      decodeWorkflowRuns(rest.body),
                       (decoded) => decoded.workflow_runs,
                     ),
                   }
                 : {}),
             };
-            entry.validators.set(validatorKey, validator);
-            return validator.next;
+            return {
+              _tag: "updated",
+              validatorKey,
+              validator,
+              ...(decodedHead === undefined ? {} : { head: decodedHead }),
+            };
           });
           const root = `repos/${input.repository}`;
-          if ((yield* get(`${root}/pulls/${input.number}`, "head")) === null) return yield* read;
+          const revalidateHeadEndpoints = (
+            headSha: string,
+          ): Effect.Effect<RevalidateEndpointsResult, GitHubPullRequestApiError> =>
+            Effect.suspend(() => {
+              const runsEndpoint = `${root}/actions/runs?head_sha=${headSha}&event=pull_request`;
+              const endpoints = [
+                `${root}/commits/${headSha}/check-runs?filter=all`,
+                `${root}/commits/${headSha}/status`,
+                runsEndpoint,
+              ];
+              const updates = new Map<string, Validator>();
+              const runPages: Array<string> = [];
+              let changed = false;
+              // Each endpoint has its own cursor; only pages within one endpoint depend on each other.
+              // An unavailable endpoint interrupts the others so the fallback read starts at once.
+              return Effect.forEach(
+                endpoints,
+                Effect.fn("gitHubConditionalChecks.revalidateEndpoint")(function* (endpoint) {
+                  for (let page = 1; ; page++) {
+                    if (page > 100) return yield* fail(200);
+                    const paged = `${endpoint}${endpoint.includes("?") ? "&" : "?"}per_page=100&page=${page}`;
+                    const fetched = yield* get(
+                      paged,
+                      endpoint === runsEndpoint ? "runs" : undefined,
+                    );
+                    if (fetched._tag === "unavailable") {
+                      return yield* new ChecksUnavailable({ unsupported: fetched.unsupported });
+                    }
+                    if (endpoint === runsEndpoint) runPages.push(paged.toLowerCase());
+                    if (fetched._tag === "updated") {
+                      changed = true;
+                      updates.set(fetched.validatorKey, fetched.validator);
+                      if (!fetched.validator.next) return;
+                    } else if (!fetched.next) {
+                      return;
+                    }
+                  }
+                }),
+                { concurrency: 3, discard: true },
+              ).pipe(
+                Effect.map((): RevalidateEndpointsResult => ({
+                  available: true,
+                  changed,
+                  updates,
+                  runPages,
+                })),
+                Effect.catchTags({
+                  ChecksUnavailable: ({ unsupported }) =>
+                    Effect.succeed<RevalidateEndpointsResult>({
+                      available: false,
+                      unsupported,
+                    }),
+                }),
+              );
+            });
+
+          const pullEndpoint = `${root}/pulls/${input.number}`;
+          const cachedHeadSha = entry.head?.head.sha ?? null;
+          let headFetch: EndpointFetch;
+          let endpointsResult: RevalidateEndpointsResult | null = null;
+          if (cachedHeadSha !== null) {
+            // Defer entry mutations until pulls/{n} confirms the cached head SHA is still live,
+            // interrupting the speculative check endpoints immediately if the head moved.
+            let stoppedHead: EndpointFetch | null = null;
+            [headFetch, endpointsResult] = yield* Effect.all(
+              [
+                get(pullEndpoint, "head").pipe(
+                  Effect.flatMap((fetched) => {
+                    if (
+                      fetched._tag === "unavailable" ||
+                      (fetched._tag === "updated" &&
+                        fetched.head !== undefined &&
+                        fetched.head.head.sha !== cachedHeadSha)
+                    ) {
+                      stoppedHead = fetched;
+                      return Effect.fail(new HeadStopped());
+                    }
+                    return Effect.succeed(fetched);
+                  }),
+                ),
+                revalidateHeadEndpoints(cachedHeadSha),
+              ],
+              { concurrency: 2 },
+            ).pipe(
+              Effect.catchTags({
+                HeadStopped: () => Effect.succeed([stoppedHead!, null] as const),
+              }),
+            );
+          } else {
+            headFetch = yield* get(pullEndpoint, "head");
+          }
+
+          if (headFetch._tag === "unavailable") {
+            entry.supported &&= !headFetch.unsupported;
+            entry.value = null;
+            return yield* read;
+          }
+          if (headFetch._tag === "updated") {
+            entry.value = null;
+            if (headFetch.head !== undefined) {
+              if (entry.head?.head.sha !== headFetch.head.head.sha) entry.validators.clear();
+              entry.head = headFetch.head;
+            }
+            entry.validators.set(headFetch.validatorKey, headFetch.validator);
+          }
           const head = entry.head;
           if (head === null) return yield* fail(200);
-          const runsEndpoint = `${root}/actions/runs?head_sha=${head.head.sha}&event=pull_request`;
-          const endpoints = [
-            `${root}/commits/${head.head.sha}/check-runs?filter=all`,
-            `${root}/commits/${head.head.sha}/status`,
-            runsEndpoint,
-          ];
-          const runPages: Array<string> = [];
-          // Each endpoint has its own cursor; only pages within one endpoint depend on each other.
-          // An unavailable endpoint interrupts the others so the fallback read starts at once.
-          const available = yield* Effect.forEach(
-            endpoints,
-            Effect.fn("gitHubConditionalChecks.revalidateEndpoint")(function* (endpoint) {
-              for (let page = 1; ; page++) {
-                if (page > 100) return yield* fail(200);
-                const paged = `${endpoint}${endpoint.includes("?") ? "&" : "?"}per_page=100&page=${page}`;
-                const next = yield* get(paged, endpoint === runsEndpoint ? "runs" : undefined);
-                if (next === null) return yield* new ChecksUnavailable();
-                if (endpoint === runsEndpoint) runPages.push(paged.toLowerCase());
-                if (!next) return;
-              }
-            }),
-            { concurrency: 3, discard: true },
-          ).pipe(
-            Effect.as(true),
-            Effect.catchTags({ ChecksUnavailable: () => Effect.succeed(false) }),
-          );
-          if (!available) return yield* read;
+
+          const finalEndpoints = endpointsResult ?? (yield* revalidateHeadEndpoints(head.head.sha));
+          if (!finalEndpoints.available) {
+            entry.supported &&= !finalEndpoints.unsupported;
+            entry.value = null;
+            return yield* read;
+          }
+          if (finalEndpoints.changed) {
+            entry.value = null;
+          }
+          for (const [validatorKey, validator] of finalEndpoints.updates) {
+            entry.validators.set(validatorKey, validator);
+          }
           const now = yield* Clock.currentTimeMillis;
           if (entry.value !== null && now - entry.readAt < 5 * 60_000) return entry.value;
-          const pages = runPages.map(
+          const pages = finalEndpoints.runPages.map(
             (endpoint) => entry.validators.get(endpoint)?.workflowRuns ?? Option.none(),
           );
           const known = pages.every(Option.isSome)

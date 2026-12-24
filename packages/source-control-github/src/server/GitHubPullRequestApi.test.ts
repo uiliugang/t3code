@@ -2899,6 +2899,95 @@ layer("GitHubPullRequestApi.layer", (it) => {
   );
 
   it.effect(
+    "revalidates cached head endpoints alongside pulls/{n} and recovers cleanly when head SHA moves",
+    () =>
+      Effect.gen(function* () {
+        const firstSha = "a".repeat(40);
+        const secondSha = "b".repeat(40);
+        let currentSha = firstSha;
+        let round = 0;
+        let reads = 0;
+        const warmEndpointStarted = yield* Deferred.make<void>();
+
+        mockedExecute.mockImplementation((call) =>
+          Effect.gen(function* () {
+            if (call.kind !== "rest") return yield* Effect.die("Expected REST");
+            if (call.path.endsWith("/pulls/7")) {
+              if (round === 2) {
+                yield* Deferred.await(warmEndpointStarted);
+                return output("", false, false, {}, 304);
+              }
+              if (call.ifNoneMatch && currentSha === secondSha && round === 4) {
+                return output("", false, false, {}, 304);
+              }
+              return output(
+                encodeJson({
+                  head: { sha: currentSha, repo: { id: 1 } },
+                  base: { repo: { id: 1 } },
+                }),
+                false,
+                false,
+                { etag: `pull-${currentSha}` },
+              );
+            }
+            if (round === 2) {
+              yield* Deferred.succeed(warmEndpointStarted, undefined);
+              return output("", false, false, {}, 304);
+            }
+            if (round === 3 && call.path.includes(firstSha)) {
+              return yield* new GitHubRequestPolicy.GitHubApiNotFoundError({
+                host: "github.com",
+                operation: "revalidateChecks",
+              });
+            }
+            if (call.ifNoneMatch && call.path.includes(currentSha)) {
+              return output("", false, false, {}, 304);
+            }
+            const body = call.path.includes("actions/runs?") ? { workflow_runs: [] } : {};
+            return output(encodeJson(body), false, false, { etag: `ep-${currentSha}` });
+          }),
+        );
+
+        const revalidate = yield* makeChecksRevalidator;
+        const read = Effect.sync(() => {
+          reads++;
+          return {
+            state: "open" as const,
+            checks: [],
+            headSha: currentSha,
+            workflowApprovalsRequired: 0,
+          };
+        });
+
+        round = 1;
+        yield* revalidate(pullRequestInput, read);
+        expect(reads).toBe(1);
+
+        // Round 2 only resolves if check endpoints start while pulls/7 is still in flight.
+        round = 2;
+        yield* revalidate(pullRequestInput, read);
+        expect(reads).toBe(1);
+
+        // Round 3 moves head SHA while the speculative old-SHA check endpoint 404s.
+        round = 3;
+        currentSha = secondSha;
+        yield* revalidate(pullRequestInput, read);
+        expect(reads).toBe(2);
+
+        // Round 4 confirms revalidation stayed enabled and hits 304 on the new head SHA.
+        round = 4;
+        yield* revalidate(pullRequestInput, read);
+        expect(reads).toBe(2);
+      }).pipe(
+        Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+          host: "github.com",
+          token: Redacted.make("token"),
+          credentialFingerprint: "parallel-head-revalidation",
+        }),
+      ),
+  );
+
+  it.effect(
     "activates conditional revalidation from api.credential when unpinned and isolates cache by fingerprint",
     () =>
       Effect.gen(function* () {
