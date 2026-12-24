@@ -231,7 +231,6 @@ describe("TagToolkit MCP tools", () => {
                     workspaceRoot: "/repos/combo",
                     workspaceConfig: {
                       version: 1,
-                      primaryRootId: "r1",
                       roots: [
                         { id: "r1", sourcePath: "/repos/a" },
                         { id: "r2", sourcePath: "/repos/b" },

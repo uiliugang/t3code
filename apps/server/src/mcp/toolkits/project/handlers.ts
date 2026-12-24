@@ -11,9 +11,15 @@ import {
   ProjectId,
   type TaskFolderError,
   type Project as ProjectRecord,
+  type ProjectWorkspaceRoot,
+  repositoryGroupingKeyOf,
   type RunId,
   type ServerProvider,
+  type TagError,
+  type TagId,
   T3_PROJECT_FILE_NAME,
+  TrimmedNonEmptyString,
+  WorkspaceRootId,
   isBotLaneThreadId,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
@@ -38,6 +44,9 @@ import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
+import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as TagService from "../../../tags/TagService.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as BranchIssueService from "../../../sourceControl/BranchIssueService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
@@ -323,6 +332,212 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
 
+const mapTagError = (error: TagError): OrchestratorMcpFailure =>
+  error.reason === "storage"
+    ? unavailable()
+    : new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: error.message,
+      });
+
+const validateCanonicalScratchTagId = Effect.fn("mcp.validateCanonicalScratchTagId")(function* (
+  tagId: TagId,
+) {
+  const tags = yield* TagService.TagService;
+  const [snapshot, canonicalIds] = yield* Effect.all([
+    tags.snapshot.pipe(Effect.mapError(mapTagError)),
+    tags.resolveCanonicalTagIds([tagId]).pipe(Effect.mapError(mapTagError)),
+  ]);
+  const canonicalId = canonicalIds[0];
+  const active =
+    canonicalId !== undefined &&
+    snapshot.tags.some((tag) => tag.id === canonicalId && tag.deletedAt === null);
+  if (!active) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: `Tag '${tagId}' does not exist or has been deleted.`,
+    });
+  }
+  return canonicalId;
+});
+
+const listAllActiveProjects = Effect.fn("mcp.listAllActiveProjects")(function* () {
+  const projects = yield* Project.ProjectService;
+  const all: Array<ProjectRecord> = [];
+  let cursor = 0;
+  while (true) {
+    const page = yield* projects
+      .listPage({ cursor, limit: 100 })
+      .pipe(Effect.mapError(unavailable));
+    all.push(...page.projects);
+    if (page.nextCursor === null) break;
+    cursor = page.nextCursor;
+  }
+  return all;
+});
+
+const singleRepoSourcePath = (project: ProjectRecord): string =>
+  project.workspaceConfig?.roots[0]?.sourcePath ?? project.workspaceRoot;
+
+const resolveSingleRepoKey = Effect.fn("mcp.resolveSingleRepoKey")(function* (
+  project: ProjectRecord,
+  environmentId: EnvironmentId,
+  resolver: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"],
+) {
+  const sourcePath = singleRepoSourcePath(project);
+  const identity =
+    project.repositoryIdentity ??
+    (yield* resolver.resolve(sourcePath).pipe(Effect.orElseSucceed(() => undefined)));
+  return TrimmedNonEmptyString.make(
+    identity !== undefined && identity !== null
+      ? repositoryGroupingKeyOf(identity)
+      : `folder:${environmentId}:${sourcePath}`,
+  );
+});
+
+function uniqueRootAliases(
+  entries: ReadonlyArray<{ readonly project: ProjectRecord; readonly sourcePath: string }>,
+): ReadonlyArray<string> {
+  const used = new Set<string>();
+  return entries.map(({ project, sourcePath }) => {
+    const rawBase =
+      (project.title.trim() || sourcePath.split(/[\\/]/).filter(Boolean).at(-1) || "repo")
+        .slice(0, 80)
+        .trim() || "repo";
+    let candidate = rawBase;
+    let suffix = 2;
+    while (used.has(candidate)) {
+      const tail = `-${suffix}`;
+      candidate = `${rawBase.slice(0, Math.max(1, 80 - tail.length))}${tail}`;
+      suffix += 1;
+    }
+    used.add(candidate);
+    return candidate;
+  });
+}
+
+const resolveLaunchTargetsToProjectId = Effect.fn("mcp.resolveLaunchTargetsToProjectId")(
+  function* (input: {
+    readonly commandId: CommandId;
+    readonly projectIds?: ReadonlyArray<ProjectId> | undefined;
+    readonly repositoryKeys?: ReadonlyArray<string> | undefined;
+  }) {
+    const projects = yield* Project.ProjectService;
+    const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+    const selected: Array<ProjectRecord> = [];
+
+    if (input.projectIds !== undefined) {
+      const seen = new Set<ProjectId>();
+      for (const id of input.projectIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const found = yield* projects.getById(id).pipe(Effect.mapError(unavailable));
+        if (Option.isNone(found)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Project '${id}' was not found.`,
+          });
+        }
+        const project = found.value;
+        if (project.workspaceConfig !== undefined && project.workspaceConfig.roots.length > 1) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Project '${id}' contains multiple repositories. Pass single-repository projectIds instead.`,
+          });
+        }
+        if (yield* folders.isScratchProject(project.id)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Scratch project '${id}' cannot be combined in a multi-repository launch.`,
+          });
+        }
+        selected.push(project);
+      }
+    } else if (input.repositoryKeys !== undefined) {
+      const environment = yield* ServerEnvironment.ServerEnvironment;
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const descriptor = yield* environment.getDescriptor;
+      const allProjects = yield* listAllActiveProjects();
+      const byRepoKey = new Map<string, ProjectRecord>();
+      for (const project of allProjects) {
+        if (project.archivedAt !== null) continue;
+        if (project.workspaceConfig !== undefined && project.workspaceConfig.roots.length > 1) {
+          continue;
+        }
+        if (yield* folders.isScratchProject(project.id)) continue;
+        const key = yield* resolveSingleRepoKey(project, descriptor.environmentId, resolver);
+        if (!byRepoKey.has(key)) {
+          byRepoKey.set(key, project);
+        }
+      }
+      const seenProjects = new Set<ProjectId>();
+      for (const key of input.repositoryKeys) {
+        const project = byRepoKey.get(key);
+        if (project === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `Repository '${key}' was not found as a single-repository project in this environment.`,
+          });
+        }
+        if (seenProjects.has(project.id)) continue;
+        seenProjects.add(project.id);
+        selected.push(project);
+      }
+    }
+
+    if (selected.length === 0) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "At least one single-repository project or repositoryKey is required.",
+      });
+    }
+    if (selected.length === 1) {
+      return selected[0]!.id;
+    }
+
+    // Sort deterministically so peerless multi-root project creation has no input-order bias.
+    const sortedEntries = selected
+      .map((project) => ({ project, sourcePath: singleRepoSourcePath(project) }))
+      .toSorted((left, right) =>
+        left.sourcePath !== right.sourcePath
+          ? left.sourcePath < right.sourcePath
+            ? -1
+            : 1
+          : left.project.id < right.project.id
+            ? -1
+            : left.project.id > right.project.id
+              ? 1
+              : 0,
+      );
+    const aliases = uniqueRootAliases(sortedEntries);
+    const roots: ReadonlyArray<ProjectWorkspaceRoot> = sortedEntries.map(
+      ({ project, sourcePath }, index) => {
+        const defaultBaseRef = project.workspaceConfig?.roots[0]?.defaultBaseRef;
+        return {
+          id: WorkspaceRootId.make(project.id),
+          alias: TrimmedNonEmptyString.make(aliases[index]!),
+          sourcePath: TrimmedNonEmptyString.make(sourcePath),
+          description: "",
+          defaultSelected: true,
+          accessIntent: "write" as const,
+          ...(defaultBaseRef === undefined ? {} : { defaultBaseRef }),
+        };
+      },
+    );
+    const multiRootCommandId = CommandId.make(`${input.commandId}:multi-root-project`);
+    const created = yield* projects
+      .create({
+        commandId: multiRootCommandId,
+        projectId: ProjectId.make(multiRootCommandId),
+        title: TrimmedNonEmptyString.make(roots.map((root) => root.alias).join(" + ")),
+        workspaceRoot: roots[0]!.sourcePath,
+        workspaceConfig: { roots },
+      })
+      .pipe(Effect.mapError(projectFailure));
+    return created.id;
+  },
+);
+
 const launchesThread = McpToolAccess.startsThreads(
   (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
   (input, { runtimeMode, interactionMode, linkOrigin }) =>
@@ -362,27 +577,51 @@ const launchesThread = McpToolAccess.startsThreads(
           code: "invalid_request",
           message: "A new thread accepts only pending attachment uploads.",
         });
-      if (
-        input.scratch === true &&
-        (input.projectId !== undefined || input.workspaceStrategy !== undefined)
-      )
+      const targetSelectorCount =
+        (input.projectId !== undefined ? 1 : 0) +
+        (input.projectIds !== undefined ? 1 : 0) +
+        (input.repositoryKeys !== undefined ? 1 : 0);
+      const hasExplicitRepos = targetSelectorCount > 0;
+      if (targetSelectorCount > 1)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Specify only one of projectId, projectIds, or repositoryKeys.",
+        });
+      if (input.scratch === true && (hasExplicitRepos || input.workspaceStrategy !== undefined))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
-            "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
+            "scratch:true picks its own project and folder; omit projectId, projectIds, repositoryKeys, and workspaceStrategy.",
         });
-      const projectId =
-        input.scratch === true
-          ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
-              Effect.flatMap((folders) => folders.ensureScratchProject),
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: error.message,
-                  }),
-              ),
-            )).projectId
+      const isScratchLaunch =
+        input.scratch === true || (!hasExplicitRepos && input.tagId !== undefined);
+      if (isScratchLaunch && input.workspaceStrategy !== undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Launching a scratch thread with tagId picks its own folder; omit workspaceStrategy.",
+        });
+      const canonicalScratchTagId =
+        isScratchLaunch && input.tagId !== undefined
+          ? yield* validateCanonicalScratchTagId(input.tagId)
+          : undefined;
+      const projectId = isScratchLaunch
+        ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
+            Effect.flatMap((folders) => folders.ensureScratchProject),
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: error.message,
+                }),
+            ),
+          )).projectId
+        : input.projectIds !== undefined || input.repositoryKeys !== undefined
+          ? yield* resolveLaunchTargetsToProjectId({
+              commandId,
+              projectIds: input.projectIds,
+              repositoryKeys: input.repositoryKeys,
+            })
           : yield* resolveProjectId(context, input.projectId);
       // A retry of an accepted launch replays it: it keeps the model it started
       // with and skips the checks only a new launch needs, which the project
@@ -680,6 +919,28 @@ const launchesThread = McpToolAccess.startsThreads(
         }),
       );
       const thread = result.projection.thread;
+      if (canonicalScratchTagId !== undefined && !replaying) {
+        yield* context.threads
+          .dispatch({
+            type: "thread.setScratchTags",
+            commandId: CommandId.make(`${commandId}:scratch-tags`),
+            threadId: thread.id,
+            tagIds: [canonicalScratchTagId],
+            source: "manual",
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message:
+                    error instanceof Error
+                      ? error.message
+                      : "Could not apply scratch tag to the launched thread.",
+                }),
+            ),
+          );
+      }
       if (scope.thread !== undefined) {
         const settingsService = yield* ServerSettings.ServerSettingsService;
         yield* settingsService.getSettings.pipe(
@@ -706,8 +967,6 @@ const launchesThread = McpToolAccess.startsThreads(
         );
       }
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
-      // A retry leaves the thread's group to the user. One that raced the first call only
-      // shows as resumed.
       const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
       if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
         yield* notifyWhenLaunchEnds({
