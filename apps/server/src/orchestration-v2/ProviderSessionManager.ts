@@ -4149,7 +4149,7 @@ export const layerWithOptions = (
                   isCurrent,
                   isRetired,
                   isSuperseded,
-                  viewedIdlePolicy: shared ? viewedIdlePolicy : undefined,
+                  viewedIdlePolicy,
                   runtime,
                   exposedRuntime,
                   eventSubscribers,
