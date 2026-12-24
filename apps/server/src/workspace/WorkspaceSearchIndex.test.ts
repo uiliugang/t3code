@@ -680,7 +680,14 @@ it.live("finds non-ASCII capitals as typed with match case off", () =>
       ["café  au", [["src/notes.rs", 4]]],
       ["é\n*foo", []],
       ["É\u00a0*FOO", [["notes.md", 10]]],
-      ["!élan", [["other.txt", 1]]],
+      // A lone word is text, so it finds the file it would leave out as a filter.
+      [
+        "!élan",
+        [
+          ["other.txt", 1],
+          ["élan.txt", 1],
+        ],
+      ],
       ["élan !ÉLAN.TXT", [["other.txt", 1]]],
       ["FUNCIÓN {A,B}", [["other.txt", 3]]],
     ] as const) {
