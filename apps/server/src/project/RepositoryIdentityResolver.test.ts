@@ -674,13 +674,20 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       yield* git(cwd, ["init"]);
       yield* git(cwd, ["remote", "add", "origin", "git@github.com:T3Tools/t3code.git"]);
       const missing = path.join(missingRoot, "missing");
+      // Keeps the developer's own Git config out; the global file starts out missing.
+      const globalConfig = path.join(missingRoot, "missing-global.gitconfig");
       const runner = yield* ProcessRunner.ProcessRunner;
       const runs = yield* Ref.make<ReadonlyArray<ReadonlyArray<string>>>([]);
       const resolver = yield* RepositoryIdentityResolver.make().pipe(
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: (input) =>
             Ref.update(runs, (current) => [...current, input.args]).pipe(
-              Effect.andThen(runner.run(input)),
+              Effect.andThen(
+                runner.run({
+                  ...input,
+                  env: { ...input.env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1" },
+                }),
+              ),
             ),
         }),
       );
@@ -694,15 +701,39 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(yield* runCount).toBe(0);
       yield* TestClock.adjust("2 minutes");
       expect(yield* resolver.resolve(missing)).toBeNull();
-      expect(yield* runCount).toBeGreaterThan(0);
+      const afterNonGit = yield* runCount;
+      expect(afterNonGit).toBeGreaterThan(0);
+
+      // An unchanged non-git folder reuses its root stamp across negative-TTL expiry without Git.
+      yield* fileSystem.writeFileString(path.join(missing, "README.md"), "hello\n");
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* resolver.resolve(missing)).toBeNull();
+      expect(yield* runCount).toBe(afterNonGit);
+
+      // Initializing a repository in that folder invalidates the non-repo stamp on expiry.
+      yield* git(missing, ["init"]);
+      yield* git(missing, ["remote", "add", "origin", "git@github.com:T3Tools/new-repo.git"]);
+      yield* TestClock.adjust("2 minutes");
+      expect((yield* resolver.resolve(missing))?.canonicalKey).toBe("github.com/t3tools/new-repo");
+      expect(yield* runCount).toBeGreaterThan(afterNonGit);
 
       const first = yield* resolver.resolve(cwd);
       expect(first?.canonicalKey).toBe("github.com/t3tools/t3code");
       const afterFirst = yield* runCount;
       expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe("github.com/t3tools/t3code");
       expect(yield* runCount).toBe(afterFirst);
+      // Unchanged roots reuse their filesystem stamp across TTL expiry, including after ordinary
+      // workspace edits or branch switches that do not alter repository configuration.
+      yield* fileSystem.writeFileString(path.join(cwd, "note.txt"), "work\n");
+      yield* git(cwd, ["checkout", "-b", "feature/stamp-check"]);
       yield* TestClock.adjust("16 minutes");
       expect((yield* resolver.resolve(cwd))?.canonicalKey).toBe("github.com/t3tools/t3code");
+      expect(yield* runCount).toBe(afterFirst);
+
+      // Removing .git invalidates the stamped root on expiry.
+      yield* fileSystem.remove(path.join(cwd, ".git"), { recursive: true });
+      yield* TestClock.adjust("16 minutes");
+      expect(yield* resolver.resolve(cwd)).toBeNull();
       expect(yield* runCount).toBeGreaterThan(afterFirst);
     }).pipe(Effect.provide(ProcessRunner.layer)),
   );
@@ -880,7 +911,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         runs.length = 0;
         yield* TestClock.adjust("16 minutes");
         expect((yield* resolver.resolve(plainDir))?.canonicalKey).toBe("github.com/t3tools/t3code");
-        expect(runs.map((args) => args[2])).toEqual(["rev-parse"]);
+        expect(runs.map((args) => args[2])).toEqual([]);
 
         runs.length = 0;
         expect((yield* resolver.resolve(includedDir))?.canonicalKey).toBe(
