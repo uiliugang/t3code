@@ -37,6 +37,32 @@ class Unresolved extends Data.Class<{ readonly stamp: string | undefined }> {}
 
 const REMOTE_CONFIG_PATTERN = "^(remote\\..*\\.(url|gh-resolved)|include(if\\..*)?\\.path)$";
 const INCLUDE_CONFIG_LINE = /^include(?:if\..*)?\.path(?: |$)/u;
+const INCLUDE_SECTION_HEADER = /^\s*\[include(?:if)?(?:\s|"|\])/imu;
+const MAX_ROOT_STAMP_ANCESTORS = 64;
+const INCLUDE_ENV_KEY = /^include(?:if\..*)?\.path$/iu;
+
+const gitConfigEnvStamp = (hostEnv: NodeJS.ProcessEnv): string | undefined => {
+  if (hostEnv.GIT_CONFIG_PARAMETERS) return undefined;
+  const parts = [
+    hostEnv.GIT_CEILING_DIRECTORIES ?? "",
+    hostEnv.GIT_CONFIG_GLOBAL ?? "",
+    hostEnv.GIT_CONFIG_SYSTEM ?? "",
+    hostEnv.GIT_CONFIG_NOSYSTEM ?? "",
+    hostEnv.GIT_CONFIG_COUNT ?? "",
+  ];
+  const rawCount = hostEnv.GIT_CONFIG_COUNT;
+  if (rawCount !== undefined && rawCount !== "") {
+    if (!/^\d+$/u.test(rawCount)) return undefined;
+    const count = Number(rawCount);
+    if (count > 128) return undefined;
+    for (let index = 0; index < count; index++) {
+      const key = hostEnv[`GIT_CONFIG_KEY_${index}`] ?? "";
+      if (INCLUDE_ENV_KEY.test(key)) return undefined;
+      parts.push(key, hostEnv[`GIT_CONFIG_VALUE_${index}`] ?? "");
+    }
+  }
+  return parts.join("\0");
+};
 
 export interface RepositoryIdentityResolverOptions {
   readonly cacheCapacity?: number;
@@ -309,6 +335,35 @@ const statStamp = (fileSystem: FileSystem.FileSystem, target: string) =>
     ),
     Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("missing")),
     Effect.orElseSucceed(() => undefined),
+  );
+
+const lstatIdentityStamp = (fileSystem: FileSystem.FileSystem, target: string) =>
+  fileSystem.lstat(target).pipe(
+    Effect.map(({ type, ino }) => `${type}:${Option.getOrUndefined(ino)}`),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("missing")),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+const statIdentityStamp = (fileSystem: FileSystem.FileSystem, target: string) =>
+  fileSystem.stat(target).pipe(
+    Effect.map(({ type, ino }) => `${type}:${Option.getOrUndefined(ino)}`),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("missing")),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+const statType = (fileSystem: FileSystem.FileSystem, target: string) =>
+  fileSystem.stat(target).pipe(
+    Effect.map(({ type }) => type),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("missing" as const)),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+const configFileHasInclude = (fileSystem: FileSystem.FileSystem, target: string) =>
+  fileSystem.readFileString(target).pipe(
+    Effect.map((content) => INCLUDE_SECTION_HEADER.test(content)),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+    // Treat an unreadable config file conservatively so includes cannot bypass root stamping.
+    Effect.orElseSucceed(() => true),
   );
 
 const missingDirectory = Symbol("MissingDirectory");
@@ -607,19 +662,6 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
       onFailure: () => Duration.zero,
     });
 
-  const repositoryRootCache = yield* Cache.makeWith<
-    string,
-    RepositoryIdentityCacheKey | null | typeof missingDirectory | undefined
-  >(
-    (cwd) =>
-      resolveRepositoryIdentityCacheKey(cwd).pipe(
-        Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-      ),
-    { capacity: cacheCapacity, timeToLive },
-  );
-
   // Global and system config can add a remote or an include to every repository. Git names
   // those files whether or not they exist yet; when it cannot, misses keep the short TTL.
   const sharedConfigFiles = yield* Effect.cached(
@@ -645,6 +687,183 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
       // Git reads a relative path from each repository it runs in; a stat here would not.
       return files?.every((file) => path.isAbsolute(file)) ? files : undefined;
     }),
+  );
+
+  type RootStamp =
+    | { readonly kind: "non-repo"; readonly stamp: string }
+    | {
+        readonly kind: "worktree";
+        readonly rootPath: string;
+        readonly configFiles: ReadonlyArray<string>;
+        readonly stamp: string;
+      };
+
+  // Untraced: runs on every repositoryRootCache miss/expiry check before spawning git rev-parse.
+  const rootStamp = Effect.fnUntraced(function* (
+    cwd: string,
+  ): Effect.fn.Return<RootStamp | undefined> {
+    const cwdLstat = yield* lstatIdentityStamp(fileSystem, cwd);
+    if (!cwdLstat || cwdLstat === "missing") return undefined;
+    const physical = yield* fileSystem.realPath(cwd).pipe(Effect.option);
+    if (Option.isNone(physical)) return undefined;
+    const physicalStat = yield* statIdentityStamp(fileSystem, physical.value);
+    if (!physicalStat?.startsWith("Directory:")) return undefined;
+    const headAtCwd = yield* lstatIdentityStamp(fileSystem, path.join(physical.value, "HEAD"));
+    if (headAtCwd !== "missing") return undefined;
+    const hostEnv = yield* HostProcess.Environment;
+    const ceilings = hostEnv.GIT_CEILING_DIRECTORIES ?? "";
+    const betweenDirs: Array<string> = [];
+    let dir = physical.value;
+    for (let depth = 0; depth < MAX_ROOT_STAMP_ANCESTORS; depth++) {
+      const dotGit = yield* lstatIdentityStamp(fileSystem, path.join(dir, ".git"));
+      if (dotGit?.startsWith("Directory:")) {
+        const envStamp = gitConfigEnvStamp(hostEnv);
+        if (envStamp === undefined) return undefined;
+        const gitDir = path.join(dir, ".git");
+        const [headType, objectsType, refsType, commondir, config, shared] = yield* Effect.all(
+          [
+            statType(fileSystem, path.join(gitDir, "HEAD")),
+            statType(fileSystem, path.join(gitDir, "objects")),
+            statType(fileSystem, path.join(gitDir, "refs")),
+            lstatIdentityStamp(fileSystem, path.join(gitDir, "commondir")),
+            statStamp(fileSystem, path.join(gitDir, "config")),
+            sharedConfigFiles,
+          ],
+          { concurrency: "unbounded" },
+        );
+        const hasRefs =
+          refsType === "Directory" ||
+          (yield* statType(fileSystem, path.join(gitDir, "reftable"))) === "Directory";
+        if (
+          headType !== "File" ||
+          objectsType !== "Directory" ||
+          !hasRefs ||
+          commondir !== "missing" ||
+          !config?.startsWith("File:") ||
+          shared === undefined
+        ) {
+          return undefined;
+        }
+        const extraConfigFiles = [path.join(gitDir, "config.worktree"), ...shared];
+        const extraStamps = yield* Effect.forEach(extraConfigFiles, (file) =>
+          statStamp(fileSystem, file),
+        );
+        if (extraStamps.includes(undefined)) return undefined;
+        return {
+          kind: "worktree" as const,
+          rootPath: dir,
+          configFiles: [path.join(gitDir, "config"), ...extraConfigFiles],
+          stamp: [
+            "worktree",
+            envStamp,
+            cwdLstat,
+            physical.value,
+            physicalStat,
+            dir,
+            dotGit,
+            config,
+            ...betweenDirs,
+            ...extraStamps,
+          ].join("\0"),
+        };
+      }
+      if (dotGit !== "missing") return undefined;
+      const ancestorConfig = yield* lstatIdentityStamp(fileSystem, path.join(dir, "config"));
+      if (ancestorConfig !== "missing") return undefined;
+      betweenDirs.push(dir);
+      const parent = path.dirname(dir);
+      if (parent === dir) {
+        return {
+          kind: "non-repo" as const,
+          stamp: [
+            "non-repo",
+            ceilings,
+            cwdLstat,
+            physical.value,
+            physicalStat,
+            ...betweenDirs,
+          ].join("\0"),
+        };
+      }
+      dir = parent;
+    }
+    return undefined;
+  });
+
+  // Untraced: verifies on a cache miss whether the pre-computed rootStamp safely covers the result.
+  const canStampRepositoryRoot = Effect.fnUntraced(function* (
+    preStamp: RootStamp | undefined,
+    result: RepositoryIdentityCacheKey | null | typeof missingDirectory | undefined,
+  ) {
+    if (preStamp === undefined) return false;
+    if (preStamp.kind === "non-repo") {
+      return result === null;
+    }
+    if (!(result instanceof RepositoryIdentityCacheKey) || result.isBare) {
+      return false;
+    }
+    const resolvedRoot = yield* fileSystem
+      .realPath(result.rootPath)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (resolvedRoot !== preStamp.rootPath) {
+      return false;
+    }
+    // An include/includeIf directive can pull in core.bare or core.worktree from an unstamped file.
+    const flags = yield* Effect.forEach(preStamp.configFiles, (file) =>
+      configFileHasInclude(fileSystem, file),
+    );
+    return !flags.some(Boolean);
+  });
+
+  const stampedRepositoryRoots = new Map<
+    string,
+    { readonly stamp: string; readonly value: RepositoryIdentityCacheKey | null }
+  >();
+  let rootRefreshGeneration = 0;
+
+  const repositoryRootCache = yield* Cache.makeWith<
+    string,
+    RepositoryIdentityCacheKey | null | typeof missingDirectory | undefined
+  >(
+    (cwd) =>
+      Effect.gen(function* () {
+        const generationBefore = rootRefreshGeneration;
+        // Stamped before Git inspects the directory tree, so a concurrent git init or config edit
+        // changes the next comparison.
+        const preStamp = yield* rootStamp(cwd);
+        if (preStamp !== undefined && rootRefreshGeneration === generationBefore) {
+          const entry = stampedRepositoryRoots.get(cwd);
+          if (entry !== undefined && entry.stamp === preStamp.stamp) {
+            stampedRepositoryRoots.delete(cwd);
+            stampedRepositoryRoots.set(cwd, entry);
+            return entry.value;
+          }
+        }
+        const result = yield* resolveRepositoryIdentityCacheKey(cwd).pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        if (rootRefreshGeneration === generationBefore) {
+          const stampable = yield* canStampRepositoryRoot(preStamp, result);
+          if (!stampable || preStamp === undefined) {
+            stampedRepositoryRoots.delete(cwd);
+          } else if (cacheCapacity > 0) {
+            stampedRepositoryRoots.delete(cwd);
+            while (stampedRepositoryRoots.size >= cacheCapacity) {
+              const oldestKey = stampedRepositoryRoots.keys().next().value;
+              if (oldestKey === undefined) break;
+              stampedRepositoryRoots.delete(oldestKey);
+            }
+            stampedRepositoryRoots.set(cwd, {
+              stamp: preStamp.stamp,
+              value: result instanceof RepositoryIdentityCacheKey ? result : null,
+            });
+          }
+        }
+        return result;
+      }),
+    { capacity: cacheCapacity, timeToLive },
   );
 
   // `git config --worktree` writes `config.worktree` once extensions.worktreeConfig is on. A
@@ -738,7 +957,11 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
 
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
-      if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
+      if (options?.refresh) {
+        rootRefreshGeneration += 1;
+        stampedRepositoryRoots.delete(cwd);
+        yield* Cache.invalidate(repositoryRootCache, cwd);
+      }
       const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
       if (cacheKey === missingDirectory) {
         return yield* options?.onUnavailable?.(null, "missing-directory") ?? Effect.succeed(null);
