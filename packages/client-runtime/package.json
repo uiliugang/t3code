@@ -88,6 +88,26 @@
       "types": "./src/contractLabels.ts",
       "default": "./src/contractLabels.ts"
     },
+    "./argument-rows": {
+      "types": "./src/argumentRows.ts",
+      "default": "./src/argumentRows.ts"
+    },
+    "./environment-matrix": {
+      "types": "./src/environmentMatrix.ts",
+      "default": "./src/environmentMatrix.ts"
+    },
+    "./mcp-server-form": {
+      "types": "./src/mcpServerForm.ts",
+      "default": "./src/mcpServerForm.ts"
+    },
+    "./typed-text": {
+      "types": "./src/typedText.ts",
+      "default": "./src/typedText.ts"
+    },
+    "./tools-matrix": {
+      "types": "./src/toolsMatrix.ts",
+      "default": "./src/toolsMatrix.ts"
+    },
     "./tools-settings": {
       "types": "./src/toolsSettings.ts",
       "default": "./src/toolsSettings.ts"
