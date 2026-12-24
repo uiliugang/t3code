@@ -234,7 +234,7 @@ it.effect.each(["native", "api", "api-empty", "api-error", "api-timeout"] as con
     }).pipe(Effect.scoped),
 );
 
-function makeFakeCodexAppServers() {
+function makeFakeCodexAppServers(sound = false) {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly crash: Effect.Effect<void>;
@@ -245,6 +245,7 @@ function makeFakeCodexAppServers() {
   const startupWork = {
     busy: false,
     pgrepCalls: 0,
+    loadSound: Deferred.makeUnsafe<Effect.Effect<void>>(),
     polled: Deferred.makeUnsafe<void>(),
     holdAccount: false,
     accountRequested: Deferred.makeUnsafe<void>(),
@@ -284,6 +285,7 @@ function makeFakeCodexAppServers() {
       };
       helpers.push(helper);
       yield* Effect.addFinalizer(() => Effect.sync(() => (helper.closed = true)));
+      let soundReady = false;
       const respond = (id: unknown, result: unknown) =>
         Queue.offer(output, new TextEncoder().encode(`${JSON.stringify({ id, result })}\n`));
       return ChildProcessSpawner.makeHandle({
@@ -318,12 +320,52 @@ function makeFakeCodexAppServers() {
                   ? Deferred.succeed(startupWork.accountRequested, undefined)
                   : respond(frame.id, { account: null, requiresOpenaiAuth: true });
               }
+              if (frame.method === "plugin/installed") {
+                const plugin = {
+                  id: "audiogen@openai-curated-remote",
+                  name: "audiogen",
+                  source: { type: "remote" },
+                  installed: true,
+                  enabled: true,
+                  authPolicy: "ON_USE",
+                  installPolicy: "AVAILABLE",
+                };
+                return respond(frame.id, {
+                  marketplaces: sound ? [{ name: "openai-curated-remote", plugins: [plugin] }] : [],
+                  marketplaceLoadErrors: [],
+                }).pipe(
+                  Effect.andThen(
+                    Deferred.succeed(
+                      startupWork.loadSound,
+                      Effect.gen(function* () {
+                        soundReady = true;
+                        yield* Queue.offer(
+                          output,
+                          new TextEncoder().encode('{"method":"skills/changed","params":{}}\n'),
+                        );
+                      }),
+                    ),
+                  ),
+                );
+              }
               helper.requests.push(frame.params);
               return respond(frame.id, {
                 data: (frame.params?.cwds ?? []).map((cwd) => ({
                   cwd,
                   errors: [],
                   skills: [
+                    ...(soundReady
+                      ? [
+                          {
+                            name: "audiogen:generate-audio",
+                            pluginId: "audiogen@openai-curated-remote",
+                            path: "/plugins/audiogen/skills/generate-audio/SKILL.md",
+                            enabled: true,
+                            description: "Generate audio clips",
+                            scope: "user",
+                          },
+                        ]
+                      : []),
                     {
                       name: `skill-in-${cwd}`,
                       path: `${cwd}/SKILL.md`,
@@ -348,6 +390,29 @@ function makeFakeCodexAppServers() {
   );
   return { helpers, spawner, startupWork };
 }
+
+it.effect(
+  "the first Codex workspace scan includes Sound when remote skills load after startup",
+  () =>
+    Effect.gen(function* () {
+      const { spawner, startupWork } = makeFakeCodexAppServers(true);
+      const probe = yield* makeCodexSkillsProbe().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const scan = yield* probe({ binaryPath: "codex", cwd: "/project", environment: {} }).pipe(
+        Effect.forkChild,
+      );
+      const loadSound = yield* Deferred.await(startupWork.loadSound);
+      yield* TestClock.adjust(0);
+      yield* loadSound;
+      const skills = yield* Fiber.join(scan);
+      assert.deepStrictEqual(
+        skills.map(({ name, displayName }) => displayName ?? name),
+        ["Sound", "skill-in-/project"],
+      );
+      assert.strictEqual(skills[0]?.name, "audiogen:generate-audio");
+    }).pipe(Effect.scoped, Effect.provideService(HostProcess.Platform, "linux")),
+);
 
 it.effect("reuses one Codex skills helper per launch until it idles out", () =>
   Effect.gen(function* () {
@@ -410,7 +475,7 @@ it.effect(
           homePath: "/home-a",
           environment: { OPENAI_API_KEY: "test-key", PATH: "/usr/bin" },
         },
-        (client) => client.request("skills/list", { cwds: ["/alpha"] }),
+        (opened) => opened.client.request("skills/list", { cwds: ["/alpha"] }),
       );
       yield* helper.withClient(
         {
@@ -419,7 +484,7 @@ it.effect(
           launchArgs: undefined,
           environment: { PATH: "/usr/bin", OPENAI_API_KEY: "test-key", UNUSED_EMPTY: undefined },
         },
-        (client) => client.request("skills/list", { cwds: ["/beta"] }),
+        (opened) => opened.client.request("skills/list", { cwds: ["/beta"] }),
       );
 
       assert.strictEqual(helpers.length, 1);
@@ -432,7 +497,7 @@ it.effect(
           homePath: "/home-a",
           environment: { OPENAI_API_KEY: "rotated-key", PATH: "/usr/bin" },
         },
-        (client) => client.request("skills/list", { cwds: ["/gamma"] }),
+        (opened) => opened.client.request("skills/list", { cwds: ["/gamma"] }),
       );
 
       assert.strictEqual(helpers.length, 2);
@@ -458,11 +523,17 @@ it.effect("handles concurrent invalidateAll and withClient calls without missing
 
     const results = yield* Effect.all(
       [
-        helper.withClient(input, (client) => client.request("skills/list", { cwds: ["/a"] })),
+        helper.withClient(input, (opened) =>
+          opened.client.request("skills/list", { cwds: ["/a"] }),
+        ),
         helper.invalidateAll,
-        helper.withClient(input, (client) => client.request("skills/list", { cwds: ["/b"] })),
+        helper.withClient(input, (opened) =>
+          opened.client.request("skills/list", { cwds: ["/b"] }),
+        ),
         helper.invalidateAll,
-        helper.withClient(input, (client) => client.request("skills/list", { cwds: ["/c"] })),
+        helper.withClient(input, (opened) =>
+          opened.client.request("skills/list", { cwds: ["/c"] }),
+        ),
       ],
       { concurrency: "unbounded" },
     );
