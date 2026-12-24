@@ -82,6 +82,7 @@ export interface SettingsSearchItem {
   readonly managedTunnelOnly?: boolean;
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
+  readonly deleteOldToolCallsOnly?: boolean;
   readonly spotlightExclusionOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
@@ -98,6 +99,7 @@ export interface SettingsSearchAvailability {
   readonly managedTunnelActive?: boolean;
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
+  readonly hasDeleteOldToolCallsEnvironment?: boolean;
   readonly hasSpotlightExclusionEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
@@ -202,17 +204,17 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
 
 /**
  * Sidebar groups. Bot is always listed so the page can explain and enable the assistant; Secrets
- * shows only when some environment's server enables secret providers, Tools when an environment
- * has MCP servers to manage or the Labs gateway on, and Meituan integration only when enabled.
+ * shows only when some environment's server enables secret providers, and Meituan integration
+ * only when enabled.
  */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
-  hasMcpGatewayEnvironment: boolean,
+  _hasMcpGatewayEnvironment?: boolean,
   _hasBotEnvironment?: boolean,
   hasMeituanIntegrationEnvironment = false,
 ) {
   return NAV_GROUPS_BY_AVAILABILITY[
-    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}${hasMeituanIntegrationEnvironment ? 1 : 0}`
+    `${hasSecretProvidersEnvironment ? 1 : 0}1${hasMeituanIntegrationEnvironment ? 1 : 0}`
   ]!;
 }
 
@@ -936,22 +938,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "mcp-gateway-beta",
-    title: msg("MCP gateway"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("beta mcp server gateway sign in oauth token claude codex connector proxy")],
-  },
-  {
-    id: "simlock-hosts",
-    title: msg("Simlock device hosts (alpha)"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("beta alpha simlock callstack simulator emulator ios android pool lease gateway"),
-    ],
-  },
-  {
     id: "worktree-fast-checkout",
     title: msg("Fast worktree checkout"),
     to: "/settings/worktrees",
@@ -961,6 +947,14 @@ export const SETTINGS_SEARCH_ITEMS = [
       msg("beta fast worktree checkout clone apfs copy-on-write cache macos speed"),
       "快速 工作树 克隆 缓存",
     ],
+  },
+  {
+    id: "delete-old-tool-calls",
+    title: msg("Delete old tool calls"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    deleteOldToolCallsOnly: true,
+    searchTerms: [msg("beta database size disk storage cleanup retention tool output reasoning")],
   },
   {
     id: "voice-transcription-destination",
@@ -1596,7 +1590,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("MCP servers"),
     to: "/settings/tools",
     scope: "environment",
-    mcpGatewayOnly: true,
     // One entry: Found in your agents is hidden from connections that can't add servers.
     searchTerms: [
       msg("tools mcp server add edit remove sign in sign out oauth gateway connector token revoke"),
@@ -2266,10 +2259,10 @@ export function filterAvailableSettingsSearchItems(
       (!item.peerLinksOnly || availability.hasPeerLinkHost === true) &&
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
+      (!item.deleteOldToolCallsOnly || availability.hasDeleteOldToolCallsEnvironment === true) &&
       (!item.spotlightExclusionOnly || availability.hasSpotlightExclusionEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
-      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true) &&
       (!item.meituanIntegrationOnly || availability.hasMeituanIntegrationEnvironment === true),
   );
 }

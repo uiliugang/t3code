@@ -1,7 +1,5 @@
-import { useAtomValue } from "@effect/atom-react";
 import { hasMeituanIntegrationForScope } from "@t3tools/client-runtime/meituanSettings";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
-import { hasToolsSettings } from "@t3tools/client-runtime/tools-settings";
 import { AuthEnvironmentMaintainScope } from "@t3tools/contracts";
 
 import { usePrimaryCloudLinkState } from "~/cloud/cloudLinkState";
@@ -9,7 +7,6 @@ import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isLocalEnvironmentDisabled } from "~/localEnvironment";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { usePeerLinkHosts } from "~/state/peerLinks";
-import { hasMcpFailuresAtom } from "~/state/presentation";
 import { useEnvironmentScope } from "~/state/session";
 import { isProviderSettingsEnvironmentAvailable } from "./ProviderSettingsPanel.logic";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
@@ -23,18 +20,6 @@ export function useHasSecretProvidersEnvironment() {
   const { environments } = useEnvironments();
   return environments.some((environment) =>
     hasFeatureFlag(environment.serverConfig, "secretProviders"),
-  );
-}
-
-/** Keep Tools reachable after removal so the user can turn an agent's server back on. */
-export function useHasMcpGatewayEnvironment() {
-  const { environments } = useEnvironments();
-  const hasFailures = useAtomValue(hasMcpFailuresAtom);
-  return (
-    hasFailures ||
-    environments.some(
-      ({ serverConfig }) => serverConfig !== null && hasToolsSettings(serverConfig.settings),
-    )
   );
 }
 
@@ -74,6 +59,12 @@ export function useAvailableSettingsSearchItems() {
         environment.connection.phase === "connected" &&
         environment.serverConfig?.environment.capabilities.fastWorktreeCheckout === true,
     ) === true;
+  const hasDeleteOldToolCallsEnvironment =
+    environments.some(
+      (environment) =>
+        environment.connection.phase === "connected" &&
+        environment.serverConfig?.environment.capabilities.deleteOldToolCalls === true,
+    ) === true;
   const hasSpotlightExclusionEnvironment =
     environments.some(
       (environment) =>
@@ -87,7 +78,6 @@ export function useAvailableSettingsSearchItems() {
         environment.serverConfig.managedPolicy?.limits?.providers?.allowedDrivers === undefined,
     ) === true;
   const hasSecretProvidersEnvironment = useHasSecretProvidersEnvironment();
-  const hasMcpGatewayEnvironment = useHasMcpGatewayEnvironment();
   const hasBotEnvironment = useHasBotEnvironment();
   const hasMeituanIntegrationEnvironment = useHasMeituanIntegrationEnvironment();
   const hasThreadAutoSettlement =
@@ -114,11 +104,11 @@ export function useAvailableSettingsSearchItems() {
     managedTunnelActive,
     hasPeerLinkHost,
     hasFastWorktreeCheckoutEnvironment,
+    hasDeleteOldToolCallsEnvironment,
     hasSpotlightExclusionEnvironment,
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasSecretProvidersEnvironment,
-    hasMcpGatewayEnvironment,
     hasBotEnvironment,
     hasMeituanIntegrationEnvironment,
   });
