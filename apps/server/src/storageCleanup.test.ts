@@ -8651,6 +8651,251 @@ it.effect(
 );
 
 it.effect(
+  "ignores unrelated terminal exits and session stops while waiting on another worktree",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeSettledAfterDays: 1,
+        });
+        const unrelatedDir = yield* fixture.fs.makeTempDirectoryScoped({
+          prefix: "cleanup-unrelated-cwd-",
+        });
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            status: "completed",
+            settledAt: at(-2 * DAY_MS),
+          }),
+        ]);
+        yield* fixture.setTerminals([
+          {
+            threadId: ThreadId.make("thread-1"),
+            terminalId: "term-blocking",
+            cwd: fixture.worktree,
+            worktreePath: fixture.worktree,
+            status: "running",
+            pid: 1,
+            exitCode: null,
+            exitSignal: null,
+            hasRunningSubprocess: false,
+            label: "Blocking",
+            updatedAt: DateTime.formatIso(at(0)),
+          },
+          {
+            threadId: ThreadId.make("thread-unrelated"),
+            terminalId: "term-unrelated",
+            cwd: unrelatedDir,
+            worktreePath: unrelatedDir,
+            status: "running",
+            pid: 2,
+            exitCode: null,
+            exitSignal: null,
+            hasRunningSubprocess: false,
+            label: "Unrelated",
+            updatedAt: DateTime.formatIso(at(0)),
+          },
+        ]);
+
+        const events = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly processed: Deferred.Deferred<void>;
+        }>();
+        yield* fixture.activate(
+          Stream.fromQueue(events).pipe(
+            Stream.flatMap(({ event, processed }) =>
+              Stream.succeed(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(processed, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect((yield* fixture.service.latestReport)?.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "worktree",
+            outcome: "kept",
+            reason: "Open terminal",
+          }),
+        );
+
+        const publishSessionStop = Effect.fnUntraced(function* (id: string, cwd: string) {
+          const processed = yield* Deferred.make<void>();
+          yield* Queue.offer(events, {
+            event: {
+              id: EventId.make(`event:${id}`),
+              type: "provider-session.updated",
+              threadId: ThreadId.make("thread-1"),
+              occurredAt: at(0),
+              payload: {
+                id: ProviderSessionId.make(id),
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                status: "stopped",
+                cwd,
+                model: null,
+                capabilities: CodexProviderCapabilities,
+                createdAt: at(-DAY_MS),
+                updatedAt: at(0),
+                lastError: null,
+              },
+            },
+            processed,
+          });
+          yield* Deferred.await(processed);
+          yield* fixture.service.drain;
+        });
+
+        const readsAfterStartup = fixture.snapshotReads();
+        yield* fixture.closeTerminal(ThreadId.make("thread-unrelated"), "term-unrelated");
+        yield* fixture.service.drain;
+        expect(fixture.snapshotReads()).toBe(readsAfterStartup);
+
+        fixture.setOpenSessionCwd(fixture.worktree);
+        yield* fixture.closeTerminal(ThreadId.make("thread-1"), "term-blocking");
+        yield* fixture.service.drain;
+        const readsAfterTerminalClose = fixture.snapshotReads();
+        expect(readsAfterTerminalClose).toBe(readsAfterStartup + 1);
+        expect((yield* fixture.service.latestReport)?.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "worktree",
+            outcome: "kept",
+            reason: "Provider session is still open",
+          }),
+        );
+
+        yield* publishSessionStop("session-unrelated", unrelatedDir);
+        expect(fixture.snapshotReads()).toBe(readsAfterTerminalClose);
+
+        fixture.setSessionLive(false);
+        yield* publishSessionStop("session-blocking", fixture.worktree);
+        expect(fixture.snapshotReads()).toBe(readsAfterTerminalClose + 1);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
+);
+
+it.effect(
+  "clears deleted-worktree waits after scoped terminal cleanup with worktreeOnDelete enabled",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...disabledCleanup,
+          worktreeOnDelete: true,
+        });
+        const unrelatedDir = yield* fixture.fs.makeTempDirectoryScoped({
+          prefix: "cleanup-deleted-unrelated-",
+        });
+        const deletedOwner = shell({
+          id: ThreadId.make("thread-deleted"),
+          branch: "feature",
+          worktreePath: fixture.worktree,
+          deletedAt: at(-DAY_MS),
+        });
+        fixture.setThreads([]);
+        fixture.setDeletedThreads([deletedOwner]);
+        yield* fixture.setTerminals([
+          {
+            threadId: deletedOwner.id,
+            terminalId: "term-deleted",
+            cwd: fixture.worktree,
+            worktreePath: fixture.worktree,
+            status: "running",
+            pid: 1,
+            exitCode: null,
+            exitSignal: null,
+            hasRunningSubprocess: false,
+            label: "Deleted worktree terminal",
+            updatedAt: DateTime.formatIso(at(0)),
+          },
+        ]);
+
+        const events = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly processed: Deferred.Deferred<void>;
+        }>();
+        yield* fixture.activate(
+          Stream.fromQueue(events).pipe(
+            Stream.flatMap(({ event, processed }) =>
+              Stream.succeed(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(processed, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        expect((yield* fixture.service.latestReport)?.entries).toContainEqual(
+          expect.objectContaining({
+            kind: "worktree",
+            outcome: "kept",
+            reason: "Open terminal",
+          }),
+        );
+
+        const publishSessionStop = Effect.fnUntraced(function* (id: string, cwd: string) {
+          const processed = yield* Deferred.make<void>();
+          yield* Queue.offer(events, {
+            event: {
+              id: EventId.make(`event:${id}`),
+              type: "provider-session.updated",
+              threadId: ThreadId.make("thread-other"),
+              occurredAt: at(0),
+              payload: {
+                id: ProviderSessionId.make(id),
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                status: "stopped",
+                cwd,
+                model: null,
+                capabilities: CodexProviderCapabilities,
+                createdAt: at(-DAY_MS),
+                updatedAt: at(0),
+                lastError: null,
+              },
+            },
+            processed,
+          });
+          yield* Deferred.await(processed);
+          yield* fixture.service.drain;
+        });
+
+        const readsAfterStartup = fixture.snapshotReads();
+        yield* publishSessionStop("session-unrelated-before-close", unrelatedDir);
+        expect(fixture.snapshotReads()).toBe(readsAfterStartup);
+
+        yield* fixture.closeTerminal(deletedOwner.id, "term-deleted");
+        yield* fixture.service.drain;
+        const readsAfterRemoval = fixture.snapshotReads();
+        expect(readsAfterRemoval).toBe(readsAfterStartup + 1);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+
+        yield* publishSessionStop("session-unrelated-after-removal", unrelatedDir);
+        yield* publishSessionStop("session-repo-after-removal", fixture.repo);
+        expect(fixture.snapshotReads()).toBe(readsAfterRemoval);
+      }),
+    ),
+);
+
+it.effect(
   "does not re-sweep on unrelated session stops after a repository-level merged-branch git failure",
   () =>
     runCleanupTest(
