@@ -1360,8 +1360,6 @@ function parseGitCheckoutProgressLine(
   return { percent: Math.max(0, Math.min(100, percent)), completed, total };
 }
 
-const OUTPUT_LINE_SEPARATOR = /\r\n|\r|\n/;
-
 const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const lenientUtf8Decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const gb18030Decoder = new TextDecoder("gb18030", { ignoreBOM: true });
@@ -1486,21 +1484,43 @@ const collectOutput = Effect.fnUntraced(function* (
 
   // Git redraws progress with bare CR; treat it as a line break.
   const emitCompleteLines = Effect.fnUntraced(function* (flush: boolean) {
-    let separator = OUTPUT_LINE_SEPARATOR.exec(lineBuffer);
-    while (separator) {
-      const line = lineBuffer.slice(0, separator.index);
-      lineBuffer = lineBuffer.slice(separator.index + separator[0].length);
-      if (line.length > 0 && onLine) {
-        yield* onLine(line);
+    if (!onLine) return;
+    const len = lineBuffer.length;
+    let start = 0;
+    if (lineBuffer.indexOf("\r") === -1) {
+      let nl = lineBuffer.indexOf("\n", start);
+      while (nl !== -1) {
+        if (nl > start) {
+          const effect = onLine(lineBuffer.slice(start, nl));
+          if (effect !== Effect.void) yield* effect;
+        }
+        start = nl + 1;
+        nl = lineBuffer.indexOf("\n", start);
       }
-      separator = OUTPUT_LINE_SEPARATOR.exec(lineBuffer);
+    } else {
+      for (let i = 0; i < len; i += 1) {
+        const code = lineBuffer.charCodeAt(i);
+        if (code !== 10 && code !== 13) continue;
+        if (i > start) {
+          const effect = onLine(lineBuffer.slice(start, i));
+          if (effect !== Effect.void) yield* effect;
+        }
+        if (code === 13 && i + 1 < len && lineBuffer.charCodeAt(i + 1) === 10) {
+          i += 1;
+        }
+        start = i + 1;
+      }
+    }
+    if (start > 0) {
+      lineBuffer = start < len ? lineBuffer.slice(start) : "";
     }
 
     if (flush) {
       const trailing = lineBuffer;
       lineBuffer = "";
-      if (trailing.length > 0 && onLine) {
-        yield* onLine(trailing);
+      if (trailing.length > 0) {
+        const effect = onLine(trailing);
+        if (effect !== Effect.void) yield* effect;
       }
     }
   });
