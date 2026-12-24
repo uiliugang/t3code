@@ -1159,6 +1159,50 @@ describe("pullCurrentBranch", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect(
+    "filters deleted exact fetch refspecs during background status fetch without mutating config",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, initialBranch } = yield* cloneBehindRemote;
+        const survivingRefspec = `+refs/heads/${initialBranch}:refs/remotes/origin/${initialBranch}`;
+        const deletedRefspec = "+refs/heads/deleted-feature:refs/remotes/origin/deleted-feature";
+        yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", survivingRefspec]);
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", deletedRefspec]);
+
+        const driver = yield* makeGitVcsDriverCore();
+        let waitFailures = 0;
+        const tracer = Tracer.make({
+          span(options) {
+            const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
+              const end = span.end.bind(span);
+              span.end = (endTime, exit) => {
+                if (Exit.isFailure(exit)) waitFailures++;
+                end(endTime, exit);
+              };
+            }
+            return span;
+          },
+        });
+
+        const status = yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        assert.equal(status.behindCount, 1);
+        assert.equal(waitFailures, 0);
+        assert.deepEqual(
+          (yield* git(cwd, ["config", "--get-all", "remote.origin.fetch"])).split(/\r?\n/u),
+          [survivingRefspec, deletedRefspec],
+        );
+
+        // When every configured exact refspec is deleted on the remote, treat it as a clean no-op.
+        yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", deletedRefspec]);
+        yield* TestClock.adjust("31 seconds");
+        yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        assert.equal(waitFailures, 0);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("resolves a status waiter when Pull claims its queued fetch", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2080,6 +2124,7 @@ it.effect("filters worktree validation with matchPath while keeping full checks 
       yield* fs.writeFileString(path.join(adminDir, "gitdir"), `${path.join(checkout, ".git")}\n`);
 
       const validatedCwds: string[] = [];
+      let commonDirCalls = 0;
       const spawner = ChildProcessSpawner.make((command) => {
         if (!ChildProcess.isStandardCommand(command)) {
           return Effect.die("expected a standard Git command");
@@ -2110,6 +2155,7 @@ it.effect("filters worktree validation with matchPath while keeping full checks 
           );
         }
         if (command.args.includes("--git-common-dir")) {
+          commonDirCalls++;
           return Effect.succeed(makeSuccessfulHandle(`${metadata}\n`));
         }
         return Effect.die("unexpected Git command");
@@ -2117,10 +2163,18 @@ it.effect("filters worktree validation with matchPath while keeping full checks 
       const driver = yield* makeGitVcsDriverCore().pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
+      const unmatched = yield* driver.listWorktreePaths(checkout, {
+        matchPath: () => false,
+      });
+      assert.deepEqual(unmatched, []);
+      assert.equal(commonDirCalls, 0);
+      assert.deepEqual(validatedCwds, []);
+
       const matched = yield* driver.listWorktreePaths(checkout, {
         matchPath: (physical) => physical === checkout || physical === replaced,
       });
       assert.deepEqual(matched, [checkout]);
+      assert.equal(commonDirCalls, 1);
       assert.deepEqual(validatedCwds.toSorted(), [checkout, replaced].toSorted());
     }),
   ).pipe(
