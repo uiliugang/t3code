@@ -32,6 +32,38 @@ const yieldToScrollIdle = yieldToHostTimer.pipe(Effect.andThen(waitUntilScrollId
 
 const SERVER_CONFIG_CACHE_SCHEMA_VERSION = 1;
 const VCS_REFS_CACHE_SCHEMA_VERSION = 1;
+const MAX_RETAINED_SERVER_CONFIGS = 8;
+
+// Inlined until @t3tools/client-runtime/platform exports makeServerConfigReuse (Wave 2C).
+function makeServerConfigReuse() {
+  const retained = new Map<
+    EnvironmentId,
+    { readonly raw: string; readonly config: Option.Option<ServerConfig> }
+  >();
+  return {
+    load: Effect.fnUntraced(function* <E, R>(
+      environmentId: EnvironmentId,
+      raw: string,
+      decode: (raw: string) => Effect.Effect<Option.Option<ServerConfig>, E, R>,
+    ) {
+      const previous = retained.get(environmentId);
+      const config = previous?.raw === raw ? previous.config : yield* decode(raw);
+      retained.delete(environmentId);
+      if (Option.isNone(config)) return config;
+      retained.set(environmentId, { raw, config });
+      if (retained.size > MAX_RETAINED_SERVER_CONFIGS) {
+        for (const leastRecent of retained.keys()) {
+          retained.delete(leastRecent);
+          break;
+        }
+      }
+      return config;
+    }),
+    forget: (environmentId: EnvironmentId) => {
+      retained.delete(environmentId);
+    },
+  };
+}
 
 const StoredServerConfig = Schema.Struct({
   schemaVersion: Schema.Literal(SERVER_CONFIG_CACHE_SCHEMA_VERSION),
@@ -144,6 +176,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
     yieldToHost: yieldToScrollIdle,
   });
   const encodeStoredServerConfig = makeStoredServerConfigEncoder();
+  const serverConfigReuse = makeServerConfigReuse();
   const encodeStoredThreadSnapshot = makeStoredThreadSnapshotEncoder({
     format: "compact",
     yieldToHost: yieldToScrollIdle,
@@ -251,9 +284,15 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
         kind: "server-config",
         cacheKey: "config",
         operation: "load-server-config",
-        decode: decodeStoredServerConfig,
-        select: (stored) =>
-          stored.environmentId === environmentId ? Option.some(stored.config) : Option.none(),
+        decode: (raw) =>
+          serverConfigReuse.load(environmentId, raw, (text) =>
+            decodeStoredServerConfig(text).pipe(
+              Effect.map((stored) =>
+                stored.environmentId === environmentId ? Option.some(stored.config) : Option.none(),
+              ),
+            ),
+          ),
+        select: (config) => config,
       }),
     ),
     saveServerConfig: Effect.fn("MobileEnvironmentCache.saveServerConfig")(
@@ -274,6 +313,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
             payload,
           )
           .pipe(Effect.mapError(mapDatabaseError("save-server-config")));
+        serverConfigReuse.forget(environmentId);
       },
     ),
     loadVcsRefs: Effect.fn("MobileEnvironmentCache.loadVcsRefs")((environmentId, cwd) =>
@@ -317,6 +357,7 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
     ),
     clear: Effect.fn("MobileEnvironmentCache.clear")((environmentId) => {
       threadWriteOrder.clearEnvironment(environmentId);
+      serverConfigReuse.forget(environmentId);
       return Effect.promise(() => projectFaviconDatabaseCache.clearEnvironment(environmentId)).pipe(
         Effect.andThen(database.clearEnvironmentCache(environmentId)),
         Effect.mapError(mapDatabaseError("clear-environment")),

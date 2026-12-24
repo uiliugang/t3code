@@ -209,7 +209,10 @@ describe("composer file attachments", () => {
         const result = await pickComposerImages({ existingCount: 0 });
 
         expect(mocks.pickMedia).toHaveBeenCalledWith(expect.objectContaining({ base64: false }));
-        expect(mocks.manipulate).toHaveBeenCalledWith(photo.uri);
+        expect(mocks.manipulate).toHaveBeenCalledWith(photo.uri, {
+          maxWidth: 2000,
+          maxHeight: 2000,
+        });
         expect(mocks.readBase64).not.toHaveBeenCalled();
         expect(result).toEqual({
           images: [
