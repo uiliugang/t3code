@@ -108,6 +108,14 @@ export const SidebarProjectGroupingMode = Schema.Literals([
 ]);
 export type SidebarProjectGroupingMode = typeof SidebarProjectGroupingMode.Type;
 const DEFAULT_SIDEBAR_PROJECT_GROUPING_MODE: SidebarProjectGroupingMode = "repository";
+
+export const SidebarGroupBy = Schema.Literals(["tag", "repository", "none"]);
+export type SidebarGroupBy = typeof SidebarGroupBy.Type;
+export const DEFAULT_SIDEBAR_GROUP_BY: SidebarGroupBy = "tag";
+
+export const SidebarTagMembershipMode = Schema.Literals(["multi", "single"]);
+export type SidebarTagMembershipMode = typeof SidebarTagMembershipMode.Type;
+export const DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE: SidebarTagMembershipMode = "multi";
 export const MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS = 1;
 export const MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS = 90;
 export const SidebarAutoSettleAfterDays = Schema.Number.check(
@@ -397,7 +405,7 @@ export const VoiceTranscriptionDestination = Schema.Union([
 ]);
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
-export const ClientSettingsSchema = Schema.Struct({
+const clientSettingsBaseFields = {
   uiLanguage: Schema.Literals(["en", "zh-CN"]).pipe(
     Schema.withDecodingDefault(Effect.succeed("zh-CN" as const)),
   ),
@@ -634,7 +642,41 @@ export const ClientSettingsSchema = Schema.Struct({
   wordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   broadcastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+};
+
+const ClientSettingsSchemaBase = Schema.Struct({
+  ...clientSettingsBaseFields,
+  sidebarGroupBy: SidebarGroupBy.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_GROUP_BY)),
+  ),
+  sidebarTagMembershipMode: SidebarTagMembershipMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE)),
+  ),
 });
+
+const ClientSettingsSchemaRaw = Schema.Struct({
+  ...clientSettingsBaseFields,
+  sidebarGroupBy: Schema.optionalKey(SidebarGroupBy),
+  sidebarTagMembershipMode: SidebarTagMembershipMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE)),
+  ),
+});
+
+// One-time legacy migration: explicit `boringSidebarEnabled: false` without `sidebarGroupBy` maps to `"none"`.
+export const ClientSettingsSchema = Object.assign(
+  ClientSettingsSchemaRaw.pipe(
+    Schema.decodeTo(Schema.toType(ClientSettingsSchemaBase), {
+      decode: SchemaGetter.transform((value) => ({
+        ...value,
+        sidebarGroupBy:
+          value.sidebarGroupBy ??
+          (value.boringSidebarEnabled === false ? "none" : DEFAULT_SIDEBAR_GROUP_BY),
+      })),
+      encode: SchemaGetter.transform((value) => value),
+    }),
+  ),
+  { fields: ClientSettingsSchemaBase.fields },
+);
 export type ClientSettings = typeof ClientSettingsSchema.Type;
 
 export const DEFAULT_CLIENT_SETTINGS: ClientSettings = Schema.decodeSync(ClientSettingsSchema)({});
@@ -3187,6 +3229,8 @@ export const ClientSettingsPatch = Schema.Struct({
   showSkillsInSlashMenu: Schema.optionalKey(Schema.Boolean),
   boringSidebarEnabled: Schema.optionalKey(Schema.Boolean),
   boringSidebarMultilineRows: Schema.optionalKey(Schema.Boolean),
+  sidebarGroupBy: Schema.optionalKey(SidebarGroupBy),
+  sidebarTagMembershipMode: Schema.optionalKey(SidebarTagMembershipMode),
   threadPopoutWindowsEnabled: Schema.optionalKey(Schema.Boolean),
   toolCallVisibility: Schema.optionalKey(ToolCallVisibility),
   screenReaderAnnouncements: Schema.optionalKey(ScreenReaderAnnouncements),

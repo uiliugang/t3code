@@ -78,6 +78,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.daxiangApprovalSubscribe
   | typeof WS_METHODS.meituanOidcSubscribe
   | typeof WS_METHODS.skillsSubscribe
+  | typeof WS_METHODS.tagsSubscribe
   | typeof WS_METHODS.providerAuthSubscribe
   | typeof WS_METHODS.providerInstallSubscribe
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell

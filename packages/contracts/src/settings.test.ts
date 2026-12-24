@@ -139,6 +139,8 @@ describe("built-in preferences", () => {
       proactivePanelsEnabled: true,
       boringSidebarEnabled: true,
       boringSidebarMultilineRows: true,
+      sidebarGroupBy: "tag",
+      sidebarTagMembershipMode: "multi",
       threadPopoutWindowsEnabled: true,
       branchIssuesPlacement: "separate",
       fileTreeLayout: "vertical",
@@ -549,6 +551,50 @@ describe("ClientSettings quit confirmation", () => {
 
     expect(settings.confirmQuit).toBe(mode);
     expect(encodeClientSettings(settings).confirmQuit).toBe(mode);
+  });
+});
+
+describe("ClientSettings sidebar grouping migration", () => {
+  it("defaults sidebarGroupBy to tag and sidebarTagMembershipMode to multi", () => {
+    const settings = decodeClientSettings({});
+    expect(settings.sidebarGroupBy).toBe("tag");
+    expect(settings.sidebarTagMembershipMode).toBe("multi");
+    expect(Object.keys(ClientSettingsSchema.fields)).toEqual(
+      expect.arrayContaining([
+        "sidebarGroupBy",
+        "sidebarTagMembershipMode",
+        "boringSidebarEnabled",
+      ]),
+    );
+  });
+
+  it("maps legacy boringSidebarEnabled false to sidebarGroupBy none when absent", () => {
+    const legacyOff = decodeClientSettings({ boringSidebarEnabled: false });
+    expect(legacyOff.sidebarGroupBy).toBe("none");
+    expect(decodeClientSettings(encodeClientSettings(legacyOff)).sidebarGroupBy).toBe("none");
+
+    const legacyOn = decodeClientSettings({ boringSidebarEnabled: true });
+    expect(legacyOn.sidebarGroupBy).toBe("tag");
+  });
+
+  it("prefers explicit sidebarGroupBy over legacy boringSidebarEnabled", () => {
+    expect(
+      decodeClientSettings({ boringSidebarEnabled: false, sidebarGroupBy: "tag" }).sidebarGroupBy,
+    ).toBe("tag");
+    expect(
+      decodeClientSettings({ boringSidebarEnabled: false, sidebarGroupBy: "repository" })
+        .sidebarGroupBy,
+    ).toBe("repository");
+  });
+
+  it("round-trips sidebarGroupBy and sidebarTagMembershipMode patches", () => {
+    const patch = {
+      sidebarGroupBy: "repository" as const,
+      sidebarTagMembershipMode: "single" as const,
+    };
+    expect(decodeClientSettingsPatch(patch)).toEqual(patch);
+    const decoded = decodeClientSettings(patch);
+    expect(decodeClientSettings(encodeClientSettings(decoded))).toMatchObject(patch);
   });
 });
 
