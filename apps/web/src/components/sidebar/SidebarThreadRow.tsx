@@ -1827,9 +1827,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             ),
           },
           titleLine: "middle",
-          // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
-          // it, so the provider icon stays under the title.
-          keepLines: props.layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
+          // The merged line keeps whenever any of the card's lines is kept. Outline rows keep it
+          // when an end item draws, so the provider icon stays under the title.
+          keepLines:
+            props.layout.keepLines.length > 0 ||
+            (variant === "outline" &&
+              [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].some(
+                (token) => endsOutline(token) && nodeFor(token) !== null,
+              ))
+              ? ["bottom"]
+              : [],
           hasContent: (token) => nodeFor(token) !== null,
         }
       : {
