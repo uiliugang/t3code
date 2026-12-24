@@ -4918,6 +4918,46 @@ const make = Effect.gen(function* () {
               now < cachedEntry.expiresAt
                 ? cachedEntry
                 : undefined;
+            const readTrackingCommitShas = Effect.fnUntraced(function* (
+              refs: ReadonlyArray<string>,
+            ) {
+              const resolved = new Map<string, string>();
+              if (refs.length === 0) return resolved;
+              const output = yield* git
+                .execute({
+                  operation: "StorageCleanup.remoteMainRefs",
+                  cwd,
+                  args: [
+                    "for-each-ref",
+                    "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)%00",
+                    ...refs,
+                  ],
+                  allowNonZeroExit: true,
+                })
+                .pipe(Effect.option);
+              if (
+                Option.isNone(output) ||
+                output.value.exitCode !== 0 ||
+                output.value.stdoutTruncated
+              ) {
+                return resolved;
+              }
+              const wanted = new Set(refs);
+              const fields = output.value.stdout.split("\0");
+              for (let index = 0; index + 4 < fields.length; index += 5) {
+                const refname = fields[index]!.trim();
+                if (!wanted.has(refname)) continue;
+                const objectType = fields[index + 1]!.trim();
+                const objectName = fields[index + 2]!.trim();
+                const peeledType = fields[index + 3]!.trim();
+                const peeledName = fields[index + 4]!.trim();
+                const sha =
+                  objectType === "commit" ? objectName : peeledType === "commit" ? peeledName : "";
+                if (sha) resolved.set(refname, sha);
+              }
+              return resolved;
+            });
+            let precheckedTrackingRefs: ReadonlyMap<string, string> | undefined;
             let preloadMergedPrBranches = false;
             if (cachedHeads === undefined && baseSet.size > 0) {
               const unmergedCandidates: Array<(typeof candidates)[number]> = [];
@@ -4929,12 +4969,13 @@ const make = Effect.gen(function* () {
               if (unmergedCandidates.length > 0) {
                 // Local main/master often lags refs/remotes/<remote>/main|master in worktree
                 // repos; precheck tracking refs locally before speculating on a merged-PR list.
-                for (const name of ["main", "master"] as const) {
-                  const resolved = yield* git
-                    .resolveCommit({ cwd, revision: `refs/remotes/${remote}/${name}` })
-                    .pipe(Effect.option);
-                  if (Option.isNone(resolved)) continue;
-                  const trackingSha = resolved.value.commitSha;
+                const trackingRefs = (["main", "master"] as const).map(
+                  (name) => `refs/remotes/${remote}/${name}`,
+                );
+                precheckedTrackingRefs = yield* readTrackingCommitShas(trackingRefs);
+                for (const trackingRef of trackingRefs) {
+                  const trackingSha = precheckedTrackingRefs.get(trackingRef);
+                  if (trackingSha === undefined) continue;
                   if (inspectedBases.has(trackingSha) || precheckedTrackingBySha.has(trackingSha)) {
                     continue;
                   }
@@ -5014,17 +5055,23 @@ const make = Effect.gen(function* () {
                   sweepRefreshedDefaultRefs.set(`${pathKey(targetCwd)}\0${trackingRef}`, refresh);
                 }
               };
+              const refsToCompare = (["main", "master"] as const).flatMap((name) => {
+                const remoteSha = remoteHeads.get(name);
+                return remoteSha === undefined || remoteSha === null
+                  ? []
+                  : [`refs/remotes/${remote}/${name}`];
+              });
+              const localTrackingRefs =
+                precheckedTrackingRefs ?? (yield* readTrackingCommitShas(refsToCompare));
               for (const name of ["main", "master"] as const) {
                 const remoteSha = remoteHeads.get(name);
                 if (remoteSha === undefined) continue;
                 const trackingRef = `refs/remotes/${remote}/${name}`;
-                const local =
-                  remoteSha === null
-                    ? Option.none()
-                    : yield* git.resolveCommit({ cwd, revision: trackingRef }).pipe(Effect.option);
-                if (Option.isSome(local) && local.value.commitSha.toLowerCase() === remoteSha) {
+                const localSha =
+                  remoteSha === null ? undefined : localTrackingRefs.get(trackingRef);
+                if (localSha !== undefined && localSha.toLowerCase() === remoteSha) {
                   recordRefreshedDefaultRef(trackingRef, Exit.void);
-                  baseSet.add(local.value.commitSha);
+                  baseSet.add(localSha);
                   continue;
                 }
                 const refreshExit = yield* Effect.exit(

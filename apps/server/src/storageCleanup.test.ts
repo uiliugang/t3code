@@ -12221,13 +12221,29 @@ it.effect(
           }),
         );
 
-        const report = yield* fixture.service.runNow;
+        const spans: Tracer.NativeSpan[] = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        const report = yield* fixture.service.runNow.pipe(Effect.withTracer(tracer));
         expect(fixture.pullRequestListCalls()).toBe(0);
         expect(report.entries).toContainEqual(
           expect.objectContaining({ kind: "branch", outcome: "removed", path: "feature" }),
         );
         // Tracking ref precheck is reused after ls-remote confirms the SHA instead of re-running.
         expect(new Set(mergedBranchBases).size).toBe(mergedBranchBases.length);
+        expect(
+          spans.filter(
+            (span) =>
+              span.name === "resolveCommit" &&
+              span.status._tag === "Ended" &&
+              Exit.isFailure(span.status.exit),
+          ),
+        ).toEqual([]);
 
         // Safety: if remote main is rewound after local refs/remotes/origin/main was fetched,
         // the stale local tracking ref must not prove the branch merged or suppress PR fallback.
