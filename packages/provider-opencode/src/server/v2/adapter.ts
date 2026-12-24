@@ -5006,7 +5006,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
         }
       }
-      yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
+      yield* prepareUserMcp(
+        state,
+        turnInput.threadId,
+        directory,
+        connection.external
+          ? mcpSession
+          : yield* McpProviderSession.withCommandsOnFirstUse(mcpSession, {
+              agent: "opencode",
+              cwd: directory,
+              environment: connection.environment,
+            }),
+      );
       const nativeSubagents = host.settings?.get
         ? yield* host.settings.get.pipe(
             Effect.map((settings) => settings.subagentDelegationMode === "native"),

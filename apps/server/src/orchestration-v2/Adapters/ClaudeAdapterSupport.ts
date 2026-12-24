@@ -37,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { catalogMaxAgeMs } from "../../mcp/StdioCatalog.ts";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Stream from "effect/Stream";
@@ -353,12 +354,6 @@ export type ClaudeAdapterDriverEnv =
   | ProviderInstallationGate.ProviderInstallationGate
   | ServerConfig.ServerConfig;
 
-// Claude Code’s MCP_DISCOVERY_CACHE_MAX_STALE_S default.
-export const catalogMaxAgeMs = 4 * 60 * 60_000;
-
-// Session settings may outlive the catalog TTL. Another server may share this directory.
-export const liveClaudeSettings = new Set<string>();
-
 const cleanClaudeCatalogs = Effect.fn("ClaudeAdapter.cleanCatalogs")(
   function* (directory: string) {
     const fs = yield* FileSystem.FileSystem;
@@ -368,9 +363,9 @@ const cleanClaudeCatalogs = Effect.fn("ClaudeAdapter.cleanCatalogs")(
       const file = path.join(directory, name);
       const owner = /^settings-(\d+)-[a-f0-9-]{36}\.json$/.exec(name);
       if (owner) {
+        // Older versions wrote these, and another server running one may share this directory.
         const pid = Number(owner[1]);
-        if (pid === process.pid ? !liveClaudeSettings.has(file) : !isProcessAlive(pid))
-          yield* fs.remove(file).pipe(Effect.ignore);
+        if (pid === process.pid || !isProcessAlive(pid)) yield* fs.remove(file).pipe(Effect.ignore);
         continue;
       }
       if (!/^[a-f0-9]{64}(?:\.(?:stale|[a-f0-9-]{36}))?$/.test(name)) continue;

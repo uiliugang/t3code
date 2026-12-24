@@ -489,24 +489,12 @@ it.effect("keeps MCP command arguments out of Claude’s argv and expanded value
       },
       directory,
       routes: new StdioRoutes(),
-      eager: [],
       unit: undefined,
       spawn: undefined,
       pid: () => undefined,
     });
     assert.isDefined(prepared);
     yield* Effect.addFinalizer(() => Effect.sync(prepared.close));
-    const file = prepared.settings;
-    if (typeof file !== "string") return assert.fail("Expected a private settings file");
-    assert.notInclude(file, "literal");
-    assert.equal((yield* fs.stat(directory)).mode & 0o777, 0o700);
-    assert.equal((yield* fs.stat(file)).mode & 0o777, 0o600);
-    assert.equal(
-      yield* fs.readFileString(file),
-      encodeJsonString({
-        deniedMcpServers: [{ serverName: "disabled" }, { serverCommand: ["server", ...args] }],
-      }),
-    );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -562,13 +550,11 @@ it.effect("keeps the newer MCP catalog across sessions and excludes echoed crede
         },
         directory,
         routes,
-        eager: [],
         unit: undefined,
         spawn: undefined,
         pid: () => undefined,
       });
       assert.isDefined(prepared);
-      assert.isUndefined(prepared.settings);
       yield* Effect.addFinalizer(() => Effect.sync(prepared.close));
       const [route] = routes.values();
       assert.isDefined(route);
