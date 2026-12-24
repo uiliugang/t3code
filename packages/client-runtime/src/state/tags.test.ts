@@ -1,0 +1,343 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  CommandId,
+  EnvironmentId,
+  IsoDateTime,
+  ProjectIconColor,
+  TagId,
+  TagError,
+  TagName,
+  ThreadId,
+  type TagCreateInput,
+  type TagDeleteInput,
+  type TagEntity,
+  type TagRegistrySnapshot,
+  type TagReorderInput,
+  type TagSetRepositoryTagsInput,
+  type TagUpdateInput,
+} from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import { expect } from "vite-plus/test";
+
+import {
+  createTagFanoutWriter,
+  deriveMergedTagRegistry,
+  getTagsForRepositoryKey,
+  orderTagWriteTargets,
+  resolveActiveCanonicalTagIds,
+  type TagFanoutTransport,
+} from "./tags.ts";
+
+const envLocal = EnvironmentId.make("env-local");
+const envRemoteA = EnvironmentId.make("env-remote-a");
+const envRemoteB = EnvironmentId.make("env-remote-b");
+
+function makeTag(
+  overrides: Omit<Partial<TagEntity>, "id" | "name"> & { id: string; name: string },
+): TagEntity {
+  return {
+    id: TagId.make(overrides.id),
+    name: TagName.make(overrides.name),
+    normalizedName: overrides.normalizedName ?? overrides.name.trim().toLowerCase(),
+    color: overrides.color ?? ProjectIconColor.make("blue"),
+    sortOrder: overrides.sortOrder ?? 0,
+    pinnedAt: overrides.pinnedAt ?? null,
+    createdAt: overrides.createdAt ?? IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+    updatedAt: overrides.updatedAt ?? IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+    updatedByEnvironmentId: overrides.updatedByEnvironmentId ?? envLocal,
+    deletedAt: overrides.deletedAt ?? null,
+    mergedIntoTagId: overrides.mergedIntoTagId ?? null,
+  };
+}
+
+describe("deriveMergedTagRegistry", () => {
+  it("merges multi-environment snapshots and resolves offline duplicate merges deterministically", () => {
+    const winner = makeTag({
+      id: "tag-beidou-win",
+      name: "北斗",
+      sortOrder: 1,
+      createdAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+      updatedByEnvironmentId: envLocal,
+    });
+    const loser = makeTag({
+      id: "tag-beidou-lose",
+      name: "北斗",
+      sortOrder: 0,
+      createdAt: IsoDateTime.make("2026-12-02T00:00:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-02T00:00:00.000Z"),
+      updatedByEnvironmentId: envRemoteA,
+    });
+    const deleted = makeTag({
+      id: "tag-deleted",
+      name: "Deprecated",
+      deletedAt: IsoDateTime.make("2026-12-03T00:00:00.000Z"),
+      mergedIntoTagId: null,
+    });
+
+    const snapA: TagRegistrySnapshot = {
+      tags: [winner, deleted],
+      repositoryTags: [],
+    };
+    const snapB: TagRegistrySnapshot = {
+      tags: [loser],
+      repositoryTags: [
+        {
+          repositoryKey: "github.com/org/beidou",
+          tagId: loser.id,
+          updatedAt: IsoDateTime.make("2026-12-02T00:00:00.000Z"),
+          updatedByEnvironmentId: envRemoteA,
+          deletedAt: null,
+        },
+      ],
+    };
+
+    const merged = deriveMergedTagRegistry([snapA, snapB]);
+
+    expect(merged.tags.map((tag) => tag.id)).toEqual([winner.id]);
+    expect(merged.tagsById.get(loser.id)?.mergedIntoTagId).toBe(winner.id);
+    expect(merged.tagsById.get(deleted.id)?.deletedAt).not.toBeNull();
+    expect(resolveActiveCanonicalTagIds([loser.id, deleted.id], merged)).toEqual([winner.id]);
+    expect(getTagsForRepositoryKey(merged, "github.com/org/beidou").map((t) => t.id)).toEqual([
+      winner.id,
+    ]);
+  });
+
+  it("orders active tags and per-repo tags by sortOrder, normalizedName, then id", () => {
+    const tagC = makeTag({ id: "tag-c", name: "Gamma", sortOrder: 2 });
+    const tagB = makeTag({ id: "tag-b", name: "Beta", sortOrder: 1 });
+    const tagA = makeTag({ id: "tag-a", name: "Alpha", sortOrder: 1 });
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [tagC, tagB, tagA],
+        repositoryTags: [tagC, tagB, tagA].map((tag) => ({
+          repositoryKey: "repo-1",
+          tagId: tag.id,
+          updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+          updatedByEnvironmentId: envLocal,
+          deletedAt: null,
+        })),
+      },
+    ]);
+
+    expect(registry.tags.map((tag) => tag.id)).toEqual([tagA.id, tagB.id, tagC.id]);
+    expect(getTagsForRepositoryKey(registry, "repo-1").map((tag) => tag.id)).toEqual([
+      tagA.id,
+      tagB.id,
+      tagC.id,
+    ]);
+  });
+});
+
+describe("orderTagWriteTargets", () => {
+  it("puts the primary local environment first when connected", () => {
+    expect(orderTagWriteTargets([envRemoteA, envLocal, envRemoteB], envLocal)).toEqual([
+      envLocal,
+      envRemoteA,
+      envRemoteB,
+    ]);
+  });
+
+  it("falls back to the first connected environment when no local environment exists (mobile)", () => {
+    expect(orderTagWriteTargets([envRemoteA, envRemoteB], envLocal)).toEqual([
+      envRemoteA,
+      envRemoteB,
+    ]);
+    expect(orderTagWriteTargets([envRemoteA, envRemoteB, envRemoteA], null)).toEqual([
+      envRemoteA,
+      envRemoteB,
+    ]);
+  });
+});
+
+describe("createTagFanoutWriter", () => {
+  function makeStubTransport(onCall?: (envId: EnvironmentId) => Effect.Effect<void>) {
+    const calls: Array<{
+      readonly op: string;
+      readonly environmentId: EnvironmentId;
+      readonly payload: unknown;
+    }> = [];
+    const errorsByEnv = new Map<EnvironmentId, TagError>();
+
+    const makeEntity = (input: TagCreateInput): TagEntity =>
+      makeTag({
+        id: input.id ?? "generated",
+        name: input.name,
+        color: input.color,
+        sortOrder: input.sortOrder ?? 0,
+        pinnedAt: input.pinnedAt ?? null,
+        updatedAt: input.updatedAt ?? IsoDateTime.make("2026-12-24T00:00:00.000Z"),
+      });
+
+    const record = <T, R>(op: string, envId: EnvironmentId, payload: T, result: R) =>
+      Effect.suspend(() => {
+        calls.push({ op, environmentId: envId, payload });
+        const notify = onCall ? onCall(envId) : Effect.void;
+        const err = errorsByEnv.get(envId);
+        return notify.pipe(Effect.andThen(err ? Effect.fail(err) : Effect.succeed(result)));
+      });
+
+    const transport: TagFanoutTransport<TagError> = {
+      create: (envId, input) => record("create", envId, input, makeEntity(input)),
+      update: (envId, input: TagUpdateInput) =>
+        record("update", envId, input, makeTag({ id: input.id, name: input.name ?? "Updated" })),
+      delete: (envId, input: TagDeleteInput) =>
+        record(
+          "delete",
+          envId,
+          input,
+          makeTag({
+            id: input.id,
+            name: "Deleted",
+            deletedAt: input.updatedAt ?? IsoDateTime.make("2026-12-24T00:00:00.000Z"),
+          }),
+        ),
+      setRepositoryTags: (envId, input: TagSetRepositoryTagsInput) =>
+        record("setRepositoryTags", envId, input, { tags: [], repositoryTags: [] }),
+      reorder: (envId, input: TagReorderInput) =>
+        record("reorder", envId, input, { tags: [], repositoryTags: [] }),
+      setScratchThreadTags: (input) =>
+        record("setScratchThreadTags", input.environmentId, input, undefined),
+    };
+
+    return { calls, errorsByEnv, transport };
+  }
+
+  it.effect(
+    "generates one tagId and updatedAt and fans out the exact same payload to all connected environments",
+    () =>
+      Effect.gen(function* () {
+        const fanoutDone = yield* Deferred.make<void>();
+        const completed = new Set<EnvironmentId>();
+        const stub = makeStubTransport((envId) =>
+          Effect.suspend(() => {
+            completed.add(envId);
+            return completed.size === 3 ? Deferred.succeed(fanoutDone, undefined) : Effect.void;
+          }),
+        );
+        const writer = createTagFanoutWriter({
+          transport: stub.transport,
+          getConnectedEnvironmentIds: () => [envRemoteA, envLocal, envRemoteB],
+          getPrimaryEnvironmentId: () => envLocal,
+          generateId: () => TagId.make("uuid-shared-1"),
+          now: () => IsoDateTime.make("2026-12-24T01:02:03.000Z"),
+        });
+
+        const result = yield* writer.createTag({
+          name: TagName.make("T3code"),
+          color: ProjectIconColor.make("blue"),
+        });
+        yield* Deferred.await(fanoutDone);
+
+        assert.equal(result.primaryEnvironmentId, envLocal);
+        assert.deepEqual(result.fanoutEnvironmentIds, [envRemoteA, envRemoteB]);
+        assert.deepEqual(
+          stub.calls.map((c) => c.environmentId),
+          [envLocal, envRemoteA, envRemoteB],
+        );
+        const expectedPayload = {
+          name: "T3code",
+          color: "blue",
+          id: "uuid-shared-1",
+          updatedAt: "2026-12-24T01:02:03.000Z",
+        };
+        assert.deepEqual(stub.calls[0]?.payload, expectedPayload);
+        assert.deepEqual(stub.calls[1]?.payload, expectedPayload);
+        assert.deepEqual(stub.calls[2]?.payload, expectedPayload);
+      }),
+  );
+
+  it.effect(
+    "falls back to first connected environment on mobile and tolerates secondary fan-out failures",
+    () =>
+      Effect.gen(function* () {
+        const errorRecorded = yield* Deferred.make<void>();
+        const stub = makeStubTransport();
+        stub.errorsByEnv.set(
+          envRemoteB,
+          new TagError({ reason: "storage", message: "offline peer" }),
+        );
+        const fanoutErrors: Array<{ environmentId: EnvironmentId; operation: string }> = [];
+
+        const writer = createTagFanoutWriter({
+          transport: stub.transport,
+          getConnectedEnvironmentIds: () => [envRemoteA, envRemoteB],
+          getPrimaryEnvironmentId: () => null,
+          now: () => IsoDateTime.make("2026-12-24T02:00:00.000Z"),
+          onFanoutError: (ctx) =>
+            Effect.suspend(() => {
+              fanoutErrors.push({ environmentId: ctx.environmentId, operation: ctx.operation });
+              return Deferred.succeed(errorRecorded, undefined).pipe(Effect.asVoid);
+            }),
+        });
+
+        const result = yield* writer.setRepositoryTags({
+          repositoryKey: "github.com/org/app",
+          tagIds: [TagId.make("tag-1")],
+        });
+        yield* Deferred.await(errorRecorded);
+
+        assert.equal(result.primaryEnvironmentId, envRemoteA);
+        assert.deepEqual(result.fanoutEnvironmentIds, [envRemoteB]);
+        assert.deepEqual(fanoutErrors, [
+          { environmentId: envRemoteB, operation: "setRepositoryTags" },
+        ]);
+      }),
+  );
+
+  it.effect("does not fan out when primary write fails", () =>
+    Effect.gen(function* () {
+      const stub = makeStubTransport();
+      stub.errorsByEnv.set(
+        envLocal,
+        new TagError({ reason: "storage", message: "primary rejected" }),
+      );
+      const writer = createTagFanoutWriter({
+        transport: stub.transport,
+        getConnectedEnvironmentIds: () => [envLocal, envRemoteA],
+        getPrimaryEnvironmentId: () => envLocal,
+      });
+
+      const exit = yield* Effect.exit(writer.deleteTag({ id: TagId.make("tag-1") }));
+      yield* Effect.yieldNow;
+
+      assert.isTrue(Exit.isFailure(exit));
+      assert.equal(stub.calls.length, 1);
+      assert.equal(stub.calls[0]?.environmentId, envLocal);
+    }),
+  );
+
+  it.effect("routes setScratchThreadTags directly to the owning thread environment", () =>
+    Effect.gen(function* () {
+      const stub = makeStubTransport();
+      const writer = createTagFanoutWriter({
+        transport: stub.transport,
+        getConnectedEnvironmentIds: () => [envLocal, envRemoteA],
+        getPrimaryEnvironmentId: () => envLocal,
+        generateCommandId: () => CommandId.make("cmd-scratch-1"),
+      });
+
+      yield* writer.setScratchThreadTags({
+        environmentId: envRemoteA,
+        threadId: ThreadId.make("thread-1"),
+        tagIds: [TagId.make("tag-a")],
+      });
+
+      assert.deepEqual(stub.calls, [
+        {
+          op: "setScratchThreadTags",
+          environmentId: envRemoteA,
+          payload: {
+            environmentId: envRemoteA,
+            commandId: "cmd-scratch-1",
+            threadId: "thread-1",
+            tagIds: ["tag-a"],
+            source: "manual",
+          },
+        },
+      ]);
+    }),
+  );
+});
