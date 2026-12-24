@@ -663,6 +663,81 @@ const make = Effect.gen(function* () {
       !path.isAbsolute(relative)
     );
   };
+  type CleanupWaitTarget = {
+    readonly projectId: ProjectId;
+    readonly paths: ReadonlyArray<string> | null;
+  };
+  type CleanupWaitState = {
+    readonly wildcard: boolean;
+    readonly targets: ReadonlyArray<CleanupWaitTarget>;
+  };
+  const emptyWaitState: CleanupWaitState = { wildcard: false, targets: [] };
+  const wildcardWaitState: CleanupWaitState = { wildcard: true, targets: [] };
+  const pathCovers = (targets: ReadonlyArray<string>, candidates: ReadonlyArray<string>): boolean =>
+    targets.some((target) =>
+      candidates.some(
+        (candidate) => pathKey(target) === pathKey(candidate) || inside(target, candidate),
+      ),
+    );
+  const waitTargetKey = (target: CleanupWaitTarget): string =>
+    target.paths === null
+      ? `${target.projectId}\0*`
+      : `${target.projectId}\0${[...new Set(target.paths.map(pathKey))].sort().join("\0")}`;
+  const dedupeWaitTargets = (
+    targets: ReadonlyArray<CleanupWaitTarget>,
+  ): ReadonlyArray<CleanupWaitTarget> => {
+    const seen = new Set<string>();
+    const unique: CleanupWaitTarget[] = [];
+    for (const target of targets) {
+      const key = waitTargetKey(target);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(target);
+    }
+    return unique;
+  };
+  const mergeWaitStates = (states: ReadonlyArray<CleanupWaitState>): CleanupWaitState => ({
+    wildcard: states.some((state) => state.wildcard),
+    targets: dedupeWaitTargets(states.flatMap((state) => state.targets)),
+  });
+  const updateWaitState = (
+    previous: CleanupWaitState,
+    next: CleanupWaitState,
+    scopedProjectIds?: ReadonlySet<ProjectId>,
+  ): CleanupWaitState =>
+    scopedProjectIds === undefined
+      ? { wildcard: next.wildcard, targets: dedupeWaitTargets(next.targets) }
+      : {
+          wildcard: previous.wildcard || next.wildcard,
+          targets: dedupeWaitTargets([
+            ...previous.targets.filter((target) => !scopedProjectIds.has(target.projectId)),
+            ...next.targets,
+          ]),
+        };
+  const matchWaitTargets = (
+    targets: ReadonlyArray<CleanupWaitTarget>,
+    eventPaths: ReadonlyArray<string>,
+  ): Set<ProjectId> => {
+    const matched = new Set<ProjectId>();
+    for (const target of targets) {
+      if (target.paths === null || pathCovers(target.paths, eventPaths)) {
+        matched.add(target.projectId);
+      }
+    }
+    return matched;
+  };
+  // Event-driven path expansion shares the enclosing cleanup or listener flow without per-event spans.
+  const expandWaitPaths = Effect.fnUntraced(function* (rawPaths: ReadonlyArray<string>) {
+    const unique = new Set<string>();
+    for (const target of rawPaths) {
+      const resolved = path.resolve(target);
+      unique.add(resolved);
+      if (isWslSharePath(target)) continue;
+      const real = yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
+      unique.add(real);
+    }
+    return [...unique];
+  });
   // pnpm imports packages by clone or reflink when its store shares a device
   // with the worktree. Those files have one link but share blocks with the
   // store, so removing them frees almost nothing. A store on another device
@@ -1129,16 +1204,34 @@ const make = Effect.gen(function* () {
         current = parent;
       }
     });
+    const hasNoLinkedWorktrees = Effect.fnUntraced(function* (gitRoot: string) {
+      const gitDir = path.join(gitRoot, ".git");
+      const stat = yield* fs.lstat(gitDir).pipe(Effect.orElseSucceed(() => null));
+      if (stat === null || stat.type !== "Directory") return false;
+      if (yield* fs.exists(path.join(gitDir, "commondir")).pipe(Effect.orElseSucceed(() => true))) {
+        return false;
+      }
+      return yield* fs.readDirectory(path.join(gitDir, "worktrees")).pipe(
+        Effect.map((entries) => entries.length === 0),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(true)),
+        Effect.orElseSucceed(() => false),
+      );
+    });
     const readGitRoots = yield* Effect.cached(
       Effect.gen(function* () {
-        const gitRoots = new Map<string, string>();
+        const seen = new Set<string>();
+        const gitRoots: string[] = [];
         for (const { realPath } of resolvedProjects) {
           const gitRoot = yield* gitRepositoryRoot(realPath);
           if (gitRoot === null) continue;
           const key = pathKey(gitRoot);
-          if (!gitRoots.has(key)) gitRoots.set(key, realPath);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          if (!(yield* hasNoLinkedWorktrees(gitRoot))) {
+            gitRoots.push(realPath);
+          }
         }
-        return [...gitRoots.values()];
+        return gitRoots;
       }),
     );
     const readRegistrations = yield* Effect.cached(
@@ -1761,18 +1854,25 @@ const make = Effect.gen(function* () {
   ) {
     if (!anyWorktreePolicy(serverSettings, worktreeCleanupEnabled))
       return {
-        waiting: false,
-        waitingOnSession: false,
-        waitingOnTerminal: false,
-        kept: [],
+        deletedWaits: emptyWaitState,
+        sessionWaits: emptyWaitState,
+        terminalWaits: emptyWaitState,
+        keptWaits: emptyWaitState,
         removedDeletedBranches: [],
         liveThreads: [],
         projects: [],
       };
-    let waiting = false;
-    let waitingOnSession = false;
-    let waitingOnTerminal = false;
-    const kept: string[] = [];
+    const deletedWaitTargets: CleanupWaitTarget[] = [];
+    const sessionWaitTargets: CleanupWaitTarget[] = [];
+    const terminalWaitTargets: CleanupWaitTarget[] = [];
+    const keptDeletedTargets: CleanupWaitTarget[] = [];
+    const recordWait = (
+      targets: CleanupWaitTarget[],
+      projectId: ProjectId,
+      paths: ReadonlyArray<string> | null,
+    ) => {
+      targets.push({ projectId, paths });
+    };
     const roots: Array<string> = [];
     // A git worktree's dev home is seeded from real data, so its threads and any
     // copied settings can point at the developer's real worktrees.
@@ -2807,7 +2907,10 @@ const make = Effect.gen(function* () {
       )
         return { kind: "keep" as const, reason: "no cleanup rule is due" };
       if (yield* hasTerminal(workspace.resources.map((resource) => resource.checkoutRoot))) {
-        waitingOnTerminal = true;
+        const waitPaths = yield* expandWaitPaths(
+          workspace.resources.map((resource) => resource.checkoutRoot),
+        );
+        recordWait(terminalWaitTargets, member.projectId, waitPaths);
         return { kind: "keep" as const, reason: "open terminal" };
       }
       return null;
@@ -2977,10 +3080,17 @@ const make = Effect.gen(function* () {
             (workspaceGroup.status === "blocked" || workspaceGroup.status === "failed") &&
             blocker !== null
           ) {
-            if (blocker === "Close this group's terminals before cleanup or recovery.")
-              waitingOnTerminal = true;
-            else if (blocker === "A provider session is still using this worktree.")
-              waitingOnSession = true;
+            if (blocker === "Close this group's terminals before cleanup or recovery.") {
+              const waitPaths = yield* expandWaitPaths(
+                workspaceGroup.resources.map((resource) => resource.path),
+              );
+              recordWait(terminalWaitTargets, thread.projectId, waitPaths);
+            } else if (blocker === "A provider session is still using this worktree.") {
+              const waitPaths = yield* expandWaitPaths(
+                workspaceGroup.resources.map((resource) => resource.path),
+              );
+              recordWait(sessionWaitTargets, thread.projectId, waitPaths);
+            }
             entries.push({
               kind: "worktree",
               outcome: "kept",
@@ -3189,7 +3299,10 @@ const make = Effect.gen(function* () {
               ),
             );
             if (yield* hasTerminal(workspaceGroup.resources.map((resource) => resource.path))) {
-              waitingOnTerminal = true;
+              const waitPaths = yield* expandWaitPaths(
+                workspaceGroup.resources.map((resource) => resource.path),
+              );
+              recordWait(terminalWaitTargets, thread.projectId, waitPaths);
               return "open terminal";
             }
             const [removed] = yield* managedWorktrees.remove(
@@ -3200,8 +3313,15 @@ const make = Effect.gen(function* () {
               { beforeRemove, releaseIdleSessions: true, keepWhen },
             );
             if (removed?.outcome !== "removed") {
-              if (removed?.detail?.includes("terminals")) waitingOnTerminal = true;
-              if (removed?.detail?.includes("provider session")) waitingOnSession = true;
+              const blockedByTerminal = removed?.detail?.includes("terminals") === true;
+              const blockedBySession = removed?.detail?.includes("provider session") === true;
+              if (blockedByTerminal || blockedBySession) {
+                const waitPaths = yield* expandWaitPaths(
+                  workspaceGroup.resources.map((resource) => resource.path),
+                );
+                if (blockedByTerminal) recordWait(terminalWaitTargets, thread.projectId, waitPaths);
+                if (blockedBySession) recordWait(sessionWaitTargets, thread.projectId, waitPaths);
+              }
               return removed?.detail ?? "workspace cleanup was skipped";
             }
             for (const resource of workspaceGroup.resources)
@@ -3334,9 +3454,13 @@ const make = Effect.gen(function* () {
             isOccupied: Effect.fn("StorageCleanup.workspaceOccupied")(
               function* (cwd) {
                 // Its settle script has not run yet, even though the thread reads as deleted.
-                if (pendingSettleScripts.has(thread.id)) return true;
-                if (yield* hasTerminal([path.resolve(cwd), yield* canonical(cwd)])) {
-                  waitingOnTerminal = true;
+                if (pendingSettleScripts.has(thread.id)) {
+                  recordWait(deletedWaitTargets, thread.projectId, null);
+                  return true;
+                }
+                const occupiedPaths = [path.resolve(cwd), yield* canonical(cwd)];
+                if (yield* hasTerminal(occupiedPaths)) {
+                  recordWait(terminalWaitTargets, thread.projectId, occupiedPaths);
                   return true;
                 }
                 const sessionRows = yield* sql<{
@@ -3349,8 +3473,7 @@ const make = Effect.gen(function* () {
                     (yield* providerSessions.isLive(session.id))
                   ) {
                     if (!(yield* providerSessions.releaseIfIdle(session.id))) {
-                      waitingOnSession = true;
-                      waiting = true;
+                      recordWait(sessionWaitTargets, thread.projectId, occupiedPaths);
                       return true;
                     }
                   }
@@ -3448,15 +3571,9 @@ const make = Effect.gen(function* () {
         files: null,
       };
       const keep = (reason: string) => {
-        if (deleted && settings.worktreeOnDelete) kept.push(worktreePath);
+        if (deleted && settings.worktreeOnDelete)
+          recordWait(keptDeletedTargets, thread.projectId, worktreePaths);
         entries.push({ ...entry, reason: sentence(reason) });
-      };
-      // Reasons a provider session stop or finished deletion work can clear.
-      const waitForStop = (reason: string) => {
-        if (reason === "open terminal") waitingOnTerminal = true;
-        if (reason === "provider session is still open") waitingOnSession = true;
-        if (deleted && settings.worktreeOnDelete) waiting = true;
-        return reason;
       };
       yield* Effect.gen(function* () {
         const taskFolder = yield* taskFolders.find(worktreePath);
@@ -3464,6 +3581,28 @@ const make = Effect.gen(function* () {
         const guardedPath = taskFolder?.root ?? worktreePath;
         const guardedPaths =
           taskFolder === null ? worktreePaths : [guardedPath, yield* canonical(guardedPath)];
+        const deletedOpenTerminalWaitPaths =
+          deleted && settings.worktreeOnDelete && project !== undefined
+            ? [
+                ...guardedPaths,
+                path.resolve(project.workspaceRoot),
+                yield* canonical(project.workspaceRoot),
+              ]
+            : guardedPaths;
+        // Reasons a provider session stop or finished deletion work can clear.
+        const waitForStop = (reason: string) => {
+          if (reason === "open terminal") {
+            recordWait(terminalWaitTargets, thread.projectId, guardedPaths);
+            if (deleted && settings.worktreeOnDelete) {
+              recordWait(deletedWaitTargets, thread.projectId, deletedOpenTerminalWaitPaths);
+            }
+          } else if (reason === "provider session is still open") {
+            recordWait(sessionWaitTargets, thread.projectId, guardedPaths);
+          } else if (deleted && settings.worktreeOnDelete) {
+            recordWait(deletedWaitTargets, thread.projectId, null);
+          }
+          return reason;
+        };
         const exists = yield* fs.exists(guardedPath).pipe(
           // A stored path under a regular file cannot exist, but access() fails with ENOTDIR.
           Effect.catchIf(
@@ -3840,7 +3979,7 @@ const make = Effect.gen(function* () {
                   );
               }
               if (result.kept.length > 0 && deleted && settings.worktreeOnDelete)
-                kept.push(worktreePath);
+                recordWait(keptDeletedTargets, thread.projectId, worktreePaths);
               yield* gitManager.invalidateStatus(project.workspaceRoot);
               yield* Effect.logInfo("storage cleanup removed task folder", {
                 threadId: thread.id,
@@ -3991,7 +4130,8 @@ const make = Effect.gen(function* () {
               outcome: "failed",
               reason: cleanupFailureReason(error),
             });
-            if (deleted && settings.worktreeOnDelete) kept.push(worktreePath);
+            if (deleted && settings.worktreeOnDelete)
+              recordWait(keptDeletedTargets, thread.projectId, worktreePaths);
             yield* Effect.logWarning("storage cleanup failed for worktree", {
               threadId: thread.id,
               error,
@@ -4012,10 +4152,10 @@ const make = Effect.gen(function* () {
         trigger,
       );
     return {
-      waiting,
-      waitingOnSession,
-      waitingOnTerminal,
-      kept,
+      deletedWaits: { wildcard: false, targets: deletedWaitTargets } satisfies CleanupWaitState,
+      sessionWaits: { wildcard: false, targets: sessionWaitTargets } satisfies CleanupWaitState,
+      terminalWaits: { wildcard: false, targets: terminalWaitTargets } satisfies CleanupWaitState,
+      keptWaits: { wildcard: false, targets: keptDeletedTargets } satisfies CleanupWaitState,
       removedDeletedBranches,
       liveThreads: snapshot.threads,
       projects: snapshot.projects,
@@ -4247,10 +4387,13 @@ const make = Effect.gen(function* () {
         (override) => override.autoDeleteMergedBranches === true,
       )
     )
-      return { waitingOnSession: false, waitingOnTerminal: false };
-    let waitingOnSession = false;
-    let waitingOnTerminal = false;
+      return {
+        sessionWaits: emptyWaitState,
+        terminalWaits: emptyWaitState,
+        coveredProjectIds: projectIds,
+      };
     const projects = yield* projectStore.listShells();
+    const projectsById = new Map(projects.map((project) => [project.id, project]));
     const readThreadsByBranch = yield* Effect.cachedWithTTL(
       sharedThreadSnapshot.pipe(
         Effect.map(({ threads }) => Map.groupBy(threads, (thread) => thread.branch)),
@@ -4602,8 +4745,8 @@ const make = Effect.gen(function* () {
     const repoOutcomes = yield* Effect.forEach(
       targets,
       ({ project, cwd, cwds, owners, common, projectEntry, repoEntries }) => {
-        let repoWaitingOnSession = false;
-        let repoWaitingOnTerminal = false;
+        const repoSessionWaitTargets: CleanupWaitTarget[] = [];
+        const repoTerminalWaitTargets: CleanupWaitTarget[] = [];
         return Effect.gen(function* () {
           const branches = yield* readBranches(cwd);
           let candidates = branches.filter((branch) => !isMainOrMasterBranch(branch.name));
@@ -5110,9 +5253,11 @@ const make = Effect.gen(function* () {
                 }
               }
               if (!merged) return keep("not merged into main or master");
+              let protectionWaitPaths: ReadonlyArray<string> | null = null;
               const protection = Effect.fn("StorageCleanup.mergedBranchProtection", {
                 attributes: routineSpan,
               })(function* () {
+                protectionWaitPaths = null;
                 const currentSettings = yield* settingsService.getSettings;
                 if (!enabled(currentSettings, project.id)) return "automatic cleanup is disabled";
                 const worktreePath = branch.worktreePath;
@@ -5183,7 +5328,10 @@ const make = Effect.gen(function* () {
                     )
                   )
                     return "contains a project checkout";
-                  if (yield* hasTerminal(worktreePath)) return "open terminal";
+                  if (yield* hasTerminal(worktreePath)) {
+                    protectionWaitPaths = resolvedWorktreePaths;
+                    return "open terminal";
+                  }
                   if (!worktreeExists) {
                     // A checkout already gone leaves only its branch. A live thread keeps it so the
                     // next turn can recreate the worktree; otherwise the branch is unused.
@@ -5234,10 +5382,31 @@ const make = Effect.gen(function* () {
                 for (const thread of activeRelated) {
                   if (!enabled(currentSettings, thread.projectId))
                     return "cleanup is disabled for a related thread's project";
-                  if (!threadIdle(thread, now, currentSettings))
-                    return "thread is running or has pending work";
-                  if (now - storageCleanupActivityAt(thread) < SETTLE_SCRIPT_GRACE_MS)
-                    return "thread was active moments ago";
+                  if (
+                    !threadIdle(thread, now, currentSettings) ||
+                    now - storageCleanupActivityAt(thread) < SETTLE_SCRIPT_GRACE_MS
+                  ) {
+                    const candidatePaths: string[] = [...(resolvedWorktreePaths ?? [])];
+                    for (const member of activeRelated) {
+                      if (member.workspace !== undefined) {
+                        for (const resource of member.workspace.resources) {
+                          candidatePaths.push(resource.checkoutRoot);
+                        }
+                      } else if (member.worktreePath !== null) {
+                        candidatePaths.push(member.worktreePath);
+                      } else {
+                        const memberProject = projectsById.get(member.projectId);
+                        if (memberProject !== undefined) {
+                          candidatePaths.push(memberProject.workspaceRoot);
+                        }
+                      }
+                    }
+                    protectionWaitPaths =
+                      candidatePaths.length > 0 ? yield* expandWaitPaths(candidatePaths) : null;
+                    return !threadIdle(thread, now, currentSettings)
+                      ? "thread is running or has pending work"
+                      : "thread was active moments ago";
+                  }
                 }
                 if (worktreePath !== null) {
                   const rows = yield* sql<{ payload_json: string }>`
@@ -5249,8 +5418,10 @@ const make = Effect.gen(function* () {
                       (pathKey(session.cwd) === pathKey(worktreePath) ||
                         inside(worktreePath, session.cwd)) &&
                       (yield* providerSessions.isLive(session.id))
-                    )
+                    ) {
+                      protectionWaitPaths = resolvedWorktreePaths;
                       return "provider session is still open";
+                    }
                   }
                 }
                 const latest = (yield* readBranches(cwd, branch.name)).find(
@@ -5280,13 +5451,19 @@ const make = Effect.gen(function* () {
                 const blocked = yield* protection();
                 if (blocked !== null) {
                   if (blocked === "open terminal") {
-                    repoWaitingOnTerminal = true;
+                    repoTerminalWaitTargets.push({
+                      projectId: project.id,
+                      paths: protectionWaitPaths,
+                    });
                   } else if (
                     blocked === "provider session is still open" ||
                     blocked === "thread is running or has pending work" ||
                     blocked === "thread was active moments ago"
                   ) {
-                    repoWaitingOnSession = true;
+                    repoSessionWaitTargets.push({
+                      projectId: project.id,
+                      paths: protectionWaitPaths,
+                    });
                   }
                   return keep(blocked);
                 }
@@ -5334,7 +5511,7 @@ const make = Effect.gen(function* () {
             }).pipe(
               Effect.catch((error) =>
                 Effect.sync(() => {
-                  repoWaitingOnSession = true;
+                  repoSessionWaitTargets.push({ projectId: project.id, paths: null });
                   repoEntries.push({
                     ...entry,
                     outcome: "failed",
@@ -5355,8 +5532,14 @@ const make = Effect.gen(function* () {
             }),
           ),
           Effect.map(() => ({
-            waitingOnSession: repoWaitingOnSession,
-            waitingOnTerminal: repoWaitingOnTerminal,
+            sessionWaits: {
+              wildcard: false,
+              targets: repoSessionWaitTargets,
+            } satisfies CleanupWaitState,
+            terminalWaits: {
+              wildcard: false,
+              targets: repoTerminalWaitTargets,
+            } satisfies CleanupWaitState,
           })),
         );
       },
@@ -5370,11 +5553,18 @@ const make = Effect.gen(function* () {
     for (const slot of orderedSlots) {
       entries.push(...slot.entries);
     }
-    for (const outcome of repoOutcomes) {
-      if (outcome.waitingOnSession) waitingOnSession = true;
-      if (outcome.waitingOnTerminal) waitingOnTerminal = true;
-    }
-    return { waitingOnSession, waitingOnTerminal };
+    const coveredProjectIds =
+      projectIds === undefined
+        ? undefined
+        : new Set<ProjectId>([
+            ...projectIds,
+            ...targets.flatMap((target) => [target.project.id, ...target.owners]),
+          ]);
+    return {
+      sessionWaits: mergeWaitStates(repoOutcomes.map((outcome) => outcome.sessionWaits)),
+      terminalWaits: mergeWaitStates(repoOutcomes.map((outcome) => outcome.terminalWaits)),
+      coveredProjectIds,
+    };
   });
 
   const deleteGitRefsByPrefix = Effect.fn("StorageCleanup.deleteGitRefsByPrefix")(function* (
@@ -6448,11 +6638,12 @@ const make = Effect.gen(function* () {
   );
   // Only deleted threads' worktrees wait on session stops: any stop while one waits, or a stop inside one kept for another reason.
   // A deletion stays pending until a sweep that started after it finishes.
-  let deletedWorktreeWaits = true;
-  let mergedBranchWaitsOnSession = true;
-  let worktreeWaitsOnSession = true;
-  let waitsOnTerminal = true;
-  let keptDeletedWorktrees: ReadonlyArray<string> = [];
+  let deletedWorktreeWaits: CleanupWaitState = wildcardWaitState;
+  let mergedBranchSessionWaits: CleanupWaitState = wildcardWaitState;
+  let mergedBranchTerminalWaits: CleanupWaitState = wildcardWaitState;
+  let worktreeSessionWaits: CleanupWaitState = wildcardWaitState;
+  let worktreeTerminalWaits: CleanupWaitState = wildcardWaitState;
+  let keptDeletedWorktrees: CleanupWaitState = emptyWaitState;
   let deletions = 0;
   let sweptDeletions = 0;
   const sweep = Effect.fn("StorageCleanup.sweep")(function* (
@@ -6526,7 +6717,11 @@ const make = Effect.gen(function* () {
             bytes: null,
             files: null,
           });
-          return { waitingOnSession: true, waitingOnTerminal: false };
+          return {
+            sessionWaits: wildcardWaitState,
+            terminalWaits: emptyWaitState,
+            coveredProjectIds: projectIds,
+          };
         }),
       ),
     );
@@ -6576,10 +6771,10 @@ const make = Effect.gen(function* () {
           });
           yield* Effect.logWarning("worktree cleanup failed", { error });
           return {
-            waiting: true,
-            waitingOnSession: true,
-            waitingOnTerminal: true,
-            kept: [],
+            deletedWaits: wildcardWaitState,
+            sessionWaits: wildcardWaitState,
+            terminalWaits: wildcardWaitState,
+            keptWaits: emptyWaitState,
             removedDeletedBranches: [],
             liveThreads: [],
             projects: [],
@@ -6601,18 +6796,36 @@ const make = Effect.gen(function* () {
         Effect.logWarning("deleted workspace artifact cleanup failed", { cause }),
       ),
     );
-    deletedWorktreeWaits = (!!projectIds && deletedWorktreeWaits) || deletedWorktrees.waiting;
-    mergedBranchWaitsOnSession =
-      (!!projectIds && mergedBranchWaitsOnSession) || mergedBranches.waitingOnSession;
-    worktreeWaitsOnSession =
-      (!!projectIds && worktreeWaitsOnSession) || deletedWorktrees.waitingOnSession;
-    waitsOnTerminal =
-      (!!projectIds && waitsOnTerminal) ||
-      mergedBranches.waitingOnTerminal ||
-      deletedWorktrees.waitingOnTerminal;
-    keptDeletedWorktrees = projectIds
-      ? [...new Set([...keptDeletedWorktrees, ...deletedWorktrees.kept])]
-      : deletedWorktrees.kept;
+    deletedWorktreeWaits = updateWaitState(
+      deletedWorktreeWaits,
+      deletedWorktrees.deletedWaits,
+      projectIds,
+    );
+    mergedBranchSessionWaits = updateWaitState(
+      mergedBranchSessionWaits,
+      mergedBranches.sessionWaits,
+      mergedBranches.coveredProjectIds,
+    );
+    mergedBranchTerminalWaits = updateWaitState(
+      mergedBranchTerminalWaits,
+      mergedBranches.terminalWaits,
+      mergedBranches.coveredProjectIds,
+    );
+    worktreeSessionWaits = updateWaitState(
+      worktreeSessionWaits,
+      deletedWorktrees.sessionWaits,
+      projectIds,
+    );
+    worktreeTerminalWaits = updateWaitState(
+      worktreeTerminalWaits,
+      deletedWorktrees.terminalWaits,
+      projectIds,
+    );
+    keptDeletedWorktrees = updateWaitState(
+      keptDeletedWorktrees,
+      deletedWorktrees.keptWaits,
+      projectIds,
+    );
     sweptDeletions = deletionsAtStart;
     for (const category of [
       {
@@ -7070,9 +7283,12 @@ const make = Effect.gen(function* () {
       ),
       sweepScope,
     );
-  const requestProjectSweep = (projectId?: ProjectId): Effect.Effect<void> =>
+  const requestProjectSweeps = (projectIds?: ReadonlySet<ProjectId>): Effect.Effect<void> =>
     Ref.modify(automaticSweepQueued, (pending) => {
-      const next = !projectId || pending === "full" ? "full" : new Set(pending).add(projectId);
+      const next =
+        !projectIds || projectIds.size === 0 || pending === "full"
+          ? "full"
+          : new Set([...(pending ?? []), ...projectIds]);
       return [pending !== null, next] as const;
     }).pipe(
       Effect.flatMap((queued) =>
@@ -7088,6 +7304,8 @@ const make = Effect.gen(function* () {
             }),
       ),
     );
+  const requestProjectSweep = (projectId?: ProjectId): Effect.Effect<void> =>
+    requestProjectSweeps(projectId === undefined ? undefined : new Set([projectId]));
   const requestSweep = requestProjectSweep();
   const runNow = Effect.gen(function* () {
     const completion = yield* Deferred.make<StorageCleanupReport, ServerSettingsError>();
@@ -7111,7 +7329,7 @@ const make = Effect.gen(function* () {
         if (event.type === "snapshot") {
           liveTerminals.clear();
           for (const terminal of event.terminals) noteTerminal(terminal);
-          return false;
+          return null;
         }
         if (event.type === "upsert") {
           const previous = liveTerminals
@@ -7121,21 +7339,50 @@ const make = Effect.gen(function* () {
             (previous === undefined || isTerminalActive(previous)) &&
             !isTerminalActive(event.terminal);
           noteTerminal(event.terminal);
-          return becameInactive;
+          if (!becameInactive) return null;
+          return {
+            paths: [
+              event.terminal.cwd,
+              ...(event.terminal.worktreePath !== null ? [event.terminal.worktreePath] : []),
+            ],
+          };
         }
         const threadTerminals = liveTerminals.get(event.threadId);
         const previous = threadTerminals?.get(event.terminalId);
         threadTerminals?.delete(event.terminalId);
         if (threadTerminals?.size === 0) liveTerminals.delete(event.threadId);
-        return previous === undefined || isTerminalActive(previous);
+        if (previous !== undefined && !isTerminalActive(previous)) return null;
+        return {
+          paths:
+            previous === undefined
+              ? null
+              : [previous.cwd, ...(previous.worktreePath !== null ? [previous.worktreePath] : [])],
+        };
       }).pipe(
-        Effect.flatMap((shouldRequestSweep) =>
-          shouldRequestSweep &&
-          cleanupEnabled() &&
-          (waitsOnTerminal || deletions !== sweptDeletions)
-            ? requestSweep
-            : Effect.void,
-        ),
+        Effect.flatMap((inactive) => {
+          if (inactive === null || !cleanupEnabled()) return Effect.void;
+          const activeTerminalStates = mergedBranchCleanupEnabled()
+            ? [mergedBranchTerminalWaits, worktreeTerminalWaits]
+            : [worktreeTerminalWaits];
+          const activeTerminalTargets = activeTerminalStates.flatMap((state) => state.targets);
+          const hasWildcardTerminalWait = activeTerminalStates.some((state) => state.wildcard);
+          const hasPendingWaits =
+            hasWildcardTerminalWait ||
+            activeTerminalTargets.length > 0 ||
+            deletions !== sweptDeletions;
+          if (!hasPendingWaits) return Effect.void;
+          if (deletions !== sweptDeletions || hasWildcardTerminalWait || inactive.paths === null) {
+            return requestSweep;
+          }
+          return expandWaitPaths(inactive.paths).pipe(
+            Effect.flatMap((expanded) => {
+              const matchedProjects = matchWaitTargets(activeTerminalTargets, expanded);
+              return matchedProjects.size === 0
+                ? Effect.void
+                : requestProjectSweeps(matchedProjects);
+            }),
+          );
+        }),
       ),
     );
     yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
@@ -7197,34 +7444,48 @@ const make = Effect.gen(function* () {
             ),
           );
         }
-        const sessionWaitPending =
-          (mergedBranchCleanupEnabled() && mergedBranchWaitsOnSession) || worktreeWaitsOnSession;
-        if (event.type === "thread.deleted") deletions++;
-        else if (
+        if (event.type === "thread.deleted") {
+          deletions++;
+          return requestProjectSweep(event.payload.projectId);
+        }
+        if (
           event.type !== "provider-session.updated" ||
           (event.payload.status !== "stopped" && event.payload.status !== "error")
         )
           return Effect.void;
-        else if (!sessionWaitPending && !deletedWorktreeWaits && deletions === sweptDeletions) {
-          const cwd = pathKey(event.payload.cwd);
-          if (
-            !keptDeletedWorktrees.some(
-              (worktreePath) => pathKey(worktreePath) === cwd || inside(worktreePath, cwd),
-            )
-          )
-            return Effect.void;
+        const activeSessionStates = mergedBranchCleanupEnabled()
+          ? [mergedBranchSessionWaits, worktreeSessionWaits]
+          : [worktreeSessionWaits];
+        const deleteCleanupEnabled = anyWorktreePolicy(
+          lastSettings,
+          (rules) => rules.worktreeOnDelete,
+        );
+        if (deleteCleanupEnabled) {
+          activeSessionStates.push(deletedWorktreeWaits, keptDeletedWorktrees);
         }
-        if (event.type === "thread.deleted") return requestProjectSweep(event.payload.projectId);
+        const dispatchSessionSweep = (triggerSweep: Effect.Effect<void>) =>
+          event.payload.status === "error"
+            ? providerSessions
+                .isLive(event.payload.id)
+                .pipe(Effect.flatMap((live) => (live ? Effect.void : triggerSweep)))
+            : triggerSweep;
         if (
-          !sessionWaitPending &&
-          !anyWorktreePolicy(lastSettings, (rules) => rules.worktreeOnDelete)
-        )
+          activeSessionStates.some((state) => state.wildcard) ||
+          (deleteCleanupEnabled && deletions !== sweptDeletions)
+        ) {
+          return dispatchSessionSweep(requestSweep);
+        }
+        const activeSessionTargets = activeSessionStates.flatMap((state) => state.targets);
+        if (activeSessionTargets.length === 0) {
           return Effect.void;
-        return event.type === "provider-session.updated" && event.payload.status === "error"
-          ? providerSessions
-              .isLive(event.payload.id)
-              .pipe(Effect.flatMap((live) => (live ? Effect.void : requestSweep)))
-          : requestSweep;
+        }
+        return expandWaitPaths([event.payload.cwd]).pipe(
+          Effect.flatMap((expanded) => {
+            const matchedProjects = matchWaitTargets(activeSessionTargets, expanded);
+            if (matchedProjects.size === 0) return Effect.void;
+            return dispatchSessionSweep(requestProjectSweeps(matchedProjects));
+          }),
+        );
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Storage cleanup event stream failed", { cause }),
