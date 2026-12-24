@@ -92,13 +92,52 @@ const Snapshot = Schema.Struct({
   resources: Schema.Array(SavedResource),
 });
 type Snapshot = typeof Snapshot.Type;
-type CleanupThread = OrchestrationV2AppThreadJson;
+// Decode only the thread fields worktree inspection and cleanup actually read so repeated
+// inventory passes do not materialize full OrchestrationV2AppThreadJson records and PR snapshots.
+const CleanupThreadSchema = OrchestrationV2AppThreadJson.mapFields(
+  ({
+    id,
+    projectId,
+    title,
+    branch,
+    worktreePath,
+    deletedAt,
+    settledOverride,
+    workspace,
+    projectWorkspaceRoot,
+  }) => ({
+    id,
+    projectId,
+    title,
+    branch,
+    worktreePath,
+    deletedAt,
+    archivedAt: Schema.NullOr(Schema.String),
+    settledAt: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+    pinnedAt: Schema.optional(Schema.NullOr(Schema.String)),
+    settledOverride,
+    workspace,
+    projectWorkspaceRoot,
+    workspaceConfiguration: Schema.optional(
+      Schema.Struct({
+        roots: Schema.Array(Schema.Struct({ sourcePath: Schema.String })),
+      }),
+    ),
+    pullRequests: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          watch: Schema.optional(Schema.Unknown),
+          source: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
+  }),
+);
+type CleanupThread = typeof CleanupThreadSchema.Type;
 const snapshotJson = Schema.fromJsonString(Snapshot);
 const decodeSnapshot = Schema.decodeEffect(snapshotJson);
 const SNAPSHOT_GROUP_BATCH_SIZE = 500;
-const decodeThread = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(OrchestrationV2AppThreadJson),
-);
+const decodeThread = Schema.decodeUnknownEffect(Schema.fromJsonString(CleanupThreadSchema));
 const decodeSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
 );
@@ -341,14 +380,23 @@ const make = Effect.gen(function* () {
     const row = rows[0];
     return row === undefined ? undefined : yield* decodeSnapshot(row.payload_json);
   });
-  const readThreads = Effect.fn("ManagedWorktrees.readThreads")(function* (
-    includeProjectThreads = false,
-  ) {
+  const readThreads = Effect.fn("ManagedWorktrees.readThreads")(function* (options?: {
+    readonly includeProjectThreads?: boolean;
+    readonly liveOnly?: boolean;
+  }) {
+    const includeProjectThreads = options?.includeProjectThreads ?? false;
+    const liveOnly = options?.liveOnly ?? false;
     const rows = yield* sql<{
       payload_json: string;
-    }>`SELECT payload_json FROM orchestration_v2_projection_threads ${includeProjectThreads ? sql`` : sql`WHERE json_extract(payload_json, '$.worktreePath') IS NOT NULL OR json_extract(payload_json, '$.workspace') IS NOT NULL`}`.pipe(
-      NodeSqliteClient.readOnly,
-    );
+    }>`SELECT payload_json FROM orchestration_v2_projection_threads ${
+      includeProjectThreads
+        ? liveOnly
+          ? sql`WHERE json_extract(payload_json, '$.deletedAt') IS NULL`
+          : sql``
+        : liveOnly
+          ? sql`WHERE json_extract(payload_json, '$.deletedAt') IS NULL AND (json_extract(payload_json, '$.worktreePath') IS NOT NULL OR json_extract(payload_json, '$.workspace') IS NOT NULL)`
+          : sql`WHERE json_extract(payload_json, '$.worktreePath') IS NOT NULL OR json_extract(payload_json, '$.workspace') IS NOT NULL`
+    }`.pipe(NodeSqliteClient.readOnly);
     return yield* Effect.forEach(rows, (row) => decodeThread(row.payload_json));
   });
   const threadPaths = (thread: CleanupThread) =>
@@ -1955,8 +2003,12 @@ const make = Effect.gen(function* () {
     );
   });
   const residualContext = Effect.fn("ManagedWorktrees.residualContext")(function* () {
-    const context = yield* inspectionContext();
-    const threads = yield* readThreads(true);
+    const threads = yield* readThreads({ includeProjectThreads: true });
+    const context = yield* inspectionContext({
+      threads: threads.filter(
+        (thread) => thread.worktreePath !== null || thread.workspace !== undefined,
+      ),
+    });
     const members = yield* Effect.forEach(threads, (thread) =>
       Effect.gen(function* () {
         const paths = threadPaths(thread);
@@ -2401,9 +2453,10 @@ const make = Effect.gen(function* () {
                   .withLock(
                     commonDirKey,
                     Effect.gen(function* () {
-                      const liveThreads = (yield* readThreads(true)).filter(
-                        (thread) => thread.deletedAt === null,
-                      );
+                      const liveThreads = yield* readThreads({
+                        includeProjectThreads: true,
+                        liveOnly: true,
+                      });
                       const liveBranches = new Set<string>();
                       const projectRootById = new Map(
                         context.projectRows.map((project) => [
