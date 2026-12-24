@@ -1035,6 +1035,7 @@ function decodeSettingsFile(
           ...managed.defaults,
           continueThreadsAfterServerUpdate: false,
           usageHistoryRetentionDays: "unlimited",
+          deleteOldToolCalls: false,
           storageCleanup: {
             worktreeKeepWhen: "any-local-files",
             worktreeAfterDays: null,

@@ -83,6 +83,7 @@ const applicationServerSettingsTransferPolicy = {
   storageCleanup: "portable",
   worktreesDirectory: "local",
   fastWorktreeCheckout: "portable",
+  deleteOldToolCalls: "local",
   responseStreamingMode: "portable",
   enableProviderUpdateChecks: "portable",
   continueThreadsAfterServerUpdate: "portable",

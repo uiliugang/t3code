@@ -714,7 +714,7 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
         ...projected,
         input: summarizeDynamicValue(item.input),
         ...(output === undefined ? {} : { output }),
-        ...(hasDynamicValue(rawOutput) ? { outputOmitted: true } : {}),
+        ...(hasDynamicValue(rawOutput) || item.outputExpired ? { outputOmitted: true } : {}),
       };
     }
     default:
@@ -777,6 +777,10 @@ function boundToolOutput(output: unknown): unknown {
     result: fits ? output.result : boundToolResult(output.result),
   };
 }
+
+/** A detail request for one of these gets no item, which clients show as no longer available. */
+export const isToolOutputExpired = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "dynamic_tool" && item.outputExpired === true;
 
 export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {

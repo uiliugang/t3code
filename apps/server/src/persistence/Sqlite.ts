@@ -22,7 +22,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 // A passive checkpoint keeps the WAL at its peak, so this bounds what a write burst leaves resident.
-const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
+export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
 
 export const SqliteClientLayer = Context.Reference<typeof NodeSqliteClient.layer>(
   "t3/persistence/Sqlite/SqliteClientLayer",
