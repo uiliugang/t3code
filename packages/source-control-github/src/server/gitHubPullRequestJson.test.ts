@@ -7,6 +7,7 @@ import {
   referenceSearchQuery,
   toRepositoryReferences,
   toPullRequestWatchFingerprint,
+  decodeHeadWorkflowRunsJson,
   decodePullRequestFilesJson,
   decodePullRequestStacksJson,
   LenientPullRequestList,
@@ -1242,5 +1243,77 @@ describe("pull request watch fingerprints", () => {
     // GitHub's totalCount counts every timeline item, whatever itemTypes asks for.
     const queued = fingerprint({ ...base, timelineItems: 4 });
     expect(queued.status).toBe(before.status);
+  });
+});
+
+describe("decodeHeadWorkflowRunsJson", () => {
+  it("extracts unfinished runs and complete pull_request runs while excluding other events", () => {
+    const decoded = decodeHeadWorkflowRunsJson(
+      JSON.stringify({
+        total_count: 3,
+        workflow_runs: [
+          {
+            id: 10,
+            name: "CI",
+            html_url: "https://github.com/acme/web/actions/runs/10",
+            status: "in_progress",
+            conclusion: null,
+            head_branch: "feat/page",
+            event: "pull_request",
+            pull_requests: [{ number: 7 }],
+          },
+          {
+            id: 11,
+            name: "Approval gate",
+            html_url: "https://github.com/acme/web/actions/runs/11",
+            status: "completed",
+            conclusion: "action_required",
+            head_branch: "feat/page",
+            event: "pull_request",
+            pull_requests: [{ number: 7 }],
+          },
+          {
+            id: 12,
+            name: "Push deploy",
+            html_url: "https://github.com/acme/web/actions/runs/12",
+            status: "action_required",
+            conclusion: null,
+            head_branch: "feat/page",
+            event: "push",
+            pull_requests: [],
+          },
+        ],
+      }),
+    );
+
+    expect(Result.isSuccess(decoded)).toBe(true);
+    if (!Result.isSuccess(decoded)) return;
+    expect(decoded.success.unfinished.map((run) => run.id)).toEqual([10]);
+    expect(decoded.success.pullRequestRuns?.map((run) => run.id)).toEqual([10, 11]);
+  });
+
+  it("drops pullRequestRuns when the page is truncated or missing event metadata", () => {
+    const truncated = decodeHeadWorkflowRunsJson(
+      JSON.stringify({
+        total_count: 2,
+        workflow_runs: [
+          {
+            id: 10,
+            status: "queued",
+            head_branch: "feat/page",
+            event: "pull_request",
+          },
+        ],
+      }),
+    );
+    expect(Result.isSuccess(truncated) && truncated.success.pullRequestRuns).toBeNull();
+
+    const missingEvent = decodeHeadWorkflowRunsJson(
+      JSON.stringify({
+        total_count: 1,
+        workflow_runs: [{ id: 10, status: "queued", head_branch: "feat/page" }],
+      }),
+    );
+    expect(Result.isSuccess(missingEvent) && missingEvent.success.pullRequestRuns).toBeNull();
   });
 });
