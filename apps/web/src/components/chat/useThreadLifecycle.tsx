@@ -61,6 +61,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { titleRegenerationToast } from "../threadTitleRegenerationToast";
 import { newMessageId } from "~/lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { resolveBotThreadRouteNow } from "../../lib/botThreadRoute";
 import { getClientSettings } from "../../hooks/useSettings";
 import { eventDocument, useOwnerWindow } from "../../lib/ownerWindow";
 import { popOutThread, useReturnToMainWindow } from "../../threadPopoutActions";
@@ -547,6 +548,13 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     }
     const routeRef = resolveThreadOpenRoute(threadRef, shell, view !== window);
     if (scopedThreadKey(routeRef) === routeThreadKey) return;
+    const routeShell =
+      scopedThreadKey(routeRef) === scopedThreadKey(threadRef) ? shell : readThreadShell(routeRef);
+    const botRoute = routeShell !== null ? resolveBotThreadRouteNow(routeRef, routeShell) : null;
+    if (botRoute !== null) {
+      void navigate(botRoute);
+      return;
+    }
     void navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(routeRef),

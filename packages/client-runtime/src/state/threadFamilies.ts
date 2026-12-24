@@ -261,6 +261,13 @@ export function createThreadFamilyAtoms<R, ER, E>(
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-family-mount:${key}`));
   });
 
+  const isMountedAtom = Atom.family((key: string) => {
+    const [environmentId] = JSON.parse(key) as [EnvironmentId, ThreadId];
+    return Atom.make((get) => get(mountsAtom(environmentId)).has(`family:${key}`)).pipe(
+      Atom.withLabel(`environment-thread-family-mounted:${key}`),
+    );
+  });
+
   const snapshotAtom = Atom.family((environmentId: EnvironmentId) => {
     interface FamilySnapshot {
       readonly snapshot: OrchestrationV2ShellSnapshot;
@@ -321,6 +328,9 @@ export function createThreadFamilyAtoms<R, ER, E>(
     /** Atom that mounts a thread's family for as long as it has a subscriber (for `useAtomMount`). */
     mountAtom: (environmentId: EnvironmentId, threadId: ThreadId, scope = "default") =>
       mountAtom(JSON.stringify([environmentId, threadId, scope])),
+    /** Whether a thread's family is currently mounted in the merged shell rows. */
+    isMountedAtom: (environmentId: EnvironmentId, threadId: ThreadId) =>
+      isMountedAtom(familyKey(environmentId, threadId)),
     mount,
     mountRows,
     readWithFamily,

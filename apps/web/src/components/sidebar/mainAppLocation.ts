@@ -40,6 +40,8 @@ export function isShellLessPage(pathname: string) {
 }
 
 let mainAppHref: string | null = null;
+let previousMainAppHref: string | null = null;
+let mainAppHistoryIndex: number | null = null;
 let appModalReturnHref: string | null = null;
 let appModalReturnHistoryIndex: number | null = null;
 let appModalReturnThreadTarget: ThreadRouteTarget | null = null;
@@ -70,6 +72,8 @@ function dismissAppModalEntries(keys: readonly string[]) {
 /** Remembers where Settings, Usage, and the utility pages lead back to. */
 export function startMainAppLocationTracking(router: AnyRouter): () => void {
   initialHistoryIndex = router.state.location.state.__TSR_index;
+  previousMainAppHref = null;
+  mainAppHistoryIndex = null;
   const record = () => {
     const { pathname } = router.state.location;
     if (isAppModalPage(pathname)) {
@@ -80,14 +84,26 @@ export function startMainAppLocationTracking(router: AnyRouter): () => void {
     if (isShellLessPage(pathname)) return;
     appModalEntryKeys = [];
     const href = withoutAssistantCitationHash(router.state.location.href);
+    const historyIndex = router.state.location.state.__TSR_index;
     appModalReturnHref = href;
     // Only an entry that is exactly the return location can be stepped back to.
-    appModalReturnHistoryIndex =
-      href === router.state.location.href ? router.state.location.state.__TSR_index : null;
+    appModalReturnHistoryIndex = href === router.state.location.href ? historyIndex : null;
     appModalReturnThreadTarget = resolveThreadRouteTarget(
       router.state.matches.at(-1)?.params ?? {},
     );
-    if (!isSidebarUtilityPage(pathname)) mainAppHref = href;
+    if (!isSidebarUtilityPage(pathname)) {
+      if (mainAppHistoryIndex !== historyIndex) {
+        previousMainAppHref = mainAppHref;
+      }
+      mainAppHref = href;
+      mainAppHistoryIndex = historyIndex;
+    } else if (mainAppHistoryIndex !== null && historyIndex === mainAppHistoryIndex) {
+      // A replace-redirect onto a utility page (e.g. a direct Bot thread URL -> /bot) means the
+      // transient route at this history index is not a valid return target.
+      mainAppHref = previousMainAppHref;
+      previousMainAppHref = null;
+      mainAppHistoryIndex = null;
+    }
   };
   record();
   // Forward onto a dismissed modal returns to the page it closed to instead of reopening it.

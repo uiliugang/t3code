@@ -17,6 +17,11 @@ import { useBroadcastMode } from "~/hooks/useBroadcastMode";
 import { ComposerHandleContext } from "../composerHandleContext";
 import { usePrivacyModeEnabled } from "../privacy/privacyMode";
 import { isBotThread } from "../lib/bot";
+import {
+  isBotRouteLocationForThread,
+  readLoadedBotThreadState,
+  resolveBotThreadRouteNow,
+} from "../lib/botThreadRoute";
 import { OwnerWindowContext } from "../lib/ownerWindow";
 import { moveWorkspaceFocus, startWorkspaceFocusIn } from "../lib/workspaceFocus";
 import { usePanelAnimationSettings } from "../panelAnimations";
@@ -58,9 +63,14 @@ import { SharedTooltipProvider } from "./ui/shared-tooltip";
 function createPopoutRouter(router: AppRouter): AppRouter {
   const navigate = (options: NavigateOptions) => {
     const location = router.buildLocation(options);
-    const target = useThreadPopoutStore
-      .getState()
-      .popouts.find((popout) => isThreadRoutePathname(location.pathname, popout.threadRef));
+    const target = useThreadPopoutStore.getState().popouts.find((popout) => {
+      if (isThreadRoutePathname(location.pathname, popout.threadRef)) return true;
+      const thread = readLoadedBotThreadState(popout.threadRef);
+      return (
+        thread !== null &&
+        isBotRouteLocationForThread(location, resolveBotThreadRouteNow(popout.threadRef, thread))
+      );
+    });
     if (target === undefined) {
       void window.desktopBridge?.revealWindow();
       return router.navigate(options);

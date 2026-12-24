@@ -5,7 +5,10 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  botLaneThreadIdFor,
+  IsoDateTime,
   MessageId,
+  NonNegativeInt,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
   ThreadId,
@@ -1424,4 +1427,111 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   );
   // The focused surface (a terminal, when one has focus) must not also receive the F2.
   expect(focusedKeys).toEqual([]);
+});
+
+it("redirects direct Bot router and off-shell lane routes to /bot while keeping archived Bot threads in place", async () => {
+  await page.viewport(1400, 900);
+  const botThread = threadWithHistory("bot:router-1", 1);
+  const targetThread = threadWithHistory("supervised-target", 1);
+  const offShellLane = {
+    ...threadWithHistory(botLaneThreadIdFor(targetThread.id), 1),
+    olderSettled: true as const,
+  };
+  const archivedLane = {
+    ...threadWithHistory(botLaneThreadIdFor(ThreadId.make("archived-target")), 1),
+    archived: true as const,
+  };
+  using _environment = installFakeEnvironment(
+    [botThread, targetThread, offShellLane, archivedLane],
+    {
+      settings: {
+        botEnabled: true,
+        botThreadId: botThread.id,
+        botName: "Bot",
+      },
+    },
+  );
+  using _overview = answerRpc(WS_METHODS.botRouterGetOverview, () =>
+    Effect.succeed({
+      enabled: true,
+      botThreadId: botThread.id,
+      routerContextTokens: null,
+      routerContextWindowTokens: null,
+      totalBypassedEventCount: NonNegativeInt.make(0),
+      totalEscalatedEventCount: NonNegativeInt.make(0),
+      inboxItems: [],
+      lanes: [],
+      updatedAt: IsoDateTime.make("2026-03-17T19:12:28.000Z"),
+    }),
+  );
+  using _laneRead = answerRpc(WS_METHODS.botLaneRead, () =>
+    Effect.succeed({
+      exists: false,
+      content: null,
+      updatedAt: null,
+    }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({
+      initialEntries: [`/${ENVIRONMENT_ID}/${targetThread.id}`],
+    }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  // 1. Direct Bot router URL redirects with replace and preserves citation hash/state.
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: botThread.id },
+      hash: "assistant-citation=abc",
+      state: { assistantCitationActivation: "act-1" },
+    }),
+  );
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe("/bot");
+    expect(router.state.location.search).toEqual({ env: ENVIRONMENT_ID });
+  });
+  expect(router.state.location.hash).toBe("assistant-citation=abc");
+  expect(router.state.location.state.assistantCitationActivation).toBe("act-1");
+  expect(router.history.location.state.__TSR_index).toBe(1);
+  await expect.element(page.getByRole("heading", { name: "Bot", level: 2 })).toBeVisible();
+
+  // 2. Direct off-shell lane URL redirects to /bot lanes view and keeps the lane loaded even when
+  // overview.lanes omits it.
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: offShellLane.id },
+    }),
+  );
+  await vi.waitFor(() => {
+    expect(router.state.location.pathname).toBe("/bot");
+    expect(router.state.location.search).toEqual({
+      env: ENVIRONMENT_ID,
+      view: "lanes",
+      lane: targetThread.id,
+    });
+  });
+  await expect.element(page.getByText(`Answer 0 for ${offShellLane.id}.`)).toBeVisible();
+  expect(page.getByText("No active supervision sessions").query()).toBeNull();
+
+  // 3. Archived Bot lane stays on the ordinary thread route in read-only mode.
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: archivedLane.id },
+    }),
+  );
+  await expect.element(page.getByText("Archived", { exact: true })).toBeVisible();
+  expect(router.state.location.pathname).toBe(
+    `/${encodeURIComponent(ENVIRONMENT_ID)}/${encodeURIComponent(archivedLane.id)}`,
+  );
 });

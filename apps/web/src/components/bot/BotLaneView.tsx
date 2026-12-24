@@ -82,6 +82,7 @@ export function BotLaneView({
       : null;
   const laneThreadRef = scopeThreadRef(environmentId, laneThreadId);
   const laneShell = useQuietThreadShell(laneThreadRef);
+  const targetShell = useQuietThreadShell(scopeThreadRef(environmentId, targetThreadId));
   const lanePoppedOut = useThreadPopout(laneThreadRef) !== undefined;
   const activeLaneThreadId =
     ensuredLaneThreadId ??
@@ -146,7 +147,9 @@ export function BotLaneView({
         <MenuTrigger render={<Button size="xs" variant="ghost" className="shrink-0" />}>
           <span data-privacy="title" className="max-w-40 truncate">
             {lanes.find((lane) => String(lane.targetThreadId) === String(targetThreadId))
-              ?.targetTitle ?? targetThreadId}
+              ?.targetTitle ??
+              targetShell?.title ??
+              targetThreadId}
           </span>
           <ChevronDownIcon aria-hidden strokeWidth={1.5} />
         </MenuTrigger>

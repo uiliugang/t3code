@@ -164,7 +164,8 @@ function createTestRouter(onStash: () => void) {
   });
 }
 
-function createTestRegistry() {
+function createTestRegistry(extraThreads: ReadonlyArray<typeof threadA> = []) {
+  const threads = [...ALL_THREADS, ...extraThreads];
   const atoms: Array<Atom.Atom<unknown>> = [];
   const seed = <A,>(atom: Atom.Atom<A>, value: A) => {
     atoms.push(atom);
@@ -173,9 +174,9 @@ function createTestRegistry() {
   const registry = AtomRegistry.make({
     initialValues: [
       seed(primaryServerKeybindingsAtom, TEST_KEYBINDINGS),
-      seed(environmentThreadShells.visibleThreadShellsAtom, ALL_THREADS),
-      seed(environmentThreadShells.liveNavigationThreadShellsAtom, ALL_THREADS),
-      ...ALL_THREADS.map((thread) =>
+      seed(environmentThreadShells.visibleThreadShellsAtom, threads),
+      seed(environmentThreadShells.liveNavigationThreadShellsAtom, threads),
+      ...threads.map((thread) =>
         seed(
           environmentThreadShells.quietThreadShellAtom(
             scopeThreadRef(thread.environmentId, thread.id),
@@ -199,9 +200,9 @@ function createTestRegistry() {
 }
 
 /** Visits A, B and C in turn, then focuses C's composer. */
-async function renderAfterVisitingThreeThreads() {
+async function renderAfterVisitingThreeThreads(extraThreads: ReadonlyArray<typeof threadA> = []) {
   const onStash = vi.fn();
-  const registry = createTestRegistry();
+  const registry = createTestRegistry(extraThreads);
   const router = createTestRouter(onStash);
   await router.load();
   await using stack = new AsyncDisposableStack();
@@ -349,5 +350,24 @@ it("returns to the starting thread on two taps before the first switch resolves"
   expect(visitedBeforeResolving).toEqual([threadKeyOf(threadB), threadKeyOf(threadC)]);
 
   await vi.waitFor(() => expect(paths).toEqual([pathOf(threadB), pathOf(threadC)]));
+  await vi.waitFor(() => expect(router.state.location.pathname).toBe(pathOf(threadC)));
+});
+
+it("excludes Bot threads from Ctrl+Tab after a transient direct Bot route visit", async () => {
+  const botThread = threadShell("bot:router-1");
+  const { router, app } = await renderAfterVisitingThreeThreads([botThread]);
+  await using _app = app;
+
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: botThread.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${botThread.id}.`)).toBeVisible();
+  await act(() => router.navigate({ to: "/settings/general", replace: true }));
+  await expect.element(page.getByText("Settings")).toBeVisible();
+
+  await userEvent.keyboard("{Control>}{Tab}{/Control}");
   await vi.waitFor(() => expect(router.state.location.pathname).toBe(pathOf(threadC)));
 });

@@ -28,6 +28,7 @@ import {
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { resolveThreadNavigationRouteNow } from "../lib/botThreadRoute";
 import { resolveRequirementsDestinationNow } from "../lib/requirementsRoute";
 import { isPrivacyModeEnabled } from "../privacy/privacyMode";
 import { environmentSummaries } from "../state/presentation";
@@ -267,10 +268,7 @@ export function startThreadNotifications(
           onClick: () => {
             toastManager.close(toastId);
             if (revealThreadPopout(threadRef)) return;
-            void router.navigate({
-              to: "/$environmentId/$threadId",
-              params: { environmentId, threadId: thread.id },
-            });
+            void router.navigate(resolveThreadNavigationRouteNow(threadRef, thread));
           },
         },
       });
@@ -303,10 +301,7 @@ export function startThreadNotifications(
         if (revealThreadPopout(threadRef)) return;
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: thread.id },
-        });
+        void router.navigate(resolveThreadNavigationRouteNow(threadRef, thread));
       });
     } catch {
       // Some browsers expose Notification but reject desktop presentation.
