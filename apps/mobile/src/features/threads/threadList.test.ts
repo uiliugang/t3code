@@ -44,11 +44,9 @@ import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
 import {
   buildThreadListItems,
   buildThreadListRowItems,
-  createEditableThreadGroupIdsCache,
   filterThreadListRowMenuActions,
   getThreadListOrderedSection,
   layoutThreadListRowMenuActions,
-  resolveEditableThreadGroupIds,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   resolveThreadListWokeAt,
@@ -97,17 +95,6 @@ describe("layoutThreadListRowMenuActions", () => {
       title: "Auto-settle behavior",
       subactions: actions("auto-settle:enabled", "auto-settle:disabled"),
     };
-    const groupMenu: MenuAction = {
-      id: "group-menu",
-      title: "Group",
-      subactions: actions(
-        "group:join:group-2",
-        "group:new",
-        "group:remove",
-        "group:rename",
-        "group:ungroup",
-      ),
-    };
     const autoMerge: MenuAction = {
       id: "auto-merge-settle",
       title: "Merge & settle when checks pass",
@@ -130,7 +117,6 @@ describe("layoutThreadListRowMenuActions", () => {
       settle: { id: "settle", title: "Settle" },
       "share-guest": { id: "share-guest", title: "Share with guest" },
       "move-workspace": { id: "move-workspace", title: "Move to project…" },
-      group: groupMenu,
       "regenerate-title": { id: "regenerate-title", title: "Regenerate title" },
       "copy-thread-id": { id: "copy-thread-id", title: "Copy thread ID" },
       arrange,
@@ -162,7 +148,6 @@ describe("layoutThreadListRowMenuActions", () => {
       "settle",
       "share-guest",
       "move-workspace",
-      "group-menu",
       "regenerate-title",
       "copy-thread-id",
       "arrange-menu",
@@ -183,11 +168,6 @@ describe("layoutThreadListRowMenuActions", () => {
         "copy-thread",
         "copy-thread-id",
         "delete",
-        "group:join:group-2",
-        "group:new",
-        "group:remove",
-        "group:rename",
-        "group:ungroup",
         "mark-unread",
         "move-down",
         "move-up",
@@ -234,175 +214,6 @@ describe("layoutThreadListRowMenuActions", () => {
         (action) => action.id,
       ),
     ).toEqual(["snooze", "select", "settle"]);
-  });
-});
-
-describe("resolveEditableThreadGroupIds", () => {
-  it("requires every unarchived member environment to permit thread edits", () => {
-    const editableEnv = environmentId;
-    const readOnlyEnv = EnvironmentId.make("env-readonly");
-    const editable = resolveEditableThreadGroupIds(
-      [
-        makeThread({
-          id: ThreadId.make("g1-a"),
-          title: "g1-a",
-          group: { id: "g1", name: "All writable" },
-        }),
-        {
-          ...makeThread({
-            id: ThreadId.make("g2-a"),
-            title: "g2-a",
-            group: { id: "g2", name: "Mixed" },
-          }),
-        },
-        {
-          ...makeThread({
-            id: ThreadId.make("g2-b"),
-            title: "g2-b",
-            group: { id: "g2", name: "Mixed" },
-          }),
-          environmentId: readOnlyEnv,
-        },
-        {
-          ...makeThread({
-            id: ThreadId.make("g3-b"),
-            title: "g3-b",
-            group: { id: "g3", name: "Archived readonly" },
-            archivedAt: NOW,
-          }),
-          environmentId: readOnlyEnv,
-        },
-        makeThread({
-          id: ThreadId.make("g3-a"),
-          title: "g3-a",
-          group: { id: "g3", name: "Archived readonly" },
-        }),
-      ],
-      new Map([
-        [editableEnv, { canOperateThread: true }],
-        [readOnlyEnv, { canOperateThread: false }],
-      ]),
-    );
-    expect([...editable].toSorted()).toEqual(["g1", "g3"]);
-  });
-
-  it("blocks editing when a read-only member sits in another section or hidden list", () => {
-    const editableEnv = environmentId;
-    const readOnlyEnv = EnvironmentId.make("env-readonly");
-    const modelSelection = makeRawThreadShell({}).modelSelection;
-    const threads = [
-      makeThread({
-        id: ThreadId.make("active-writable"),
-        title: "Active writable",
-        modelSelection,
-        group: { id: "g-cross", name: "Cross-section" },
-      }),
-      {
-        ...makeThread({
-          id: ThreadId.make("settled-readonly"),
-          title: "Settled readonly",
-          modelSelection,
-          group: { id: "g-cross", name: "Cross-section" },
-          settledOverride: "settled",
-        }),
-        environmentId: readOnlyEnv,
-      },
-    ];
-    const layout = buildThreadListItems({
-      threads,
-      environmentId: null,
-      searchQuery: "",
-      now: NOW,
-    });
-    const activeHeading = layout.groupHeadings?.find(
-      (entry) => entry.heading.section === "active",
-    )?.heading;
-    expect(activeHeading?.environmentIds).toEqual([editableEnv]);
-
-    const editable = resolveEditableThreadGroupIds(
-      threads,
-      new Map([
-        [editableEnv, { canOperateThread: true }],
-        [readOnlyEnv, { canOperateThread: false }],
-      ]),
-    );
-    expect(editable.has("g-cross")).toBe(false);
-  });
-
-  it("caches the editable group set reference until group editability changes", () => {
-    const editableEnv = environmentId;
-    const readOnlyEnv = EnvironmentId.make("env-readonly");
-    const readEditableGroupIds = createEditableThreadGroupIdsCache();
-    const initialThreads = [
-      makeThread({
-        id: ThreadId.make("t1"),
-        title: "First",
-        group: { id: "g1", name: "Group 1" },
-      }),
-    ];
-    const initialPermissions = new Map([
-      [editableEnv, { canOperateThread: true }],
-      [readOnlyEnv, { canOperateThread: false }],
-    ]);
-
-    const first = readEditableGroupIds(initialThreads, initialPermissions);
-    expect([...first]).toEqual(["g1"]);
-
-    // Adding another writable thread to the same group preserves the Set identity.
-    const sameMembership = readEditableGroupIds(
-      [
-        ...initialThreads,
-        makeThread({
-          id: ThreadId.make("t2"),
-          title: "Second",
-          group: { id: "g1", name: "Group 1" },
-        }),
-      ],
-      new Map([
-        [editableEnv, { canOperateThread: true }],
-        [readOnlyEnv, { canOperateThread: false }],
-      ]),
-    );
-    expect(sameMembership).toBe(first);
-
-    // Adding an unarchived read-only member updates the Set identity and blocks the group.
-    const blocked = readEditableGroupIds(
-      [
-        ...initialThreads,
-        {
-          ...makeThread({
-            id: ThreadId.make("t3"),
-            title: "Readonly member",
-            group: { id: "g1", name: "Group 1" },
-          }),
-          environmentId: readOnlyEnv,
-        },
-      ],
-      initialPermissions,
-    );
-    expect(blocked).not.toBe(first);
-    expect([...blocked]).toEqual([]);
-
-    // Flipping that environment back to writable restores editability with a fresh Set.
-    const restored = readEditableGroupIds(
-      [
-        ...initialThreads,
-        {
-          ...makeThread({
-            id: ThreadId.make("t3"),
-            title: "Readonly member",
-            group: { id: "g1", name: "Group 1" },
-          }),
-          environmentId: readOnlyEnv,
-        },
-      ],
-      new Map([
-        [editableEnv, { canOperateThread: true }],
-        [readOnlyEnv, { canOperateThread: true }],
-      ]),
-    );
-    expect(restored).not.toBe(blocked);
-    expect([...restored]).toEqual(["g1"]);
   });
 });
 
@@ -808,44 +619,6 @@ describe("buildThreadListItems settled paging", () => {
     ]);
   });
 
-  it("pages a large group by thread and keeps the rows it showed when older members load", () => {
-    const group = { id: "g", name: "Group" };
-    const modelSelection = makeRawThreadShell({}).modelSelection;
-    const settled = (id: string, minute: number, grouped = false) =>
-      makeThread({
-        id: ThreadId.make(id),
-        title: id,
-        modelSelection,
-        settledOverride: "settled",
-        settledAt: new Date(Date.UTC(2026, 4, 1, 0, minute)).toISOString(),
-        ...(grouped ? { group } : {}),
-      });
-    const shown = [settled("g-new", 99, true), settled("a", 98), settled("b", 97)];
-    const older = Array.from({ length: 40 }, (_, index) => settled(`g-${index}`, index, true));
-    const page = (settledLimit: number, selected?: string) => {
-      const layout = buildThreadListItems({
-        threads: [...shown, ...older],
-        environmentId: null,
-        searchQuery: "",
-        settledLimit,
-        now: NOW,
-        ...(selected ? { selectedThreadKey: `${environmentId}:${selected}` } : {}),
-        toggledGroupKeys: new Set(["settled:g"]),
-      });
-      return { layout, ids: layout.items.map((item) => item.thread.id) };
-    };
-
-    // The group's 40 older members do not join the page or push "a" and "b" off it.
-    const first = page(3);
-    expect(first.ids).toEqual(["g-new", "a", "b"]);
-    expect(first.layout.hiddenSettledCount).toBe(40);
-    expect(first.layout.groupHeadings?.[0]?.heading).toMatchObject({ count: 1, partial: true });
-    // Show more adds threads in settled order; members gather under the one heading.
-    expect(page(5).ids).toEqual(["g-new", "g-39", "g-38", "a", "b"]);
-    // The open thread stays listed with its group when it is below the page.
-    expect(page(3, "g-0").ids).toEqual(["g-new", "g-0", "a", "b"]);
-  });
-
   it("lists only loaded settled rows and counts the threads the shell left out", () => {
     const settled = (index: number) =>
       makeThread({
@@ -1132,69 +905,6 @@ describe("pending mobile thread moves", () => {
       index === 0 ? { ...row, settledOverride: "settled" as const } : row,
     );
     expect(layout(settled, pending)).toEqual(layout(settled, null));
-  });
-
-  it("moves a pinned group member up past the visible row above it", () => {
-    const group = { id: "g", name: "Group" };
-    const modelSelection = makeRawThreadShell({}).modelSelection;
-    const pinned = { modelSelection, pinnedAt: NOW };
-    const rows = [
-      makeThread({ ...pinned, id: ThreadId.make("A"), title: "A", group, pinOrderKey: "a" }),
-      makeThread({ ...pinned, id: ThreadId.make("C"), title: "C", pinOrderKey: "b" }),
-      makeThread({ ...pinned, id: ThreadId.make("B"), title: "B", group, pinOrderKey: "c" }),
-    ];
-    const ordered = getThreadListOrderedSection({ threads: rows, section: "pinned", now: NOW });
-    const movedId = `${environmentId}:B`;
-    const assignments = createThreadMovePlanner({
-      ordered,
-      allThreads: rows,
-      section: "pinned",
-      reorderableEnvironmentIds: new Set([environmentId]),
-    })(movedId, "up")!;
-    const pending = createPendingThreadOrder({
-      section: "pinned",
-      ordered,
-      movedId,
-      direction: "up",
-      assignments,
-    });
-    const saved = rows.map((row) => ({
-      ...row,
-      pinOrderKey:
-        assignments.find((a) => a.id === `${row.environmentId}:${row.id}`)?.orderKey ??
-        row.pinOrderKey,
-    }));
-    expect(layout(rows, pending)).toEqual(["B", "A", "C"]);
-    expect(layout(saved, null)).toEqual(["B", "A", "C"]);
-  });
-
-  it("moves an active group member down past a later member, then lists new members below", () => {
-    const group = { id: "g", name: "Group" };
-    const modelSelection = makeRawThreadShell({}).modelSelection;
-    const member = (id: string, minute: number) =>
-      makeThread({
-        id: ThreadId.make(id),
-        title: id,
-        group,
-        modelSelection,
-        createdAt: `2026-06-01T09:0${minute}:00.000Z`,
-      });
-    const rows = [member("A", 1), member("B", 2), member("C", 3)];
-    const ordered = getThreadListOrderedSection({ threads: rows, section: "active", now: NOW });
-    const assignments = createThreadMovePlanner({
-      ordered,
-      allThreads: rows,
-      section: "active",
-      reorderableEnvironmentIds: new Set([environmentId]),
-    })(`${environmentId}:B`, "down")!;
-    // The server dates each move, so the move does not drag members created before it.
-    const saved = rows.map((row) => {
-      const moved = assignments.find((a) => a.id === `${row.environmentId}:${row.id}`);
-      return moved ? { ...row, activeOrderKey: moved.orderKey, activeOrderAt: NOW } : row;
-    });
-    expect(layout(saved, null)).toEqual(["A", "C", "B"]);
-    const later = { ...member("D", 4), createdAt: "2026-06-02T01:00:00.000Z" };
-    expect(layout([...saved, later], null)).toEqual(["A", "C", "B", "D"]);
   });
 
   it("lists a thread created after a move to the top of Active above the moved thread", () => {
@@ -1499,66 +1209,6 @@ describe("Working section beta", () => {
     });
   const ids = (layout: ReturnType<typeof buildThreadListItems>) =>
     layout.items.map((item) => item.thread.id);
-
-  it("keeps a group and its rows in place while a member works and new members join", () => {
-    const group = { id: "g", name: "Group" };
-    const modelSelection = makeRawThreadShell({}).modelSelection;
-    const member = (id: string, createdAt: string, input: Partial<EnvironmentThreadShell> = {}) =>
-      makeThread({ id: ThreadId.make(id), title: id, group, modelSelection, createdAt, ...input });
-    const origin = member("origin", "2026-06-01T09:00:00.000Z");
-    const child = member("child", "2026-06-01T10:00:00.000Z");
-    const remote = member("remote", "2026-06-01T11:00:00.000Z", {
-      environmentId: EnvironmentId.make("remote"),
-    });
-    const newer = makeThread({
-      id: ThreadId.make("newer"),
-      title: "newer",
-      // Created between the origin and its first child: the child must not lift the group past it.
-      createdAt: "2026-06-01T09:30:00.000Z",
-    });
-    const older = makeThread({
-      id: ThreadId.make("older"),
-      title: "older",
-      createdAt: "2026-06-01T08:00:00.000Z",
-    });
-    const run = (status: "running" | "completed") => ({
-      runId: RunId.make("run-child"),
-      status,
-      requestedAt: NOW,
-      startedAt: NOW,
-      completedAt: status === "completed" ? NOW : null,
-      assistantMessageId: null,
-    });
-    const phases = [
-      { runtime: running, latestRun: run("running") },
-      { runtime: running, latestRun: run("running"), hasPendingApprovals: true },
-      { runtime: running, latestRun: run("running") },
-      { runtime: null, latestRun: run("completed") },
-    ];
-    for (const phase of phases) {
-      const layout = build({ threads: [older, { ...child, ...phase }, newer, remote, origin] });
-      expect(layout.workingCount).toBe(0);
-      expect(ids(layout)).toEqual(["origin", "child", "remote", "newer", "older"]);
-    }
-    const listed = build({
-      threads: [older, child, newer, remote, origin, member("latest", NOW)],
-    });
-    expect(ids(listed)).toEqual(["origin", "child", "remote", "latest", "newer", "older"]);
-    expect(listed.items[0]?.outline?.differences).toMatchObject({ environment: true });
-    // A settled origin still holds the group's place.
-    const settled = build({
-      threads: [older, child, newer, remote, { ...origin, settledOverride: "settled" }],
-    });
-    expect(ids(settled).slice(0, 4)).toEqual(["child", "remote", "newer", "older"]);
-    // A pin keeps the whole group in Pinned.
-    const pinnedGroup = build({ threads: [older, child, newer, { ...origin, pinnedAt: NOW }] });
-    expect(pinnedGroup.items.map((item) => [item.thread.id, item.pinned])).toEqual([
-      ["origin", true],
-      ["child", false],
-      ["newer", false],
-      ["older", false],
-    ]);
-  });
 
   it("folds unpinned working threads into a collapsed shelf", () => {
     const layout = build();

@@ -107,6 +107,7 @@ describe("V2 preview upgrade", () => {
           [198, "WorkflowStepThreadIndexes"],
           [199, "SshEnvironmentDesiredConnected"],
           [200, "ManagedWorktreeSnapshotThreadIndex"],
+          [202, "DropActiveThreadGroupIndex"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -185,6 +186,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowStepThreadIndexes" },
             { name: "SshEnvironmentDesiredConnected" },
             { name: "ManagedWorktreeSnapshotThreadIndex" },
+            { name: "DropActiveThreadGroupIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -279,6 +281,7 @@ describe("V2 preview upgrade", () => {
                 [198, "WorkflowStepThreadIndexes"],
                 [199, "SshEnvironmentDesiredConnected"],
                 [200, "ManagedWorktreeSnapshotThreadIndex"],
+                [202, "DropActiveThreadGroupIndex"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -341,6 +344,7 @@ describe("V2 preview upgrade", () => {
                 [198, "WorkflowStepThreadIndexes"],
                 [199, "SshEnvironmentDesiredConnected"],
                 [200, "ManagedWorktreeSnapshotThreadIndex"],
+                [202, "DropActiveThreadGroupIndex"],
               ],
         );
         assert.deepStrictEqual(
@@ -407,6 +411,7 @@ describe("V2 preview upgrade", () => {
             { name: "WorkflowStepThreadIndexes" },
             { name: "SshEnvironmentDesiredConnected" },
             { name: "ManagedWorktreeSnapshotThreadIndex" },
+            { name: "DropActiveThreadGroupIndex" },
           ],
         );
         assert.deepStrictEqual(
@@ -574,6 +579,7 @@ describe("V2 preview upgrade", () => {
         [198, "WorkflowStepThreadIndexes"],
         [199, "SshEnvironmentDesiredConnected"],
         [200, "ManagedWorktreeSnapshotThreadIndex"],
+        [202, "DropActiveThreadGroupIndex"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -802,6 +808,7 @@ describe("V2 preview upgrade", () => {
         [198, "WorkflowStepThreadIndexes"],
         [199, "SshEnvironmentDesiredConnected"],
         [200, "ManagedWorktreeSnapshotThreadIndex"],
+        [202, "DropActiveThreadGroupIndex"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

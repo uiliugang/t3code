@@ -8,7 +8,6 @@ import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
-import { projectIconTintClassName } from "../../projectIconColors";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
@@ -39,7 +38,6 @@ import {
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
-  type ProjectIconColor,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 
@@ -609,12 +607,6 @@ export function sidebarCardHeightRem(input: {
 
 // useSortable memoizes on its `disabled` object, so a fresh one per render
 // re-renders every row and marker on each sidebar update.
-/**
- * The offset of the group heading being dragged, set on each of its member rows. The heading
- * writes it in the commit that moves it, so the group moves in one frame. On the list, each move
- * would restyle every row.
- */
-export const SIDEBAR_GROUP_DRAG_OFFSET = "--sidebar-group-drag-y";
 export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
 export const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 
@@ -884,18 +876,7 @@ type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
   // "folder-multiline" adds the card's top and bottom line items under it.
-  // "outline" is a row under a thread group.
   variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
-  /** Outline rows: the last row ends the group's connector line. */
-  lastInGroup?: boolean | undefined;
-  /** The heading of this row's group is being dragged, and the row moves with it. */
-  followsGroupDrag?: boolean | undefined;
-  /** While this row is dragged: whether the drop puts it in a group. Null when it is not dragged. */
-  dragInGroup?: boolean | null | undefined;
-  /** Outline rows: the open thread is in this group. */
-  activeGroup?: boolean | undefined;
-  /** Outline rows: the group's color, drawn behind the row. */
-  groupTint?: ProjectIconColor | undefined;
   layout: SidebarRowLayout;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
@@ -1353,14 +1334,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? {
         ref: sortable.setNodeRef,
         style: {
-          transform: props.followsGroupDrag
-            ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
-            : CSS.Translate.toString(sortable.transform),
-          transition: props.followsGroupDrag ? "none" : sortable.transition,
+          transform: CSS.Translate.toString(sortable.transform),
+          transition: sortable.transition,
           // A zero-height boundary also makes dnd-kit scale the source to
           // zero. Only projected peers use scaleY as a visibility sentinel.
           visibility:
-            !sortable.isDragging && !props.followsGroupDrag && sortable.transform?.scaleY === 0
+            !sortable.isDragging && sortable.transform?.scaleY === 0
               ? ("hidden" as const)
               : undefined,
         },
@@ -1937,35 +1916,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           "list-none",
           !outline && skipOffscreenClassName,
           sortable?.isDragging && "relative z-20",
-          props.followsGroupDrag && "z-20 bg-sidebar",
-          // A dragged row sits at the depth the drop gives it.
-          (props.dragInGroup ?? outline) && "ps-5",
-          outline && "relative",
-          // A thread dragged on its own can land in another group, so it drops its tint.
-          outline &&
-            props.groupTint &&
-            props.dragInGroup == null &&
-            cn(
-              "isolate before:absolute before:inset-x-0 before:-top-px before:bottom-0 before:-z-10",
-              props.lastInGroup && "before:rounded-b-md",
-              projectIconTintClassName(props.groupTint),
-            ),
+          outline && "ps-5 relative",
         )}
       >
-        {outline && props.dragInGroup !== false ? (
+        {outline ? (
           // One opacity group: the rail and the branch share pixels where they meet, and two
           // translucent lines add up there. It ends at the row surface.
           <span
             aria-hidden
-            className={cn(
-              "pointer-events-none absolute start-3 -top-px bottom-0 w-2",
-              "text-sidebar-foreground",
-              props.activeGroup ? "opacity-40" : "opacity-20",
-            )}
+            className="pointer-events-none absolute start-3 -top-px bottom-0 w-2 text-sidebar-foreground opacity-20"
           >
-            {props.lastInGroup ? null : (
-              <span className="absolute inset-y-0 start-0 w-px bg-current" />
-            )}
+            <span className="absolute inset-y-0 start-0 w-px bg-current" />
             {/* Meets the middle of the title line at any interface font size. */}
             <span className="absolute start-0 top-0 h-[calc(--spacing(4.5)+1px)] w-full rounded-es border-s border-b border-current" />
           </span>
@@ -2277,7 +2238,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       className={cn(
         "list-none py-0.5 [content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
-        props.dragInGroup && "ps-5",
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >

@@ -38,7 +38,6 @@ export type ScopedSettingsPatch = ServerSettingsPatch &
   ClientSettingsPatch & {
     openThreadsAtLastUserMessage?: boolean;
     sidebarRowLayoutSetAt?: string;
-    sidebarThreadGroupTint?: boolean;
   };
 
 interface ScopedSettingsEnvironment {

@@ -1,4 +1,4 @@
-import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { previewThreads } from "../threadRowPreviewThreads.ts";
@@ -8,8 +8,6 @@ import {
   buildThreadListRowItems,
   changeThreadSwipe,
   DEFAULT_THREAD_SWIPES,
-  partitionThreadList,
-  resolveThreadGroupHeadingAction,
   resolveThreadSwipeButtons,
   threadTitleActions,
 } from "./threadList.ts";
@@ -27,29 +25,6 @@ it("offers the matching pin action in the title menu only for eligible threads",
   expect(threadTitleActions(thread, NOW)?.pin).toBe("pinThread");
   expect(threadTitleActions({ ...thread, pinnedAt: NOW }, NOW)?.pin).toBe("unpinThread");
   expect(threadTitleActions({ ...thread, archivedAt: NOW }, NOW)).toBeNull();
-});
-
-it("keeps flat project-folder rows in send order when threads share a hidden group", () => {
-  const group = { id: "group-a", name: "Alpha" };
-  const at = (minute: number) => `2026-06-01T00:0${minute}:00.000Z`;
-  const thread = (id: string, sentAt: string, inGroup: boolean) => ({
-    ...active!,
-    id: ThreadId.make(id),
-    createdAt: at(0),
-    latestUserAuthoredMessageAt: sentAt,
-    group: inGroup ? group : null,
-  });
-  const { activeThreads } = partitionThreadList({
-    threads: [
-      thread("older-grouped", at(1), true),
-      thread("latest", at(3), false),
-      thread("middle-grouped", at(2), true),
-    ],
-    now: NOW,
-    sortActiveBySend: true,
-    isWorking: () => false,
-  });
-  expect(activeThreads.map((row) => row.id)).toEqual(["latest", "middle-grouped", "older-grouped"]);
 });
 
 it("swaps Snooze into full swipe without promoting the second button when snooze is gated", () => {
@@ -125,135 +100,5 @@ describe("buildThreadListItems", () => {
         settledOpen!.id,
       ],
     );
-  });
-
-  it("lays out collapsible group headings and shares snooze wake labels", () => {
-    const groupA = { id: "group-a", name: "Alpha" };
-    const groupB = { id: "group-b", name: "Beta" };
-    const wakeAt = "2026-06-03T09:00:00.000Z";
-    const threads = [
-      { ...active!, group: groupA, pullRequests: working!.pullRequests },
-      {
-        ...working!,
-        group: groupA,
-        pullRequests: [...working!.pullRequests, ...pinned!.pullRequests],
-      },
-      { ...pinned!, pinnedAt: null, group: null },
-      {
-        ...settledOther!,
-        id: settledOpen!.id,
-        snoozedUntil: wakeAt,
-        group: groupB,
-      },
-      {
-        ...settledOther!,
-        snoozedUntil: wakeAt,
-        group: groupB,
-      },
-    ];
-    const selectedKey = `${settledOpen!.environmentId}:${settledOpen!.id}`;
-    const layout = buildThreadListItems({
-      threads,
-      environmentId: null,
-      searchQuery: "",
-      now: NOW,
-      snoozedShelfExpanded: true,
-      selectedThreadKey: selectedKey,
-      toggledGroupKeys: new Set([groupA.id]),
-    });
-
-    const rows = buildThreadListRowItems({
-      ...layout,
-      pendingTasks: [],
-      snoozedShelfExpanded: true,
-      snoozeLabelNow: NOW,
-    });
-
-    expect(rows[0]).toMatchObject({ heading: { pullRequestCount: 2 } });
-    // Active groupA is toggled collapsed (no selected thread -> 0 rows under its heading).
-    // Snoozed groupB starts collapsed, keeping only the selected thread with groupEnd/groupActive.
-    expect(
-      rows.map((row) =>
-        row.type === "list-group"
-          ? `group:${row.heading.section}:${row.heading.group.id}:${row.heading.collapsed}:${row.sharedWakeLabelText !== undefined}`
-          : row.type === "list-thread"
-            ? `${row.item.thread.id}:end=${row.item.groupEnd === true}:active=${row.item.groupActive === true}:wake=${row.snoozeWakeLabelText !== undefined}:div=${row.showTrailingDivider}`
-            : row.type,
-      ),
-    ).toEqual([
-      "group:active:group-a:true:false",
-      `${pinned!.id}:end=false:active=false:wake=false:div=false`,
-      "list-snoozed-shelf",
-      "group:snoozed:group-b:true:true",
-      `${settledOpen!.id}:end=true:active=true:wake=false:div=false`,
-    ]);
-  });
-});
-
-it("runs a group heading's Pin and Snooze on the group's current threads", () => {
-  const group = { id: "group-a", name: "Alpha" };
-  const pinnedAt = "2026-06-01T00:00:00.000Z";
-  const threads = [
-    { ...pinned!, pinnedAt, group },
-    { ...active!, group },
-    // Pinned on a machine the list filters out: it would keep the group in Pinned.
-    { ...settledOther!, environmentId: EnvironmentId.make("hidden"), pinnedAt, group },
-  ];
-  const headingIn = (environmentId: EnvironmentId | null, list = threads) =>
-    buildThreadListItems({ threads: list, environmentId, searchQuery: "", now: NOW })
-      .groupHeadings![0]!.heading;
-  const ids = (plan: ReturnType<typeof resolveThreadGroupHeadingAction>) =>
-    "threads" in plan ? [plan.kind, plan.threads.map((thread) => thread.id)] : [plan.kind];
-
-  const pinnedHeading = headingIn(active!.environmentId);
-  expect(pinnedHeading.section).toBe("pinned");
-  expect(
-    ids(
-      resolveThreadGroupHeadingAction({ heading: pinnedHeading, action: "pin", threads, now: NOW }),
-    ),
-  ).toEqual(["unpin", [pinned!.id, settledOther!.id]]);
-
-  const unpinned = threads.slice(0, 2).map((thread) => ({ ...thread, pinnedAt: null }));
-  const activeHeading = headingIn(null, unpinned);
-  expect(
-    ids(
-      resolveThreadGroupHeadingAction({
-        heading: activeHeading,
-        action: "pin",
-        threads: unpinned,
-        now: NOW,
-      }),
-    ),
-  ).toEqual(["pin", activeHeading.threadKeys.map((key) => key.split(":")[1])]);
-  // A thread that left the group since the heading rendered is not changed.
-  expect(
-    ids(
-      resolveThreadGroupHeadingAction({
-        heading: activeHeading,
-        action: "settle",
-        threads: [unpinned[0]!, { ...unpinned[1]!, group: null }],
-        now: NOW,
-      }),
-    ),
-  ).toEqual(["settle", [unpinned[0]!.id]]);
-  expect(
-    resolveThreadGroupHeadingAction({
-      heading: activeHeading,
-      action: "snooze",
-      threads: [unpinned[0]!, { ...unpinned[1]!, hasPendingApprovals: true }],
-      now: NOW,
-    }),
-  ).toMatchObject({ kind: "cannot-snooze", thread: { id: active!.id } });
-  expect(
-    resolveThreadGroupHeadingAction({
-      heading: activeHeading,
-      action: "snooze",
-      threads: [unpinned[0]!, { ...unpinned[1]!, pendingGuestMessageCount: 1 }],
-      now: NOW,
-    }),
-  ).toMatchObject({
-    kind: "cannot-snooze",
-    thread: { id: active!.id },
-    reason: "A guest sent this thread a message. Review it before snoozing the thread.",
   });
 });

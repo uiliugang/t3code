@@ -58,7 +58,6 @@ function makeHarness(
   );
   const threadFamilyAtom = (familyEnvironmentId: EnvironmentId, threadId: ThreadId) =>
     familyAtom(JSON.stringify([familyEnvironmentId, threadId]));
-  const threadGroupsEnabledAtom = Atom.family((_environmentId: EnvironmentId) => Atom.make(true));
   const catalogValueAtom = Atom.make({
     isReady: true,
     entries: new Map(
@@ -84,7 +83,6 @@ function makeHarness(
     connectionPhaseAtom,
     shellStateAtom,
     threadFamilyAtom,
-    threadGroupsEnabledAtom,
     threads: createEnvironmentThreadShellAtoms({
       catalogValueAtom,
       snapshotAtom,
@@ -92,7 +90,6 @@ function makeHarness(
       shellStateAtom,
       threadFamilyAtom,
       hiddenThreadTagsAtom: () => Atom.make(null),
-      threadGroupsEnabledAtom,
     }),
   };
 }
@@ -122,30 +119,6 @@ describe("v2 thread shell lists", () => {
     expect(values).toEqual([false, true, false]);
     dispose();
     registry.dispose();
-  });
-
-  it("reads a machine's threads as ungrouped while its Thread groups setting is off", () => {
-    const { registry, threads, snapshotAtom, threadGroupsEnabledAtom } = makeHarness([
-      environmentId,
-      remoteEnvironmentId,
-    ]);
-    const group = { id: "launch", name: "Launch week" };
-    for (const id of [environmentId, remoteEnvironmentId]) {
-      registry.set(snapshotAtom(id), {
-        ...v2ShellSnapshot,
-        threads: [{ ...v2ThreadShell, group }],
-      });
-    }
-    const remoteRef = { environmentId: remoteEnvironmentId, threadId: v2ThreadShell.id };
-    const groups = () =>
-      registry.get(threads.threadShellsAtom).map((thread) => thread.group ?? null);
-
-    registry.set(threadGroupsEnabledAtom(remoteEnvironmentId), false);
-    expect(groups()).toEqual([group, null]);
-    expect(registry.get(threads.threadShellAtom(remoteRef))?.group ?? null).toBeNull();
-
-    registry.set(threadGroupsEnabledAtom(remoteEnvironmentId), true);
-    expect(groups()).toEqual([group, group]);
   });
 
   it("hides a moved thread's copy only once its continuation is known to be archived or deleted", () => {
@@ -1022,13 +995,10 @@ describe("v2 thread shell lists", () => {
         return () => {};
       },
     });
-    const {
-      threads,
-      snapshotAtom,
-      catalogValueAtom,
-      connectionPhaseAtom,
-      threadGroupsEnabledAtom,
-    } = makeHarness([environmentId, remoteEnvironmentId], registry);
+    const { threads, snapshotAtom, catalogValueAtom, connectionPhaseAtom } = makeHarness(
+      [environmentId, remoteEnvironmentId],
+      registry,
+    );
     const task = {
       ...v2ThreadShell,
       id: ThreadId.make("remote-task"),
@@ -1057,7 +1027,6 @@ describe("v2 thread shell lists", () => {
       threadFamilyAtom: () => Atom.make(AsyncResult.initial()),
       delegatedUnderParentAtom: threads.delegatedUnderParentAtom,
       hiddenThreadTagsAtom: () => Atom.make(null),
-      threadGroupsEnabledAtom,
     }).navigationThreadShellsAtom;
     const release = registry.mount(navigation);
     expect(registry.get(navigation).map((thread) => thread.id)).toEqual([v2ThreadShell.id]);

@@ -210,7 +210,6 @@ const layerOrchestration = (
   workspace: string | undefined,
   captured: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   holdTurn?: Effect.Effect<void>,
-  threadGroupsEnabled = false,
 ) => {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerStores = Layer.mergeAll(
@@ -236,7 +235,6 @@ const layerOrchestration = (
     ),
     {
       databaseLayer: layerDatabase,
-      threadGroupsEnabled,
       // Handoff tests drive turns explicitly rather than waking threads from background continuations.
       continuationRequests: Layer.succeed(
         ProviderContinuationRequests.ProviderContinuationRequests,
@@ -247,13 +245,7 @@ const layerOrchestration = (
   return ThreadManagement.layer.pipe(
     Layer.provideMerge(DocumentText.layer),
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-    Layer.provideMerge(
-      Layer.merge(
-        layerOrchestrator,
-        // The MCP middleware reads this same service, and gates the `group` an import carries.
-        ServerSettings.layerTest(threadGroupsEnabled ? { threadGroupsEnabled: true } : {}),
-      ),
-    ),
+    Layer.provideMerge(Layer.merge(layerOrchestrator, ServerSettings.layerTest({}))),
     Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
     Layer.provideMerge(layerStores),
   );
@@ -267,7 +259,6 @@ const serveBox = (
   projects: ReadonlyArray<Project> = [projectAt("project:box", boxRepo)],
   useThreadWorkingDirectory = false,
   descriptor: ExecutionEnvironmentDescriptor = box,
-  threadGroupsEnabled = false,
 ) =>
   Effect.gen(function* () {
     // Resolved, as the server resolves a real state dir; macOS /var is a symlink.
@@ -282,7 +273,6 @@ const serveBox = (
             useThreadWorkingDirectory ? undefined : boxRepo,
             captured,
             undefined,
-            threadGroupsEnabled,
           ),
         ),
       ),
@@ -346,10 +336,6 @@ const serveBox = (
       ServerHttp.layerAttachmentUploadRoute,
       serverConfig,
     ).pipe(Effect.provide(Layer.merge(layerCore, layerUploads)));
-    // The served peer's /mcp reads its own auth-context settings, not the ones in `core`.
-    if (threadGroupsEnabled) {
-      yield* served.settings.updateSettings({ threadGroupsEnabled: true }).pipe(Effect.orDie);
-    }
     return {
       ...served,
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
@@ -369,9 +355,6 @@ const makeLaptop = (
   taskFolder?: TaskFolder,
   // Runs after each settle reads a thread's turns, before it acts on them.
   afterSettleReadsTurns?: Effect.Effect<void>,
-  // Pretends to be an older peer that does not accept `threadImport`'s `group`.
-  refuseGroupImport = false,
-  threadGroupsEnabled = false,
   // Drops the first N import calls before they reach the peer, as a transport failure does.
   dropImportRequests?: Ref.Ref<number>,
   // Records every import call's arguments, so a test can read what the move actually sent.
@@ -380,13 +363,7 @@ const makeLaptop = (
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
     const serverConfig = yield* builtServerConfig({ prefix: "t3-handoff-laptop-" });
-    const core = yield* layerOrchestration(
-      "laptop",
-      laptopRepo,
-      captured,
-      holdTurn,
-      threadGroupsEnabled,
-    ).pipe(
+    const core = yield* layerOrchestration("laptop", laptopRepo, captured, holdTurn).pipe(
       Layer.provideMerge(ServerSecretStore.layer.pipe(Layer.provideMerge(serverConfig))),
       // The move reads this machine's attachments and spends its pending uploads.
       Layer.provideMerge(serverConfig),
@@ -397,8 +374,7 @@ const makeLaptop = (
       lostImportReplies === undefined &&
       dropImportRequests === undefined &&
       capturedImportInputs === undefined &&
-      !suppressImportRun &&
-      !refuseGroupImport
+      !suppressImportRun
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -420,19 +396,7 @@ const makeLaptop = (
                             : peer.call(scope, tool, environmentId, input),
                         ),
                       )
-                    : refuseGroupImport &&
-                        tool.name === "t3_thread_import" &&
-                        typeof input === "object" &&
-                        input !== null &&
-                        "group" in input
-                      ? Effect.fail(
-                          new OrchestratorMcpFailure({
-                            code: "invalid_request",
-                            message:
-                              "Invalid parameters for tool 't3_thread_import': Unknown arguments \"group\". Accepted arguments: source, projectId.",
-                          }),
-                        )
-                      : peer.call(scope, tool, environmentId, input)
+                    : peer.call(scope, tool, environmentId, input)
                   ).pipe(
                     Effect.tap(() =>
                       tool.name === "t3_thread_import" && capturedImportInputs !== undefined
@@ -2825,42 +2789,6 @@ it.live("a stalled upload does not block another thread's accepted move", () =>
   }).pipe(Effect.provide(layerTestHost)),
 );
 
-it.live("a move keeps the thread's group, but lands ungrouped on a peer that rejects it", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const { root, laptopRepo, boxRepo } = yield* makeRepos;
-      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      // An older box refuses `group` during argument validation.
-      const a = yield* makeLaptop(
-        laptopRepo,
-        turns,
-        undefined,
-        undefined,
-        undefined,
-        false,
-        undefined,
-        undefined,
-        undefined,
-        true,
-        true,
-      );
-      yield* linkTo(a.links, b, "full-access");
-      yield* seedThread(a, laptopRepo);
-      yield* a.orchestrator.dispatch({
-        type: "thread.group.set",
-        commandId: CommandId.make("command:group:join"),
-        threadId,
-        group: { id: "team", name: "Team" },
-      });
-      yield* a.handoff.start({ threadId, environmentId: box.environmentId });
-      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
-      expect(moved?.state).toBe("departed");
-    }),
-  ).pipe(Effect.provide(layerTestHost)),
-);
-
 it.live("a retried move resends the subagent branches stored on the bundle it already sent", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2881,8 +2809,6 @@ it.live("a retried move resends the subagent branches stored on the bundle it al
         undefined,
         undefined,
         undefined,
-        false,
-        false,
         dropped,
       );
       yield* linkTo(source.links, destination, "full-access");
@@ -2993,8 +2919,6 @@ it.live("a reused sent bundle without subagent metadata imports the thread alone
         undefined,
         undefined,
         undefined,
-        false,
-        false,
         dropped,
       ).pipe(
         Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
@@ -3102,64 +3026,6 @@ it.live("a reused sent bundle without subagent metadata imports the thread alone
       const there = yield* idle(destination.orchestrator, moved.threadId);
       expect(there.thread.movedSubagentBranches).toBeUndefined();
       expect(there.thread.worktreePath).not.toBeNull();
-    }),
-  ).pipe(Effect.provide(layerTestHost)),
-);
-
-it.live("a move keeps the thread's group when the peer supports thread groups", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const path = yield* Path.Path;
-      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
-      const { root, laptopRepo, boxRepo } = yield* makeRepos;
-      // Thread groups is on at both ends: the destination must keep the group the import carries.
-      const b = yield* serveBox(
-        boxRepo,
-        path.join(root, "box-state"),
-        turns,
-        undefined,
-        false,
-        box,
-        true,
-      );
-      const imports = yield* Ref.make<ReadonlyArray<unknown>>([]);
-      const a = yield* makeLaptop(
-        laptopRepo,
-        turns,
-        undefined,
-        undefined,
-        undefined,
-        false,
-        undefined,
-        undefined,
-        undefined,
-        false,
-        true,
-        undefined,
-        imports,
-      );
-      yield* linkTo(a.links, b, "full-access");
-      yield* seedThread(a, laptopRepo);
-      yield* a.orchestrator.dispatch({
-        type: "thread.group.set",
-        commandId: CommandId.make("command:group:join"),
-        threadId,
-        group: { id: "team", name: "Team" },
-      });
-      yield* a.handoff.start({ threadId, environmentId: box.environmentId });
-      const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
-      expect(moved?.state).toBe("departed");
-      if (moved?.state !== "departed") return;
-      // The import the move sent carries the thread's group, so a peer with Thread groups on
-      // keeps it instead of landing the thread ungrouped.
-      const withGroup = (yield* Ref.get(imports)).find(
-        (input): input is { readonly group?: { readonly id: string; readonly name: string } } =>
-          typeof input === "object" && input !== null && "group" in input,
-      );
-      expect(withGroup?.group).toEqual({ id: "team", name: "Team" });
-      // And the destination keeps it on the thread it created.
-      const there = yield* idle(b.orchestrator, moved.threadId);
-      expect(there.thread.group).toEqual({ id: "team", name: "Team" });
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

@@ -674,7 +674,6 @@ describe("buildSidebarThreadMenuItems", () => {
       ...baseState,
       canOperate: false,
       canTriage: true,
-      grouped: false,
       branch: "main",
       canShareWithGuest: true,
       canContinueElsewhere: true,
@@ -690,8 +689,6 @@ describe("buildSidebarThreadMenuItems", () => {
       "pin",
       "rename",
       "regenerate-title",
-      "organize",
-      "group",
       "move-workspace",
       "continue-elsewhere",
       "archive",
@@ -718,7 +715,6 @@ describe("buildSidebarThreadMenuItems", () => {
     const items = buildSidebarThreadMenuItems(
       {
         ...baseState,
-        grouped: true,
         branch: "main",
         canPopout: true,
         canShareWithGuest: true,
@@ -739,8 +735,6 @@ describe("buildSidebarThreadMenuItems", () => {
     expect(labelOf("rename")).toBe("重命名…");
     expect(labelOf("hand-off")).toBe("交接");
     expect(labelOf("delete")).toBe("删除…");
-    expect(labelOf("group")).toBe("移至分组…");
-    expect(labelOf("ungroup")).toBe("从分组中移除");
     expect(labelOf("share-guest")).toBe("分享给访客…");
   });
 
