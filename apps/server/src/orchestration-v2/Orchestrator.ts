@@ -20040,9 +20040,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.type === "thread.unarchive"
     ) {
       const cascade = threadDispatch.withLock(command.threadId, dispatchCascade(command));
-      return yield* command.type === "thread.delete"
-        ? threadDispatch.withDeletionLock(cascade)
-        : cascade;
+      return yield* threadDispatch.withDeletionLock(cascade);
     }
     // Taken before the lineage read, so a message whose read yields keeps its
     // place ahead of later messages to the same thread.

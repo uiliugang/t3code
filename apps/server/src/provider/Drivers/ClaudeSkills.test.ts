@@ -782,18 +782,17 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
       const disabled = '{"enabledPlugins":{"work@shop":false}}';
       yield* fs.writeFileString(path.join(workspace, ".claude", "settings.local.json"), disabled);
       const programFiles = path.join(tempDir, "ProgramFiles");
+      const managedDir = path.join(programFiles, "ClaudeCode");
       const config = { homePath: configDir, launchArgs: `--settings ${settingsPath}` };
-      const environment = { ProgramFiles: programFiles };
       assert.deepEqual(
-        (yield* discoverClaudeSkills(config, workspace, environment)).map((skill) => skill.name),
+        (yield* discoverClaudeSkills(config, workspace, undefined, managedDir)).map(
+          (skill) => skill.name,
+        ),
         ["work:deploy"],
       );
-      yield* fs.makeDirectory(path.join(programFiles, "ClaudeCode"), { recursive: true });
-      yield* fs.writeFileString(
-        path.join(programFiles, "ClaudeCode", "managed-settings.json"),
-        disabled,
-      );
-      assert.deepEqual(yield* discoverClaudeSkills(config, workspace, environment), []);
+      yield* fs.makeDirectory(managedDir, { recursive: true });
+      yield* fs.writeFileString(path.join(managedDir, "managed-settings.json"), disabled);
+      assert.deepEqual(yield* discoverClaudeSkills(config, workspace, undefined, managedDir), []);
     }),
   );
 

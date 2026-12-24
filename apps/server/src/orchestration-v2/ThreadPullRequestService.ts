@@ -671,8 +671,9 @@ export const make = Effect.gen(function* () {
           // server listened may settle, or be seen settled, only there. Delegated task updates
           // carry `delegatedCompletion`; capture omits it.
           if (
-            event.payload.checkpointId !== null &&
+            event.payload.checkpointId != null &&
             event.payload.delegatedCompletion === undefined &&
+            event.payload.requestedAt != null &&
             DateTime.isGreaterThanOrEqualTo(event.payload.requestedAt, listeningSince)
           ) {
             return Effect.void;
