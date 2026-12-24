@@ -1,4 +1,5 @@
 import { View } from "react-native";
+import { useGT } from "gt-react-native";
 
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
@@ -10,12 +11,20 @@ export function HomeListFilterMenus(
   },
 ) {
   const t = useUiTranslation();
+  const gt = useGT();
   const selectedEnvironment = props.environments.find(
     (environment) => environment.environmentId === props.selectedEnvironmentId,
   );
   const selectedProject = props.projects.find(
     (project) => project.key === props.selectedProjectKeys[0],
   );
+  const viewOptions = props.viewOptions;
+  const groupByLabel =
+    viewOptions?.groupBy === "tag"
+      ? gt`Tags`
+      : viewOptions?.groupBy === "repository"
+        ? gt`Repos`
+        : gt`Flat`;
 
   return (
     <View
@@ -86,6 +95,54 @@ export function HomeListFilterMenus(
           if (project) props.onProjectsChange([project.key]);
         }}
       />
+      {viewOptions ? (
+        <ListFilterMenu
+          flexible
+          label={groupByLabel}
+          accessibilityLabel={gt`Group threads`}
+          active={viewOptions.groupBy !== "none"}
+          actions={[
+            {
+              id: "group:tag",
+              title: gt`Group by tag`,
+              state: viewOptions.groupBy === "tag" ? "on" : "off",
+            },
+            {
+              id: "group:repository",
+              title: gt`Group by repository`,
+              state: viewOptions.groupBy === "repository" ? "on" : "off",
+            },
+            {
+              id: "group:none",
+              title: gt`No grouping`,
+              state: viewOptions.groupBy === "none" ? "on" : "off",
+            },
+            ...(viewOptions.groupBy !== "none"
+              ? [
+                  {
+                    id: "membership:multi",
+                    title: gt`Multi-home (show in all matching groups)`,
+                    state:
+                      viewOptions.membershipMode === "multi" ? ("on" as const) : ("off" as const),
+                  },
+                  {
+                    id: "membership:single",
+                    title: gt`Single-home (one group per thread)`,
+                    state:
+                      viewOptions.membershipMode === "single" ? ("on" as const) : ("off" as const),
+                  },
+                ]
+              : []),
+          ]}
+          onSelect={(id) => {
+            if (id === "group:tag") viewOptions.onGroupByChange("tag");
+            else if (id === "group:repository") viewOptions.onGroupByChange("repository");
+            else if (id === "group:none") viewOptions.onGroupByChange("none");
+            else if (id === "membership:multi") viewOptions.onMembershipModeChange("multi");
+            else if (id === "membership:single") viewOptions.onMembershipModeChange("single");
+          }}
+        />
+      ) : null}
     </View>
   );
 }

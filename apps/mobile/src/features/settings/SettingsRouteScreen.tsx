@@ -352,6 +352,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
           gt`Projects`,
           selectedProjectKey !== null ? { value: projectLabel } : undefined,
         ),
+        page("SettingsTagsAndRepositories", "tag", gt`Tags & Repositories`),
         serverPage("SettingsEnvironmentSourceControl", "arrow.triangle.branch", gt`Source control`),
         serverPage("SettingsWorktrees", "square.on.square", gt`Worktrees`),
       ],

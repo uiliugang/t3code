@@ -5,9 +5,15 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { resolveSpotlightExclusionControlState } from "@t3tools/client-runtime/state/server";
 import type {
   EnvironmentId,
+  SidebarGroupBy,
   SidebarProjectGroupingMode,
+  SidebarTagMembershipMode,
   SpotlightExclusionStatus,
 } from "@t3tools/contracts";
+import {
+  DEFAULT_SIDEBAR_GROUP_BY,
+  DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE,
+} from "@t3tools/contracts/settings";
 import { AsyncResult } from "effect/reactivity";
 import { useState } from "react";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -51,6 +57,45 @@ const GROUPING_OPTIONS: ReadonlyArray<{
     mode: "separate",
     label: msg("Keep separate"),
     description: msg("Show every workspace as its own project."),
+  },
+];
+
+const SIDEBAR_GROUP_BY_OPTIONS: ReadonlyArray<{
+  readonly value: SidebarGroupBy;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    value: "tag",
+    label: msg("Group by tag"),
+    description: msg("Group active threads by repository tags and manual scratch tags."),
+  },
+  {
+    value: "repository",
+    label: msg("Group by repository"),
+    description: msg("Group active threads by single repository across machines."),
+  },
+  {
+    value: "none",
+    label: msg("No grouping"),
+    description: msg("Show a flat chronological timeline."),
+  },
+];
+
+const MEMBERSHIP_MODE_OPTIONS: ReadonlyArray<{
+  readonly value: SidebarTagMembershipMode;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    value: "multi",
+    label: msg("Multi-home"),
+    description: msg("Show a thread under every matching group."),
+  },
+  {
+    value: "single",
+    label: msg("Single-home"),
+    description: msg("Show each active thread in one primary group."),
   },
 ];
 
@@ -184,6 +229,15 @@ export function SettingsProjectGroupingRouteScreen() {
   const boringSidebarEnabled =
     AsyncResult.isSuccess(preferencesResult) &&
     preferencesResult.value.boringSidebarEnabled === true;
+  const sidebarGroupBy: SidebarGroupBy = AsyncResult.isSuccess(preferencesResult)
+    ? (preferencesResult.value.sidebarGroupBy ??
+      (preferencesResult.value.boringSidebarEnabled === false ? "none" : DEFAULT_SIDEBAR_GROUP_BY))
+    : DEFAULT_SIDEBAR_GROUP_BY;
+  const sidebarTagMembershipMode: SidebarTagMembershipMode = AsyncResult.isSuccess(
+    preferencesResult,
+  )
+    ? (preferencesResult.value.sidebarTagMembershipMode ?? DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE)
+    : DEFAULT_SIDEBAR_TAG_MEMBERSHIP_MODE;
   const boringSidebarMultilineRows =
     !AsyncResult.isSuccess(preferencesResult) ||
     preferencesResult.value.boringSidebarMultilineRows !== false;
@@ -214,17 +268,38 @@ export function SettingsProjectGroupingRouteScreen() {
           ))}
         </SettingsSection>
         <SettingsSection title={gt`Sidebar`}>
-          <SettingsSwitchRow
-            icon="folder"
-            label={gt`Group threads into project folders`}
-            subtitle={gt`Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
-            value={boringSidebarEnabled}
-            disabled={!preferencesReady}
-            onValueChange={(value) => {
-              void savePreferences({ boringSidebarEnabled: value });
-            }}
-          />
-          {boringSidebarEnabled ? (
+          {SIDEBAR_GROUP_BY_OPTIONS.map((option, index) => (
+            <SettingsChoiceRow
+              key={option.value}
+              label={m(option.label)}
+              description={m(option.description)}
+              selected={sidebarGroupBy === option.value}
+              separated={index > 0}
+              disabled={!preferencesReady}
+              onPress={() => {
+                void savePreferences({
+                  sidebarGroupBy: option.value,
+                  boringSidebarEnabled: option.value !== "none",
+                });
+              }}
+            />
+          ))}
+          {sidebarGroupBy !== "none"
+            ? MEMBERSHIP_MODE_OPTIONS.map((option) => (
+                <SettingsChoiceRow
+                  key={option.value}
+                  label={m(option.label)}
+                  description={m(option.description)}
+                  selected={sidebarTagMembershipMode === option.value}
+                  separated
+                  disabled={!preferencesReady}
+                  onPress={() => {
+                    void savePreferences({ sidebarTagMembershipMode: option.value });
+                  }}
+                />
+              ))
+            : null}
+          {boringSidebarEnabled || sidebarGroupBy !== "none" ? (
             <SettingsSwitchRow
               icon="text.alignleft"
               label={gt`Use Thread rows layout in folders`}

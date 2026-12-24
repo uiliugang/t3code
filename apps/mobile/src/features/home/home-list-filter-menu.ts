@@ -1,6 +1,7 @@
 import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
+import type { SidebarGroupBy, SidebarTagMembershipMode } from "@t3tools/contracts/settings";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 
@@ -60,6 +61,13 @@ export interface HomeListFilterMenuProject {
   readonly label: string;
 }
 
+export interface HomeListViewOptions {
+  readonly groupBy: SidebarGroupBy;
+  readonly membershipMode: SidebarTagMembershipMode;
+  readonly onGroupByChange: (groupBy: SidebarGroupBy) => void;
+  readonly onMembershipModeChange: (mode: SidebarTagMembershipMode) => void;
+}
+
 /** The home thread list's environment and project scope. */
 export interface HomeListSelection {
   readonly environments: ReadonlyArray<HomeListFilterMenuEnvironment>;
@@ -69,6 +77,7 @@ export interface HomeListSelection {
   readonly hiddenProjectKeys?: ReadonlyArray<string>;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectsChange: (projectKeys: ReadonlyArray<string>) => void;
+  readonly viewOptions?: HomeListViewOptions;
 }
 
 export function homeAddProjectTarget(

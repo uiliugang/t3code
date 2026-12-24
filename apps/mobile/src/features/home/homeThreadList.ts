@@ -5,12 +5,21 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ThreadSearchScope } from "@t3tools/client-runtime/state/thread-search";
+import {
+  buildSidebarGroupedSections,
+  type SidebarGroupedProjection,
+  type SidebarTagGroupSortOrder,
+} from "@t3tools/client-runtime/state/sidebar-tag-projection";
+import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import type {
   EnvironmentId,
   ProjectId,
   ScopedProjectRef,
+  SidebarGroupBy,
   SidebarProjectGroupingMode,
+  SidebarTagMembershipMode,
 } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 
 import type { MessageResolver } from "../../i18n/messages";
 import { mSource } from "gt-react-native";
@@ -79,6 +88,31 @@ export function resolveHomeProjectFilterSelection(
     else hiddenProjectKeys.push(key);
   }
   return { selectedProjectScopes: Array.from(resolved), hiddenProjectKeys };
+}
+
+export function resolveMobileGroupedThreadProjection<TThread extends EnvironmentThreadShell>(
+  input: {
+    readonly threads: ReadonlyArray<TThread>;
+    readonly projects: ReadonlyArray<EnvironmentProject>;
+    readonly tagRegistry: Pick<
+      MergedTagRegistry,
+      "tags" | "tagsById" | "activeTagsById" | "tagIdsByRepositoryKey"
+    >;
+    readonly groupBy: SidebarGroupBy;
+    readonly membershipMode: SidebarTagMembershipMode;
+    readonly tagGroupSortOrder?: SidebarTagGroupSortOrder;
+    readonly collapsedKeys?: ReadonlySet<string>;
+    readonly showAllKeys?: ReadonlySet<string>;
+    readonly selectedThreadKey?: string | null;
+    readonly scratchLabel?: string;
+    readonly isUnread?: (thread: TThread) => boolean;
+  },
+  resolve: MessageResolver = mSource,
+): SidebarGroupedProjection<TThread> {
+  return buildSidebarGroupedSections({
+    ...input,
+    resolveMessage: resolve,
+  });
 }
 
 export function homeProjectSearchScope(
