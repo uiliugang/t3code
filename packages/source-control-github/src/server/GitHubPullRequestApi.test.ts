@@ -649,6 +649,9 @@ const workflowRuns = (ids: ReadonlyArray<number>) => ({
     id,
     name: id === 10 ? "build" : `run ${id}`,
     html_url: `https://example.com/${id}`,
+    event: "pull_request",
+    status: "action_required",
+    head_branch: "feat/page",
     pull_requests: [{ number: id === 12 ? 8 : 7 }],
   })),
 });
@@ -878,7 +881,7 @@ it.effect(
             state: "open" as const,
             checks: [],
             headSha: sha,
-            workflowApprovalsRequired: known?.runs.length ?? 0,
+            workflowApprovalsRequired: known?.runs?.length ?? 0,
           };
         });
 
@@ -2875,12 +2878,12 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const read = Effect.gen(function* () {
         reads++;
         const known = yield* KnownWorkflowRuns;
-        expect(known?.runs.length ?? 0).toBe(runsChanged ? 1 : 0);
+        expect(known?.runs?.length ?? 0).toBe(runsChanged ? 1 : 0);
         return {
           state: "open" as const,
           checks: [],
           headSha: sha,
-          workflowApprovalsRequired: known?.runs.length ?? 0,
+          workflowApprovalsRequired: known?.runs?.length ?? 0,
         };
       });
       yield* revalidate(pullRequestInput, read);
@@ -2987,6 +2990,90 @@ layer("GitHubPullRequestApi.layer", (it) => {
       ),
   );
 
+  it.effect("revalidates all head workflow runs and separates PR runs from unfinished runs", () =>
+    Effect.gen(function* () {
+      const sha = "c".repeat(40);
+      let observedKnown: Effect.Success<typeof KnownWorkflowRuns> = null;
+      mockedExecute.mockImplementation((call) => {
+        if (call.kind !== "rest") return Effect.die("Expected REST");
+        if (call.path.endsWith("/pulls/7")) {
+          return Effect.succeed(
+            output(
+              encodeJson({ head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }),
+              false,
+              false,
+              {
+                etag: "pull",
+              },
+            ),
+          );
+        }
+        if (call.path.includes("actions/runs?")) {
+          expect(call.path).not.toContain("event=pull_request");
+          return Effect.succeed(
+            output(
+              encodeJson({
+                workflow_runs: [
+                  {
+                    id: 10,
+                    name: "PR CI",
+                    html_url: "https://example.com/10",
+                    event: "pull_request",
+                    status: "completed",
+                    conclusion: "action_required",
+                    head_branch: "feat/page",
+                    pull_requests: [{ number: 7 }],
+                  },
+                  {
+                    id: 11,
+                    name: "Push Build",
+                    html_url: "https://example.com/11",
+                    event: "push",
+                    status: "queued",
+                    head_branch: "feat/page",
+                    pull_requests: [],
+                  },
+                ],
+              }),
+              false,
+              false,
+              { etag: "runs" },
+            ),
+          );
+        }
+        return Effect.succeed(output(encodeJson({}), false, false, { etag: "other" }));
+      });
+
+      const revalidate = yield* makeChecksRevalidator;
+      yield* revalidate(
+        pullRequestInput,
+        Effect.gen(function* () {
+          observedKnown = yield* KnownWorkflowRuns;
+          return { state: "open" as const, checks: [], headSha: sha, workflowApprovalsRequired: 0 };
+        }),
+      );
+
+      expect(observedKnown).toEqual({
+        headSha: sha,
+        runs: [expect.objectContaining({ id: 10, event: "pull_request" })],
+        unfinished: [
+          {
+            pullRequestNumbers: [],
+            id: 11,
+            name: "Push Build",
+            url: "https://example.com/11",
+          },
+        ],
+      });
+    }).pipe(
+      Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+        host: "github.com",
+        token: Redacted.make("token"),
+        credentialFingerprint: "all-head-runs",
+      }),
+    ),
+  );
+
   it.effect(
     "activates conditional revalidation from api.credential when unpinned and isolates cache by fingerprint",
     () =>
@@ -3048,7 +3135,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
             state: "open" as const,
             checks: [],
             headSha: sha,
-            workflowApprovalsRequired: known?.runs.length ?? 0,
+            workflowApprovalsRequired: known?.runs?.length ?? 0,
           };
         });
 

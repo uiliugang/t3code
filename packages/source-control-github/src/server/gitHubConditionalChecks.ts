@@ -11,7 +11,12 @@ import { PositiveInt, type PullRequestChecks } from "@t3tools/contracts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
-import type { GitHubPullRequestDetail } from "./gitHubPullRequestJson.ts";
+import {
+  extractPullRequestWorkflowRuns,
+  toUnfinishedWorkflowRuns,
+  type GitHubPullRequestDetail,
+  type GitHubWorkflowRunApproval,
+} from "./gitHubPullRequestJson.ts";
 import type { GitHubPullRequestApiError } from "./GitHubPullRequestApi.ts";
 import type { ProviderRepositoryRef } from "@t3tools/source-control-core/server/PullRequestProvider";
 
@@ -42,6 +47,7 @@ const WorkflowRunSchema = Schema.Struct({
   id: Schema.Int,
   name: Schema.optional(Schema.NullOr(Schema.String)),
   html_url: Schema.optional(Schema.NullOr(Schema.String)),
+  event: Schema.optional(Schema.NullOr(Schema.String)),
   status: Schema.optional(Schema.NullOr(Schema.String)),
   conclusion: Schema.optional(Schema.NullOr(Schema.String)),
   head_branch: Schema.optional(Schema.NullOr(Schema.String)),
@@ -54,7 +60,8 @@ export type KnownWorkflowRun = typeof WorkflowRunSchema.Type;
 
 export const KnownWorkflowRuns = Context.Reference<{
   readonly headSha: string;
-  readonly runs: ReadonlyArray<KnownWorkflowRun>;
+  readonly runs: ReadonlyArray<KnownWorkflowRun> | null;
+  readonly unfinished?: ReadonlyArray<GitHubWorkflowRunApproval> | undefined;
 } | null>("@t3tools/source-control-github/server/gitHubConditionalChecks/KnownWorkflowRuns", {
   defaultValue: () => null,
 });
@@ -210,7 +217,7 @@ export const makeChecksRevalidator = Effect.gen(function* () {
             headSha: string,
           ): Effect.Effect<RevalidateEndpointsResult, GitHubPullRequestApiError> =>
             Effect.suspend(() => {
-              const runsEndpoint = `${root}/actions/runs?head_sha=${headSha}&event=pull_request`;
+              const runsEndpoint = `${root}/actions/runs?head_sha=${headSha}`;
               const endpoints = [
                 `${root}/commits/${headSha}/check-runs?filter=all`,
                 `${root}/commits/${headSha}/status`,
@@ -331,12 +338,17 @@ export const makeChecksRevalidator = Effect.gen(function* () {
           const pages = finalEndpoints.runPages.map(
             (endpoint) => entry.validators.get(endpoint)?.workflowRuns ?? Option.none(),
           );
-          const known = pages.every(Option.isSome)
-            ? {
-                headSha: head.head.sha,
-                runs: pages.flatMap((page) => (Option.isSome(page) ? page.value : [])),
-              }
+          const allRuns = pages.every(Option.isSome)
+            ? pages.flatMap((page) => (Option.isSome(page) ? page.value : []))
             : null;
+          const known =
+            allRuns === null
+              ? null
+              : {
+                  headSha: head.head.sha,
+                  runs: extractPullRequestWorkflowRuns(allRuns),
+                  unfinished: toUnfinishedWorkflowRuns(allRuns),
+                };
           const fresh = yield* withPin(read.pipe(Effect.provideService(KnownWorkflowRuns, known)));
           const value = {
             state: fresh.state,

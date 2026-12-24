@@ -460,6 +460,10 @@ export const make = Effect.gen(function* () {
     );
     const existingKnown = yield* KnownWorkflowRuns;
     if (existingKnown !== null && existingKnown.headSha === headSha) {
+      if (existingKnown.unfinished !== undefined) {
+        const workflowApprovals = yield* readApprovals(null);
+        return format(workflowApprovals, existingKnown.unfinished);
+      }
       const [workflowApprovals, headRuns] = yield* Effect.zip(readApprovals(null), readHeadRuns, {
         concurrent: true,
       });
