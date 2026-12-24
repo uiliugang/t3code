@@ -28,7 +28,9 @@ export const tagAtoms = createTagAtoms(connectionAtomRuntime, {
   primaryEnvironmentIdAtom,
 });
 
-const mergedTagRegistryAtom = tagAtoms.makeMergedRegistryAtom(tagCapableEnvironmentIdsAtom);
+const mergedTagRegistryAtom = tagAtoms.mergedRegistryAtom as ReturnType<
+  typeof tagAtoms.makeMergedRegistryAtom
+>;
 
 export function useMergedTagRegistry(): MergedTagRegistry {
   return useAtomValue(mergedTagRegistryAtom);

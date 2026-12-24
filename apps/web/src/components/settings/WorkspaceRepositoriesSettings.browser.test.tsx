@@ -5,6 +5,7 @@ import {
   AuthSettingsWriteScope,
   EnvironmentId,
   ProjectId,
+  WorkspaceRootId,
   type AuthEnvironmentScope,
   type ServerConfig,
 } from "@t3tools/contracts";
@@ -148,4 +149,57 @@ it("preserves a legacy setupScript across initial permission hydration and disab
   expect(state.update.mock.calls[0]?.[0]?.input.workspaceConfig?.primaryRootId).toBe(
     state.update.mock.calls[0]?.[0]?.input.workspaceConfig?.roots[0]?.id,
   );
+});
+
+it("preserves existing non-first primaryRootId when saving a multi-repo project to a legacy server", async () => {
+  state.update.mockReset();
+  state.scopes = Atom.make<ReadonlySet<AuthEnvironmentScope>>(
+    new Set([AuthOrchestrationOperateScope, AuthSettingsWriteScope]),
+  );
+  state.config = Atom.make<ServerConfig | null>({
+    environment: { capabilities: { multiRepositoryWorkspaces: true } },
+  } as unknown as ServerConfig);
+  state.update.mockResolvedValue(AsyncResult.success(undefined));
+
+  const rootA = WorkspaceRootId.make("root-a");
+  const rootB = WorkspaceRootId.make("root-b");
+  const legacyMultiProject = {
+    ...legacyProject,
+    id: ProjectId.make("project-legacy-multi"),
+    title: "Legacy Multi",
+    workspaceRoot: "/work/repo-b",
+    workspaceConfig: {
+      version: 1 as const,
+      primaryRootId: rootB,
+      roots: [
+        {
+          id: rootA,
+          alias: "repo-a",
+          sourcePath: "/work/repo-a",
+          description: "",
+          accessIntent: "write" as const,
+          defaultSelected: true,
+        },
+        {
+          id: rootB,
+          alias: "repo-b",
+          sourcePath: "/work/repo-b",
+          description: "",
+          accessIntent: "write" as const,
+          defaultSelected: true,
+        },
+      ],
+    },
+  } as unknown as Project;
+
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <WorkspaceRepositoriesSettings project={legacyMultiProject} />
+    </RegistryContext.Provider>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Save repositories" }));
+
+  expect(state.update).toHaveBeenCalledOnce();
+  expect(state.update.mock.calls[0]?.[0]?.input.workspaceRoot).toBe("/work/repo-b");
+  expect(state.update.mock.calls[0]?.[0]?.input.workspaceConfig?.primaryRootId).toBe(rootB);
 });

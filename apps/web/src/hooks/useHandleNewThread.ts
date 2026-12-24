@@ -500,16 +500,15 @@ export function resolveDefaultProjectRef(
   fallbackReady = true,
   groupingSettings?: ProjectGroupingSettings,
 ): ScopedProjectRef | null {
-  const lastUsed = projects.find(
+  const liveProjects = projects.filter((project) => project.archivedAt == null);
+  const singleRepoProjects = liveProjects.filter((project) => !isMultiRootProject(project));
+  const preferredProjects = singleRepoProjects.length > 0 ? singleRepoProjects : liveProjects;
+  const lastUsed = preferredProjects.find(
     (project) =>
-      project.archivedAt == null &&
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
   if (!fallbackReady) return null;
-  const liveProjects = projects.filter((project) => project.archivedAt == null);
-  const singleRepoProjects = liveProjects.filter((project) => !isMultiRootProject(project));
-  const preferredProjects = singleRepoProjects.length > 0 ? singleRepoProjects : liveProjects;
   const [firstProject] = orderItemsByPreferredIds({
     items: preferredProjects,
     preferredIds: projectOrder,

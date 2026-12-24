@@ -3,6 +3,7 @@ import {
   AuthSettingsWriteScope,
   EnvironmentId,
   ProjectId,
+  WorkspaceRootId,
   type ServerConfig,
 } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -177,5 +178,51 @@ describe("ProjectRepositoriesEditor", () => {
     expect(state.update.mock.calls[0]?.[0]?.input.workspaceConfig?.primaryRootId).toBe(
       state.update.mock.calls[0]?.[0]?.input.workspaceConfig?.roots[0]?.id,
     );
+  });
+
+  it("preserves existing non-first primaryRootId when saving a multi-repo project to a legacy server", async () => {
+    const rootA = WorkspaceRootId.make("root-mobile-a");
+    const rootB = WorkspaceRootId.make("root-mobile-b");
+    const legacyMultiProject = {
+      ...legacyProject,
+      id: ProjectId.make("project-mobile-multi"),
+      title: "Legacy Mobile Multi",
+      workspaceRoot: "/work/mobile-b",
+      workspaceConfig: {
+        version: 1 as const,
+        primaryRootId: rootB,
+        roots: [
+          {
+            id: rootA,
+            alias: "mobile-a",
+            sourcePath: "/work/mobile-a",
+            description: "",
+            accessIntent: "write" as const,
+            defaultSelected: true,
+          },
+          {
+            id: rootB,
+            alias: "mobile-b",
+            sourcePath: "/work/mobile-b",
+            description: "",
+            accessIntent: "write" as const,
+            defaultSelected: true,
+          },
+        ],
+      },
+    } as unknown as EnvironmentProject;
+
+    state.scopes = new Set([AuthOrchestrationOperateScope, AuthSettingsWriteScope]);
+    act(() => {
+      root.render(<ProjectRepositoriesEditor project={legacyMultiProject} />);
+    });
+
+    await act(async () => {
+      state.buttons.get("Save repositories")?.onPress?.();
+    });
+
+    expect(state.update).toHaveBeenCalledOnce();
+    expect(state.update.mock.calls[0]?.[0]?.input.workspaceRoot).toBe("/work/mobile-b");
+    expect(state.update.mock.calls[0]?.[0]?.input.workspaceConfig?.primaryRootId).toBe(rootB);
   });
 });

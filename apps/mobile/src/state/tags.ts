@@ -5,7 +5,6 @@ import { Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { uuidv4 } from "../lib/uuid";
-import { appAtomRegistry } from "./atom-registry";
 import { connectedEnvironmentIdsAtom } from "./presentation";
 import { serverEnvironment } from "./server";
 
@@ -33,8 +32,4 @@ export const mergedTagRegistryAtom = tagEnvironment.mergedRegistryAtom as Return
 
 export function useMergedTagRegistry(): MergedTagRegistry {
   return useAtomValue(mergedTagRegistryAtom);
-}
-
-export function readConnectedEnvironmentIds(): ReadonlyArray<EnvironmentId> {
-  return appAtomRegistry.get(connectedEnvironmentIdsAtom);
 }

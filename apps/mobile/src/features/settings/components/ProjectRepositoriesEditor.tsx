@@ -70,7 +70,12 @@ export function ProjectRepositoriesEditor({ project }: { project: EnvironmentPro
     if (!canSaveRoots) return;
     setSaving(true);
     const legacyPrimaryRoot = config?.environment.capabilities.repositoryTags !== true;
-    const primaryRoot = roots.find((root) => root.defaultSelected) ?? roots[0]!;
+    const primaryRoot =
+      roots.find(
+        (root) => root.id === project.workspaceConfig?.primaryRootId && root.defaultSelected,
+      ) ??
+      roots.find((root) => root.defaultSelected) ??
+      roots[0]!;
     const result = await update({
       environmentId: project.environmentId,
       input: {

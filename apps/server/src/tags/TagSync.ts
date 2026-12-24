@@ -90,6 +90,7 @@ const make = Effect.gen(function* () {
     if (peerLinks.disabled !== undefined) {
       return "skipped";
     }
+    let peerSupportsRepositoryTags: boolean | undefined;
     return yield* Effect.gen(function* () {
       const [resolved, self] = yield* Effect.all([
         peerLinks.resolve(peerEnvironmentId),
@@ -97,6 +98,14 @@ const make = Effect.gen(function* () {
       ]);
       // Fenced / read-only links cannot mutate a peer's tags; skip outbound write sync.
       if (resolved.link !== undefined && resolved.link.access !== "full-access") {
+        return "skipped" as const;
+      }
+      peerSupportsRepositoryTags = resolved.capabilities?.repositoryTags;
+      // Skip outbound POST when a resolved peer explicitly does not advertise repository tags.
+      if (resolved.capabilities !== undefined && resolved.capabilities.repositoryTags !== true) {
+        yield* Effect.logDebug("Peer does not advertise repositoryTags capability; skipping", {
+          peerEnvironmentId,
+        });
         return "skipped" as const;
       }
       const outbound = payload ?? (yield* tagService.snapshot);
@@ -142,7 +151,7 @@ const make = Effect.gen(function* () {
             cause,
           }).pipe(Effect.as("rejected" as const));
         }
-        if (isUnsupportedPeerRoute(cause)) {
+        if (peerSupportsRepositoryTags !== true && isUnsupportedPeerRoute(cause)) {
           return Effect.logDebug("Peer does not support tag sync route yet; skipping", {
             peerEnvironmentId,
           }).pipe(Effect.as("skipped" as const));

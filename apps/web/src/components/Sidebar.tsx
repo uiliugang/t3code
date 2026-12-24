@@ -4806,6 +4806,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               });
               return;
             }
+            if (resolved?.kind === "single") {
+              void handleNewThread(
+                scopeProjectRef(resolved.project.environmentId, resolved.project.id),
+                { initialScratchTagIds: null },
+              );
+              return;
+            }
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: t("Choose up to 16 repositories from one environment."),
+              }),
+            );
+            return;
           }
           void handleNewThread(selection.projectRef, {
             selectedProjectIds: selection.selectedProjectIds,

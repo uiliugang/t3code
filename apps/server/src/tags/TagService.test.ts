@@ -453,7 +453,10 @@ describe("TagStore & TagService", () => {
           const peerHttp = HttpClient.make((request, url) =>
             Effect.gen(function* () {
               httpPosts += 1;
-              if (url.origin === "https://env-legacy.peer") {
+              if (
+                url.origin === "https://env-legacy.peer" ||
+                url.origin === "https://env-upgraded-404.peer"
+              ) {
                 return HttpClientResponse.fromWeb(
                   request,
                   new Response(JSON.stringify({ error: "Not found" }), {
@@ -492,21 +495,31 @@ describe("TagStore & TagService", () => {
 
           const makePeerSyncFor = (
             selfEnv: EnvironmentId,
-            peers: ReadonlyArray<{ env: EnvironmentId; url: string }>,
+            peers: ReadonlyArray<{
+              readonly env: EnvironmentId;
+              readonly url: string;
+              readonly capabilities?: {
+                readonly repositoryTags?: boolean;
+                readonly multiRepositoryWorkspaces?: boolean;
+              };
+            }>,
           ) => {
-            const peerMap = new Map(peers.map((p) => [p.env, p.url]));
+            const peerMap = new Map(peers.map((p) => [p.env, p]));
             const peerLinksLayer = Layer.succeed(PeerLinks.PeerLinks, {
-              resolve: (id: EnvironmentId) =>
-                Effect.succeed({
+              resolve: (id: EnvironmentId) => {
+                const entry = peerMap.get(id)!;
+                return Effect.succeed({
                   link: {
                     environmentId: id,
                     access: id === EnvironmentId.make("env-readonly") ? "read-only" : "full-access",
                   },
                   environmentId: id,
-                  url: peerMap.get(id)!,
+                  url: entry.url,
                   token: "tok",
                   name: id,
-                } as never),
+                  ...(entry.capabilities === undefined ? {} : { capabilities: entry.capabilities }),
+                } as never);
+              },
               names: Effect.succeed(
                 peers.map((p) => ({ environmentId: p.env, name: p.env })) as never,
               ),
@@ -584,8 +597,27 @@ describe("TagStore & TagService", () => {
           assert.equal(httpPosts, postsBeforeReadOnly);
           assert.deepEqual(syncErrors, []);
 
-          // Rolling upgrade check: an un-upgraded peer returning HTTP 404 is skipped cleanly
-          // without polluting peer link error state.
+          // Rolling upgrade check 1: a peer advertising capabilities without repositoryTags
+          // is skipped immediately without sending any HTTP POST or recording an error.
+          const legacyCapEnv = EnvironmentId.make("env-legacy-cap");
+          const syncLegacyCap = yield* TagSync.TagSync.pipe(
+            Effect.provide(
+              makePeerSyncFor(envA, [
+                {
+                  env: legacyCapEnv,
+                  url: "https://env-legacy.peer",
+                  capabilities: { multiRepositoryWorkspaces: true },
+                },
+              ]),
+            ),
+          );
+          const postsBeforeLegacyCap = httpPosts;
+          yield* syncLegacyCap.syncWithPeer(legacyCapEnv);
+          assert.equal(httpPosts, postsBeforeLegacyCap);
+          assert.deepEqual(syncErrors, []);
+
+          // Rolling upgrade check 2: a peer with unknown capabilities returning HTTP 404 is
+          // skipped cleanly without polluting peer link error state.
           const legacyEnv = EnvironmentId.make("env-legacy-404");
           const syncLegacy = yield* TagSync.TagSync.pipe(
             Effect.provide(
@@ -596,6 +628,25 @@ describe("TagStore & TagService", () => {
           yield* syncLegacy.syncWithPeer(legacyEnv);
           assert.equal(httpPosts - postsBeforeLegacy, 1);
           assert.deepEqual(syncErrors, []);
+
+          // Upgraded peer failure check: a peer advertising capabilities.repositoryTags = true
+          // that returns HTTP 404 must be recorded as a real sync failure (never silently skipped).
+          const upgraded404Env = EnvironmentId.make("env-upgraded-404");
+          const syncUpgraded404 = yield* TagSync.TagSync.pipe(
+            Effect.provide(
+              makePeerSyncFor(envA, [
+                {
+                  env: upgraded404Env,
+                  url: "https://env-upgraded-404.peer",
+                  capabilities: { repositoryTags: true },
+                },
+              ]),
+            ),
+          );
+          const postsBeforeUpgraded404 = httpPosts;
+          yield* syncUpgraded404.syncWithPeer(upgraded404Env);
+          assert.equal(httpPosts - postsBeforeUpgraded404, 1);
+          assert.equal(syncErrors.length, 1);
         }),
       ),
   );
