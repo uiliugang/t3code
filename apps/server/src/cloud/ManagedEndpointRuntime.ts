@@ -70,6 +70,14 @@ export interface ConnectorFacts {
   readonly connectedOrConfiguredAt: Effect.Effect<number>;
 }
 
+export interface CloudManagedEndpointRecoveryRequest {
+  readonly config: RelayManagedEndpointRuntimeConfig;
+  /** The edge rejected the tunnel itself, so recovery can replace it instead of retrying a local failure. */
+  readonly tunnelRejected: boolean;
+  /** Wakes a long cooldown if the edge rejects the tunnel while this request is waiting. */
+  readonly nextRejection: Effect.Effect<void>;
+}
+
 export class CloudManagedEndpointRuntime extends Context.Service<
   CloudManagedEndpointRuntime,
   {
@@ -80,7 +88,7 @@ export class CloudManagedEndpointRuntime extends Context.Service<
     readonly inspectConnector: Effect.Effect<ConnectorFacts | null>;
     /** Emits when a connector registers a connection or its readiness changes. */
     readonly readinessChanged: Stream.Stream<void>;
-    readonly recoveryRequests: Stream.Stream<RelayManagedEndpointRuntimeConfig>;
+    readonly recoveryRequests: Stream.Stream<CloudManagedEndpointRecoveryRequest>;
     readonly requestRecovery: (config: RelayManagedEndpointRuntimeConfig) => Effect.Effect<void>;
     /**
      * Restarts the connector if it still runs as `pid` and `stillDead` holds once it has
@@ -280,7 +288,26 @@ export const make = Effect.gen(function* () {
   const desiredConfigRef = yield* Ref.make<RelayManagedEndpointRuntimeConfig | null>(null);
   const connectedOrConfiguredAtRef = yield* Ref.make(0);
   const tunnelWanted = yield* SubscriptionRef.make(false);
-  const recoveryRequests = yield* Queue.sliding<RelayManagedEndpointRuntimeConfig>(1);
+  const recoveryRequests = yield* Queue.sliding<CloudManagedEndpointRecoveryRequest>(1);
+  let nextRejection = yield* Deferred.make<void>();
+  let pending: CloudManagedEndpointRecoveryRequest | undefined;
+  const offerRecovery = (config: RelayManagedEndpointRuntimeConfig, rejected = false) =>
+    Effect.sync(() => {
+      if (rejected) {
+        Deferred.doneUnsafe(nextRejection, Effect.void);
+        nextRejection = Deferred.makeUnsafe<void>();
+      }
+      // An exit or watchdog can replace the queued rejection before the consumer catches up.
+      pending = {
+        config,
+        tunnelRejected:
+          rejected ||
+          (pending?.tunnelRejected === true &&
+            runtimeConfigKey(pending.config) === runtimeConfigKey(config)),
+        nextRejection: Deferred.await(nextRejection),
+      };
+      Queue.offerUnsafe(recoveryRequests, pending);
+    });
   const tunnelConnections = yield* Queue.sliding<void>(1);
   const readinessChanges = yield* Queue.sliding<void>(1);
   const readinessWakes = yield* Queue.sliding<void>(1);
@@ -482,7 +509,7 @@ export const make = Effect.gen(function* () {
             return;
           }
           yield* stopConnector(previous);
-          yield* Queue.offer(recoveryRequests, config);
+          yield* offerRecovery(config);
         }
       }),
     );
@@ -615,7 +642,7 @@ export const make = Effect.gen(function* () {
             tunnelId: connector.config.tunnelId,
             tunnelName: connector.config.tunnelName,
           });
-          yield* Queue.offer(recoveryRequests, connector.config);
+          yield* offerRecovery(connector.config);
           yield* reconcileConfig(desiredConfig);
         }),
       );
@@ -745,7 +772,7 @@ export const make = Effect.gen(function* () {
           tunnelName: connector.config.tunnelName,
         },
       );
-      yield* Queue.offer(recoveryRequests, connector.config);
+      yield* offerRecovery(connector.config);
       return false;
     },
     Effect.repeat({ until: (connected) => connected }),
@@ -1030,15 +1057,14 @@ export const make = Effect.gen(function* () {
                 yield* noteQuicStartupFailure(connector);
               }
               if (isRejectedRelayClientTunnelOutput(line)) {
-                rejectedRegistrations += 1;
+                // The previous connector can still emit lines during a binary upgrade.
+                if ((yield* Ref.get(activeRef)) === connector) rejectedRegistrations += 1;
                 if (rejectedRegistrations >= TUNNEL_AUTHORIZATION_FAILURES_BEFORE_RECOVERY) {
                   rejectedRegistrations = 0;
+                  yield* offerRecovery(connector.config, true);
                   return yield* Effect.logWarning(
                     "Relay client tunnel was rejected; requesting recovery",
                     attributes,
-                  ).pipe(
-                    Effect.andThen(Queue.offer(recoveryRequests, connector.config)),
-                    Effect.asVoid,
                   );
                 }
               }
@@ -1402,9 +1428,15 @@ export const make = Effect.gen(function* () {
     applyConfig,
     inspectConnector,
     readinessChanged: Stream.fromQueue(readinessChanges),
-    recoveryRequests: Stream.fromQueue(recoveryRequests),
+    recoveryRequests: Stream.fromQueue(recoveryRequests).pipe(
+      Stream.tap((request) =>
+        Effect.sync(() => {
+          if (pending === request) pending = undefined;
+        }),
+      ),
+    ),
     requestRecovery: Effect.fn("CloudManagedEndpointRuntime.requestRecovery")(function (config) {
-      return Queue.offer(recoveryRequests, config).pipe(Effect.asVoid);
+      return offerRecovery(config);
     }),
     restartConnector,
     tunnelConnected: Stream.fromQueue(tunnelConnections),
