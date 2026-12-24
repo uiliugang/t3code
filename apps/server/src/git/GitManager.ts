@@ -3643,8 +3643,23 @@ export const make = Effect.gen(function* () {
   // Source companion in a GitHub checkout) has its pull request on that forge.
   const branchChangeRequestProvider = Effect.fn("GitManager.branchChangeRequestProvider")(
     function* (cwd: string, remoteName: string | null) {
-      const provider = yield* sourceControlProvider(cwd);
-      if (remoteName === null) return provider;
+      const shared = yield* prLookupGitReads;
+      const originUrl = isActivePrLookupGitReads(shared, cwd)
+        ? (shared.remoteUrls.get("origin")?.value ?? null)
+        : null;
+      const originProvider =
+        originUrl === null ? null : sourceControlDefinitions.recognizeRemote(originUrl);
+      const hasKnownOriginProvider =
+        originUrl !== null && originProvider !== null && originProvider.kind !== "unknown";
+      const provider = hasKnownOriginProvider
+        ? (yield* sourceControlProviders.resolveHandle({
+            cwd,
+            context: { provider: originProvider, remoteName: "origin", remoteUrl: originUrl },
+          })).provider
+        : yield* sourceControlProvider(cwd);
+      if (remoteName === null || (hasKnownOriginProvider && remoteName === "origin")) {
+        return provider;
+      }
       const remoteUrl = yield* readRemoteUrlNullable(cwd, remoteName);
       const remoteProvider =
         remoteUrl === null ? null : sourceControlDefinitions.recognizeRemote(remoteUrl);

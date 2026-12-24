@@ -747,6 +747,7 @@ function makeManager(input?: {
   serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   setupScriptRunner?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"];
   gitConfigReads?: string[];
+  providerResolveCalls?: string[];
   defaultBranchRead?: Deferred.Deferred<void>;
   gitCommands?: string[];
   gitSpawnGate?: {
@@ -875,8 +876,9 @@ function makeManager(input?: {
             );
           },
           resolve: ({ cwd }) =>
-            Effect.suspend(() =>
-              input?.failProviderResolutionAfterCreate && created(providerCalls).length > 0
+            Effect.suspend(() => {
+              input?.providerResolveCalls?.push(cwd);
+              return input?.failProviderResolutionAfterCreate && created(providerCalls).length > 0
                 ? Effect.fail(
                     new SourceControlProviderFailure({
                       provider: provider.kind,
@@ -885,8 +887,8 @@ function makeManager(input?: {
                       detail: "Source control settings unavailable after creation.",
                     }),
                   )
-                : Effect.succeed(provider),
-            ),
+                : Effect.succeed(provider);
+            }),
           discover: Effect.succeed([]),
         }),
       ),
@@ -2047,7 +2049,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         yield* runGit(cwd, ["remote", "add", "fork", "git@github.com:fork-owner/repo.git"]);
 
         const allBranches = [...branches, ...localBranches] as const;
+        const providerResolveCalls: string[] = [];
         const { manager } = yield* makeManager({
+          providerResolveCalls,
           providerScenario: {
             prListByHeadSelector: Object.fromEntries(
               allBranches.map((branch, index) => [
@@ -2087,6 +2091,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(spanCount("GitManager.branchPullRequest.branchRemoteConfigs")).toBe(1);
         expect(spanCount("GitManager.readRemoteUrl")).toBe(1);
         expect(spanCount("GitVcsDriver.readConfigValue")).toBe(0);
+        expect(providerResolveCalls).toEqual([]);
 
         // Changing branch.<name>.remote invalidates cached branchRemoteConfigs on freshGitState
         // and invalidateStatus.
@@ -2144,6 +2149,20 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             Effect.withTracer(tracer),
           );
         expect(spanCount("GitManager.branchPullRequest.branchRemoteConfigs")).toBe(4);
+        expect(providerResolveCalls).toEqual([]);
+
+        // Self-hosted/unrecognized origin remotes still fall back to registry resolution.
+        yield* runGit(cwd, [
+          "remote",
+          "set-url",
+          "origin",
+          "https://git.internal.example/owner/repo.git",
+        ]);
+        yield* manager.invalidateStatus(cwd);
+        yield* manager
+          .branchPullRequest({ cwd, branch: "feature/concurrent-local-1" })
+          .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true));
+        expect(providerResolveCalls.length).toBeGreaterThan(0);
       }),
   );
 
