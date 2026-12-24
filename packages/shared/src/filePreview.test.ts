@@ -289,6 +289,7 @@ describe("attachment preview classification", () => {
     ["LICENCE", "", "text"],
     ["COPYING", "application/octet-stream", "text"],
     ["NOTICE", "", "text"],
+    ["radio.asx", "audio/x-ms-asx", "text"],
     ["AUTHORS", "application/octet-stream", "text"],
     ["CONTRIBUTORS", "", "text"],
     ["CHANGELOG", "", "text"],
