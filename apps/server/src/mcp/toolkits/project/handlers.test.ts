@@ -15,6 +15,8 @@ import {
   type RuntimeMode,
   type ServerSettings as ServerSettingsType,
   type ServerProvider,
+  UsageLimitSourceId,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -32,6 +34,7 @@ import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.t
 import * as Project from "../../../project/ProjectService.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../../../provider/testUtils/providerRegistryMock.ts";
+import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -48,6 +51,7 @@ const clientLaunchHarness = (input: {
   readonly defaultThreadEnvMode?: "local" | "worktree" | null;
   readonly fallbackModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
+  readonly usageLimitSources?: UsageLimitSourceSnapshots;
   /** Instances the project's settings declare, such as a BYOK UUID the defaults do not enable. */
   readonly providerInstances?: ServerSettingsType["providerInstances"];
   /** Where Settings saves a project's model; the legacy project field stays null. */
@@ -245,6 +249,20 @@ const clientLaunchHarness = (input: {
   const layerDependencies = Layer.mergeAll(
     layerSupport,
     ProviderRegistryMock.layer(input.providers ?? []),
+    ...(input.usageLimitSources === undefined
+      ? []
+      : [
+          Layer.succeed(
+            UsageLimitSources.UsageLimitSources,
+            UsageLimitSources.UsageLimitSources.of({
+              current: Effect.succeed(input.usageLimitSources),
+              streamChanges: Stream.empty,
+              refresh: Effect.void,
+              refreshSource: () => Effect.void,
+              consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
+            }),
+          ),
+        ]),
     layerWrappedThreads,
     layerWrappedLaunch,
     layerWrappedProjects,
@@ -1214,6 +1232,129 @@ it.effect("a client launches with the fallback for an exhausted default", () =>
         modelSelection: fallbackModel,
       });
       expect(launched[0]?.modelSelection).toEqual(fallbackModel);
+    }),
+  ),
+);
+
+it.effect("remote delegated and workflow launches reject a zero-quota provider", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const catpawId = ProviderInstanceId.make("claudeAgent");
+      const codexId = ProviderInstanceId.make("codex");
+      const checkedAt = "2026-01-01T00:00:00.000Z";
+      const futureReset = "2099-01-01T00:00:00.000Z";
+      const providers: ServerProvider[] = [
+        {
+          instanceId: catpawId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt,
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: codexId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt,
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+      const { projectId, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        linked: true,
+        launched,
+        providers,
+        usageLimitSources: [
+          {
+            id: UsageLimitSourceId.make("meituan-oidc"),
+            kind: "http",
+            label: "Meituan OIDC",
+            checkedAt,
+            accounts: [],
+            quotaAccounts: [
+              {
+                id: "catpaw-personal",
+                label: "CatPaw Console",
+                providerInstanceId: catpawId,
+                windows: [
+                  {
+                    id: "catpaw_daily",
+                    kind: "other",
+                    label: "Daily",
+                    usedPercent: 100,
+                    resetsAt: futureReset,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      const delegatedRefused = yield* call("t3_thread_launch", {
+        projectId,
+        title: "Remote child",
+        modelSelection: { instanceId: catpawId, model: "claude-opus" },
+        message: "Do work",
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env:parent"),
+          threadId: ThreadId.make("thread:parent"),
+          title: "Parent",
+        },
+      });
+      expect(delegatedRefused.at(-1)?.result).toMatchObject({
+        code: "provider_unavailable",
+        message: expect.stringContaining("0%"),
+      });
+
+      const workflowRefused = yield* call("t3_thread_launch", {
+        projectId,
+        title: "Remote workflow step",
+        modelSelection: { instanceId: catpawId, model: "claude-opus" },
+        message: "Run step",
+        workflowRun: {
+          environmentId: EnvironmentId.make("env:parent"),
+          runId: "run-1",
+          workflow: "patrol",
+          step: "triage",
+        },
+      });
+      expect(workflowRefused.at(-1)?.result).toMatchObject({
+        code: "provider_unavailable",
+        message: expect.stringContaining("0%"),
+      });
+      expect(launched).toHaveLength(0);
+
+      // A provider with unknown quota is allowed.
+      const allowed = yield* call("t3_thread_launch", {
+        projectId,
+        title: "Remote workflow fallback",
+        modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+        message: "Run fallback",
+        workflowRun: {
+          environmentId: EnvironmentId.make("env:parent"),
+          runId: "run-1",
+          workflow: "patrol",
+          step: "triage-fallback",
+        },
+      });
+      expect(allowed.at(-1)?.result).toMatchObject({
+        modelSelection: { instanceId: codexId, model: "gpt-5.4" },
+      });
+      expect(launched).toHaveLength(1);
     }),
   ),
 );

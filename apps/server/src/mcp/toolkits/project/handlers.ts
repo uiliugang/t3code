@@ -13,6 +13,7 @@ import {
   type Project as ProjectRecord,
   type RunId,
   type ServerProvider,
+  type UsageLimitSourceSnapshots,
   T3_PROJECT_FILE_NAME,
   isBotLaneThreadId,
 } from "@t3tools/contracts";
@@ -43,8 +44,13 @@ import * as BranchIssueService from "../../../sourceControl/BranchIssueService.t
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import * as DateTime from "effect/DateTime";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import {
+  exhaustedProviderQuota,
+  exhaustedQuotaReason,
+  resolveNewThreadModelSelection,
+} from "@t3tools/shared/usageLimits";
 import {
   resolveProjectFileBackedSetting,
   resolveProjectSettings,
@@ -577,6 +583,13 @@ const launchesThread = McpToolAccess.startsThreads(
               }),
           ),
         );
+      const usageLimitSources = Option.getOrUndefined(
+        yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources),
+      );
+      const quotaSources: UsageLimitSourceSnapshots = usageLimitSources
+        ? yield* usageLimitSources.current
+        : [];
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
       // A caller outside a thread has nothing to inherit, so it starts with the
       // project's effective defaults, as the composer does. Its mode stays
       // within the ceiling it was approved with.
@@ -594,7 +607,8 @@ const launchesThread = McpToolAccess.startsThreads(
               ),
               settings: projectDefaults,
               projectId,
-              now: DateTime.toEpochMillis(yield* DateTime.now),
+              now,
+              usageLimitSources: quotaSources,
             }).selection
           : null) ??
         undefined;
@@ -612,11 +626,28 @@ const launchesThread = McpToolAccess.startsThreads(
           : runtimeMode;
       if (!replaying) {
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+        const selectedProvider = providers.find(
+          (provider) => provider.instanceId === modelSelection.instanceId,
+        );
+        if (input.delegatedFrom !== undefined || input.workflowRun !== undefined) {
+          const exhausted = exhaustedProviderQuota({
+            provider: selectedProvider,
+            model: modelSelection.model,
+            usageLimitSources: quotaSources,
+            now,
+          });
+          if (exhausted !== undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "provider_unavailable",
+              message: `Provider ${modelSelection.instanceId} (model ${modelSelection.model}) cannot run this ${
+                input.workflowRun !== undefined ? "workflow step" : "delegated task"
+              }: ${exhaustedQuotaReason(exhausted)}`,
+            });
+          }
+        }
         startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
           modelSelection,
-          supportedRuntimeModes: providers.find(
-            (provider) => provider.instanceId === modelSelection.instanceId,
-          )?.supportedRuntimeModes,
+          supportedRuntimeModes: selectedProvider?.supportedRuntimeModes,
         });
       }
       const result = yield* ThreadMessageIntake.launchThread({

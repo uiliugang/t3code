@@ -43,7 +43,8 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "capability_denied" ||
   error.code === "thread_not_found" ||
   error.code === "run_not_found" ||
-  error.code === "invalid_request";
+  error.code === "invalid_request" ||
+  error.code === "provider_unavailable";
 
 // The other machine asleep or a dropped route is worth a few more tries before the run pauses.
 const retried = {

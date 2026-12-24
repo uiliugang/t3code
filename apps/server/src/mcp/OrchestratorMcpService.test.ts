@@ -42,6 +42,8 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
+  UsageLimitSourceId,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -96,6 +98,7 @@ import { buildUnavailableProviderSnapshot } from "../provider/unavailableProvide
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
@@ -388,6 +391,7 @@ type McpSupportBase = Layer.Success<typeof layerMcpSupportBase>;
 interface McpServiceOverrides {
   readonly settings?: TestServerSettingsInput;
   readonly providers?: ReadonlyArray<ServerProvider>;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots;
   readonly wrapProviderRegistry?: (
     real: ProviderRegistry.ProviderRegistry["Service"],
   ) => ProviderRegistry.ProviderRegistry["Service"];
@@ -487,6 +491,23 @@ const layerOrchestratorMcp = (
         Layer.effect(
           ScheduledTaskService.ScheduledTaskService,
           Effect.map(ScheduledTaskService.ScheduledTaskService, wrap),
+        ),
+      ),
+    );
+  }
+  if (overrides.usageLimitSources !== undefined) {
+    const snapshots = overrides.usageLimitSources;
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.succeed(
+          UsageLimitSources.UsageLimitSources,
+          UsageLimitSources.UsageLimitSources.of({
+            current: Effect.succeed(snapshots),
+            streamChanges: Stream.empty,
+            refresh: Effect.void,
+            refreshSource: () => Effect.void,
+            consumeResetCredit: () => Effect.succeed({ outcome: "nothingToReset" }),
+          }),
         ),
       ),
     );
@@ -3804,6 +3825,263 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         ),
       );
     }),
+  );
+
+  it.effect(
+    "excludes zero-quota providers and models from capabilities and refuses delegating to them while allowing non-zero and unknown quotas",
+    () =>
+      Effect.gen(function* () {
+        const catpawId = ProviderInstanceId.make("claudeAgent_catpaw");
+        const claudeBackupId = ProviderInstanceId.make("claudeAgent_backup");
+        const antigravityId = ProviderInstanceId.make("antigravity");
+        const unknownId = ProviderInstanceId.make("codex-unknown");
+        const checkedAt = "2026-01-01T00:00:00.000Z";
+        const futureReset = "2099-01-01T00:00:00.000Z";
+        const refreshedInstances: Array<ProviderInstanceId> = [];
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRunId,
+          parentNodeId,
+          providerInstanceId: claudeBackupId,
+          childThreadId,
+          prompt: "Check logs.",
+          model: "claude-sonnet",
+          status: "running",
+        });
+        let delegated = false;
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const caps = yield* service.capabilities(scope);
+          const capOf = (id: ProviderInstanceId) =>
+            caps.providers.find((entry) => entry.providerInstanceId === id);
+
+          assert.equal(capOf(catpawId)?.canRunChildTask, false);
+          assert.isTrue(capOf(catpawId)?.constraints.some((text) => text.includes("0%")) === true);
+          assert.isUndefined(
+            caps.profiles?.find((profile) => profile.providerInstanceId === catpawId),
+          );
+          assert.equal(capOf(claudeBackupId)?.canRunChildTask, true);
+          assert.equal(capOf(unknownId)?.canRunChildTask, true);
+          assert.isDefined(
+            caps.profiles?.find((profile) => profile.providerInstanceId === claudeBackupId),
+          );
+          assert.equal(capOf(antigravityId)?.canRunChildTask, true);
+          assert.deepEqual(
+            capOf(antigravityId)?.models.map((model) => model.id),
+            ["claude-opus-5-5"],
+          );
+
+          const httpError = yield* Effect.flip(
+            service.delegateTask(scope, {
+              task: "Check logs.",
+              target: { providerInstanceId: catpawId, model: "claude-sonnet" },
+              mode: "async",
+              clientRequestId: "delegate-quota-http-zero",
+            }),
+          );
+          assert.equal(httpError.code, "provider_unavailable");
+          assert.include(httpError.message, "0%");
+          assert.deepEqual(refreshedInstances, []);
+
+          const nativeError = yield* Effect.flip(
+            service.delegateTask(scope, {
+              task: "Check logs.",
+              target: { providerInstanceId: antigravityId, model: "gemini-4-neon" },
+              mode: "async",
+              clientRequestId: "delegate-quota-native-zero",
+            }),
+          );
+          assert.equal(nativeError.code, "provider_unavailable");
+          assert.include(nativeError.message, "0%");
+
+          const ok = yield* service.delegateTask(scope, {
+            task: "Check logs.",
+            target: { driverKind: ProviderDriverKind.make("claudeAgent") },
+            mode: "async",
+            clientRequestId: "delegate-quota-driver-skip",
+          });
+          assert.equal(ok.status, "running");
+          const commands = yield* Ref.get(dispatched);
+          assert.equal(commands.length, 1);
+          const request = commands[0] as { modelSelection: { instanceId: string } };
+          assert.equal(request.modelSelection.instanceId, claudeBackupId);
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              settings: {
+                providerInstances: {
+                  [catpawId]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: true },
+                  [claudeBackupId]: {
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    enabled: true,
+                  },
+                  [antigravityId]: {
+                    driver: ProviderDriverKind.make("antigravity"),
+                    enabled: true,
+                  },
+                  [unknownId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+                },
+                delegationProfiles: [
+                  {
+                    id: "zero-profile",
+                    name: "Zero Profile",
+                    modelSelection: { instanceId: catpawId, model: "claude-sonnet" },
+                  },
+                  {
+                    id: "healthy-profile",
+                    name: "Healthy Profile",
+                    modelSelection: { instanceId: claudeBackupId, model: "claude-sonnet" },
+                  },
+                ],
+              },
+              providers: [
+                providerSnapshot({
+                  instanceId: codexInstanceId,
+                  driver: ProviderDriverKind.make("codex"),
+                  model: "gpt-5.4",
+                }),
+                providerSnapshot({
+                  instanceId: catpawId,
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  model: "claude-sonnet",
+                }),
+                {
+                  ...providerSnapshot({
+                    instanceId: claudeBackupId,
+                    driver: ProviderDriverKind.make("claudeAgent"),
+                    model: "claude-sonnet",
+                  }),
+                  usageLimits: {
+                    checkedAt,
+                    windows: [
+                      {
+                        id: "five_hour",
+                        kind: "session",
+                        label: "5-hour",
+                        usedPercent: 40,
+                        resetsAt: futureReset,
+                      },
+                    ],
+                  },
+                },
+                {
+                  ...providerSnapshot({
+                    instanceId: antigravityId,
+                    driver: ProviderDriverKind.make("antigravity"),
+                    model: "gemini-4-neon",
+                  }),
+                  models: [
+                    {
+                      slug: "gemini-4-neon",
+                      name: "Gemini 4 Neon",
+                      isCustom: false,
+                      capabilities: null,
+                    },
+                    {
+                      slug: "claude-opus-5-5",
+                      name: "Claude Opus 5.5",
+                      isCustom: false,
+                      capabilities: null,
+                    },
+                  ],
+                  usageLimits: {
+                    checkedAt,
+                    windows: [
+                      {
+                        id: "gemini-5h",
+                        kind: "session",
+                        label: "Gemini · 5-hour",
+                        usedPercent: 100,
+                        resetsAt: futureReset,
+                      },
+                      {
+                        id: "3p-5h",
+                        kind: "session",
+                        label: "Claude and GPT · 5-hour",
+                        usedPercent: 20,
+                        resetsAt: futureReset,
+                      },
+                    ],
+                  },
+                },
+                providerSnapshot({
+                  instanceId: unknownId,
+                  driver: ProviderDriverKind.make("codex"),
+                  model: "gpt-5.4",
+                }),
+              ],
+              usageLimitSources: [
+                {
+                  id: UsageLimitSourceId.make("meituan-oidc"),
+                  kind: "http",
+                  label: "Meituan OIDC",
+                  checkedAt,
+                  accounts: [],
+                  quotaAccounts: [
+                    {
+                      id: "catpaw-personal",
+                      label: "CatPaw Console",
+                      providerInstanceId: catpawId,
+                      windows: [
+                        {
+                          id: "catpaw_daily",
+                          kind: "other",
+                          label: "Daily",
+                          usedPercent: 100,
+                          resetsAt: futureReset,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+              wrapProviderRegistry: (real) =>
+                ProviderRegistry.ProviderRegistry.of({
+                  ...real,
+                  refreshInstance: (instanceId) =>
+                    Effect.sync(() => {
+                      refreshedInstances.push(instanceId);
+                    }).pipe(Effect.andThen(real.getProviders)),
+                }),
+              adapterInstanceIds: [
+                codexInstanceId,
+                catpawId,
+                claudeBackupId,
+                antigravityId,
+                unknownId,
+              ],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  hasReceipt: () => Effect.succeed(false),
+                  isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+                  assertProviderInstanceEnabled: () => Effect.void,
+                  getThreadRecords: (threadId) =>
+                    Effect.succeed(
+                      threadId === parentThreadId
+                        ? parentProjection(delegated ? [task as never] : [])
+                        : childProjection,
+                    ),
+                  dispatch: (command) =>
+                    Ref.update(dispatched, (commands) => [...commands, command]).pipe(
+                      Effect.andThen(
+                        Effect.sync(() => {
+                          delegated = true;
+                        }),
+                      ),
+                      Effect.as({
+                        sequence: 1,
+                        storedEvents: [subagentUpdatedEvent(1, task)],
+                      }),
+                    ),
+                }),
+            }),
+          ),
+        );
+      }),
   );
 
   it.effect.each(["async", "wait"] as const)(

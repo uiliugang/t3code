@@ -57,10 +57,22 @@ export function windowLimitsModel(
   return model !== null && scopeToken(model).includes(window.id.slice(SCOPED_WINDOW_PREFIX.length));
 }
 
-export function exhaustedUsageWindow(
+function isWindowNotReset(
+  window: Pick<ServerProviderUsageWindow, "resetsAt">,
+  now: number,
+): boolean {
+  return (
+    !window.resetsAt ||
+    !Number.isFinite(Date.parse(window.resetsAt)) ||
+    Date.parse(window.resetsAt) > now
+  );
+}
+
+function matchingExhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
-  model?: string | null,
+  model: string | null | undefined,
+  isExhausted: (window: Pick<ServerProviderUsageWindow, "usedPercent" | "resetsAt">) => boolean,
 ) {
   const windows = planUsageWindows(provider?.driver, provider?.usageLimits?.windows ?? []);
   // Claude's monthly spend cap covers extra usage when the account has plan windows.
@@ -70,14 +82,11 @@ export function exhaustedUsageWindow(
   const exhausted = windows.filter(
     (window) =>
       !(hasClaudePlanWindows && window.id === "monthly_spend") &&
-      (window.usedPercent ?? 0) >= 100 &&
+      isExhausted(window) &&
       (model == null || window.modelIds === undefined || window.modelIds.includes(model)) &&
       (model == null ||
         window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+        window.providerIds.includes(model.split("/")[0] ?? "")),
   );
   if (model === undefined) return exhausted[0];
   // A null model asks when the first usable pool reopens for the account.
@@ -145,6 +154,105 @@ export function exhaustedUsageWindow(
   }
 }
 
+export function exhaustedUsageWindow(
+  provider: ServerProvider | undefined,
+  now: number,
+  model?: string | null,
+) {
+  return matchingExhaustedUsageWindow(
+    provider,
+    now,
+    model,
+    (window) => (window.usedPercent ?? 0) >= 100 && isWindowNotReset(window, now),
+  );
+}
+
+export interface ExhaustedProviderQuota {
+  readonly source: "http" | "native" | "hub";
+  readonly window: Pick<ServerProviderUsageWindow, "id" | "label" | "usedPercent" | "resetsAt">;
+  readonly accountLabel?: string | undefined;
+}
+
+/**
+ * Returns the active zero-remaining quota blocking delegation to `provider` (for `model`, or for
+ * the whole provider when `model` is null), or `undefined` when quota is non-zero or unknown.
+ */
+export function exhaustedProviderQuota(input: {
+  readonly provider: ServerProvider | undefined;
+  readonly now: number;
+  readonly model?: string | null;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
+}): ExhaustedProviderQuota | undefined {
+  const { provider, now, model, usageLimitSources = [] } = input;
+  if (!provider) return undefined;
+  const isZeroRemaining = (window: Pick<ServerProviderUsageWindow, "usedPercent" | "resetsAt">) =>
+    remainingPercent(window) <= 0 && isWindowNotReset(window, now);
+
+  for (const source of usageLimitSources) {
+    if (source.kind !== "http" || source.error) continue;
+    for (const account of source.quotaAccounts ?? []) {
+      if (account.error || !httpQuotaAccountMatchesProvider(account, provider.instanceId)) {
+        continue;
+      }
+      const window = account.windows.find(isZeroRemaining);
+      if (window !== undefined) {
+        return { source: "http", window, accountLabel: account.label };
+      }
+    }
+  }
+
+  const nativeWindow = matchingExhaustedUsageWindow(provider, now, model, isZeroRemaining);
+  if (nativeWindow !== undefined) {
+    return { source: "native", window: nativeWindow };
+  }
+
+  const hubs = instanceHubs(provider, usageLimitSources).filter(
+    (source) => source.kind === "cliproxy",
+  );
+  if (hubs.length > 0 && hubs.every((hub) => !hub.error)) {
+    const routes = hubRoutes(hubs, provider.driver, model ?? null);
+    const routed = hubs.flatMap((hub) => hub.accounts.filter(routes));
+    if (routed.length > 0) {
+      let firstExhausted: ExhaustedProviderQuota | undefined;
+      let allExhausted = true;
+      for (const account of routed) {
+        if (account.usageLimits.unavailable || account.usageLimits.windows.length === 0) {
+          allExhausted = false;
+          break;
+        }
+        const window = matchingExhaustedUsageWindow(
+          { ...provider, driver: account.driver, usageLimits: account.usageLimits },
+          now,
+          model,
+          isZeroRemaining,
+        );
+        if (window === undefined) {
+          allExhausted = false;
+          break;
+        }
+        firstExhausted ??= {
+          source: "hub",
+          window,
+          accountLabel: account.email ?? hubAccountName(account),
+        };
+      }
+      if (allExhausted && firstExhausted !== undefined) {
+        return firstExhausted;
+      }
+    }
+  }
+
+  return undefined;
+}
+
+export function exhaustedQuotaReason(exhausted: ExhaustedProviderQuota): string {
+  const scope = exhausted.accountLabel
+    ? `${exhausted.accountLabel} · ${exhausted.window.label}`
+    : exhausted.window.label;
+  const resets = exhausted.window.resetsAt ? `; resets at ${exhausted.window.resetsAt}` : "";
+  return `Remaining quota is 0% (${scope}${resets}).`;
+}
+
 export function resolveNewThreadModelSelection(input: {
   readonly defaultSelection: ModelSelection | null;
   readonly explicitSelection?: ModelSelection | null;
@@ -153,6 +261,7 @@ export function resolveNewThreadModelSelection(input: {
   readonly now: number;
   readonly settings?: ServerSettings;
   readonly projectId?: ProjectId | null;
+  readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
 }) {
   const configured = input.explicitSelection ?? input.defaultSelection;
   const selection = input.settings ? resolveVirtualModel(input.settings, configured) : configured;
@@ -163,23 +272,33 @@ export function resolveNewThreadModelSelection(input: {
   if (input.explicitSelection || !selection || selection.virtualModelId || !fallbackSelection)
     return unchanged;
   const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
-  const window = exhaustedUsageWindow(provider, input.now, selection.model);
+  const exhausted = exhaustedProviderQuota({
+    provider,
+    now: input.now,
+    model: selection.model,
+    usageLimitSources: input.usageLimitSources,
+  });
   const fallback = input.providers.find(
     (entry) => entry.instanceId === fallbackSelection.instanceId,
   );
-  if (provider && window && fallbackSelection.virtualModelId)
+  if (provider && exhausted && fallbackSelection.virtualModelId)
     return {
       selection: fallbackSelection,
-      fallback: { provider, resetsAt: window.resetsAt ?? null },
+      fallback: { provider, resetsAt: exhausted.window.resetsAt ?? null },
     };
   if (
     !provider ||
-    !window ||
+    !exhausted ||
     !fallback?.enabled ||
     !fallback.installed ||
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||
-    exhaustedUsageWindow(fallback, input.now, fallbackSelection.model) ||
+    exhaustedProviderQuota({
+      provider: fallback,
+      now: input.now,
+      model: fallbackSelection.model,
+      usageLimitSources: input.usageLimitSources,
+    }) ||
     (input.settings &&
       !resolveProjectProviderInstanceEnabled(
         input.settings,
@@ -190,7 +309,7 @@ export function resolveNewThreadModelSelection(input: {
     return unchanged;
   return {
     selection: fallbackSelection,
-    fallback: { provider, resetsAt: window.resetsAt ?? null },
+    fallback: { provider, resetsAt: exhausted.window.resetsAt ?? null },
   };
 }
 
@@ -990,7 +1109,7 @@ function limitsNotice(limits: ServerProviderUsageLimits): string | null {
   return limits.windows.length === 0 ? "No limits reported." : null;
 }
 
-export function remainingPercent(window: ServerProviderUsageWindow): number {
+export function remainingPercent(window: Pick<ServerProviderUsageWindow, "usedPercent">): number {
   return Math.round(100 - Math.max(0, Math.min(100, window.usedPercent)));
 }
 

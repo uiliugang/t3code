@@ -23,6 +23,8 @@ import {
   collectLimitAccounts,
   collectLimitPools,
   elapsedShare,
+  exhaustedProviderQuota,
+  exhaustedQuotaReason,
   exhaustedUsageWindow,
   formatResetsIn,
   paceOf,
@@ -2014,5 +2016,248 @@ describe("HTTP quota account notices", () => {
     expect(httpQuotaAccountNotice(account)).toBe("No limits reported.");
     expect(httpQuotaAccountNotice({ ...account, status: "ok", windows: [window] })).toBeNull();
     expect(httpQuotaAccountNotice({ ...account, windows: [window] })).toBeNull();
+  });
+});
+
+describe("exhaustedProviderQuota", () => {
+  const checkedAt = "2026-09-03T11:00:00.000Z";
+  const futureReset = "2026-09-03T18:00:00.000Z";
+  const pastReset = "2026-09-03T10:00:00.000Z";
+  const catpawId = ProviderInstanceId.make("claudeAgent_catpaw");
+  const claudeProvider = provider({
+    instanceId: catpawId,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    usageLimits: {
+      checkedAt,
+      windows: [],
+      unavailable: { reason: "unsupported" },
+    },
+  });
+  const httpSource = (
+    quotaAccounts: NonNullable<UsageLimitSourceSnapshots[number]["quotaAccounts"]>,
+    error?: string,
+  ): UsageLimitSourceSnapshots => [
+    {
+      id: UsageLimitSourceId.make("meituan-oidc"),
+      kind: "http",
+      label: "Meituan OIDC",
+      checkedAt,
+      accounts: [],
+      quotaAccounts,
+      ...(error ? { error } : {}),
+    },
+  ];
+
+  it("blocks bound HTTP quotas at 0% remaining (including values rounding to 0%) and allows non-zero, expired, or unknown quotas", () => {
+    const zero = exhaustedProviderQuota({
+      provider: claudeProvider,
+      now,
+      model: "claude-sonnet",
+      usageLimitSources: httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [
+            {
+              id: "catpaw_daily",
+              kind: "other",
+              label: "Daily",
+              usedPercent: 100,
+              resetsAt: futureReset,
+            },
+          ],
+        },
+      ]),
+    });
+    expect(zero?.source).toBe("http");
+    expect(exhaustedQuotaReason(zero!)).toContain("0%");
+    expect(exhaustedQuotaReason(zero!)).toContain("CatPaw Console · Daily");
+
+    expect(
+      exhaustedProviderQuota({
+        provider: claudeProvider,
+        now,
+        model: "claude-sonnet",
+        usageLimitSources: httpSource([
+          {
+            id: "catpaw-personal",
+            label: "CatPaw Console",
+            providerInstanceId: catpawId,
+            windows: [{ id: "catpaw_daily", kind: "other", label: "Daily", usedPercent: 99.6 }],
+          },
+        ]),
+      })?.source,
+    ).toBe("http");
+
+    // 1% remaining, expired reset, failed source, errored account, or empty windows are allowed.
+    for (const sources of [
+      httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [{ id: "catpaw_daily", kind: "other", label: "Daily", usedPercent: 99 }],
+        },
+      ]),
+      httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [
+            {
+              id: "catpaw_daily",
+              kind: "other",
+              label: "Daily",
+              usedPercent: 100,
+              resetsAt: pastReset,
+            },
+          ],
+        },
+      ]),
+      httpSource(
+        [
+          {
+            id: "catpaw-personal",
+            label: "CatPaw Console",
+            providerInstanceId: catpawId,
+            windows: [{ id: "catpaw_daily", kind: "other", label: "Daily", usedPercent: 100 }],
+          },
+        ],
+        "Offline",
+      ),
+      httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          status: "needs_auth",
+          error: { code: "auth_required", message: "Sign in" },
+          windows: [{ id: "catpaw_daily", kind: "other", label: "Daily", usedPercent: 100 }],
+        },
+      ]),
+      httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [],
+        },
+      ]),
+      [],
+    ]) {
+      expect(
+        exhaustedProviderQuota({
+          provider: claudeProvider,
+          now,
+          model: "claude-sonnet",
+          usageLimitSources: sources,
+        }),
+      ).toBeUndefined();
+    }
+  });
+
+  it("blocks cliproxy hub providers only when every routed account has 0% quota", () => {
+    const hubProvider = provider({
+      instanceId: ProviderInstanceId.make("codex-hub"),
+      driver: ProviderDriverKind.make("codex"),
+      auth: { status: "authenticated", endpoint: "https://hub.example" },
+    });
+    const hubAccount = (id: string, usedPercent: number | null): UsageLimitSourceAccount => ({
+      id,
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits:
+        usedPercent === null
+          ? { checkedAt, windows: [], unavailable: { reason: "probeFailed" } }
+          : {
+              checkedAt,
+              windows: [
+                {
+                  id: "primary",
+                  kind: "session",
+                  label: "Session",
+                  usedPercent,
+                  resetsAt: futureReset,
+                },
+              ],
+            },
+    });
+    const hubSources = (accounts: ReadonlyArray<UsageLimitSourceAccount>, error?: string) => [
+      {
+        id: UsageLimitSourceId.make("hub"),
+        kind: "cliproxy" as const,
+        label: "Hub",
+        origin: "https://hub.example",
+        checkedAt,
+        accounts,
+        ...(error ? { error } : {}),
+      },
+    ];
+
+    expect(
+      exhaustedProviderQuota({
+        provider: hubProvider,
+        now,
+        model: "gpt-5.4",
+        usageLimitSources: hubSources([hubAccount("a", 100), hubAccount("b", 100)]),
+      })?.source,
+    ).toBe("hub");
+    expect(
+      exhaustedProviderQuota({
+        provider: hubProvider,
+        now,
+        model: "gpt-5.4",
+        usageLimitSources: hubSources([hubAccount("a", 100), hubAccount("b", 50)]),
+      }),
+    ).toBeUndefined();
+    expect(
+      exhaustedProviderQuota({
+        provider: hubProvider,
+        now,
+        model: "gpt-5.4",
+        usageLimitSources: hubSources([hubAccount("a", 100), hubAccount("b", null)]),
+      }),
+    ).toBeUndefined();
+    expect(
+      exhaustedProviderQuota({
+        provider: hubProvider,
+        now,
+        model: "gpt-5.4",
+        usageLimitSources: hubSources([hubAccount("a", 100)], "Offline"),
+      }),
+    ).toBeUndefined();
+  });
+
+  it("falls back in resolveNewThreadModelSelection when default provider has 0% bound HTTP quota", () => {
+    const fallbackId = ProviderInstanceId.make("antigravity");
+    const fallbackProvider = provider({
+      instanceId: fallbackId,
+      driver: ProviderDriverKind.make("antigravity"),
+    });
+    const resolved = resolveNewThreadModelSelection({
+      defaultSelection: { instanceId: catpawId, model: "gemini-4-neon" },
+      fallbackSelection: { instanceId: fallbackId, model: "gemini-4-neon" },
+      providers: [claudeProvider, fallbackProvider],
+      now,
+      usageLimitSources: httpSource([
+        {
+          id: "catpaw-personal",
+          label: "CatPaw Console",
+          providerInstanceId: catpawId,
+          windows: [
+            {
+              id: "catpaw_daily",
+              kind: "other",
+              label: "Daily",
+              usedPercent: 100,
+              resetsAt: futureReset,
+            },
+          ],
+        },
+      ]),
+    });
+    expect(resolved.selection).toEqual({ instanceId: fallbackId, model: "gemini-4-neon" });
+    expect(resolved.fallback?.resetsAt).toBe(futureReset);
   });
 });

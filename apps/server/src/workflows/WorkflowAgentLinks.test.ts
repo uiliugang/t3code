@@ -535,3 +535,30 @@ it.effect("a cancellation stop asks once and distinguishes missing turns from li
     }
   }),
 );
+
+it.effect("a remote provider_unavailable refusal fails immediately without retrying", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      t3_project_list: [{ projects: [project("p-1", "/work/app")], nextCursor: null }],
+      t3_thread_launch: [
+        new OrchestratorMcpFailure({
+          code: "provider_unavailable",
+          message: "Provider claudeAgent cannot run this workflow step: Remaining quota is 0%.",
+        }),
+      ],
+    });
+    const failed = yield* Effect.flip(
+      Effect.provide(
+        Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+          links.start(input, "env-b", "req-1", EnvironmentId.make("env-a")),
+        ),
+        there.layer,
+      ),
+    );
+    assert.include(failed.reason, "0%");
+    assert.lengthOf(
+      there.calls.filter((call) => call.tool === "t3_thread_launch"),
+      1,
+    );
+  }),
+);

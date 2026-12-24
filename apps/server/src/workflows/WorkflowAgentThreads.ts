@@ -6,14 +6,20 @@ import {
   ProjectId,
   ProviderInstanceId,
   type RunId,
+  type ServerProvider,
   ThreadId,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
   subagentResultForRun,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import {
+  exhaustedProviderQuota,
+  exhaustedQuotaReason,
+  resolveNewThreadModelSelection,
+} from "@t3tools/shared/usageLimits";
 import * as Digest from "effect/crypto/Digest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -32,6 +38,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
   isProjectPath,
@@ -74,6 +81,34 @@ const make = Effect.gen(function* () {
   const linked = yield* WorkflowAgentLinks.make;
   const forge = yield* WorkflowForge;
   const threadIssues = yield* ThreadIssueService.ThreadIssueService;
+  const usageLimitSources = Option.getOrUndefined(
+    yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources),
+  );
+  const loadUsageLimitSources: Effect.Effect<UsageLimitSourceSnapshots> = usageLimitSources
+    ? usageLimitSources.current
+    : Effect.succeed([]);
+  const assertProviderHasQuota = (input: {
+    readonly selection: Pick<ModelSelection, "instanceId" | "model">;
+    readonly providers: ReadonlyArray<ServerProvider>;
+    readonly sources: UsageLimitSourceSnapshots;
+    readonly now: number;
+  }) => {
+    const provider = input.providers.find(
+      (candidate) => candidate.instanceId === input.selection.instanceId,
+    );
+    const exhausted = exhaustedProviderQuota({
+      provider,
+      model: input.selection.model,
+      usageLimitSources: input.sources,
+      now: input.now,
+    });
+    if (exhausted === undefined) return Effect.void;
+    return Effect.fail(
+      new WorkflowAgentError({
+        reason: `Provider ${input.selection.instanceId} (model ${input.selection.model}) cannot run workflow step: ${exhaustedQuotaReason(exhausted)}`,
+      }),
+    );
+  };
   const scope = yield* Effect.scope;
   // The step records its turn only once `start` returns, so a slow or down tracker must not
   // hold that up or cost the step its agent.
@@ -177,6 +212,7 @@ const make = Effect.gen(function* () {
       const messageId = MessageId.make(id);
       const outputSchema =
         input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
+      const isReplay = yield* threads.hasReceipt(commandId).pipe(Effect.orElseSucceed(() => false));
 
       if (input.thread !== undefined) {
         if (input.launch !== undefined) return yield* launchOnContinue;
@@ -187,6 +223,14 @@ const make = Effect.gen(function* () {
         if (shell === null || shell.deletedAt !== null) {
           return yield* new WorkflowAgentError({
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
+          });
+        }
+        if (!isReplay) {
+          yield* assertProviderHasQuota({
+            selection: shell.modelSelection,
+            providers: yield* providers.getProviders,
+            sources: yield* loadUsageLimitSources,
+            now: DateTime.toEpochMillis(yield* DateTime.now),
           });
         }
         const sent = yield* threads
@@ -214,15 +258,19 @@ const make = Effect.gen(function* () {
       }
       const projectId = yield* projectIdOf(input.project);
       const defaults = yield* projectDefaults(projectId);
+      const allProviders = yield* providers.getProviders;
+      const quotaSources = yield* loadUsageLimitSources;
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
       const modelSelection: ModelSelection | undefined =
         input.model === undefined
           ? (resolveNewThreadModelSelection({
               defaultSelection: defaults.defaultModelSelection,
               fallbackSelection: defaults.fallbackModelSelection,
-              providers: yield* providers.getProviders,
+              providers: allProviders,
               settings: defaults,
               projectId,
-              now: DateTime.toEpochMillis(yield* DateTime.now),
+              now,
+              usageLimitSources: quotaSources,
             }).selection ?? undefined)
           : {
               instanceId: ProviderInstanceId.make(input.model.instanceId),
@@ -232,6 +280,14 @@ const make = Effect.gen(function* () {
       if (modelSelection === undefined) {
         return yield* new WorkflowAgentError({
           reason: `Project ${input.project} has no default model. Give the agent step a \`model\`.`,
+        });
+      }
+      if (!isReplay) {
+        yield* assertProviderHasQuota({
+          selection: modelSelection,
+          providers: allProviders,
+          sources: quotaSources,
+          now,
         });
       }
       const launched = yield* launches
