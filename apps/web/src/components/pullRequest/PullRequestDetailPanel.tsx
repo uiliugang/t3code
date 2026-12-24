@@ -1451,9 +1451,13 @@ export function PullRequestDetailPanel({
     setHandoff("findings");
     void (async () => {
       const activityAtom = pullRequestEnvironment.activity({ environmentId, input: reference });
+      // Read the held atom underneath revalidateOnMount so an expired cache is not reported as waiting.
+      const cachedActivity = appAtomRegistry.get(
+        (activityAtom.initialValueTarget ?? activityAtom) as typeof activityAtom,
+      );
       const fetched = await executeAtomQuery(appAtomRegistry, activityAtom, {
         refresh: shouldRefreshPullRequestActivityRead(
-          appAtomRegistry.get(activityAtom),
+          cachedActivity,
           PULL_REQUEST_ACTIVITY_STALE_TIME_MS,
         ),
         reportFailure: false,

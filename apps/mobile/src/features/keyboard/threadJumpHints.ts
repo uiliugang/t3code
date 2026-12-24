@@ -1,4 +1,3 @@
-// Inlined until @t3tools/client-runtime/thread-jump-hints is merged (Wave 2C).
 const THREAD_JUMP_HINT_SHOW_DELAY_MS = 200;
 const THREAD_JUMP_SLOTS = 9;
 

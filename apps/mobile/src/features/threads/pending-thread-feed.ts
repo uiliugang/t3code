@@ -10,7 +10,6 @@ import {
   type ThreadFeedMessage,
 } from "@t3tools/client-runtime/work-log/thread-feed";
 
-// Inlined until @t3tools/client-runtime/work-log/thread-feed exports this (Wave 2C).
 function isAsyncFeedMessage(message: ThreadFeedMessage): boolean {
   return (
     message.projectedItem?.item.type === "assistant_message" &&

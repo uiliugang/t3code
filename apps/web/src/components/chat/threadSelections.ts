@@ -152,8 +152,3 @@ export function selectChatViewTimelineRows(
       (row.item.type === "user_message" || row.item.type === "user_input_request"),
   );
 }
-
-/** Work rows with reasoning for useTimelineFollow's live reasoning check. */
-export function selectReasoningRows(rows: Rows): Rows {
-  return rows.filter((row) => row.item.type === "reasoning");
-}

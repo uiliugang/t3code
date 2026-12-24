@@ -260,41 +260,6 @@ export function togglePairingLinkExpanded(
   return next;
 }
 
-export function summarizeAuthorizedClients(
-  access: {
-    readonly sessions: ReadonlyArray<AccessClientSession>;
-    readonly links: ReadonlyArray<AccessPairingLink>;
-  } | null,
-  isLoading: boolean,
-  resolve: M = mSource,
-): string | null {
-  if (access === null) return isLoading ? resolve(msg("Loading…")) : null;
-  const { sessions, links } = access;
-  const parts = [
-    resolve(
-      msg`${plural(
-        { count: sessions.length },
-        {
-          one: gtPart`${{ count: sessions.length }} client`,
-          other: gtPart`${{ count: sessions.length }} clients`,
-        },
-      )}`,
-    ),
-    links.length > 0
-      ? resolve(
-          msg`${plural(
-            { count: links.length },
-            {
-              one: gtPart`${{ count: links.length }} pairing link`,
-              other: gtPart`${{ count: links.length }} pairing links`,
-            },
-          )}`,
-        )
-      : null,
-  ];
-  return parts.filter((part): part is string => part !== null).join(" · ");
-}
-
 export function accessScopeCountLabel(
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   resolve: M = mSource,
@@ -343,7 +308,7 @@ export function clientSessionDetails(
   ].filter((value): value is string => typeof value === "string");
 }
 
-export const isClientSessionLive = (
+const isClientSessionLive = (
   session: Pick<AccessClientSession, "current" | "connected">,
 ): boolean => session.current || session.connected;
 
@@ -373,14 +338,14 @@ export function canRevokeOtherClients(
   return lists.connectDevices?.some((device) => device.proofKeyThumbprint !== keptKey) ?? false;
 }
 
-export const isConnectClientSession = (session: Pick<AccessClientSession, "subject">): boolean =>
+const isConnectClientSession = (session: Pick<AccessClientSession, "subject">): boolean =>
   session.subject === CLOUD_CONNECT_SESSION_SUBJECT;
 
 /**
  * Whether "revoke all others" cuts off T3 Connect devices, which may sign straight back in. While
  * the lists are unknown, it may.
  */
-export function revokesConnectDevices(
+function revokesConnectDevices(
   lists: Pick<EnvironmentAccessLists, "clientSessions" | "connectDevices"> | null,
 ): boolean {
   return (
@@ -578,11 +543,11 @@ function isQrShareableEndpoint(endpoint: AdvertisedEndpoint): boolean {
   return endpoint.status !== "unavailable" && endpoint.reachability !== "loopback";
 }
 
-export function isTailscaleHttpsEndpoint(endpoint: AdvertisedEndpoint): boolean {
+function isTailscaleHttpsEndpoint(endpoint: AdvertisedEndpoint): boolean {
   return endpoint.id.startsWith("tailscale-magicdns:");
 }
 
-export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): string {
+function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): string {
   if (endpoint.id.startsWith("desktop-loopback:")) {
     return "desktop-core:loopback:http";
   }
@@ -607,35 +572,14 @@ export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): stri
   return `${endpoint.provider.id}:${endpoint.reachability}:${scheme}:${endpoint.label}`;
 }
 
-export function selectPairingEndpoint(
-  endpoints: ReadonlyArray<AdvertisedEndpoint>,
-  defaultEndpointKey?: string | null,
-): AdvertisedEndpoint | null {
-  const availableEndpoints = endpoints.filter((endpoint) => endpoint.status !== "unavailable");
-  if (defaultEndpointKey) {
-    const selectedEndpoint = availableEndpoints.find(
-      (endpoint) => endpointDefaultPreferenceKey(endpoint) === defaultEndpointKey,
-    );
-    if (selectedEndpoint) {
-      return selectedEndpoint;
-    }
-  }
-  return (
-    availableEndpoints.find((endpoint) => endpoint.isDefault) ??
-    availableEndpoints.find((endpoint) => endpoint.reachability !== "loopback") ??
-    availableEndpoints.find((endpoint) => endpoint.compatibility.hostedHttpsApp === "compatible") ??
-    null
-  );
-}
-
-export function resolveDirectPairingUrl(endpointUrl: string, credential: string): string {
+function resolveDirectPairingUrl(endpointUrl: string, credential: string): string {
   const url = new URL(endpointUrl);
   url.pathname = "/pair";
   return setPairingTokenOnUrl(url, credential).toString();
 }
 
 /** The hosted app's pairing URL, or null for an address it cannot reach: it is served over HTTPS. */
-export function resolveHostedPairingUrl(
+function resolveHostedPairingUrl(
   endpointUrl: string,
   credential: string,
   hostedAppUrl: string,
@@ -648,7 +592,7 @@ export function resolveHostedPairingUrl(
   return setPairingTokenOnUrl(url, credential).toString();
 }
 
-export function resolveAdvertisedEndpointPairingUrl(
+function resolveAdvertisedEndpointPairingUrl(
   endpoint: AdvertisedEndpoint,
   credential: string,
   hostedAppUrl: string,
@@ -686,7 +630,7 @@ export function resolveCurrentOriginPairingUrl(
   return namesThisMachineElsewhere(url) ? setPairingTokenOnUrl(url, credential).toString() : null;
 }
 
-export function isHostedAppPairingUrl(value: string): boolean {
+function isHostedAppPairingUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return url.pathname === "/pair" && url.searchParams.has("host");
@@ -869,12 +813,4 @@ export function resolveAccessEnvironmentId(input: {
     (input.environments.find((environment) => environment.connected) ?? input.environments[0])
       ?.environmentId ?? null
   );
-}
-
-/** A short name for a T3 Connect device: its label, or what it runs on. */
-export function connectDeviceName(
-  { client }: { readonly client?: AuthClientMetadata | undefined },
-  resolve: M = mSource,
-): string {
-  return client?.label ?? client?.os ?? client?.browser ?? resolve(msg("this device"));
 }

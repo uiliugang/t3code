@@ -1010,6 +1010,26 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                       onValueChange={(value) => write({ keepAwakeWhileAgentsWork: value })}
                     />
                   </View>
+                  {!projectSelected &&
+                  targets.length > 0 &&
+                  targets.every(
+                    ({ environment }) =>
+                      environment.serverConfig.environment.capabilities.deleteOldToolCalls === true,
+                  ) ? (
+                    <View className="border-t border-border-subtle">
+                      <SettingsSwitchRow
+                        icon="trash"
+                        label={gt`Delete old tool calls`}
+                        subtitle={managedSubtitle(
+                          "deleteOldToolCalls",
+                          gt`Permanently delete tool calls and reasoning after a subagent is idle for 2 days or another thread for 30 days, and long tool input and output from before a compaction after 2 days. Messages and answers stay. Runs only when the database is over 1 GiB.`,
+                        )}
+                        value={uniform("deleteOldToolCalls")}
+                        disabled={disabledFor("deleteOldToolCalls")}
+                        onValueChange={(value) => write({ deleteOldToolCalls: value })}
+                      />
+                    </View>
+                  ) : null}
                 </SettingsSection>
                 <SettingsSection title={gt`Bot`}>
                   <SettingsSwitchRow

@@ -1,9 +1,16 @@
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminalOutput";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { InlineButton } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import {
+  ANCHORED_COPY_TOAST_TIMEOUT_MS,
+  showAnchoredCopyErrorToast,
+} from "../ui/anchoredCopyToast";
 import { useViewportSize } from "../../hooks/useViewportSize";
 import { cn } from "../../lib/utils";
 import { observeResize } from "../../lib/observeResize";
@@ -79,7 +86,7 @@ export function CommandOutputPanel(props: {
     if (element && followRef.current) element.scrollTop = element.scrollHeight;
   });
 
-  if (text.length === 0) {
+  if (text.length === 0 && data?.savedOutputPath === undefined) {
     if (error) {
       return (
         <div className="text-destructive">{t("Couldn't load output: {error}", { error })}</div>
@@ -125,8 +132,40 @@ export function CommandOutputPanel(props: {
           ),
         )}
       </div>
+      {data?.savedOutputPath !== undefined ? (
+        <CommandOutputNotice path={data.savedOutputPath} />
+      ) : null}
       {props.resizable ? <OutputResizeHandle output={scrollRef} onResize={setHeight} /> : null}
     </>
+  );
+}
+
+export function CommandOutputNotice({ path }: { path: string | null }) {
+  const gt = useGT();
+  const m = useMessages();
+  const ref = useRef<HTMLButtonElement>(null);
+  const { copyToClipboard, isCopied } = useCopyToClipboard({
+    onError: (error) => showAnchoredCopyErrorToast(ref, error, m),
+    timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
+  });
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 pt-1 font-sans text-muted-foreground whitespace-normal">
+      {gt`Output truncated`}
+      {path ? (
+        <SharedTooltipTrigger
+          label={
+            <bdi dir="ltr" className="font-mono wrap-anywhere">
+              {path}
+            </bdi>
+          }
+          render={
+            <InlineButton ref={ref} touchTarget="padded" onClick={() => copyToClipboard(path)} />
+          }
+        >
+          {isCopied ? gt`Copied` : gt`Copy log path`}
+        </SharedTooltipTrigger>
+      ) : null}
+    </div>
   );
 }
 

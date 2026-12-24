@@ -49,6 +49,7 @@ import { RenderErrorBoundary } from "../RenderErrorBoundary";
 import { FileReadResult } from "./FileReadResult";
 import { FileSearchResults } from "./FileSearchResults";
 import {
+  CommandOutputNotice,
   CommandOutputPanel,
   useCommandOutputQuery,
   useCommandOutputStreaming,
@@ -376,6 +377,7 @@ function CommandExecutionCard(
   props: ToolOutputState & {
     readonly command: string;
     readonly exitCode?: number | undefined;
+    readonly savedOutputPath?: string | null | undefined;
     readonly streamsOutput: boolean;
     readonly threadId: OrchestrationV2ProjectedTurnItem["sourceThreadId"];
     readonly itemId: OrchestrationV2ProjectedTurnItem["sourceItemId"];
@@ -408,6 +410,7 @@ function CommandExecutionCard(
     props.streamsOutput ||
     props.images.length > 0 ||
     Boolean(props.output) ||
+    props.savedOutputPath !== undefined ||
     props.pending ||
     Boolean(props.error) ||
     props.empty;
@@ -483,7 +486,12 @@ function CommandExecutionCard(
               queryResult={streamedQuery}
             />
           ) : (
-            <ToolOutput {...props} />
+            <>
+              <ToolOutput {...props} />
+              {props.savedOutputPath !== undefined ? (
+                <CommandOutputNotice path={props.savedOutputPath} />
+              ) : null}
+            </>
           )}
         </div>
       ) : null}
@@ -611,6 +619,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
         <CommandExecutionCard
           command={item.input}
           exitCode={item.exitCode}
+          savedOutputPath={item.savedOutputPath}
           streamsOutput={streamsOutput}
           threadId={props.projectedItem.sourceThreadId}
           itemId={props.projectedItem.sourceItemId}

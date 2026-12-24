@@ -16,7 +16,11 @@ import { BotPetIcon } from "../bot/BotPetIcon";
 import { setPreferredBotEnvironmentId } from "../../state/bot";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { DEFAULT_BOT_ICON } from "@t3tools/contracts";
-import { ThreadCommandOutput, useCommandOutputStreaming } from "./thread-command-output";
+import {
+  CommandOutputNotice,
+  ThreadCommandOutput,
+  useCommandOutputStreaming,
+} from "./thread-command-output";
 import {
   getQuestionAnswerHistory,
   userInputRequestQuestions,
@@ -1709,6 +1713,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             ) : null}
             {streamsOutput ? null : exitLine}
           </ScrollView>
+          {!streamsOutput &&
+          shownItem.type === "command_execution" &&
+          shownItem.savedOutputPath !== undefined ? (
+            <CommandOutputNotice path={shownItem.savedOutputPath} />
+          ) : null}
           {streamsOutput ? (
             <>
               <ThreadCommandOutput

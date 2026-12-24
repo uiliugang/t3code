@@ -67,8 +67,6 @@ export interface SettingsSearchItem {
   readonly macOnly?: boolean;
   readonly releaseChannelOnly?: boolean;
   readonly secretProvidersOnly?: boolean;
-  /** Shown when Tools is available on a connected environment. */
-  readonly mcpGatewayOnly?: boolean;
   /** Shown only where some environment has the assistant (Bot) on. */
   readonly botOnly?: boolean;
   /** Shown only where some environment has Meituan integration on. */
@@ -105,7 +103,6 @@ export interface SettingsSearchAvailability {
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
-  readonly hasMcpGatewayEnvironment?: boolean;
   readonly hasBotEnvironment?: boolean;
   readonly hasMeituanIntegrationEnvironment?: boolean;
 }
@@ -209,12 +206,11 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
  */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
-  _hasMcpGatewayEnvironment?: boolean,
   _hasBotEnvironment?: boolean,
   hasMeituanIntegrationEnvironment = false,
 ) {
   return NAV_GROUPS_BY_AVAILABILITY[
-    `${hasSecretProvidersEnvironment ? 1 : 0}1${hasMeituanIntegrationEnvironment ? 1 : 0}`
+    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMeituanIntegrationEnvironment ? 1 : 0}`
   ]!;
 }
 
@@ -226,27 +222,21 @@ const navGroupsWithout = (hidden: ReadonlySet<string>) =>
 
 const navGroupsFor = (
   secretProviders: boolean,
-  mcpGateway: boolean,
   meituanIntegration: boolean,
 ): ReturnType<typeof navGroupsWithout> =>
   navGroupsWithout(
     new Set([
       ...(secretProviders ? [] : ["/settings/secrets"]),
-      ...(mcpGateway ? [] : ["/settings/tools"]),
       ...(meituanIntegration ? [] : ["/settings/meituan"]),
     ]),
   );
 
 /** Built once per combination, so the sidebar gets a stable list. */
 const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navGroupsWithout>>> = {
-  "000": navGroupsFor(false, false, false),
-  "001": navGroupsFor(false, false, true),
-  "010": navGroupsFor(false, true, false),
-  "011": navGroupsFor(false, true, true),
-  "100": navGroupsFor(true, false, false),
-  "101": navGroupsFor(true, false, true),
-  "110": navGroupsFor(true, true, false),
-  "111": navGroupsFor(true, true, true),
+  "00": navGroupsFor(false, false),
+  "01": navGroupsFor(false, true),
+  "10": navGroupsFor(true, false),
+  "11": navGroupsFor(true, true),
 };
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
