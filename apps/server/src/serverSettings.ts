@@ -1201,7 +1201,6 @@ function decodeSettingsFile(
           autoResumeLimitedThreads: false,
           promptSuggestionsEnabled: false,
           workflowsEnabled: false,
-          mcpGatewayEnabled: false,
           botEnabled: false,
           botWatchdogSemanticInspection: false,
           botAutoTriageNewIssues: false,

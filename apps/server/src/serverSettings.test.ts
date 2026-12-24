@@ -3473,7 +3473,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.isFalse(settings.autoResumeLimitedThreads);
       assert.isFalse(settings.promptSuggestionsEnabled);
       assert.isFalse(settings.workflowsEnabled);
-      assert.isFalse(settings.mcpGatewayEnabled);
       assert.isFalse(settings.botEnabled);
       assert.isFalse(settings.botWatchdogSemanticInspection);
       assert.isFalse(settings.botAutoTriageNewIssues);

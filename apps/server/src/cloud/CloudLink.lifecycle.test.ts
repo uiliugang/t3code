@@ -1044,6 +1044,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
         originAcceptsTcp: null,
         edgeReachable: null,
         exitNode: null,
+        connectorStalled: false,
       },
       "2026-10-29T00:00:00.000Z",
     );
@@ -1069,6 +1070,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
           hostname: "prod-abc.t3coderelay.com",
           origin: null,
           protocol: null,
+          connectedOrConfiguredAt: Effect.succeed(0),
         },
       }),
     );
