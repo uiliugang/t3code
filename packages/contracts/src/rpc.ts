@@ -89,6 +89,16 @@ import {
   PeerLinkThreadItemInput,
   PeerLinkThreadReadError,
 } from "./peerLink.ts";
+import {
+  TagCreateInput,
+  TagDeleteInput,
+  TagEntity,
+  TagError,
+  TagRegistrySnapshot,
+  TagReorderInput,
+  TagSetRepositoryTagsInput,
+  TagUpdateInput,
+} from "./tags.ts";
 import { DesktopDiscoveredSshHostSchema } from "./ipc.ts";
 import {
   SharedSshEnvironmentSummary,
@@ -862,6 +872,12 @@ export const WS_METHODS = {
   serverRemoveKeybinding: "server.removeKeybinding",
   serverRunStorageCleanup: "server.runStorageCleanup",
   skillsSubscribe: "skills.subscribe",
+  tagsSubscribe: "tags.subscribe",
+  tagsCreate: "tags.create",
+  tagsUpdate: "tags.update",
+  tagsDelete: "tags.delete",
+  tagsSetRepositoryTags: "tags.setRepositoryTags",
+  tagsReorder: "tags.reorder",
   skillsMutate: "skills.mutate",
   skillsInspect: "skills.inspect",
   skillsExport: "skills.export",
@@ -1331,6 +1347,37 @@ const WsSkillsSubscribeRpc = Rpc.make(WS_METHODS.skillsSubscribe, {
   success: SkillSnapshot,
   stream: true,
   error: Schema.Union([SkillManagerError, EnvironmentAuthorizationError]),
+});
+const WsTagsSubscribeRpc = Rpc.make(WS_METHODS.tagsSubscribe, {
+  payload: Schema.Struct({}),
+  success: TagRegistrySnapshot,
+  stream: true,
+  error: Schema.Union([TagError, EnvironmentAuthorizationError]),
+});
+const WsTagsCreateRpc = Rpc.make(WS_METHODS.tagsCreate, {
+  payload: TagCreateInput,
+  success: TagEntity,
+  error: Schema.Union([TagError, EnvironmentAuthorizationError]),
+});
+const WsTagsUpdateRpc = Rpc.make(WS_METHODS.tagsUpdate, {
+  payload: TagUpdateInput,
+  success: TagEntity,
+  error: Schema.Union([TagError, EnvironmentAuthorizationError]),
+});
+const WsTagsDeleteRpc = Rpc.make(WS_METHODS.tagsDelete, {
+  payload: TagDeleteInput,
+  success: TagEntity,
+  error: Schema.Union([TagError, EnvironmentAuthorizationError]),
+});
+const WsTagsSetRepositoryTagsRpc = Rpc.make(WS_METHODS.tagsSetRepositoryTags, {
+  payload: TagSetRepositoryTagsInput,
+  success: TagRegistrySnapshot,
+  error: Schema.Union([TagError, EnvironmentAuthorizationError]),
+});
+const WsTagsReorderRpc = Rpc.make(WS_METHODS.tagsReorder, {
+  payload: TagReorderInput,
+  success: TagRegistrySnapshot,
+  error: Schema.Union([TagError, EnvironmentAuthorizationError]),
 });
 const WsSkillsInspectRpc = Rpc.make(WS_METHODS.skillsInspect, {
   payload: SkillInspect,
@@ -3998,4 +4045,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSshEnvironmentsMintBridgePeerPairingRpc,
   WsSshEnvironmentsListBridgePeerTokensRpc,
   WsSshEnvironmentsRevokeBridgePeerTokenRpc,
+  WsTagsSubscribeRpc,
+  WsTagsCreateRpc,
+  WsTagsUpdateRpc,
+  WsTagsDeleteRpc,
+  WsTagsSetRepositoryTagsRpc,
+  WsTagsReorderRpc,
 ).middleware(RpcScopeAuthorization);

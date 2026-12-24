@@ -77,6 +77,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  IsoDateTime,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
   orchestratorMcpQuestionBlocksSend,
@@ -272,6 +273,7 @@ import { newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ServerConfig from "../config.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
@@ -800,6 +802,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.pin.reorder":
     case "thread.active.reorder":
     case "thread.tag.set":
+    case "thread.setScratchTags":
     case "thread.group.set":
     case "thread.tool-overrides.set":
     case "thread.visit":
@@ -1988,6 +1991,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const backgroundCompactions = yield* Effect.serviceOption(BackgroundCompactions);
+  const serverConfig = yield* Effect.serviceOption(ServerConfig.ServerConfig);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
@@ -5206,6 +5210,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.unpin"
           | "thread.pin.reorder"
           | "thread.tag.set"
+          | "thread.setScratchTags"
           | "thread.group.set"
           | "thread.tool-overrides.set"
           | "thread.active.reorder"
@@ -6011,6 +6016,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    if (command.type === "thread.setScratchTags") {
+      if (thread.workspace !== undefined && thread.workspace.resources.length > 0) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: new Error(
+            "InvalidScratchTagTarget: repository-bound threads derive tags from their repositories.",
+          ),
+        });
+      }
+      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
+      const isScratch =
+        Option.isSome(project) &&
+        (project.value.workspaceConfig === undefined ||
+          project.value.workspaceConfig.roots.length === 0) &&
+        Option.isSome(serverConfig) &&
+        path.resolve(project.value.workspaceRoot) ===
+          path.resolve(serverConfig.value.baseDir, "scratch");
+      if (!isScratch) {
+        return yield* new OrchestratorCommandRejectedError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: new Error(
+            "InvalidScratchTagTarget: only scratch threads without a project accept scratchTags.",
+          ),
+        });
+      }
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -6162,6 +6195,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ? current
                 : [...current, command.tag]
               : current.filter((tag) => tag !== command.tag),
+          };
+        }
+        case "thread.setScratchTags": {
+          if (command.source === "auto" && thread.scratchTags?.source === "manual") {
+            return thread;
+          }
+          const dedupedTagIds = Array.from(new Set(command.tagIds));
+          return {
+            ...thread,
+            scratchTags:
+              dedupedTagIds.length === 0
+                ? null
+                : {
+                    tagIds: dedupedTagIds,
+                    source: command.source,
+                    updatedAt: IsoDateTime.make(DateTime.formatIso(now)),
+                  },
           };
         }
         case "thread.mark-unread": {
@@ -6739,6 +6789,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.active.reorder":
           return "thread.active-reordered" as const;
         case "thread.tag.set":
+        case "thread.setScratchTags":
           return "thread.tags-updated" as const;
         // Like a tag, a group is organization and not activity. Older clients decode this event.
         case "thread.group.set":
@@ -18918,6 +18969,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.pin.reorder":
       case "thread.active.reorder":
       case "thread.tag.set":
+      case "thread.setScratchTags":
       case "thread.group.set":
       case "thread.tool-overrides.set":
       case "thread.mark-unread":

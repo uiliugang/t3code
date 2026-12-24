@@ -4,6 +4,8 @@ import type {
   ModelSelection,
   ProjectId,
   PullRequestReviewGuide,
+  TagId,
+  TagName,
   TextGenerationError,
   WorkItemDraft,
 } from "@t3tools/contracts";
@@ -68,6 +70,11 @@ export interface BranchNameGenerationResult {
   branch: string;
 }
 
+export interface ThreadTitleCandidateTag {
+  readonly id: TagId;
+  readonly name: TagName;
+}
+
 export interface ThreadTitleGenerationInput {
   linkedContext?: string | undefined;
   cwd: string;
@@ -77,6 +84,7 @@ export interface ThreadTitleGenerationInput {
   forkSource?: ThreadTitleForkSource | undefined;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   instructions?: string | undefined;
+  candidateTags?: ReadonlyArray<ThreadTitleCandidateTag> | undefined;
   modelSelection: ModelSelection;
   sessionModelSelection?: ModelSelection | undefined;
   projectId?: ProjectId | null | undefined;
@@ -85,6 +93,7 @@ export interface ThreadTitleGenerationInput {
 export interface ThreadTitleGenerationResult {
   title: string;
   needsRefinement?: boolean | undefined;
+  tagIds?: ReadonlyArray<TagId> | undefined;
 }
 
 export interface ReviewGuideStackLayer {

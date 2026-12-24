@@ -466,6 +466,7 @@ export function layerWithRegistry<Error>(
     Layer.provide(ProviderTurnStartServiceTestkit.layer),
     Layer.provide(layerTerminalManager),
     Layer.provide(layerReplaySupport),
+    Layer.provideMerge(layerServerConfig),
     Layer.provide(options.databaseLayer ?? SqlitePersistence.layerMemory),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );

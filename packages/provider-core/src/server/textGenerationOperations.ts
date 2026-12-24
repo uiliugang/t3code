@@ -4,7 +4,9 @@ import * as Schema from "effect/Schema";
 
 import {
   type ChatAttachment,
+  MAX_AUTO_SCRATCH_TAGS,
   type ModelSelection,
+  type TagId,
   TextGenerationError,
   WorkItemDraft,
 } from "@t3tools/contracts";
@@ -209,6 +211,7 @@ export function fromRunner(
   const generateThreadTitle: ProviderTextGeneration["generateThreadTitle"] = Effect.fn(
     `${name}.generateThreadTitle`,
   )(function* (input) {
+    const candidateTags = input.candidateTags ?? [];
     const generated = yield* run({
       operation: "generateThreadTitle",
       cwd: input.cwd,
@@ -222,11 +225,26 @@ export function fromRunner(
         linkedContext: input.linkedContext,
         attachments: input.attachments,
         instructions: input.instructions,
+        ...(candidateTags.length > 0 ? { candidateTags } : {}),
       }),
     });
+    const allowedTagIds = new Map<string, TagId>(candidateTags.map((tag) => [tag.id, tag.id]));
+    const rawTagIds =
+      "tagIds" in generated && Array.isArray(generated.tagIds) ? generated.tagIds : [];
+    const tagIds: Array<TagId> = [];
+    const seen = new Set<TagId>();
+    for (const rawId of rawTagIds) {
+      if (typeof rawId !== "string") continue;
+      const matched = allowedTagIds.get(rawId);
+      if (matched === undefined || seen.has(matched)) continue;
+      seen.add(matched);
+      tagIds.push(matched);
+      if (tagIds.length >= MAX_AUTO_SCRATCH_TAGS) break;
+    }
     return {
       title: yield* generatedThreadTitle(generated.title),
       ...(generated.needsRefinement ? { needsRefinement: true } : {}),
+      ...(candidateTags.length > 0 ? { tagIds } : {}),
     };
   });
 
