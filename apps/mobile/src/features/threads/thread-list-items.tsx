@@ -1827,7 +1827,6 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         }),
       );
     if (issues.length === 1) return openIssue(firstIssue);
-    // Inlined until @t3tools/client-runtime/issue-presentation exports issueChoiceLabels (Wave 2C).
     const sameScope = issues.every((issue) => issue.scope === issues[0]?.scope);
     void Dialog.choose(
       issueBadgeLabel,

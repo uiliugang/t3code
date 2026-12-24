@@ -24,7 +24,6 @@ export {
   type HomeProjectSortOrder,
 } from "@t3tools/client-runtime/state/home-project-scopes";
 
-// Inlined until @t3tools/client-runtime/state/home-project-scopes exports this (Wave 2C).
 export function homeProjectDisplayNamesByKey(
   projects: ReadonlyArray<EnvironmentProject>,
   scopes: ReadonlyArray<HomeProjectScopes.HomeProjectScope>,

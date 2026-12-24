@@ -36,7 +36,6 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import { draftModelPickMatchesThread } from "@t3tools/shared/model";
 
-// Inlined until @t3tools/client-runtime/state/saved-drafts is merged (Wave 2C).
 const UnreadableSavedDraft = Schema.Struct({
   key: Schema.String,
   draft: Schema.Unknown,

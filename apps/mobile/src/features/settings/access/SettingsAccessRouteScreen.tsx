@@ -81,7 +81,7 @@ export function SettingsAccessRouteScreen({
       selected: picked,
     });
   return (
-    <SettingsScreen title={gt`Sharing & access`}>
+    <SettingsScreen title={gt`Pairing & access`}>
       <ScreenScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}

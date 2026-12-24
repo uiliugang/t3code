@@ -484,8 +484,7 @@ describe("global voice input", () => {
       .fn<PreparedVoiceTranscription["transcribe"]>()
       .mockRejectedValueOnce(new Error("Voice transcription failed."))
       .mockResolvedValue("spoken text");
-    // Wave 2C adds the `fromFile` fix in controller.ts for `start: async () => null`.
-    prepare.mockResolvedValue({ locale: "en-US", transcribe });
+    prepare.mockResolvedValue({ locale: "en-US", start: async () => null, transcribe });
     const commit = vi.fn();
     await session.start(createVoiceInputTarget("draft", () => "", commit, { start: 0, end: 0 }));
     await session.controller.stop();

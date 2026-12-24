@@ -34,7 +34,6 @@ const SERVER_CONFIG_CACHE_SCHEMA_VERSION = 1;
 const VCS_REFS_CACHE_SCHEMA_VERSION = 1;
 const MAX_RETAINED_SERVER_CONFIGS = 8;
 
-// Inlined until @t3tools/client-runtime/platform exports makeServerConfigReuse (Wave 2C).
 function makeServerConfigReuse() {
   const retained = new Map<
     EnvironmentId,

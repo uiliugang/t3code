@@ -185,7 +185,6 @@ export function SettingsSidebarNav({
       : SETTINGS_SECTION_LABELS[to];
   const navGroups = settingsNavGroups(
     useHasSecretProvidersEnvironment(),
-    true,
     useHasBotEnvironment(),
     useHasMeituanIntegrationEnvironment(),
   );
