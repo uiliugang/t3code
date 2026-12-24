@@ -69,6 +69,8 @@ import * as ServerSettings from "../src/serverSettings.ts";
 import * as SourceControlBuiltInDrivers from "../src/sourceControl/builtInDrivers.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
+import * as TagService from "../src/tags/TagService.ts";
+import * as TagStore from "../src/tags/TagStore.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
@@ -170,7 +172,10 @@ const layerProjectOrchestration = Layer.mergeAll(
   Layer.fresh(ThreadHandoff.layer),
 ).pipe(Layer.provideMerge(layerWorkspaceServices));
 
-const layerLaunch = ThreadLaunch.layer.pipe(Layer.provideMerge(layerProjectOrchestration));
+const layerLaunch = Layer.mergeAll(
+  ThreadLaunch.layer,
+  TagService.layer.pipe(Layer.provide(TagStore.layer)),
+).pipe(Layer.provideMerge(layerProjectOrchestration));
 
 /**
  * Real supporting service graph for MCP orchestrator / project / thread toolkits over an
