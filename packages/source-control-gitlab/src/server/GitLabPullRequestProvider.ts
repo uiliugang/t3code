@@ -143,7 +143,7 @@ export const make = Effect.gen(function* () {
         string | null,
       ];
       return cli
-        .getMergeRequestDetail({ cwd, repository, number, host })
+        .getMergeRequestDetail({ cwd, repository, number, host, settleMergeability: true })
         .pipe(Effect.provideService(PullRequestWebOrigin, origin));
     },
     {
