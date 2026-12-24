@@ -9,9 +9,12 @@ import {
   PreviewAutomationRecordingDesktopUpdateRequiredError,
   PreviewAutomationRecordingArtifact,
   PreviewAutomationActInputs,
+  PreviewAutomationWaitForInput,
   OrchestratorMcpFailure,
   type ToolActivityIcon,
   type ThreadId,
+  type PreviewAutomationActBatchResult,
+  type PreviewAutomationActStepInput,
   type PreviewAutomationOperation,
   type PreviewAutomationHandoffResult,
   type PreviewAutomationOpenInput,
@@ -65,9 +68,17 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   let targetTabId = tabId;
+  let hasResponsePageUrl = false;
+  let responsePageUrl: string | undefined;
   const result = yield* broker.invoke<A>({
     onTargetTab: (resolvedTabId) => {
       targetTabId = resolvedTabId;
+    },
+    onResponseMeta: (meta) => {
+      if (meta.pageUrl !== undefined) {
+        hasResponsePageUrl = true;
+        responsePageUrl = meta.pageUrl;
+      }
     },
     scope,
     operation,
@@ -76,6 +87,14 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
     ...(tabId === undefined ? {} : { tabId }),
   });
   if (["status", "open", "navigate", "snapshot"].includes(operation)) return { result };
+  if (hasResponsePageUrl) {
+    return {
+      result,
+      ...(responsePageUrl && /^https?:\/\//i.test(responsePageUrl) && responsePageUrl.length <= 4096
+        ? { toolIcon: { _tag: "website" as const, pageUrl: responsePageUrl } }
+        : {}),
+    };
+  }
   const statusTabId =
     (operation !== "evaluate" && typeof result === "object" && result !== null
       ? (result as { tabId?: PreviewTabId }).tabId
@@ -118,6 +137,41 @@ const invokeTargeted = <A extends object>(
 const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
 );
+const decodeWaitForInput = Schema.decodeUnknownEffect(PreviewAutomationWaitForInput);
+
+const decodeSingleStep = (
+  step: PreviewAutomationActStepInput,
+): Effect.Effect<PreviewAutomationActStepInput, OrchestratorMcpFailure> => {
+  const { action, ...rest } = step;
+  if (action === "waitFor") {
+    return decodeWaitForInput(rest).pipe(
+      Effect.map(
+        (decoded): PreviewAutomationActStepInput =>
+          ({ action: "waitFor" as const, ...decoded }) as PreviewAutomationActStepInput,
+      ),
+      Effect.mapError(
+        (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+      ),
+    );
+  }
+  if (rest.modifiers !== undefined && !("modifiers" in PreviewAutomationActInputs[action].fields)) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `${action} does not take modifiers; only press does.`,
+      }),
+    );
+  }
+  return decodeActInput[action](rest).pipe(
+    Effect.map(
+      (decoded): PreviewAutomationActStepInput =>
+        ({ action, ...decoded }) as PreviewAutomationActStepInput,
+    ),
+    Effect.mapError(
+      (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+    ),
+  );
+};
 
 const UploadedRecordingArtifact = Schema.Struct({
   ...PreviewAutomationRecordingArtifact.fields,
@@ -235,31 +289,55 @@ const handlers = {
       },
     );
   }),
-  preview_act: McpToolAccess.actsAsCaller(({ action, ...input }) =>
-    // The flat schema offers modifiers to every action; decoding would silently drop them.
-    (input.modifiers !== undefined && !("modifiers" in PreviewAutomationActInputs[action].fields)
-      ? Effect.fail(
-          new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: `${action} does not take modifiers; only press does.`,
-          }),
-        )
-      : decodeActInput[action](input).pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+  preview_act: McpToolAccess.actsAsCaller(({ action, steps, after, settleMs, tabId, ...input }) => {
+    const useBatch =
+      steps !== undefined ||
+      (after !== undefined && after !== "none") ||
+      (settleMs !== undefined && settleMs > 0);
+    if (!useBatch && action !== undefined) {
+      // Single atomic action with no inline receipt: keep the original direct path.
+      return (
+        input.modifiers !== undefined && !("modifiers" in PreviewAutomationActInputs[action].fields)
+          ? Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `${action} does not take modifiers; only press does.`,
+              }),
+            )
+          : decodeActInput[action]({ ...input, ...(tabId === undefined ? {} : { tabId }) }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
+              ),
+            )
+      ).pipe(
+        Effect.flatMap((decoded) =>
+          invokeTargeted<object>(
+            action,
+            decoded,
+            "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
           ),
-        )
-    ).pipe(
-      Effect.flatMap((decoded) =>
-        invokeTargeted<object>(
-          action,
-          decoded,
-          "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
+        ),
+      );
+    }
+    const rawSteps: ReadonlyArray<PreviewAutomationActStepInput> =
+      steps ?? (action !== undefined ? [{ action, ...input }] : []);
+    return Effect.forEach(rawSteps, decodeSingleStep).pipe(
+      Effect.flatMap((decodedSteps) =>
+        invokeTargeted<PreviewAutomationActBatchResult>(
+          "actBatch",
+          {
+            ...(tabId === undefined ? {} : { tabId }),
+            steps: decodedSteps,
+            ...(after === undefined ? {} : { after }),
+            ...(settleMs === undefined ? {} : { settleMs }),
+            ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
+          },
+          input.timeoutMs,
         ),
       ),
-    ),
-  ),
+    );
+  }),
   preview_evaluate: McpToolAccess.actsAsCaller(({ tabId, ...input }) =>
     invoke<unknown>("evaluate", input, undefined, tabId).pipe(
       Effect.map(({ result, toolIcon }) => ({

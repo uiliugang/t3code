@@ -304,6 +304,55 @@ const flattenScreenshotOntoWhite = (pngBase64: string) => {
   return flattened === image ? pngBase64 : flattened.toPNG().toString("base64");
 };
 
+const resizeScreenshotWithNativeImage = (
+  base64: string,
+  options: {
+    readonly format: "png" | "jpeg";
+    readonly quality?: number;
+    readonly maxWidth?: number;
+    readonly maxHeight?: number;
+    readonly fullScreenshot?: boolean;
+  },
+) => {
+  const raw = nativeImage.createFromBuffer(Buffer.from(base64, "base64"));
+  const flattened = options.format === "png" ? flattenOntoWhite(raw) : raw;
+  const fullSize = flattened.getSize();
+  const maxW = options.maxWidth ?? fullSize.width;
+  const maxH = options.maxHeight ?? fullSize.height;
+  const scale =
+    fullSize.width > 0 && fullSize.height > 0
+      ? Math.min(1, maxW / fullSize.width, maxH / fullSize.height)
+      : 1;
+  const encode = (img: Electron.NativeImage) =>
+    options.format === "jpeg"
+      ? img.toJPEG(Math.max(1, Math.min(100, options.quality ?? 80))).toString("base64")
+      : img.toPNG().toString("base64");
+  if (scale >= 1) {
+    const data = flattened === raw ? base64 : encode(flattened);
+    return {
+      data,
+      width: fullSize.width,
+      height: fullSize.height,
+    };
+  }
+  const targetWidth = Math.max(1, Math.round(fullSize.width * scale));
+  const targetHeight = Math.max(1, Math.round(fullSize.height * scale));
+  const resized = flattened.resize({ width: targetWidth, height: targetHeight, quality: "better" });
+  const resizedSize = resized.getSize();
+  return {
+    data: encode(resized),
+    width: resizedSize.width,
+    height: resizedSize.height,
+    ...(options.fullScreenshot === true
+      ? {
+          fullData: flattened === raw ? base64 : encode(flattened),
+          fullWidth: fullSize.width,
+          fullHeight: fullSize.height,
+        }
+      : {}),
+  };
+};
+
 // capturePage returns a 1x NativeImage containing device pixels, so crop() uses
 // CSS coordinates scaled by the guest's devicePixelRatio (including page zoom).
 const cropAnnotationScreenshot = (
@@ -2790,6 +2839,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           cookiesCleared: () => runPromise(browserSession.cookiesCleared(wc.session)),
           annotating: () => Ref.getUnsafe(pickSessionsRef).has(tabId),
           flattenScreenshot: flattenScreenshotOntoWhite,
+          resizeScreenshot: resizeScreenshotWithNativeImage,
         });
         // CDP cannot recover a failure that happened before it attached.
         const { navStatus } = afterAttach;

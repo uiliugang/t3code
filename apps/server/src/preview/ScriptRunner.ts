@@ -311,6 +311,117 @@ const writeLine = (sink: WritablePipe | null, message: unknown): void => {
   }
 };
 
+const WARM_WORKER_IDLE_MS = 5 * 60_000;
+
+interface WarmWorker {
+  readonly child: NodeChildProcess.ChildProcess;
+  readonly idleTimer: ReturnType<typeof setTimeout>;
+  alive: boolean;
+}
+
+const spawnScriptWorker = (): NodeChildProcess.ChildProcess => {
+  const isSea = NodeSea.isSea();
+  const child = NodeChildProcess.spawn(
+    process.execPath,
+    isSea
+      ? ["__preview-script-runner"]
+      : ["--permission", "--disallow-code-generation-from-strings", "-e", RUNNER_SOURCE],
+    {
+      env: isSea
+        ? { NODE_OPTIONS: "--permission --disallow-code-generation-from-strings" }
+        : {
+            ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+            ...(HostProcess.Platform.defaultValue() === "win32" &&
+            process.env.SystemRoot !== undefined
+              ? { SystemRoot: process.env.SystemRoot }
+              : {}),
+          },
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
+  // EPIPE is expected when the child is killed between a reply write and the pipe close.
+  child.stdin?.on("error", () => {});
+  child.stderr?.resume();
+  return child;
+};
+
+let warmWorker: WarmWorker | null = null;
+let exitHookRegistered = false;
+
+const killQuietly = (child: NodeChildProcess.ChildProcess) => {
+  try {
+    child.stdin?.destroy();
+  } catch {
+    // Already closed.
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // Already exited.
+  }
+};
+
+/** Disposes the idle pre-warmed sandbox worker if one is waiting. */
+const disposeWarmWorkerPool = (): void => {
+  const entry = warmWorker;
+  warmWorker = null;
+  if (!entry) return;
+  clearTimeout(entry.idleTimer);
+  entry.alive = false;
+  killQuietly(entry.child);
+};
+
+const replenishWarmWorker = (): void => {
+  if (warmWorker !== null || process.env.T3_DISABLE_WARM_SCRIPT_WORKER === "1") return;
+  if (!exitHookRegistered) {
+    exitHookRegistered = true;
+    process.once("exit", disposeWarmWorkerPool);
+  }
+  const child = spawnScriptWorker();
+  // Unref the idle worker and its pipes so an unused standby never keeps the server or tests alive.
+  child.unref();
+  (child.stdin as { unref?: () => void } | null)?.unref?.();
+  (child.stdout as { unref?: () => void } | null)?.unref?.();
+  (child.stderr as { unref?: () => void } | null)?.unref?.();
+  const entry: WarmWorker = {
+    child,
+    alive: true,
+    idleTimer: setTimeout(() => {
+      if (warmWorker === entry) disposeWarmWorkerPool();
+    }, WARM_WORKER_IDLE_MS),
+  };
+  entry.idleTimer.unref();
+  const invalidate = () => {
+    entry.alive = false;
+    clearTimeout(entry.idleTimer);
+    if (warmWorker === entry) warmWorker = null;
+  };
+  child.once("exit", invalidate);
+  child.once("error", invalidate);
+  warmWorker = entry;
+};
+
+const acquireScriptWorker = (): NodeChildProcess.ChildProcess => {
+  const entry = warmWorker;
+  warmWorker = null;
+  if (entry && entry.alive && entry.child.exitCode === null && !entry.child.killed) {
+    clearTimeout(entry.idleTimer);
+    entry.child.ref();
+    (entry.child.stdin as { ref?: () => void } | null)?.ref?.();
+    (entry.child.stdout as { ref?: () => void } | null)?.ref?.();
+    (entry.child.stderr as { ref?: () => void } | null)?.ref?.();
+    // Pre-warm the next single-use sandbox in the background without delaying the active script.
+    queueMicrotask(replenishWarmWorker);
+    return entry.child;
+  }
+  if (entry) {
+    clearTimeout(entry.idleTimer);
+    killQuietly(entry.child);
+  }
+  queueMicrotask(replenishWarmWorker);
+  return spawnScriptWorker();
+};
+
 export const runScript = (input: RunScriptInput): Promise<ScriptRunResult> => {
   const timeoutMs = Math.min(
     SCRIPT_TIMEOUT_MAX_MS,
@@ -321,25 +432,7 @@ export const runScript = (input: RunScriptInput): Promise<ScriptRunResult> => {
       reject(new PreviewScriptAbortedError());
       return;
     }
-    const isSea = NodeSea.isSea();
-    const child = NodeChildProcess.spawn(
-      process.execPath,
-      isSea
-        ? ["__preview-script-runner"]
-        : ["--permission", "--disallow-code-generation-from-strings", "-e", RUNNER_SOURCE],
-      {
-        env: isSea
-          ? { NODE_OPTIONS: "--permission --disallow-code-generation-from-strings" }
-          : {
-              ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
-              ...(HostProcess.Platform.defaultValue() === "win32" &&
-              process.env.SystemRoot !== undefined
-                ? { SystemRoot: process.env.SystemRoot }
-                : {}),
-            },
-        stdio: ["pipe", "pipe", "pipe"],
-      },
-    );
+    const child = acquireScriptWorker();
     let settled = false;
     const timer = setTimeout(() => {
       fail(new PreviewAutomationTimeoutError({ timeoutMs }));
@@ -348,16 +441,7 @@ export const runScript = (input: RunScriptInput): Promise<ScriptRunResult> => {
     const cleanup = () => {
       clearTimeout(timer);
       input.signal?.removeEventListener("abort", onAbort);
-      try {
-        child.stdin?.destroy();
-      } catch {
-        // Already closed.
-      }
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // Already exited.
-      }
+      killQuietly(child);
     };
     const fail = (error: unknown) => {
       if (settled) return;
@@ -373,9 +457,6 @@ export const runScript = (input: RunScriptInput): Promise<ScriptRunResult> => {
     };
     input.signal?.addEventListener("abort", onAbort, { once: true });
 
-    // EPIPE is expected when the child is killed between a reply write and the pipe close.
-    child.stdin?.on("error", () => {});
-    child.stderr?.resume();
     writeLine(child.stdin, { type: "start", script: input.script });
 
     const handleMessage = (raw: unknown) => {

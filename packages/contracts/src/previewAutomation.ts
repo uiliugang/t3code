@@ -55,6 +55,7 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "actBatch",
   "run",
   "handoff",
 ] as const;
@@ -409,6 +410,12 @@ export const PreviewAutomationTypeInput = Schema.Struct({
       description: "Clear the input first. Default false.",
     }),
   ),
+  inputMode: Schema.optional(
+    Schema.Literals(["insert", "keystrokes"]).annotate({
+      description:
+        "'insert' sends text in a single CDP insertText call (fast, for standard forms); 'keystrokes' dispatches per-key events (default, for keydown-driven controls).",
+    }),
+  ),
   timeoutMs: OptionalTimeoutMs,
 }).check(
   Schema.makeFilter(
@@ -458,8 +465,11 @@ export const PreviewAutomationActInputs = {
 } as const;
 export type PreviewAutomationAction = keyof typeof PreviewAutomationActInputs;
 
-/** One flat shape for every page action. The server decodes it with the action's strict input. */
-export const PreviewAutomationActInput = Schema.Struct({
+export const PreviewAutomationActAfterMode = Schema.Literals(["none", "status", "diff"]);
+export type PreviewAutomationActAfterMode = typeof PreviewAutomationActAfterMode.Type;
+
+/** One step inside a batched `preview_act` sequence (supports all actions plus `waitFor`). */
+export const PreviewAutomationActStepInput = Schema.Struct({
   action: Schema.Literals([
     "click",
     "type",
@@ -469,7 +479,96 @@ export const PreviewAutomationActInput = Schema.Struct({
     "upload",
     "press",
     "scroll",
+    "waitFor",
   ]),
+  locator: Schema.optional(Locator),
+  selector: Schema.optional(LegacySelector),
+  x: Schema.optional(Schema.Finite),
+  y: Schema.optional(Schema.Finite),
+  button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
+  clickCount: Schema.optional(Schema.Int),
+  text: Schema.optional(Schema.String),
+  clear: Schema.optional(Schema.Boolean),
+  inputMode: Schema.optional(Schema.Literals(["insert", "keystrokes"])),
+  values: Schema.optional(Schema.Array(Schema.String)),
+  source: Schema.optional(Locator),
+  target: Schema.optional(Locator),
+  paths: Schema.optional(Schema.Array(Schema.String)),
+  key: Schema.optional(Schema.String),
+  modifiers: PreviewAutomationPressInput.fields.modifiers,
+  deltaX: Schema.optional(Schema.Finite),
+  deltaY: Schema.optional(Schema.Finite),
+  urlIncludes: Schema.optional(TrimmedNonEmptyString),
+  timeoutMs: Schema.optional(Schema.Int),
+});
+export type PreviewAutomationActStepInput = typeof PreviewAutomationActStepInput.Type;
+
+export const PreviewAutomationActBatchInput = Schema.Struct({
+  ...PreviewAutomationTabTargetFields,
+  steps: Schema.Array(PreviewAutomationActStepInput)
+    .check(Schema.isMinLength(1))
+    .check(Schema.isMaxLength(12)),
+  after: Schema.optional(PreviewAutomationActAfterMode),
+  settleMs: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).check(Schema.isLessThanOrEqualTo(2_000)),
+  ),
+  timeoutMs: OptionalTimeoutMs,
+});
+export type PreviewAutomationActBatchInput = typeof PreviewAutomationActBatchInput.Type;
+
+export const PreviewAutomationActInlinePage = Schema.Struct({
+  url: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  loading: Schema.Boolean,
+  dialog: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        type: Schema.String,
+        message: Schema.String,
+        defaultValue: Schema.String,
+        authChallengeId: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+  accessibilityTree: Schema.optional(Schema.String),
+  isDiff: Schema.optional(Schema.Boolean),
+  consoleEntries: Schema.optional(Schema.Array(Schema.Unknown)),
+  networkEntries: Schema.optional(Schema.Array(Schema.Unknown)),
+});
+export type PreviewAutomationActInlinePage = typeof PreviewAutomationActInlinePage.Type;
+
+export const PreviewAutomationActBatchResult = Schema.Struct({
+  completedSteps: Schema.Int,
+  failedStepIndex: Schema.optional(Schema.Int),
+  stepError: Schema.optional(Schema.String),
+  selected: Schema.optional(Schema.Array(Schema.String)),
+  page: Schema.optional(PreviewAutomationActInlinePage),
+});
+export type PreviewAutomationActBatchResult = typeof PreviewAutomationActBatchResult.Type;
+
+/** One flat shape for every page action or declarative batch. The server decodes each action strictly. */
+export const PreviewAutomationActInput = Schema.Struct({
+  action: Schema.optional(
+    Schema.Literals(["click", "type", "hover", "select", "drag", "upload", "press", "scroll"]),
+  ),
+  steps: Schema.optional(
+    Schema.Array(PreviewAutomationActStepInput)
+      .check(Schema.isMinLength(1))
+      .check(Schema.isMaxLength(12))
+      .annotate({
+        description:
+          "Run up to 12 declarative steps in one call (stops on error/dialog). Mutually exclusive with top-level `action`.",
+      }),
+  ),
+  after: Schema.optional(PreviewAutomationActAfterMode).annotate({
+    description:
+      "Inline receipt after the action(s): 'none' (default), 'status' (url/title/dialog), or 'diff' (compact interactive ARIA diff + new errors).",
+  }),
+  settleMs: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).check(Schema.isLessThanOrEqualTo(2_000)),
+  ).annotate({
+    description: "Optional pause (ms, max 2000) after the final action before capturing `after`.",
+  }),
   ...PreviewAutomationTabTargetFields,
   locator: Schema.optional(Locator),
   selector: Schema.optional(LegacySelector),
@@ -479,6 +578,7 @@ export const PreviewAutomationActInput = Schema.Struct({
   clickCount: Schema.optional(Schema.Int),
   text: Schema.optional(Schema.String),
   clear: Schema.optional(Schema.Boolean),
+  inputMode: Schema.optional(Schema.Literals(["insert", "keystrokes"])),
   values: Schema.optional(Schema.Array(Schema.String)),
   source: Schema.optional(Locator),
   target: Schema.optional(Locator),
@@ -488,7 +588,13 @@ export const PreviewAutomationActInput = Schema.Struct({
   deltaX: Schema.optional(Schema.Finite),
   deltaY: Schema.optional(Schema.Finite),
   timeoutMs: Schema.optional(Schema.Int),
-});
+}).check(
+  Schema.makeFilter(
+    (input) =>
+      Number(input.action !== undefined) + Number(input.steps !== undefined) === 1 ||
+      "Provide exactly one of `action` or `steps`.",
+  ),
+);
 export type PreviewAutomationActInput = typeof PreviewAutomationActInput.Type;
 
 export const PreviewAutomationEvaluateInput = Schema.Struct({
@@ -718,6 +824,8 @@ export const PreviewAutomationResponse = Schema.Struct({
   requestId: TrimmedNonEmptyString,
   ok: Schema.Boolean,
   result: Schema.optional(Schema.Unknown),
+  /** Optional current tab URL supplied by the host to avoid a follow-up status RPC for tool icons. */
+  pageUrl: Schema.optional(Schema.String),
   error: Schema.optional(
     Schema.Struct({
       _tag: TrimmedNonEmptyString,

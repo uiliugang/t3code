@@ -2563,8 +2563,16 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       const invalid = yield* Effect.gen(function* () {
         yield* schemas.decodeInput(input);
         if (name === "preview_act") {
-          const { action } = yield* decodePreviewAct(input);
-          yield* decodePreviewActInput[action](input);
+          const parsed = yield* decodePreviewAct(input);
+          if (parsed.action !== undefined) {
+            yield* decodePreviewActInput[parsed.action](input);
+          } else if (parsed.steps !== undefined) {
+            for (const step of parsed.steps) {
+              if (step.action !== "waitFor") {
+                yield* decodePreviewActInput[step.action](step);
+              }
+            }
+          }
         }
       }).pipe(Effect.match({ onSuccess: () => undefined, onFailure: (error) => error.message }));
       if (invalid !== undefined) return failed(invalid);

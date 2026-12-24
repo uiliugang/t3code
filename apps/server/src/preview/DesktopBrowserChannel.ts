@@ -50,6 +50,40 @@ export const PipeSocket = Context.Reference<
   defaultValue: () => (options) => new NodeNet.Socket(options),
 });
 
+export interface DesktopScaledScreenshotResult {
+  readonly ok: boolean;
+  readonly data?: string | undefined;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+  readonly fullData?: string | undefined;
+  readonly fullWidth?: number | undefined;
+  readonly fullHeight?: number | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface DesktopSnapshotBundleResult {
+  readonly ok: boolean;
+  readonly url?: string | undefined;
+  readonly title?: string | undefined;
+  readonly loading?: boolean | undefined;
+  readonly visibleText?: string | undefined;
+  readonly ratio?: number | undefined;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+  readonly zoom?: number | undefined;
+  readonly dottedValues?: ReadonlyArray<string> | undefined;
+  readonly frameCount?: number | undefined;
+  readonly error?: string | undefined;
+}
+
+export interface DesktopFastPageOpResult {
+  readonly ok: boolean;
+  readonly value?: unknown;
+  readonly errorTag?: string | undefined;
+  readonly error?: string | undefined;
+  readonly detail?: unknown;
+}
+
 export class DesktopBrowserChannel extends Context.Service<
   DesktopBrowserChannel,
   {
@@ -59,6 +93,8 @@ export class DesktopBrowserChannel extends Context.Service<
     readonly detached: Stream.Stream<DesktopTabKey>;
     readonly attached: Stream.Stream<DesktopTabKey>;
     readonly isAttached: (key: DesktopTabKey) => Effect.Effect<boolean>;
+    /** Whether the connected desktop host supports Stage 3A direct pipe hot-path commands. */
+    readonly supportsFastPath?: (key: DesktopTabKey) => boolean;
     /** Whether a desktop window draws the tab on screen, which no streamed viewer counts. */
     readonly isShown: (key: DesktopTabKey) => boolean;
     readonly hasHumanInput: (key: DesktopTabKey) => boolean;
@@ -85,6 +121,43 @@ export class DesktopBrowserChannel extends Context.Service<
       readonly profileId?: string;
       readonly zenCookieAutoSync?: ZenCookieAutoSyncSettings;
     }) => Effect.Effect<Readonly<Record<string, string>>>;
+    /** Direct pipe scaled screenshot capture using Electron nativeImage. */
+    readonly captureScaledScreenshot?: (
+      key: DesktopTabKey,
+      input: {
+        readonly format: "png" | "jpeg";
+        readonly quality?: number;
+        readonly maxWidth?: number;
+        readonly maxHeight?: number;
+        readonly fullScreenshot?: boolean;
+      },
+      timeoutMs: number,
+    ) => Effect.Effect<DesktopScaledScreenshotResult>;
+    /** Direct pipe snapshot bundle (layout metrics + page state + dotted scan) in one hop. */
+    readonly collectSnapshotBundle?: (
+      key: DesktopTabKey,
+      input: {
+        readonly includeVisibleText: boolean;
+        readonly dottedScript: string;
+      },
+      timeoutMs: number,
+    ) => Effect.Effect<DesktopSnapshotBundleResult>;
+    /** Direct pipe selector-free hot-path operation on webContents.debugger. */
+    readonly fastPageOp?: (
+      key: DesktopTabKey,
+      input: {
+        readonly op: "evaluate" | "insertText" | "scroll" | "press";
+        readonly expression?: string;
+        readonly awaitPromise?: boolean;
+        readonly text?: string;
+        readonly deltaX?: number;
+        readonly deltaY?: number;
+        readonly key?: string;
+        readonly modifiers?: ReadonlyArray<string>;
+        readonly timeoutMs?: number;
+      },
+      timeoutMs: number,
+    ) => Effect.Effect<DesktopFastPageOpResult>;
   }
 >()("t3/preview/DesktopBrowserChannel") {}
 
@@ -95,6 +168,7 @@ const make = Effect.gen(function* () {
   const controlFd = config.desktopBrowserControlFd;
   const changes = yield* PubSub.unbounded<{ key: DesktopTabKey; attached: boolean }>();
   const attachedTabs = new Map<string, DesktopTabKey>();
+  const fastPathTabs = new Set<string>();
   // Missing reports protect desktop tabs until the renderer explicitly marks them hidden.
   const shownTabs = new Map<string, boolean>();
   const humanTabs = new Set<string>();
@@ -102,6 +176,9 @@ const make = Effect.gen(function* () {
   const loadFailures = new Map<string, PreviewAutomationLoadError>();
   const inbound = new Map<string, Queue.Queue<string>>();
   const cookieRequests = new Map<string, Deferred.Deferred<Readonly<Record<string, string>>>>();
+  const screenshotRequests = new Map<string, Deferred.Deferred<DesktopScaledScreenshotResult>>();
+  const snapshotBundleRequests = new Map<string, Deferred.Deferred<DesktopSnapshotBundleResult>>();
+  const fastPageOpRequests = new Map<string, Deferred.Deferred<DesktopFastPageOpResult>>();
   const writeLock = yield* Semaphore.make(1);
 
   const openPipe = Effect.fn("DesktopBrowserChannel.openPipe")(function (
@@ -139,6 +216,7 @@ const make = Effect.gen(function* () {
           return Effect.succeed(false);
         },
       ),
+      supportsFastPath: () => false,
       hasHumanInput: () => false,
       clearHumanInput: () => {},
       endpoint: Effect.fn("DesktopBrowserChannel.endpoint")(function () {
@@ -189,6 +267,7 @@ const make = Effect.gen(function* () {
   const detach = Effect.fn("DesktopBrowserChannel.detach")(function (key: DesktopTabKey) {
     const id = keyOf(key);
     attachedTabs.delete(id);
+    fastPathTabs.delete(id);
     shownTabs.delete(id);
     loadFailures.delete(id);
     const queue = inbound.get(id);
@@ -212,6 +291,24 @@ const make = Effect.gen(function* () {
         cookieRequests.delete(event.requestId);
         return Deferred.succeed(pending, event.cookies).pipe(Effect.asVoid);
       }
+      if (event.type === "scaledScreenshotResult") {
+        const pending = screenshotRequests.get(event.requestId);
+        if (!pending) return Effect.void;
+        screenshotRequests.delete(event.requestId);
+        return Deferred.succeed(pending, event).pipe(Effect.asVoid);
+      }
+      if (event.type === "snapshotBundleResult") {
+        const pending = snapshotBundleRequests.get(event.requestId);
+        if (!pending) return Effect.void;
+        snapshotBundleRequests.delete(event.requestId);
+        return Deferred.succeed(pending, event).pipe(Effect.asVoid);
+      }
+      if (event.type === "fastPageOpResult") {
+        const pending = fastPageOpRequests.get(event.requestId);
+        if (!pending) return Effect.void;
+        fastPageOpRequests.delete(event.requestId);
+        return Deferred.succeed(pending, event).pipe(Effect.asVoid);
+      }
       const key = { threadId: event.threadId, tabId: event.tabId };
       const id = keyOf(key);
       switch (event.type) {
@@ -221,6 +318,8 @@ const make = Effect.gen(function* () {
         }
         case "attached":
           attachedTabs.set(id, key);
+          if (event.fastPath === true) fastPathTabs.add(id);
+          else fastPathTabs.delete(id);
           return PubSub.publish(changes, { key, attached: true });
         case "loadFailed":
           loadFailures.set(id, {
@@ -248,6 +347,28 @@ const make = Effect.gen(function* () {
           yield* Deferred.succeed(pending, {}).pipe(Effect.ignore);
         }
         cookieRequests.clear();
+        for (const pending of screenshotRequests.values()) {
+          yield* Deferred.succeed(pending, {
+            ok: false,
+            error: "Desktop browser channel closed.",
+          }).pipe(Effect.ignore);
+        }
+        screenshotRequests.clear();
+        for (const pending of snapshotBundleRequests.values()) {
+          yield* Deferred.succeed(pending, {
+            ok: false,
+            error: "Desktop browser channel closed.",
+          }).pipe(Effect.ignore);
+        }
+        snapshotBundleRequests.clear();
+        for (const pending of fastPageOpRequests.values()) {
+          yield* Deferred.succeed(pending, {
+            ok: false,
+            error: "Desktop browser channel closed.",
+          }).pipe(Effect.ignore);
+        }
+        fastPageOpRequests.clear();
+        fastPathTabs.clear();
         shownTabs.clear();
         loadFailures.clear();
       }),
@@ -353,6 +474,7 @@ const make = Effect.gen(function* () {
         return Effect.sync(() => attachedTabs.has(keyOf(key)));
       },
     ),
+    supportsFastPath: (key) => available() && fastPathTabs.has(keyOf(key)),
     isShown,
     hasHumanInput: (key) => humanTabs.has(keyOf(key)),
     clearHumanInput: (key) => {
@@ -424,6 +546,98 @@ const make = Effect.gen(function* () {
           : Effect.void;
       },
     ),
+    captureScaledScreenshot: Effect.fn("DesktopBrowserChannel.captureScaledScreenshot")(
+      function* (key, input, timeoutMs) {
+        if (!available() || !fastPathTabs.has(keyOf(key))) {
+          return { ok: false, error: "Desktop fast-path unavailable." };
+        }
+        const requestId = NodeCrypto.randomUUID();
+        const pending = yield* Deferred.make<DesktopScaledScreenshotResult>();
+        screenshotRequests.set(requestId, pending);
+        return yield* command({
+          type: "captureScaledScreenshot",
+          requestId,
+          ...key,
+          ...input,
+        }).pipe(
+          Effect.andThen(Deferred.await(pending)),
+          Effect.timeoutOption(Duration.millis(Math.max(1, timeoutMs))),
+          Effect.map((result) =>
+            Option.getOrElse(result, () => ({
+              ok: false,
+              error: `Scaled screenshot timed out after ${timeoutMs}ms.`,
+            })),
+          ),
+          Effect.orElseSucceed(() => ({ ok: false, error: "Desktop channel command failed." })),
+          Effect.ensuring(
+            Effect.sync(() => {
+              screenshotRequests.delete(requestId);
+            }),
+          ),
+        );
+      },
+    ),
+    collectSnapshotBundle: Effect.fn("DesktopBrowserChannel.collectSnapshotBundle")(
+      function* (key, input, timeoutMs) {
+        if (!available() || !fastPathTabs.has(keyOf(key))) {
+          return { ok: false, error: "Desktop fast-path unavailable." };
+        }
+        const requestId = NodeCrypto.randomUUID();
+        const pending = yield* Deferred.make<DesktopSnapshotBundleResult>();
+        snapshotBundleRequests.set(requestId, pending);
+        return yield* command({
+          type: "collectSnapshotBundle",
+          requestId,
+          ...key,
+          ...input,
+        }).pipe(
+          Effect.andThen(Deferred.await(pending)),
+          Effect.timeoutOption(Duration.millis(Math.max(1, timeoutMs))),
+          Effect.map((result) =>
+            Option.getOrElse(result, () => ({
+              ok: false,
+              error: `Snapshot bundle timed out after ${timeoutMs}ms.`,
+            })),
+          ),
+          Effect.orElseSucceed(() => ({ ok: false, error: "Desktop channel command failed." })),
+          Effect.ensuring(
+            Effect.sync(() => {
+              snapshotBundleRequests.delete(requestId);
+            }),
+          ),
+        );
+      },
+    ),
+    fastPageOp: Effect.fn("DesktopBrowserChannel.fastPageOp")(function* (key, input, timeoutMs) {
+      if (!available() || !fastPathTabs.has(keyOf(key))) {
+        return { ok: false, error: "Desktop fast-path unavailable." };
+      }
+      const requestId = NodeCrypto.randomUUID();
+      const pending = yield* Deferred.make<DesktopFastPageOpResult>();
+      fastPageOpRequests.set(requestId, pending);
+      return yield* command({
+        type: "fastPageOp",
+        requestId,
+        ...key,
+        ...input,
+      }).pipe(
+        Effect.andThen(Deferred.await(pending)),
+        Effect.timeoutOption(Duration.millis(Math.max(1, timeoutMs))),
+        Effect.map((result) =>
+          Option.getOrElse(result, () => ({
+            ok: false,
+            errorTag: "PreviewAutomationTimeoutError",
+            error: `Desktop fast operation timed out after ${timeoutMs}ms.`,
+          })),
+        ),
+        Effect.orElseSucceed(() => ({ ok: false, error: "Desktop channel command failed." })),
+        Effect.ensuring(
+          Effect.sync(() => {
+            fastPageOpRequests.delete(requestId);
+          }),
+        ),
+      );
+    }),
   });
 });
 
