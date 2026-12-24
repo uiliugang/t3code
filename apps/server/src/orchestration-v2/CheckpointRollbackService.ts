@@ -350,15 +350,21 @@ export const layer: Layer.Layer<
             ? {}
             : { beforeRecreate: () => recordRecreatedWorktree(worktreePath) }),
           recreate: (checkout) =>
-            gitWorkflow.pruneWorktrees({ cwd: checkout.repositoryPath }).pipe(
-              Effect.andThen(
-                gitWorkflow.createWorktree(
-                  { cwd: checkout.repositoryPath, refName: branch, path: checkout.worktreePath },
-                  // The restore that follows needs index.lock.
-                  { refreshIndexBeforeReturning: true },
+            gitWorkflow
+              .pruneWorktrees({
+                cwd: checkout.repositoryPath,
+                path: checkout.worktreePath,
+                branch,
+              })
+              .pipe(
+                Effect.andThen(
+                  gitWorkflow.createWorktree(
+                    { cwd: checkout.repositoryPath, refName: branch, path: checkout.worktreePath },
+                    // The restore that follows needs index.lock.
+                    { refreshIndexBeforeReturning: true },
+                  ),
                 ),
               ),
-            ),
         });
       } else if (context.thread.workspace === undefined && worktreePath != null && branch != null) {
         // Recreated only where the server would have made it, as turn start does.
@@ -376,7 +382,7 @@ export const layer: Layer.Layer<
           if (Option.isSome(projectRow)) {
             const project = ProjectStore.projectFromRow(projectRow.value);
             const recreate = gitWorkflow
-              .pruneWorktrees({ cwd: project.workspaceRoot })
+              .pruneWorktrees({ cwd: project.workspaceRoot, path: worktreePath, branch })
               .pipe(
                 Effect.andThen(
                   gitWorkflow.createWorktree(
