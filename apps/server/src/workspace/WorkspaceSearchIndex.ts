@@ -346,7 +346,7 @@ function isLonePathSearchWord(word: string, wordCount: number): boolean {
 // Filter words as fff's plain mode reads them. Its regex mode also reads a brace glob without a `/`
 // (`{a,b}`, `x{a,b}y`) as a filter, but plain mode searches it as text.
 function isPlainGrepFilterWord(word: string, wordCount: number): boolean {
-  if (isLonePathSearchWord(word, wordCount) || !isGrepFilterWord(word)) return false;
+  if (wordCount === 1 || !isGrepFilterWord(word)) return false;
   return !isGrepGlob(word) || word.includes("/") || /^(?:!|\*\.)/.test(word);
 }
 
@@ -408,15 +408,28 @@ function buildContentSearchQuery(input: Omit<ProjectSearchContentsInput, "cwd">)
   readonly searchQuery: string;
   readonly regexMode: boolean;
 } {
-  if (input.caseSensitive) {
-    return { searchQuery: input.query, regexMode: input.useRegex };
-  }
   if (input.useRegex) {
-    return { searchQuery: buildCaseInsensitiveRegexQuery(input.query), regexMode: true };
+    return {
+      searchQuery: input.caseSensitive ? input.query : buildCaseInsensitiveRegexQuery(input.query),
+      regexMode: true,
+    };
   }
-  return foldsCase(input.query)
-    ? { searchQuery: foldCaseForFffLiteralQuery(input.query), regexMode: true }
-    : { searchQuery: input.query.toLowerCase(), regexMode: false };
+  if (!input.caseSensitive && foldsCase(input.query)) {
+    return { searchQuery: foldCaseForFffLiteralQuery(input.query), regexMode: true };
+  }
+  const lone = input.query.trim();
+  // fff would filter files by a lone `!user` or `src/*` as well. Behind an escape it is only text.
+  if (!/\s/.test(lone) && isGrepFilterWord(lone)) {
+    // In regex mode fff turns every `\n` into a line break, even behind an escaped backslash.
+    const text = input.caseSensitive
+      ? escapeRegExp(lone).replaceAll("\\n", "\\[n]")
+      : foldCaseForLiteralSearch(lone);
+    return { searchQuery: `\\x00{0}${text}`, regexMode: true };
+  }
+  return {
+    searchQuery: input.caseSensitive ? input.query : input.query.toLowerCase(),
+    regexMode: false,
+  };
 }
 
 // fff's plain search only folds ASCII, so accented letters need an explicit regex pattern.
