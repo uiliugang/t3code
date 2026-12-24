@@ -271,7 +271,7 @@ export function WorkflowsPage() {
               <Select
                 value={environmentId ?? asked}
                 onValueChange={(value) => {
-                  if (value !== null) select({ env: value });
+                  if (value !== null) select({ env: value, ...scopeView });
                 }}
               >
                 <SelectTrigger
