@@ -22,6 +22,8 @@ import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TagService from "../tags/TagService.ts";
+import * as TagStore from "../tags/TagStore.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
@@ -412,6 +414,8 @@ const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
 const layerProviderContinuationWorkerProvided = ProviderContinuationService.layer.pipe(
   Layer.provide(Layer.merge(layerThreadManagementProvided, IdAllocator.layer)),
 );
+export const layerTagService = TagService.layer.pipe(Layer.provide(TagStore.layer));
+
 const layerThreadTitleRegenerationProvided = ThreadTitleRegenerationService.layer.pipe(
   Layer.provide(Layer.merge(layerThreadManagementProvided, ProjectStore.layer)),
 );
@@ -544,6 +548,7 @@ export const layerProduction = Layer.mergeAll(
       Layer.provide(Layer.merge(layerScheduledTaskProvided, ProjectionStore.layer)),
     ),
   ),
+  Layer.provideMerge(layerTagService),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),
   Layer.provide(Scheduler.layer),

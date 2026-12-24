@@ -133,6 +133,7 @@ import * as HandoffImport from "./peer/handoff/HandoffImport.ts";
 import * as WorkspaceRepositoryResolver from "./workspace/WorkspaceRepositoryResolver.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as TagSync from "./tags/TagSync.ts";
 import * as NoisePeerTrust from "./peer/noiseTrust.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
@@ -1209,6 +1210,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
   ),
+  // Syncs repo tags across linked peers on mutations and link/reconnect events.
+  Layer.effectDiscard(TagSync.TagSync.pipe(Effect.flatMap((sync) => sync.start))),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
@@ -1240,10 +1243,12 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(layerIssueServiceWithSourceControl),
   // Links to other environments, shared by clients (WebSocket) and agents (/mcp).
   Layer.provide(
-    Layer.mergeAll(PeerForwarding.layer, PeerThreadRelay.layer, PeerClientPairing.layer).pipe(
-      Layer.provideMerge(PeerMcpClient.layer),
-      Layer.provideMerge(PeerLinks.layer),
-    ),
+    Layer.mergeAll(
+      PeerForwarding.layer,
+      PeerThreadRelay.layer,
+      PeerClientPairing.layer,
+      TagSync.layer,
+    ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
   ),
   Layer.provide(
     SpeechService.layer.pipe(

@@ -449,6 +449,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
   ),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
+  t3_tag_list: tool(["List", "Listing", "Listed", "tags"], "project-list"),
+  t3_tag_upsert: tool(["Save", "Saving", "Saved", "a tag"], "project-update"),
+  t3_tag_delete: tool(["Delete", "Deleting", "Deleted", "a tag"], "project-update"),
+  t3_tag_set_repository_tags: tool(["Tag", "Tagging", "Tagged", "a repository"], "project-update"),
+  t3_tag_set_scratch_thread_tags: tool(
+    ["Tag", "Tagging", "Tagged", "a scratch thread"],
+    "project-update",
+  ),
   t3_mcp_servers_read: tool(["List", "Listing", "Listed", "MCP servers"], "mcp-server-list"),
   t3_mcp_server_update: tool(
     ["Set up", "Setting up", "Set up", "an MCP server"],

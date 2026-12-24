@@ -1,0 +1,246 @@
+import { describe, expect, it } from "@effect/vitest";
+import * as Schema from "effect/Schema";
+
+import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  mergeTagRegistries,
+  normalizeTagName,
+  resolveCanonicalTagIds,
+  ScratchThreadTagAssignment,
+  TagEntity,
+  TagId,
+  TagName,
+  type TagSyncPayload,
+} from "./tags.ts";
+
+const envA = EnvironmentId.make("env-a");
+const envB = EnvironmentId.make("env-b");
+const envC = EnvironmentId.make("env-c");
+
+const makeTag = (
+  overrides: Partial<Omit<TagEntity, "id">> & { id: string; name: string },
+): TagEntity => ({
+  id: TagId.make(overrides.id),
+  name: TagName.make(overrides.name),
+  normalizedName: overrides.normalizedName ?? normalizeTagName(overrides.name),
+  color: overrides.color ?? "blue",
+  sortOrder: overrides.sortOrder ?? 0,
+  pinnedAt: overrides.pinnedAt ?? null,
+  createdAt: overrides.createdAt ?? IsoDateTime.make("2026-12-24T00:00:00.000Z"),
+  updatedAt: overrides.updatedAt ?? IsoDateTime.make("2026-12-24T00:00:00.000Z"),
+  updatedByEnvironmentId: overrides.updatedByEnvironmentId ?? envA,
+  deletedAt: overrides.deletedAt ?? null,
+  mergedIntoTagId: overrides.mergedIntoTagId ?? null,
+});
+
+const emptyRegistry = (): TagSyncPayload => ({
+  tags: [],
+  repositoryTags: [],
+});
+
+describe("tag contracts", () => {
+  it("normalizes tag names by trimming, collapsing spaces, and lowercasing", () => {
+    expect(normalizeTagName("  北斗  DCIM  ")).toBe("北斗 dcim");
+    expect(normalizeTagName("T3Code")).toBe("t3code");
+    expect(normalizeTagName("  bank\tline \n v2 ")).toBe("bank line v2");
+  });
+
+  it("validates TagName against blank, overlong, and control characters", () => {
+    const decode = Schema.decodeUnknownSync(TagName);
+    expect(decode("  北斗  ")).toBe("北斗");
+    expect(() => decode("   ")).toThrow();
+    expect(() => decode("a".repeat(41))).toThrow();
+    expect(() => decode("foo\nbar")).toThrow();
+    expect(() => decode("foo\u0000bar")).toThrow();
+  });
+
+  it("validates ScratchThreadTagAssignment schema", () => {
+    const decode = Schema.decodeUnknownSync(ScratchThreadTagAssignment);
+    const decoded = decode({
+      tagIds: ["tag-1", "tag-2"],
+      source: "manual",
+      updatedAt: "2026-12-24T01:00:00.000Z",
+    });
+    expect(decoded.source).toBe("manual");
+    expect(decoded.tagIds).toEqual(["tag-1", "tag-2"]);
+  });
+
+  it("resolves multi-hop mergedIntoTagId chains, deduplicates, guards cycles, and drops active deletes", () => {
+    const winner = makeTag({ id: "tag-winner", name: "北斗" });
+    const hop1 = makeTag({
+      id: "tag-hop-1",
+      name: "北斗",
+      deletedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+      mergedIntoTagId: TagId.make("tag-winner"),
+    });
+    const hop2 = makeTag({
+      id: "tag-hop-2",
+      name: "北斗",
+      deletedAt: IsoDateTime.make("2026-12-24T02:00:00.000Z"),
+      mergedIntoTagId: TagId.make("tag-hop-1"),
+    });
+    const deleted = makeTag({
+      id: "tag-deleted",
+      name: "旧标签",
+      deletedAt: IsoDateTime.make("2026-12-24T02:00:00.000Z"),
+      mergedIntoTagId: null,
+    });
+    const deletedViaMerge = makeTag({
+      id: "tag-merged-to-deleted",
+      name: "已删除合并链",
+      deletedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+      mergedIntoTagId: TagId.make("tag-deleted"),
+    });
+    const cycleA = makeTag({
+      id: "tag-cycle-a",
+      name: "环A",
+      deletedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+      mergedIntoTagId: TagId.make("tag-cycle-b"),
+    });
+    const cycleB = makeTag({
+      id: "tag-cycle-b",
+      name: "环B",
+      deletedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+      mergedIntoTagId: TagId.make("tag-cycle-a"),
+    });
+
+    const tagsById = new Map(
+      [winner, hop1, hop2, deleted, deletedViaMerge, cycleA, cycleB].map((t) => [t.id, t]),
+    );
+
+    const resolved = resolveCanonicalTagIds(
+      [
+        TagId.make("tag-hop-2"),
+        TagId.make("tag-hop-1"),
+        TagId.make("tag-winner"),
+        TagId.make("tag-deleted"),
+        TagId.make("tag-merged-to-deleted"),
+        TagId.make("tag-cycle-a"),
+        TagId.make("tag-unknown"),
+      ],
+      tagsById,
+    );
+
+    expect(resolved).toEqual([TagId.make("tag-winner"), TagId.make("tag-unknown")]);
+  });
+
+  it("converges deterministically on same-id LWW ties using updatedByEnvironmentId", () => {
+    const t = IsoDateTime.make("2026-12-24T01:00:00.000Z");
+    const localTag = makeTag({
+      id: "tag-1",
+      name: "T3code",
+      color: "blue",
+      updatedAt: t,
+      updatedByEnvironmentId: envA,
+    });
+    const remoteTag = makeTag({
+      id: "tag-1",
+      name: "T3code",
+      color: "rose",
+      updatedAt: t,
+      updatedByEnvironmentId: envB,
+    });
+
+    const mergedAB = mergeTagRegistries(
+      { tags: [localTag], repositoryTags: [] },
+      { tags: [remoteTag], repositoryTags: [] },
+    );
+    const mergedBA = mergeTagRegistries(
+      { tags: [remoteTag], repositoryTags: [] },
+      { tags: [localTag], repositoryTags: [] },
+    );
+
+    expect(mergedAB.merged.tags[0]?.color).toBe("rose");
+    expect(mergedAB.changed.tags).toHaveLength(1);
+    expect(mergedBA.merged.tags[0]?.color).toBe("rose");
+    expect(mergedBA.changed.tags).toHaveLength(0);
+  });
+
+  it("merges offline duplicate active tag names across three nodes without losing scratch tag resolution", () => {
+    const repoKey = TrimmedNonEmptyString.make("github.com/uiliugang/beidou");
+    const tagA = makeTag({
+      id: "tag-a",
+      name: "北斗",
+      createdAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T00:01:00.000Z"),
+      updatedByEnvironmentId: envA,
+    });
+    const tagB = makeTag({
+      id: "tag-b",
+      name: "  北斗 ",
+      createdAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T00:02:00.000Z"),
+      updatedByEnvironmentId: envB,
+    });
+    const bindingB = {
+      repositoryKey: repoKey,
+      tagId: tagB.id,
+      updatedAt: IsoDateTime.make("2026-12-24T00:02:30.000Z"),
+      updatedByEnvironmentId: envB,
+      deletedAt: null,
+    };
+
+    // Node C originally received only node B's tag before A and B merged.
+    let nodeC: TagSyncPayload = mergeTagRegistries(emptyRegistry(), {
+      tags: [tagB],
+      repositoryTags: [bindingB],
+    }).merged;
+    const nodeCScratchTagIds = [tagB.id];
+
+    // Node A and Node B reconnect and merge: tag-a wins (earlier createdAt).
+    const nodeAMerged = mergeTagRegistries(
+      { tags: [tagA], repositoryTags: [] },
+      { tags: [tagB], repositoryTags: [bindingB] },
+    );
+    expect(nodeAMerged.changed.tags.length).toBeGreaterThan(0);
+
+    const loserOnA = nodeAMerged.merged.tags.find((t) => t.id === tagB.id);
+    expect(loserOnA?.deletedAt).not.toBeNull();
+    expect(loserOnA?.mergedIntoTagId).toBe(tagA.id);
+    expect(
+      nodeAMerged.merged.repositoryTags.find(
+        (b) => b.repositoryKey === repoKey && b.tagId === tagA.id && b.deletedAt === null,
+      ),
+    ).toBeDefined();
+
+    // Node B receives merged state; second hop produces no changes (gossip loop guard).
+    const nodeBMerged = mergeTagRegistries(
+      { tags: [tagB], repositoryTags: [bindingB] },
+      nodeAMerged.merged,
+    );
+    expect(nodeBMerged.merged.tags.find((t) => t.id === tagB.id)?.mergedIntoTagId).toBe(tagA.id);
+    const secondHop = mergeTagRegistries(nodeAMerged.merged, nodeBMerged.merged);
+    expect(secondHop.changed.tags).toHaveLength(0);
+    expect(secondHop.changed.repositoryTags).toHaveLength(0);
+
+    // Node C comes back online later and syncs with A.
+    const nodeCSynced = mergeTagRegistries(nodeC, nodeAMerged.merged);
+    nodeC = nodeCSynced.merged;
+    const nodeCTagsById = new Map(nodeC.tags.map((t) => [t.id, t]));
+    expect(resolveCanonicalTagIds(nodeCScratchTagIds, nodeCTagsById)).toEqual([tagA.id]);
+
+    // Tie-break when createdAt is equal: lexicographically smaller tagId wins.
+    const tieWinner = makeTag({
+      id: "tag-01",
+      name: "银行专线",
+      createdAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+      updatedByEnvironmentId: envC,
+    });
+    const tieLoser = makeTag({
+      id: "tag-02",
+      name: "银行专线",
+      createdAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+      updatedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+      updatedByEnvironmentId: envA,
+    });
+    const tieMerged = mergeTagRegistries(
+      { tags: [tieLoser], repositoryTags: [] },
+      { tags: [tieWinner], repositoryTags: [] },
+    );
+    expect(tieMerged.merged.tags.find((t) => t.id === tieWinner.id)?.deletedAt).toBeNull();
+    expect(tieMerged.merged.tags.find((t) => t.id === tieLoser.id)?.mergedIntoTagId).toBe(
+      tieWinner.id,
+    );
+  });
+});

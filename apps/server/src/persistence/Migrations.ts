@@ -217,6 +217,7 @@ import Migration0197 from "./Migrations/197_RunProviderInstanceIndex.ts";
 import Migration0198 from "./Migrations/198_WorkflowStepThreadIndexes.ts";
 import Migration0199 from "./Migrations/199_SshEnvironmentDesiredConnected.ts";
 import Migration0200 from "./Migrations/200_ManagedWorktreeSnapshotThreadIndex.ts";
+import Migration0201 from "./Migrations/201_RepositoryTags.ts";
 
 const outboxPruneMigration = [140, "EffectOutboxPruneIndex", Migration0140] as const;
 
@@ -422,6 +423,7 @@ const migrationEntries = [
   [198, "WorkflowStepThreadIndexes", Migration0198],
   [199, "SshEnvironmentDesiredConnected", Migration0199],
   [200, "ManagedWorktreeSnapshotThreadIndex", Migration0200],
+  [201, "RepositoryTags", Migration0201],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

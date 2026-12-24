@@ -1,7 +1,13 @@
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { limitTitleMessage } from "./threadTitleContext.ts";
-import type { BranchNamingOptions, ChatAttachment } from "@t3tools/contracts";
+import {
+  MAX_AUTO_SCRATCH_TAGS,
+  type BranchNamingOptions,
+  type ChatAttachment,
+  type TagId,
+  type TagName,
+} from "@t3tools/contracts";
 
 import { limitSection } from "./textGenerationUtils.ts";
 import type { ReviewGuideStackLayer } from "./textGeneration.ts";
@@ -426,6 +432,7 @@ export interface ThreadTitlePromptInput {
   forkSource?: ThreadTitleForkSource | undefined;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   instructions?: string | undefined;
+  candidateTags?: ReadonlyArray<{ readonly id: TagId; readonly name: TagName }> | undefined;
 }
 
 /** The thread a fork branched from, and its conversation up to the fork point. */
@@ -567,6 +574,7 @@ function threadTitlePromptSuffix(input: ThreadTitlePromptInput): string {
 
 export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
   const hasInstructions = Boolean(input.instructions?.trim());
+  const candidateTags = input.candidateTags ?? [];
   let prompt: string;
   if (input.previousTitle === undefined) {
     const message = limitTitleMessage(input.message, 8_000);
@@ -578,9 +586,13 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
       input.forkSource === undefined ? "Thread contents" : "Thread contents after the fork";
     prompt = `${regenerateThreadTitlePrompt(input.previousTitle, input.projectTitle, hasInstructions)}${forkSourceSection(input.forkSource)}\n\n${label}:\n${message}${threadTitlePromptSuffix(input)}`;
   }
+  if (candidateTags.length > 0) {
+    prompt += `\n\nOptional tag classification (closed set):\nAlso include "tagIds" in the JSON output with 0 to ${MAX_AUTO_SCRATCH_TAGS} IDs selected strictly from the candidate list below. Return [] if none clearly match. Never invent new tag IDs or names.\nCandidate tags:\n${JSON.stringify(candidateTags.map((tag) => ({ id: tag.id, name: tag.name })))}`;
+  }
   const outputSchema = Schema.Struct({
     title: Schema.String,
     needsRefinement: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+    tagIds: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   });
 
   return { prompt, outputSchema };
