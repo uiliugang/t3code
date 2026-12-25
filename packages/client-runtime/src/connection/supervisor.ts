@@ -1,4 +1,4 @@
-import { WS_METHODS } from "@t3tools/contracts";
+import { type EnvironmentId, WS_METHODS } from "@t3tools/contracts";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import * as Cause from "effect/Cause";
@@ -20,10 +20,15 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
 
-import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
+import type {
+  BridgedConnectionProfile,
+  ConnectionCatalogEntry,
+  ConnectionRoute,
+} from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
 import {
+  type BridgedConnectionTarget,
   type ConnectionAttemptError,
   type ConnectionTarget,
   ConnectionTransientError,
@@ -239,6 +244,8 @@ function exitUnlessInterrupted<A, E, R>(
   });
 }
 
+export type BridgeHostAvailability = "live" | "connecting" | "unavailable";
+
 export interface EnvironmentSupervisorOptions {
   readonly initiallyDesired?: boolean;
   readonly learnRoutes?: (input: {
@@ -252,6 +259,10 @@ export interface EnvironmentSupervisorOptions {
   readonly followLabel?: (
     label: string,
   ) => Effect.Effect<Option.Option<ConnectionCatalogEntry>, ConnectionPersistenceError>;
+  /** Checks whether a bridged route's relay host currently has a live session. */
+  readonly bridgeHostStatus?: (
+    viaEnvironmentId: EnvironmentId,
+  ) => Effect.Effect<BridgeHostAvailability>;
 }
 
 function retryDelayMs(
@@ -342,6 +353,39 @@ function sessionPendingState(
     lastFailure: new ConnectionTransientError({
       reason: "session-pending",
       ...translatableDetail(msg("Waiting for the T3 Connect sign-in to load.")),
+    }),
+    retryAt: null,
+    refusedRouteIds: NO_REFUSED_ROUTES,
+  };
+}
+
+function isBridgedRouteWithProfile(route: ConnectionRoute): route is ConnectionRoute & {
+  readonly target: BridgedConnectionTarget;
+  readonly profile: Option.Some<BridgedConnectionProfile>;
+} {
+  return (
+    route.target._tag === "BridgedConnectionTarget" &&
+    Option.isSome(route.profile) &&
+    route.profile.value._tag === "BridgedConnectionProfile"
+  );
+}
+
+function bridgeHostPendingState(
+  intent: SupervisorIntent,
+  generation: number,
+  viaLabel: string,
+  attempt: number,
+): SupervisorConnectionState {
+  return {
+    desired: true,
+    network: intent.network,
+    phase: "backoff",
+    stage: null,
+    attempt,
+    generation,
+    lastFailure: new ConnectionTransientError({
+      reason: "remote-unavailable",
+      ...translatableDetail(msg`Waiting for ${{ host: viaLabel }} to connect.`),
     }),
     retryAt: null,
     refusedRouteIds: NO_REFUSED_ROUTES,
@@ -443,6 +487,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const cloudSession = Option.getOrNull(
     yield* Effect.serviceOption(ClientCapabilities.CloudSession),
   );
+  const checkBridgeHostStatus = options?.bridgeHostStatus;
   // The primary environment served this client or runs beside it on loopback,
   // so the device reporting offline (often wrongly) never parks it. The report
   // still probes its live session, like any other network change.
@@ -1924,6 +1969,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     let retryAfterWake = false;
     let approvalWaits = 0;
     let sessionPendingRechecks = 0;
+    let bridgeHostPendingRechecks = 0;
     let latestFailure: ConnectionAttemptError | null = null;
     let pendingRetry = Option.none<PendingRetryTrace>();
     const resetRetryLadder = () => {
@@ -1932,7 +1978,54 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       retryAfterWake = false;
       approvalWaits = 0;
       sessionPendingRechecks = 0;
+      bridgeHostPendingRechecks = 0;
       pendingRetry = Option.none();
+    };
+    const findMissingBridgeHost = Effect.fnUntraced(function* (
+      candidateRoutes: ReadonlyArray<ConnectionRoute>,
+    ): Effect.fn.Return<{ readonly viaLabel: string; readonly unavailable: boolean } | null> {
+      if (
+        checkBridgeHostStatus === undefined ||
+        candidateRoutes.length === 0 ||
+        !candidateRoutes.every(isBridgedRouteWithProfile)
+      ) {
+        return null;
+      }
+      const seen = new Set<EnvironmentId>();
+      let anyConnecting = false;
+      for (const route of candidateRoutes) {
+        const viaEnvironmentId = route.profile.value.viaEnvironmentId;
+        if (seen.has(viaEnvironmentId)) continue;
+        seen.add(viaEnvironmentId);
+        const availability = yield* checkBridgeHostStatus(viaEnvironmentId);
+        if (availability === "live") {
+          return null;
+        }
+        if (availability === "connecting") {
+          anyConnecting = true;
+        }
+      }
+      return {
+        viaLabel: candidateRoutes[0]!.profile.value.viaLabel,
+        unavailable: !anyConnecting,
+      };
+    });
+    const waitForBridgeHost = () => {
+      const delay =
+        SESSION_PENDING_RECHECK_DELAYS[
+          Math.min(bridgeHostPendingRechecks, SESSION_PENDING_RECHECK_DELAYS.length - 1)
+        ]!;
+      return waitForSignal.pipe(
+        Effect.timeoutOption(delay),
+        Effect.map((result) => {
+          if (Option.isNone(result)) {
+            bridgeHostPendingRechecks += 1;
+            return false;
+          }
+          bridgeHostPendingRechecks = 0;
+          return result.value;
+        }),
+      );
     };
     let replacing = false;
 
@@ -1995,6 +2088,32 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         continue;
       }
       sessionPendingRechecks = 0;
+
+      const missingBridgeHost = yield* findMissingBridgeHost(routes);
+      if (missingBridgeHost !== null) {
+        yield* clearLease;
+        yield* setState(
+          bridgeHostPendingState(
+            currentIntent,
+            generation,
+            missingBridgeHost.viaLabel,
+            missingBridgeHost.unavailable
+              ? Math.max(failureCount + 1, 3)
+              : Math.max(failureCount, 1),
+          ),
+        );
+        // Re-check after publishing backoff so watchBridgedHosts cannot miss this wait window.
+        if ((yield* findMissingBridgeHost(routes)) === null) {
+          bridgeHostPendingRechecks = 0;
+          continue;
+        }
+        const applicationActivated = yield* waitForBridgeHost();
+        if (applicationActivated) {
+          resetRetryLadder();
+        }
+        continue;
+      }
+      bridgeHostPendingRechecks = 0;
 
       const attempt = failureCount + 1;
       const nextGeneration = generation + 1;
@@ -2076,6 +2195,29 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         if (Option.isNone(yield* cloudSession.identity)) {
           yield* setState(sessionPendingState(yield* Ref.get(intent), generation));
           const applicationActivated = yield* waitForCloudSession();
+          if (applicationActivated) {
+            resetRetryLadder();
+          }
+          continue;
+        }
+      }
+      if (error.reason === "remote-unavailable") {
+        const latestRoutes = usableRoutes(yield* Ref.get(currentEntry));
+        const missingBridgeHost = yield* findMissingBridgeHost(latestRoutes);
+        if (missingBridgeHost !== null) {
+          yield* setState(
+            bridgeHostPendingState(
+              yield* Ref.get(intent),
+              generation,
+              missingBridgeHost.viaLabel,
+              missingBridgeHost.unavailable ? Math.max(attempt, 3) : Math.max(attempt, 1),
+            ),
+          );
+          if ((yield* findMissingBridgeHost(latestRoutes)) === null) {
+            bridgeHostPendingRechecks = 0;
+            continue;
+          }
+          const applicationActivated = yield* waitForBridgeHost();
           if (applicationActivated) {
             resetRetryLadder();
           }

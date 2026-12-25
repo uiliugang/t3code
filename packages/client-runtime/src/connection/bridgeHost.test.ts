@@ -11,9 +11,14 @@ import {
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { Atom, AtomRegistry } from "effect/reactivity";
 
@@ -41,11 +46,14 @@ import {
 } from "./bridgeHost.ts";
 import {
   BearerConnectionCredential,
+  BearerConnectionProfile,
   BridgedConnectionProfile,
   type ConnectionCatalogEntry,
   type ConnectionCredential,
 } from "./catalog.ts";
+import * as Connectivity from "./connectivity.ts";
 import * as ConnectionCredentialStore from "./credentialStore.ts";
+import * as ConnectionDriver from "./driver.ts";
 import {
   BearerConnectionTarget,
   BridgedConnectionTarget,
@@ -54,6 +62,8 @@ import {
 } from "./model.ts";
 import * as ConnectionProfileStore from "./profileStore.ts";
 import * as ConnectionResolver from "./resolver.ts";
+import * as EnvironmentSupervisor from "./supervisor.ts";
+import * as ConnectionWakeups from "./wakeups.ts";
 
 const VIA_ENV_ID = EnvironmentId.make("env-host-a");
 const TARGET_ENV_ID = EnvironmentId.make("env-host-b");
@@ -913,4 +923,136 @@ describe("Noise-bridged device hub and preview tunnel auth", () => {
       "http://127.0.0.1:4567/bridge-uuid/api/ssh-bridge/bridge_1234/api/assets/tok123/doc.pdf",
     );
   });
+
+  it.effect(
+    "pauses bridged supervisor retries while the relay host is disconnected and connects once woken",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const hostStatus =
+            yield* Ref.make<EnvironmentSupervisor.BridgeHostAvailability>("connecting");
+          const connectCalls = yield* Ref.make(0);
+          const connectedAttempt = yield* Deferred.make<void>();
+          const driver = ConnectionDriver.ConnectionDriver.of({
+            connect: () =>
+              Ref.update(connectCalls, (count) => count + 1).pipe(
+                Effect.andThen(Deferred.succeed(connectedAttempt, undefined)),
+                Effect.andThen(Effect.never),
+              ),
+            preflight: () => Effect.succeed("unchecked"),
+            checkHost: () => Effect.succeed("unchecked"),
+          });
+          const connectivity = Connectivity.Connectivity.of({
+            status: Effect.succeed("online"),
+            changes: Stream.empty,
+          });
+          const wakeups = ConnectionWakeups.ConnectionWakeups.of({
+            changes: Stream.empty,
+          });
+
+          const bridgedTarget = new BridgedConnectionTarget({
+            environmentId: TARGET_ENV_ID,
+            label: "Host B",
+            connectionId: BRIDGE_CONNECTION_ID,
+          });
+          const bridgedProfile = new BridgedConnectionProfile({
+            connectionId: BRIDGE_CONNECTION_ID,
+            environmentId: TARGET_ENV_ID,
+            label: "Host B",
+            viaEnvironmentId: VIA_ENV_ID,
+            viaLabel: "Host A",
+            bridgeId: BRIDGE_ID,
+          });
+          const bridgedOnlyEntry: ConnectionCatalogEntry = {
+            target: bridgedTarget,
+            profile: Option.some(bridgedProfile),
+            enabled: true,
+          };
+
+          const supervisor = yield* EnvironmentSupervisor.make(bridgedOnlyEntry, {
+            initiallyDesired: true,
+            bridgeHostStatus: () => Ref.get(hostStatus),
+          }).pipe(
+            Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
+            Effect.provideService(Connectivity.Connectivity, connectivity),
+            Effect.provideService(ConnectionWakeups.ConnectionWakeups, wakeups),
+          );
+
+          const initialWaiting = yield* SubscriptionRef.changes(supervisor.state).pipe(
+            Stream.filter((state) => state.phase === "backoff"),
+            Stream.runHead,
+          );
+          expect(Option.isSome(initialWaiting)).toBe(true);
+          if (Option.isSome(initialWaiting)) {
+            expect(initialWaiting.value.attempt).toBe(1);
+            expect(initialWaiting.value.retryAt).toBeNull();
+            expect(initialWaiting.value.lastFailure?.reason).toBe("remote-unavailable");
+            expect(initialWaiting.value.lastFailure?.message).toBe(
+              "Waiting for Host A to connect.",
+            );
+          }
+
+          // Advancing past normal backoff delays must not dial the driver while Host A is down.
+          yield* TestClock.adjust("10 seconds");
+          expect(yield* Ref.get(connectCalls)).toBe(0);
+
+          // When Host A settles unavailable, the next recheck marks Host B as settled (attempt >= 3).
+          yield* Ref.set(hostStatus, "unavailable");
+          yield* TestClock.adjust("15 seconds");
+          const unavailableState = yield* SubscriptionRef.get(supervisor.state);
+          expect(unavailableState.phase).toBe("backoff");
+          expect(unavailableState.attempt).toBeGreaterThanOrEqual(3);
+          expect(unavailableState.retryAt).toBeNull();
+          expect(yield* Ref.get(connectCalls)).toBe(0);
+
+          // Once Host A connects and watchBridgedHosts wakes Host B, it dials immediately.
+          yield* Ref.set(hostStatus, "live");
+          yield* supervisor.retryNow;
+          yield* Deferred.await(connectedAttempt);
+          expect(yield* Ref.get(connectCalls)).toBe(1);
+
+          // A mixed entry with a direct route must not pause when the bridge host is unavailable.
+          const mixedAttempt = yield* Deferred.make<void>();
+          const mixedDriver = ConnectionDriver.ConnectionDriver.of({
+            connect: () =>
+              Deferred.succeed(mixedAttempt, undefined).pipe(Effect.andThen(Effect.never)),
+            preflight: () => Effect.succeed("unchecked"),
+            checkHost: () => Effect.succeed("unchecked"),
+          });
+          const directTarget = new BearerConnectionTarget({
+            environmentId: TARGET_ENV_ID,
+            label: "Host B",
+            connectionId: "direct-b",
+          });
+          const mixedEntry: ConnectionCatalogEntry = {
+            target: bridgedTarget,
+            profile: Option.some(bridgedProfile),
+            alternateRoutes: [
+              {
+                target: directTarget,
+                profile: Option.some(
+                  new BearerConnectionProfile({
+                    connectionId: "direct-b",
+                    environmentId: TARGET_ENV_ID,
+                    label: "Host B",
+                    httpBaseUrl: "https://host-b.example.test",
+                    wsBaseUrl: "wss://host-b.example.test",
+                  }),
+                ),
+              },
+            ],
+            enabled: true,
+          };
+          yield* EnvironmentSupervisor.make(mixedEntry, {
+            initiallyDesired: true,
+            bridgeHostStatus: () => Effect.succeed("unavailable"),
+          }).pipe(
+            Effect.provideService(ConnectionDriver.ConnectionDriver, mixedDriver),
+            Effect.provideService(Connectivity.Connectivity, connectivity),
+            Effect.provideService(ConnectionWakeups.ConnectionWakeups, wakeups),
+          );
+          yield* Deferred.await(mixedAttempt);
+        }),
+      ),
+  );
 });
