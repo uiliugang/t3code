@@ -4,6 +4,7 @@ import {
   type ProviderInstanceId,
   TextGenerationError,
 } from "@t3tools/contracts";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -132,7 +133,9 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
     ...(options.requiresInstallationWhileRunning && { requiresInstallationWhileRunning: true }),
     ...(options.retired === undefined ? {} : { retired: options.retired }),
     // Once loaded, the adapter is authoritative: it can learn capabilities from the live runtime.
-    getCapabilities: Effect.fn("ProviderAdapter.lazyGetCapabilities")(function* () {
+    getCapabilities: Effect.fn("ProviderAdapter.lazyGetCapabilities", {
+      attributes: routineSpan,
+    })(function* () {
       if (loaded !== undefined) return yield* loaded.getCapabilities();
       if (options.getCapabilities !== undefined) return yield* options.getCapabilities();
       const adapter = yield* Cache.get(cache, "adapter").pipe(

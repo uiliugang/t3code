@@ -2005,3 +2005,65 @@ effectIt.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+effectIt.effect(
+  "honors agent recovery backoff while sessions stay open and shares empty hasAgentServerForThreads results",
+  () => {
+    const activeThread = ThreadId.make("active-session-thread");
+    let lsofRuns = 0;
+    const layer = layerScanner().pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          layerNoProc,
+          Layer.succeed(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              Effect.sync(() => {
+                if (input.command === "lsof") lsofRuns += 1;
+                return processOutput("");
+              }),
+          }),
+          Layer.succeed(HostProcess.Platform, "darwin"),
+          Layer.succeed(HostProcess.Environment, {}),
+          FetchHttpClient.layer,
+        ),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      const scanner = yield* PortScanner.PortDiscovery;
+      const releaseFirst = scanner.trackAgent();
+
+      // Startup recovery scan runs once, then backs off even while the provider session stays open.
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toEqual([]);
+      expect(lsofRuns).toBe(1);
+
+      const releaseSecond = scanner.trackAgent();
+      yield* TestClock.adjust(Duration.seconds(59));
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toEqual([]);
+      expect(lsofRuns).toBe(1);
+
+      // Once the backoff window expires, a fresh empty hasAgentServerForThreads check satisfies the window.
+      yield* TestClock.adjust(Duration.seconds(1));
+      expect(yield* scanner.hasAgentServerForThreads(new Set([activeThread]))).toBe(false);
+      expect(lsofRuns).toBe(2);
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toEqual([]);
+      expect(lsofRuns).toBe(2);
+
+      // Explicit refresh and session exit still trigger immediate fresh scans.
+      expect(yield* scanner.scan([], { refreshAgents: true, includeTerminals: false })).toEqual([]);
+      expect(lsofRuns).toBe(3);
+      releaseSecond();
+      expect(
+        yield* scanner.scan([], { refreshAgents: "backoff", includeTerminals: false }),
+      ).toEqual([]);
+      expect(lsofRuns).toBe(4);
+      releaseFirst();
+    }).pipe(Effect.provide(layer));
+  },
+);

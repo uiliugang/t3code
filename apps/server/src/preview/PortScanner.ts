@@ -1082,22 +1082,29 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     return withoutLsof ?? emptyUnixScanResult();
   });
 
+  const hasPendingAgentScan = () => requestedAgentScan !== completedAgentScan;
+
+  const hasKnownAgentListener = Ref.get(agentThreadsRef).pipe(
+    Effect.map((threads) => [...threads.values()].some((listener) => listener !== null)),
+  );
+
   // A server an agent started can outlive the agent, so listeners are read while the last scan
   // still found one or an agent is running / has since finished.
   const hasPossibleAgents = Effect.gen(function* () {
-    if (runningAgents > 0 || requestedAgentScan !== completedAgentScan) return true;
-    return [...(yield* Ref.get(agentThreadsRef)).values()].some((listener) => listener !== null);
+    if (runningAgents > 0 || hasPendingAgentScan()) return true;
+    return yield* hasKnownAgentListener;
   });
 
   // Routine polling helpers share operation/probe spans instead of tracing every tick.
   const scanUnlocked = Effect.fnUntraced(function* (
     configuredUrls: ReadonlyArray<string>,
     includeTerminals = true,
+    scanAgentsOverride?: boolean,
   ) {
     if (!listenerDiscovery) return yield* probeWebServers([], configuredUrls);
     const state = yield* Ref.get(stateRef);
     const terminalOwners = terminalOwnersOf(state);
-    const agentsPossible = yield* hasPossibleAgents;
+    const agentsPossible = scanAgentsOverride ?? (yield* hasPossibleAgents);
     if (
       (!includeTerminals || terminalOwners.size === 0) &&
       configuredUrls.length === 0 &&
@@ -1190,8 +1197,14 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
                 // Re-read ownership even while retained: a PID reused between polls must not pin a session.
                 yield* clearOwnerCaches;
                 const request = requestedAgentScan;
+                let scanCompleted = false;
                 const resolveOwners = (pids: ReadonlyArray<number>) =>
-                  withAgentOwners(terminalOwners, pids, request);
+                  withAgentOwners(terminalOwners, pids, request).pipe(
+                    Effect.tap(() => {
+                      scanCompleted = true;
+                      return Effect.void;
+                    }),
+                  );
                 // Inspect per-PID owners before presentation port deduplication so two listeners sharing
                 // a port (e.g. IPv4 vs IPv6 or an unowned sibling) never mask a live agent server.
                 const { owners } = yield* scanUnixListeners(resolveOwners);
@@ -1199,6 +1212,18 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
                 for (const owner of owners.values()) {
                   if (owner.terminal === null && owner.agent != null) {
                     liveThreads.add(owner.agent.threadId);
+                  }
+                }
+                if (liveThreads.size > 0) {
+                  resetAgentRecoveryBackoff();
+                } else if (scanCompleted && !hasPendingAgentScan()) {
+                  const completedAtMs = yield* Clock.currentTimeMillis;
+                  if (nextAgentRecoveryAtMs <= completedAtMs) {
+                    nextAgentRecoveryAtMs = completedAtMs + agentRecoveryIntervalMs;
+                    agentRecoveryIntervalMs = Math.min(
+                      AGENT_RECOVERY_MAX_INTERVAL_MS,
+                      agentRecoveryIntervalMs * 2,
+                    );
                   }
                 }
                 return liveThreads;
@@ -1242,22 +1267,29 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
     scanSemaphore.withPermits(1)(
       Effect.gen(function* () {
         const nowMs = yield* Clock.currentTimeMillis;
-        const alreadyPossible = yield* hasPossibleAgents;
+        const backoffOnly = options?.refreshAgents === "backoff";
+        // Periodic recovery sweeps (`backoff`) should still back off while open sessions have no
+        // discovered listeners; active retirement and idle-session checks force fresh scans.
+        const alreadyPossible = backoffOnly
+          ? hasPendingAgentScan() || (yield* hasKnownAgentListener)
+          : yield* hasPossibleAgents;
         let forcedRecovery = false;
         if (options?.refreshAgents === true) {
           requestedAgentScan += 1;
           resetAgentRecoveryBackoff();
-        } else if (
-          options?.refreshAgents === "backoff" &&
-          !alreadyPossible &&
-          nowMs >= nextAgentRecoveryAtMs
-        ) {
+        } else if (backoffOnly && !alreadyPossible && nowMs >= nextAgentRecoveryAtMs) {
           requestedAgentScan += 1;
           forcedRecovery = true;
         }
         const scannedAgents = alreadyPossible || options?.refreshAgents === true || forcedRecovery;
-        const snapshot = yield* scanUnlocked(configuredUrls, options?.includeTerminals !== false);
-        const stillPossible = yield* hasPossibleAgents;
+        const snapshot = yield* scanUnlocked(
+          configuredUrls,
+          options?.includeTerminals !== false,
+          backoffOnly ? scannedAgents : undefined,
+        );
+        const stillPossible = backoffOnly
+          ? hasPendingAgentScan() || (yield* hasKnownAgentListener)
+          : yield* hasPossibleAgents;
         if (stillPossible) {
           resetAgentRecoveryBackoff();
         } else if (forcedRecovery) {
@@ -1462,7 +1494,6 @@ export const make = Effect.fn("PortDiscovery.make")(function* (stateDir: string)
   const trackAgent: PortDiscovery["Service"]["trackAgent"] = () => {
     runningAgents += 1;
     resetPollDelay();
-    resetAgentRecoveryBackoff();
     let released = false;
     return () => {
       if (released) return;

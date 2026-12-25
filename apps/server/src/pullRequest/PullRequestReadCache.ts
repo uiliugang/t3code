@@ -79,6 +79,7 @@ export class PullRequestReadCache extends Context.Service<
       scopes?: ReadonlyArray<string>,
     ) => Effect.Effect<string, ReadError>;
     readonly invalidate: (scope: string) => Effect.Effect<void>;
+    readonly invalidateMany: (scopes: ReadonlyArray<string>) => Effect.Effect<void>;
   }
 >()("t3/pullRequest/PullRequestReadCache") {}
 
@@ -143,6 +144,39 @@ export const make = Effect.gen(function* () {
     }),
     { capacity: CONCURRENT_READS, timeToLive: () => Duration.zero },
   );
+  const invalidateScopes = (scopes: ReadonlyArray<string>) => {
+    const uniqueScopes = [...new Set(scopes)];
+    if (uniqueScopes.length === 0) return Effect.void;
+    const affectedStripes = [...new Set(uniqueScopes.map(stripeOf))].toSorted(
+      (left, right) => left - right,
+    );
+    return Effect.gen(function* () {
+      const now = clock.currentTimeMillisUnsafe();
+      const current = yield* Cache.get(revisions, undefined);
+      const next = Object.fromEntries(
+        Object.entries(current).filter(([, value]) => value.expiresAt > now),
+      );
+      for (const scope of uniqueScopes) {
+        next[scope] = { revision: yield* random.uuidV4(), expiresAt: now + 60_000 };
+      }
+      const encoded = yield* Schema.encodeEffect(revisionCodec)(next);
+      yield* backing.set("revisions", encoded);
+      yield* Cache.set(revisions, undefined, next);
+    }).pipe(
+      Effect.catch(() => {
+        enabled = false;
+        return Effect.logWarning("PR cache disabled after clearing failed");
+      }),
+      Effect.uninterruptible,
+      revisionWrites.withPermits(1),
+      (effect) =>
+        affectedStripes.reduceRight(
+          (inner, stripe) => stripes[stripe]!.withPermits(CONCURRENT_READS)(inner),
+          effect,
+        ),
+      detachStackFrame,
+    );
+  };
   // A cache entry keeps the fiber that filled it, whose lazy stack frames would keep the caller's
   // data (e.g. a whole sync sweep) alive until eviction.
   return PullRequestReadCache.of({
@@ -178,27 +212,8 @@ export const make = Effect.gen(function* () {
         lock.withPermits(1),
       );
     }, detachStackFrame),
-    invalidate: Effect.fn("PullRequestReadCache.invalidate")(
-      function* (scope) {
-        const now = clock.currentTimeMillisUnsafe();
-        const current = yield* Cache.get(revisions, undefined);
-        const next = Object.fromEntries(
-          Object.entries(current).filter(([, value]) => value.expiresAt > now),
-        );
-        next[scope] = { revision: yield* random.uuidV4(), expiresAt: now + 60_000 };
-        const encoded = yield* Schema.encodeEffect(revisionCodec)(next);
-        yield* backing.set("revisions", encoded);
-        yield* Cache.set(revisions, undefined, next);
-      },
-      Effect.catch(() => {
-        enabled = false;
-        return Effect.logWarning("PR cache disabled after clearing failed");
-      }),
-      Effect.uninterruptible,
-      revisionWrites.withPermits(1),
-      (effect, scope) => stripes[stripeOf(scope)]!.withPermits(CONCURRENT_READS)(effect),
-      detachStackFrame,
-    ),
+    invalidate: Effect.fn("PullRequestReadCache.invalidate")((scope) => invalidateScopes([scope])),
+    invalidateMany: Effect.fn("PullRequestReadCache.invalidateMany")(invalidateScopes),
   });
 });
 
