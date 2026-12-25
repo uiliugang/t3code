@@ -1,5 +1,6 @@
 import "~/index.css";
 
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -9,7 +10,13 @@ import { createRef } from "react";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { act, render } from "../../test/render";
-import { dropThreadContext, threadContextDropTargetProps } from "./chat/threadContextDrag";
+import {
+  dropThreadContext,
+  endThreadContextDrag,
+  moveThreadContextDrag,
+  threadContextDropTargetProps,
+} from "./chat/threadContextDrag";
+import { ClosedRightPanelThreadDropZone } from "./preview/PreviewPanelShell";
 import {
   RightPanelTabs,
   type RightPanelTabsHandle,
@@ -732,5 +739,74 @@ describe("tab status dots and attention quick jump", () => {
       disabled: true,
     });
     expect(onSwapWithMainView).not.toHaveBeenCalled();
+  });
+
+  it("renders a peer thread's isolated diff tab with its thread title and privacy marker", async () => {
+    const peerDiffSurface: RightPanelSurface = {
+      id: "diff:environment-remote%3Apeer-1",
+      kind: "diff",
+      sourceThreadRef: scopeThreadRef(
+        EnvironmentId.make("environment-remote"),
+        ThreadId.make("peer-1"),
+      ),
+    };
+    const element = panel(peerDiffSurface, [DIFF_SURFACE, peerDiffSurface]);
+    await using screen = await render(
+      <RightPanelTabs {...(element.props as RightPanelTabsProps)}>{null}</RightPanelTabs>,
+    );
+
+    const peerDiffTab = screen.getByRole("tab", { name: `Diff · ${REMOTE_PEER_TITLE}` });
+    await expect.element(peerDiffTab).toBeVisible();
+    expect(peerDiffTab.element().querySelector('[data-privacy="title"]')).not.toBeNull();
+  });
+
+  it("shows the closed-panel right-edge drop zone only while dragging a thread and opens on drop", async () => {
+    const onDrop = vi.fn();
+    await using screen = await render(
+      <div className="relative h-64 w-96">
+        <ClosedRightPanelThreadDropZone
+          enabled
+          environmentId={EnvironmentId.make("environment-a")}
+          targetKey="closed-right-panel:main"
+          onDrop={onDrop}
+        />
+      </div>,
+    );
+
+    await expect
+      .element(screen.getByTestId("closed-right-panel-drop-zone"))
+      .not.toBeInTheDocument();
+
+    const dropped = [
+      {
+        environmentId: EnvironmentId.make("environment-remote"),
+        threadId: ThreadId.make("peer-1"),
+      },
+    ];
+    try {
+      await act(async () => {
+        moveThreadContextDrag({ x: 10, y: 10 }, { title: REMOTE_PEER_TITLE, count: 1 });
+      });
+
+      const zone = screen.getByTestId("closed-right-panel-drop-zone");
+      await expect.element(zone).toBeVisible();
+      const rect = zone.element().getBoundingClientRect();
+      const point = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+
+      await act(async () => {
+        moveThreadContextDrag(point, { title: REMOTE_PEER_TITLE, count: 1 });
+      });
+      expect(zone.element().getAttribute("data-thread-context-over")).toBe("true");
+
+      await act(async () => {
+        expect(dropThreadContext(point, dropped)).toBe(true);
+      });
+      expect(onDrop).toHaveBeenCalledTimes(1);
+      expect(onDrop).toHaveBeenCalledWith(dropped);
+    } finally {
+      await act(async () => {
+        endThreadContextDrag();
+      });
+    }
   });
 });

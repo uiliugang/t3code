@@ -135,7 +135,15 @@ export function RightPanelSurfaceContent(props: {
     scopedThreadKey(surface.sourceThreadRef) !== scopedThreadKey(threadRef)
       ? surface.sourceThreadRef
       : null;
-  const externalFileSourceShell = useQuietThreadShell(externalFileSourceRef);
+  const externalDiffSourceRef =
+    surface?.kind === "diff" &&
+    surface.sourceThreadRef !== undefined &&
+    scopedThreadKey(surface.sourceThreadRef) !== scopedThreadKey(threadRef)
+      ? surface.sourceThreadRef
+      : null;
+  const externalSourceShell = useQuietThreadShell(externalFileSourceRef ?? externalDiffSourceRef);
+  const externalFileSourceShell = externalFileSourceRef ? externalSourceShell : null;
+  const externalDiffSourceShell = externalDiffSourceRef ? externalSourceShell : null;
   const projects = useProjects();
   const serverConfigs = useServerConfigs();
   const t = useUiTranslation();
@@ -162,17 +170,37 @@ export function RightPanelSurfaceContent(props: {
           surface={surface}
         />
       );
-    case "diff":
+    case "diff": {
+      const diffThreadRef = externalDiffSourceRef ?? props.serverThreadRef;
+      const diffComposerDraftTarget = externalDiffSourceRef ?? props.composerDraftTarget;
+      const diffWorkspaceRevision = externalDiffSourceRef
+        ? (externalDiffSourceShell?.updatedAt ?? externalDiffSourceShell?.workspace?.id ?? null)
+        : props.workspaceRevision;
       return (
         <DiffPanel
-          key={scopedThreadKey(threadRef)}
+          key={scopedThreadKey(externalDiffSourceRef ?? threadRef)}
           mode="embedded"
-          threadRef={props.serverThreadRef}
-          composerDraftTarget={props.composerDraftTarget}
-          workspaceMutationId={props.workspaceRevision}
+          threadRef={diffThreadRef}
+          composerDraftTarget={diffComposerDraftTarget}
+          workspaceMutationId={diffWorkspaceRevision}
+          onOpenFile={
+            externalDiffSourceRef
+              ? (workspaceFilePath) =>
+                  useRightPanelStore
+                    .getState()
+                    .openFile(
+                      threadRef,
+                      workspaceFilePath,
+                      undefined,
+                      "kept",
+                      externalDiffSourceRef,
+                    )
+              : undefined
+          }
           visible={visible}
         />
       );
+    }
     case "pull-request": {
       const pullRequest = props.pullRequest;
       if (!pullRequest.capabilityKnown) return <PullRequestDetailGhost />;

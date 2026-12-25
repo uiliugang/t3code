@@ -527,6 +527,7 @@ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
+import { ClosedRightPanelThreadDropZone } from "./preview/PreviewPanelShell";
 import type { ThreadContextDropRef } from "./chat/threadContextDrop.logic";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
@@ -1568,7 +1569,9 @@ export default function ChatView(props: ChatViewProps) {
     ? (rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId) ??
       null)
     : null;
-  const diffOpen = activeRightPanelSurface?.kind === "diff";
+  const diffOpen =
+    activeRightPanelSurface?.kind === "diff" &&
+    activeRightPanelSurface.sourceThreadRef === undefined;
   const activePreviewState = useThreadPreviewState(activeThreadRef);
   const activePreviewServerEpoch = activePreviewState.serverEpoch;
   const resolvePreviewRuntimeTabId = activeThreadRef
@@ -5634,6 +5637,15 @@ export default function ChatView(props: ChatViewProps) {
           <RightPanelTerminalReconciler threadRef={activeThreadRef} />
         ) : null}
       </div>
+
+      {!embedded && !botPage && !poppedOut && activeThreadRef && !shouldUsePlanSidebarSheet ? (
+        <ClosedRightPanelThreadDropZone
+          enabled={!rightPanelOpen}
+          environmentId={activeThreadRef.environmentId}
+          targetKey={`closed-right-panel:${activeThreadKey}`}
+          onDrop={openDroppedThreadsInRightPanelStable}
+        />
+      ) : null}
 
       {rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel

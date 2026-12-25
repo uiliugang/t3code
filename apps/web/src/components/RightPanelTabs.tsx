@@ -1264,12 +1264,20 @@ function RightPanelTab(
       ? environmentThreadShells.quietThreadShellAtom(
           scopeThreadRef(threadEnvironmentId, surface.threadId),
         )
-      : NO_THREAD_SHELL;
+      : surface.kind === "diff" && surface.sourceThreadRef !== undefined
+        ? environmentThreadShells.quietThreadShellAtom(surface.sourceThreadRef)
+        : NO_THREAD_SHELL;
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
-  const title = sideChatTitle ?? props.title;
+  const title =
+    surface.kind === "diff" && surface.sourceThreadRef !== undefined
+      ? sideChatTitle
+        ? `${props.title} · ${sideChatTitle}`
+        : props.title
+      : (sideChatTitle ?? props.title);
   const tabStatusLabel = props.status === null ? null : messages(props.status.label);
   const privacySensitiveTabTitle =
     surface.kind === "thread" ||
+    (surface.kind === "diff" && surface.sourceThreadRef !== undefined) ||
     surface.kind === "linked-thread" ||
     surface.kind === "workflow-run" ||
     surface.kind === "pull-request" ||

@@ -79,7 +79,12 @@ export type RightPanelSurface =
       activeTerminalId: string;
       splitDirection?: "horizontal" | "vertical";
     }
-  | { id: "diff"; kind: "diff" }
+  | {
+      id: "diff" | `diff:${string}`;
+      kind: "diff";
+      /** Originating peer thread when opened from a peer thread outside the panel host. */
+      sourceThreadRef?: ScopedThreadRef;
+    }
   | {
       id: "files";
       kind: "files";
@@ -316,6 +321,7 @@ interface RightPanelStoreState {
   ) => void;
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string, fallback: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
+  openThreadDiff: (ref: ScopedThreadRef, sourceThreadRef: ScopedThreadRef) => void;
   openFile: (
     ref: ScopedThreadRef,
     relativePath: string,
@@ -490,6 +496,19 @@ function normalizeWorkspaceFilePath(requestedPath: string): string {
     ? requestedPath
     : requestedPath.replace(/\/+$/, "") || requestedPath;
 }
+
+const diffSurfaceId = (sourceThreadRef?: ScopedThreadRef): "diff" | `diff:${string}` =>
+  sourceThreadRef === undefined
+    ? "diff"
+    : `diff:${encodeURIComponent(scopedThreadKey(sourceThreadRef))}`;
+
+const diffSurface = (
+  sourceThreadRef?: ScopedThreadRef,
+): Extract<RightPanelSurface, { kind: "diff" }> => ({
+  id: diffSurfaceId(sourceThreadRef),
+  kind: "diff",
+  ...(sourceThreadRef === undefined ? {} : { sourceThreadRef }),
+});
 
 const fileSurfaceId = (relativePath: string, sourceThreadRef?: ScopedThreadRef): `file:${string}` =>
   sourceThreadRef === undefined
@@ -1112,6 +1131,20 @@ export function isUnscopedLinearSurface(surface: RightPanelSurface): boolean {
   return isUnscopedLinearIssue(tracker, surface.url);
 }
 
+function decodePersistedSourceThreadRef(raw: unknown): ScopedThreadRef | undefined {
+  if (raw === undefined || typeof raw !== "object" || raw === null) return undefined;
+  const record = raw as Record<string, unknown>;
+  if (
+    typeof record.environmentId !== "string" ||
+    typeof record.threadId !== "string" ||
+    record.environmentId.length === 0 ||
+    record.threadId.length === 0
+  ) {
+    return undefined;
+  }
+  return scopeThreadRef(EnvironmentId.make(record.environmentId), ThreadId.make(record.threadId));
+}
+
 export function migratePersistedRightPanelState(persistedState: unknown): {
   byThreadKey: Record<string, ThreadRightPanelState>;
   threadPanelVisibilityByThreadKey: Record<string, ThreadPanelVisibility>;
@@ -1181,24 +1214,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                           : 0;
                       const { tabMode, sourceThreadRef: rawSourceThreadRef, ...rest } = surface;
                       const decodedSourceThreadRef =
-                        rawSourceThreadRef !== undefined &&
-                        typeof rawSourceThreadRef === "object" &&
-                        rawSourceThreadRef !== null &&
-                        typeof (rawSourceThreadRef as Record<string, unknown>).environmentId ===
-                          "string" &&
-                        typeof (rawSourceThreadRef as Record<string, unknown>).threadId ===
-                          "string" &&
-                        (rawSourceThreadRef as Record<string, string>).environmentId!.length > 0 &&
-                        (rawSourceThreadRef as Record<string, string>).threadId!.length > 0
-                          ? scopeThreadRef(
-                              EnvironmentId.make(
-                                (rawSourceThreadRef as Record<string, string>).environmentId!,
-                              ),
-                              ThreadId.make(
-                                (rawSourceThreadRef as Record<string, string>).threadId!,
-                              ),
-                            )
-                          : undefined;
+                        decodePersistedSourceThreadRef(rawSourceThreadRef);
                       return [
                         {
                           ...rest,
@@ -1215,6 +1231,16 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                             : {}),
                         },
                       ];
+                    }
+                    if (surface.kind === "diff") {
+                      if (surface.id === "diff") return [{ id: "diff", kind: "diff" }];
+                      const decodedSourceThreadRef = decodePersistedSourceThreadRef(
+                        (surface as { sourceThreadRef?: unknown }).sourceThreadRef,
+                      );
+                      if (decodedSourceThreadRef === undefined) return [];
+                      const rebuilt = diffSurface(decodedSourceThreadRef);
+                      if (rebuilt.id !== surface.id) renamedSurfaceIds.set(surface.id, rebuilt.id);
+                      return [rebuilt];
                     }
                     if (surface.kind === "pull-request") {
                       if (
@@ -1651,6 +1677,18 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return upsertSurface({ ...current, surfaces: withoutPlaceholder }, surface);
           }),
         ),
+      openThreadDiff: (ref, sourceThreadRef) =>
+        set((state) => {
+          const hostRef = rightPanelHostRef(ref);
+          const externalRef =
+            scopedThreadKey(sourceThreadRef) === scopedThreadKey(hostRef)
+              ? undefined
+              : sourceThreadRef;
+          return userAction(state, scopedThreadKey(ref), (current) => {
+            const next = upsertSurface(current, diffSurface(externalRef));
+            return sameThreadPanelState(current, next) ? current : next;
+          });
+        }),
       openPullRequest: (ref, target) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {

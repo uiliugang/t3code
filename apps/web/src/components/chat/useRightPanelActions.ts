@@ -145,7 +145,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     )?.id;
     // Without a Git diff, only a retained tool-call diff still has something to show.
     const retainsToolCallDiff =
-      surfaces.some((surface) => surface.kind === "diff") &&
+      surfaces.some(
+        (surface) => surface.kind === "diff" && surface.sourceThreadRef === undefined,
+      ) &&
       selectThreadDiffPanelSelection(diffStore, activeThreadRef, resolvedRepoId).kind ===
         "tool-call";
     if (!diffAvailable && !diffOpen && !retainsToolCallDiff) return false;
@@ -311,7 +313,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
           : { area: "panel" },
       );
     }
-    if (surface.kind === "diff" && !diffOpen) {
+    if (surface.kind === "diff" && surface.sourceThreadRef === undefined && !diffOpen) {
       onDiffPanelOpen?.();
     }
   };

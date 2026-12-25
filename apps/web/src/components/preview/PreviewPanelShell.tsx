@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
+import { PanelRightIcon } from "lucide-react";
 import {
   type CSSProperties,
   type FocusEvent,
@@ -16,7 +17,11 @@ import {
 import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth";
 import { canReturnFocusTo, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { cn } from "~/lib/utils";
-import { threadContextDropTargetProps, useThreadContextDrop } from "../chat/threadContextDrag";
+import {
+  threadContextDropTargetProps,
+  useThreadContextDragGhost,
+  useThreadContextDrop,
+} from "../chat/threadContextDrag";
 import type { ThreadContextDropRef } from "../chat/threadContextDrop.logic";
 
 import { RightPanelResizeHandle } from "./RightPanelResizeHandle";
@@ -303,5 +308,59 @@ function PreviewPanelShellFrame(
         </div>
       </div>
     </div>
+  );
+}
+
+function ClosedRightPanelThreadDropZoneTarget(props: {
+  readonly environmentId: EnvironmentId;
+  readonly targetKey: string;
+  readonly onDrop: (refs: ReadonlyArray<ThreadContextDropRef>) => void;
+}) {
+  const gt = useGT();
+  const zoneRef = useRef<HTMLDivElement | null>(null);
+
+  useThreadContextDrop(zoneRef, props.environmentId, props.targetKey, (refs, isActive) => {
+    if (!isActive()) return;
+    props.onDrop(refs);
+  });
+
+  return (
+    <div
+      ref={zoneRef}
+      {...threadContextDropTargetProps()}
+      data-testid="closed-right-panel-drop-zone"
+      aria-hidden
+      className="group pointer-events-auto absolute top-11 right-0 bottom-0 z-50 flex w-32 p-3"
+    >
+      <div className="relative flex size-full flex-col items-center justify-center gap-2 overflow-hidden rounded-xl border border-dashed border-border bg-background/95 px-3 text-center text-muted-foreground shadow-sm transition-colors group-data-[thread-context-over=true]:border-solid group-data-[thread-context-over=true]:border-primary group-data-[thread-context-over=true]:text-primary">
+        <span
+          aria-hidden
+          className="pointer-events-none absolute inset-0 bg-primary/10 opacity-0 transition-opacity group-data-[thread-context-over=true]:opacity-100"
+        />
+        <PanelRightIcon className="relative size-4 shrink-0" />
+        <span className="relative text-xs leading-tight font-medium">{gt`Drop to split`}</span>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Right-edge drop strip that appears only while a sidebar thread is dragged and the inline right
+ * panel is closed, letting users drop a thread to open it side-by-side in one gesture.
+ */
+export function ClosedRightPanelThreadDropZone(props: {
+  readonly enabled: boolean;
+  readonly environmentId: EnvironmentId;
+  readonly targetKey: string;
+  readonly onDrop: (refs: ReadonlyArray<ThreadContextDropRef>) => void;
+}) {
+  const dragGhost = useThreadContextDragGhost();
+  if (!props.enabled || dragGhost === null) return null;
+  return (
+    <ClosedRightPanelThreadDropZoneTarget
+      environmentId={props.environmentId}
+      targetKey={props.targetKey}
+      onDrop={props.onDrop}
+    />
   );
 }

@@ -1397,4 +1397,49 @@ describe("rightPanelStore", () => {
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
     ).toEqual([]);
   });
+
+  it("opens isolated diff tabs for peer threads, reuses host diff for self, and migrates persisted peer diffs", () => {
+    const store = useRightPanelStore.getState();
+    const remotePeerRef = scopeThreadRef(EnvironmentId.make("env-remote"), ThreadId.make("peer-1"));
+
+    store.openThreadDiff(refA, refA);
+    store.openThreadDiff(refA, remotePeerRef);
+
+    const surfaces = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces;
+    expect(surfaces).toHaveLength(2);
+    expect(surfaces[0]).toEqual({ id: "diff", kind: "diff" });
+    expect(surfaces[1]).toMatchObject({
+      kind: "diff",
+      sourceThreadRef: remotePeerRef,
+    });
+    expect(surfaces[1]?.id).not.toBe("diff");
+
+    // Reopening the active peer diff keeps the exact same state object.
+    const beforeReopen = useRightPanelStore.getState().byThreadKey[scopedThreadKey(refA)];
+    store.openThreadDiff(refA, remotePeerRef);
+    expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(refA)]).toBe(beforeReopen);
+
+    // Persisted peer diffs round-trip cleanly while malformed non-host diff tabs are dropped.
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        [scopedThreadKey(refA)]: {
+          isOpen: true,
+          activeSurfaceId: surfaces[1]!.id,
+          surfaces: [
+            { id: "diff", kind: "diff" },
+            surfaces[1],
+            { id: "diff:corrupt", kind: "diff" },
+          ],
+        },
+      },
+    });
+    expect(migrated.byThreadKey[scopedThreadKey(refA)]?.surfaces).toEqual([
+      { id: "diff", kind: "diff" },
+      surfaces[1],
+    ]);
+    expect(migrated.byThreadKey[scopedThreadKey(refA)]?.activeSurfaceId).toBe(surfaces[1]!.id);
+  });
 });

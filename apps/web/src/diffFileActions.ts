@@ -15,6 +15,8 @@ interface OpenDiffFilePrimaryActionInput {
   readonly filePath: string;
   readonly activeCwd: string | undefined;
   readonly repositoryRoot?: string | undefined;
+  /** Overrides default right-panel opening when this diff belongs to a peer thread hosted on another thread's panel. */
+  readonly onOpenFile?: ((workspaceFilePath: string) => void) | undefined;
   /** Opens a path as written: a diff names files, so `report.txt:12` is not a line link. */
   readonly openInEditor: (targetPath: string, options: { readonly exactPath: true }) => void;
 }
@@ -107,6 +109,7 @@ export function openDiffFilePrimaryAction({
   filePath,
   activeCwd,
   repositoryRoot,
+  onOpenFile,
   openInEditor,
 }: OpenDiffFilePrimaryActionInput): void {
   const workspaceFilePath = resolveDiffPathForWorkspace({
@@ -117,7 +120,12 @@ export function openDiffFilePrimaryAction({
   if (!workspaceFilePath) return;
 
   if (threadRef) {
-    useRightPanelStore.getState().openFile(threadRef, projectPanelPath(workspaceFilePath));
+    const panelPath = projectPanelPath(workspaceFilePath);
+    if (onOpenFile) {
+      onOpenFile(panelPath);
+      return;
+    }
+    useRightPanelStore.getState().openFile(threadRef, panelPath);
     return;
   }
 

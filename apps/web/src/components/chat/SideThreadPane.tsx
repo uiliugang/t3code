@@ -26,6 +26,8 @@ import {
   ArrowLeftIcon,
   ArrowLeftRightIcon,
   ArrowUpRightIcon,
+  FileDiffIcon,
+  GitBranchIcon,
   GitForkIcon,
   LockKeyholeIcon,
   MessageSquareIcon,
@@ -56,11 +58,13 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import {
+  useProjects,
   useQuietThreadProjection,
   useQuietThreadShell,
   waitForThreadShell,
 } from "../../state/entities";
-import { useEnvironmentProviders } from "../../state/environments";
+import { useEnvironment, useEnvironmentProviders } from "../../state/environments";
+import { isSensitiveBranchName } from "../../privacy/privacyMode";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
@@ -91,9 +95,11 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export function SubagentPaneHeader(props: {
   readonly title: string;
+  readonly meta?: ReactNode;
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
   readonly onBackToSubagents?: (() => void) | undefined;
+  readonly onOpenDiff?: (() => void) | undefined;
   readonly onSwapWithMainView?: (() => void) | undefined;
   readonly onOpenInMainView?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
@@ -118,14 +124,33 @@ export function SubagentPaneHeader(props: {
         />
       ) : null}
       {props.leading}
-      <h2
-        data-privacy="title"
-        className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
-        dir={textDirection(props.title)}
-      >
-        {props.title}
-      </h2>
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <h2
+          data-privacy="title"
+          className="min-w-0 shrink truncate text-xs font-medium text-foreground"
+          dir={textDirection(props.title)}
+        >
+          {props.title}
+        </h2>
+        {props.meta}
+      </div>
       {props.trailing}
+      {props.onOpenDiff ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              variant="ghost-muted"
+              size="icon-xs"
+              aria-label={gt`Open diff`}
+              onClick={props.onOpenDiff}
+            >
+              <FileDiffIcon />
+            </Button>
+          }
+          label={gt`Open diff`}
+          side="bottom"
+        />
+      ) : null}
       {props.onSwapWithMainView ? (
         <SharedTooltipTrigger
           render={
@@ -241,12 +266,28 @@ export default function SideThreadPane(props: {
     unlistedDetail.error,
   );
   const projection = useQuietThreadProjection(threadRef)?.projection;
+  const projects = useProjects();
   const providers = useEnvironmentProviders().get(threadEnvironmentId);
   const thread = shell ?? projection?.thread ?? null;
   // `EnvironmentThreadShell` omits `creationSource`; read the underlying wire shell or projection thread.
   const threadMeta = shell?.source ?? projection?.thread ?? null;
   const ownerParentId = thread?.lineage.parentThreadId ?? null;
   const sameEnvironmentAsParent = threadEnvironmentId === parentRef.environmentId;
+  const peerEnvironment = useEnvironment(sameEnvironmentAsParent ? null : threadEnvironmentId);
+  const peerProject =
+    thread === null
+      ? null
+      : (projects.find(
+          (entry) => entry.environmentId === threadEnvironmentId && entry.id === thread.projectId,
+        ) ?? null);
+  const peerBranch = thread?.branch?.trim() ? thread.branch.trim() : null;
+  const peerCanOpenDiff =
+    thread !== null &&
+    thread.deletedAt == null &&
+    !poppedOut &&
+    (peerProject !== null ||
+      thread.worktreePath != null ||
+      (thread.workspace?.resources.length ?? 0) > 0);
   const ownerParentRef =
     ownerParentId !== null && ownerParentId !== threadId
       ? scopeThreadRef(threadEnvironmentId, ownerParentId)
@@ -614,6 +655,76 @@ export default function SideThreadPane(props: {
       ) : isPeerThread ? (
         <SubagentPaneHeader
           title={peerTitle}
+          meta={
+            peerEnvironment?.label || peerProject?.title || peerBranch ? (
+              <SharedTooltipTrigger
+                side="bottom"
+                label={
+                  <span className="inline-flex items-center gap-1">
+                    {peerEnvironment?.label ? (
+                      <span data-privacy="project">{peerEnvironment.label}</span>
+                    ) : null}
+                    {peerEnvironment?.label && peerProject?.title ? (
+                      <span aria-hidden className="opacity-60">
+                        ·
+                      </span>
+                    ) : null}
+                    {peerProject?.title ? (
+                      <span data-privacy="project">{peerProject.title}</span>
+                    ) : null}
+                    {(peerEnvironment?.label || peerProject?.title) && peerBranch ? (
+                      <span aria-hidden className="opacity-60">
+                        ·
+                      </span>
+                    ) : null}
+                    {peerBranch ? (
+                      <span
+                        data-privacy={isSensitiveBranchName(peerBranch) ? "title" : undefined}
+                        className="font-mono"
+                      >
+                        {peerBranch}
+                      </span>
+                    ) : null}
+                  </span>
+                }
+                render={
+                  <span className="inline-flex min-w-0 shrink-[2] items-center gap-1 text-2xs text-muted-foreground">
+                    {peerEnvironment?.label ? (
+                      <span data-privacy="project" className="min-w-0 truncate">
+                        {peerEnvironment.label}
+                      </span>
+                    ) : null}
+                    {peerEnvironment?.label && peerProject?.title ? (
+                      <span aria-hidden className="shrink-0 opacity-50">
+                        ·
+                      </span>
+                    ) : null}
+                    {peerProject?.title ? (
+                      <span data-privacy="project" className="min-w-0 truncate">
+                        {peerProject.title}
+                      </span>
+                    ) : null}
+                    {peerBranch ? (
+                      <span className="inline-flex min-w-0 items-center gap-0.5 rounded bg-muted/60 px-1 py-0.5 font-mono text-2xs/none text-muted-foreground">
+                        <GitBranchIcon className="size-2.5 shrink-0 opacity-75" aria-hidden />
+                        <span
+                          data-privacy={isSensitiveBranchName(peerBranch) ? "title" : undefined}
+                          className="min-w-0 truncate"
+                        >
+                          {peerBranch}
+                        </span>
+                      </span>
+                    ) : null}
+                  </span>
+                }
+              />
+            ) : null
+          }
+          onOpenDiff={
+            peerCanOpenDiff
+              ? () => useRightPanelStore.getState().openThreadDiff(parentRef, threadRef)
+              : undefined
+          }
           onSwapWithMainView={
             thread !== null &&
             thread.deletedAt == null &&
