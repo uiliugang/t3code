@@ -98,6 +98,7 @@ export function resolveMarkdownMediaPreview(
           source: {
             ...common,
             uri,
+            webLink: true,
             actionsSource: {
               ...(reference ? { reference } : {}),
               uri,

@@ -20,6 +20,12 @@ export function isAbsolutePath(value: string): boolean {
   return value.startsWith("/") || isWindowsAbsolutePath(value);
 }
 
+// The server reads a leading `~/` (or `~\`) as the home directory, so a workspace entry inside a
+// folder literally named `~` is opened as `./~/...` and listed as `~/...`.
+export function projectPanelPath(path: string): string {
+  return path.startsWith("~/") || path.startsWith("~\\") ? `./${path}` : path;
+}
+
 export function fileRoutePathSegments(path: string): string[] {
   const segments = path.split("/").filter((segment) => segment.length > 0);
   return path.startsWith("/") ? ["", ...segments] : segments;

@@ -2084,7 +2084,6 @@
   "2da10feda785e931": "Not signed in",
   "2db0c95613f59c24": "App",
   "2dbbedc82a1e6f3b": "Voice transcription was cancelled.",
-  "2dbe79234d049223": "Opens the thread. Swipe left for un-settle and snooze actions.",
   "2dbf1c7e4745f022": "connections",
   "2dc9aa6d357cd5bd": "Remove queued message",
   "2dd1b3ac133792fd": ["Authenticated · ", ["detail"]],
@@ -2092,7 +2091,6 @@
   "2df76011417604dd": "This thread will continue in an empty folder. Its conversation stays here.",
   "2e07ac73a545eb58": "Selected environments use different values",
   "2e109cbe2e177777": "Quick question about the sidebar",
-  "2e185af8a72e4ed3": "Sends when the environment reconnects. Opens the task for editing. Swipe left to delete.",
   "2e1a4001acc58215": "Could not mute the thread",
   "2e27dde274c005b2": "No checks reported",
   "2e718509d180ba8f": "Capture workspace baseline",
@@ -2107,7 +2105,6 @@
     ]
   ],
   "2e7dc4607c528a79": "Retry. If it keeps failing, sign out of T3 Connect and sign in again.",
-  "2e7e31ce49484ffa": ["Opens the thread. Swipe left for ", ["actions"], "."],
   "2ea780ec428947a0": "No hidden actions.",
   "2ee673f4bfdda8d7": [
     [
@@ -2828,7 +2825,6 @@
   "3d124c4a3d626a86": "Active",
   "3d34e58fcc4397f3": "Row height",
   "3d3ddffccae74fce": "Offline",
-  "3d487b1b50bfa8ae": "Opens the thread. Swipe left to un-settle.",
   "3d4be11b053efa4a": ["Route ", ["position"], " of ", ["count"]],
   "3d544795d27b02ee": "Try copying again.",
   "3d57efc5e941cd4b": "Threads",
@@ -2944,7 +2940,6 @@
     ]
   ],
   "3f046b9e4db36b46": "Auto-approve edits, ask before other actions.",
-  "3f2c947ba5cd21d9": "Opens the thread. Swipe left to archive.",
   "3f2f592f75954336": "Relay Live Activity registration timed out.",
   "3f367090db4eda5f": [
     [
@@ -2964,7 +2959,6 @@
   "3f7a4f552eb9ee75": "Connected",
   "3f88500d7601f8a7": "This file requires a password.",
   "3f8d665962f5a2a4": "Not added",
-  "3f8eed427c97803b": "Opens the thread. Swipe left for wake and snooze actions.",
   "3f9292c8eec80d91": "final answers only",
   "3f9563182b529c14": "Could not sign DPoP proof.",
   "3fbece5efdbb9f6a": "Set the issuer only if it isn't the server itself, and the token endpoint only if it isn't on the issuer's address.",
@@ -4175,7 +4169,6 @@
   "5d50041794c781db": "Nested blockquote",
   "5d5780a305e11a0b": "Snapshot the preview page",
   "5d60948d3b2d959d": "Earbuds, headsets, and cars, including Android Auto, not listed here",
-  "5d62b7e79f946033": "Opens the thread. Swipe left to wake.",
   "5d74dca3617f2818": "on-device",
   "5d812e275b4725a8": [
     [
@@ -4302,7 +4295,6 @@
     ]
   ],
   "6121a350c9f27859": "Reconnect to merge.",
-  "612d4933262f05d8": "Opens the thread. Swipe left to settle.",
   "613383a88d730855": "Link several environments",
   "613fe02481d0de04": "Remove server",
   "614b0a0f5533606c": "This comment would make the message too long to send. Shorten the comment or draft.",
@@ -4895,7 +4887,6 @@
   ],
   "6c987c36a20ce867": "Please try again.",
   "6c9aa89730dc32f3": "By model",
-  "6ca37631ec036fbf": "Opens the draft in the new task composer. Swipe left to discard.",
   "6cb54d08789d796f": "Watch flaky tests",
   "6cb5e268412dbce5": [["count"], " KB"],
   "6cc017d9a8cb9ab3": "Squash and merge",
@@ -5099,6 +5090,8 @@
   "706a381ab54273c1": "No in-app sign-in advertised. Follow the provider's docs to finish setup.",
   "70816a739305477f": ["Unreachable on ", ["count"], " environments"],
   "70989c70aca57392": "Unsent",
+  "f2ed9b1dffc8ebe7": "Opens the draft in the new task composer.",
+  "0b79382c585d2aed": "Sends when the environment reconnects. Opens the task for editing.",
   "709f8e65bc568d54": ["Switch Bot machine, ", ["current"]],
   "70adb681adb3ebd4": [
     [
@@ -8651,7 +8644,6 @@
   "b1c9b9106ce7b55e": "Creating branch",
   "b20b211e83d282ce": "queue",
   "b2278352631abb42": "Changes requested",
-  "b24786c2d168ef2b": "Opens the thread. Swipe left for settle and snooze actions.",
   "b25a746a5575150c": [
     "Segment ",
     ["index"],
@@ -11664,7 +11656,6 @@
     ["timeLeft"],
     " on this connection."
   ],
-  "efa198520bc8e843": "Opens the thread. Swipe left for archive and snooze actions.",
   "efae3b7c2acd13c8": "Preview cancelled.",
   "efb476970bebe324": "Interrupted",
   "efcfbb5d7c1979af": "Could not add reference",

@@ -1,4 +1,5 @@
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { projectPanelPath } from "../features/files/filePath";
 import { errorDisplayMessage, errorI18nMessage } from "@t3tools/client-runtime/errors";
 import * as Dialog from "../components/ui/Dialog";
 import type { AttachPreviewFile, MediaActionsSource } from "../lib/mediaActionsSource";
@@ -294,7 +295,7 @@ export function useMediaActions(
                     navigation.navigate("ThreadFile", {
                       environmentId: String(source.environmentId),
                       threadId: String(threadId),
-                      path: relativePath.split("/"),
+                      path: projectPanelPath(relativePath).split("/"),
                     });
                   },
                 },
