@@ -1,0 +1,922 @@
+import {
+  compareSkillClocks,
+  EnvironmentHttpApi,
+  EnvironmentId,
+  isEnvironmentAllowedByPropagation,
+  IsoDateTime,
+  mergeSkillDefinitions,
+  SKILL_BLOB_MAX_BYTES,
+  SkillDigest,
+  SkillId,
+  type SkillDefinition,
+  type SkillManagerError,
+  type SkillPropagationPolicy,
+  type SkillSyncPayload,
+  type SkillSyncResult,
+  type SkillSyncRevocation,
+} from "@t3tools/contracts";
+import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+import * as ByteSize from "effect/ByteSize";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiClient from "effect/http-api/HttpApiClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as SkillBlobTransfer from "./SkillBlobTransfer.ts";
+import * as SkillManager from "./SkillManager.ts";
+import * as SkillSyncStore from "./SkillSyncStore.ts";
+
+const PEER_SKILL_SYNC_SOURCE_HEADER = "x-t3-source-environment-id";
+
+const PeerSkillSyncApi = HttpApi.make(EnvironmentHttpApi.identifier)
+  .add(EnvironmentHttpApi.groups.peerLink)
+  .annotateMerge(EnvironmentHttpApi.annotations);
+
+const PEER_SKILL_SYNC_TIMEOUT = Duration.seconds(15);
+const PEER_SKILL_BLOB_TIMEOUT = Duration.seconds(60);
+const PEER_SKILL_SYNC_RETRY_DELAYS = [
+  Duration.seconds(3),
+  Duration.seconds(10),
+  Duration.seconds(30),
+] as const;
+
+export class SkillBlobForbiddenError extends Schema.TaggedError<
+  SkillBlobForbiddenError,
+  { readonly brand: unique symbol }
+>()("SkillBlobForbiddenError", {
+  skillId: SkillId,
+  peerEnvironmentId: EnvironmentId,
+}) {
+  override get message(): string {
+    return "This environment is not authorized to access the requested skill package.";
+  }
+}
+
+export class SkillBlobNotFoundError extends Schema.TaggedError<
+  SkillBlobNotFoundError,
+  { readonly brand: unique symbol }
+>()("SkillBlobNotFoundError", {
+  skillId: SkillId,
+  digest: SkillDigest,
+}) {
+  override get message(): string {
+    return "The requested skill package version was not found on this environment.";
+  }
+}
+
+export interface SkillSyncGossipOptions {
+  readonly excludeEnvironmentId?: EnvironmentId | undefined;
+  readonly previousPropagations?: ReadonlyMap<SkillId, SkillPropagationPolicy> | undefined;
+}
+
+const isAllowedForTrustedPeer = (
+  policy: SkillPropagationPolicy,
+  peerEnvironmentId: EnvironmentId,
+): boolean =>
+  isEnvironmentAllowedByPropagation(policy, peerEnvironmentId, {
+    peerTrusted: true,
+    bridgeOptedIn: false,
+  });
+
+const isDefinitionActiveOnEnvironment = (
+  definition: SkillDefinition,
+  environmentId: EnvironmentId,
+): boolean => {
+  if (definition.deleted.value !== null) return false;
+  if (!isAllowedForTrustedPeer(definition.propagation.value, environmentId)) return false;
+  return (
+    definition.scope.value.environments.mode === "all" ||
+    definition.scope.value.environments.ids.includes(environmentId)
+  );
+};
+
+const hasPayloadChanges = (payload: SkillSyncPayload): boolean =>
+  payload.definitions.length > 0 || (payload.revocations?.length ?? 0) > 0;
+
+const isAuthorizationRejection = (cause: Cause.Cause<unknown>): boolean => {
+  const err = Cause.squash(cause);
+  if (!Predicate.isObject(err)) return false;
+  const tag = (err as { readonly _tag?: unknown })._tag;
+  return tag === "EnvironmentHttpForbiddenError" || tag === "EnvironmentHttpUnauthorizedError";
+};
+
+const isUnsupportedPeerRoute = (cause: Cause.Cause<unknown>): boolean => {
+  const err = Cause.squash(cause);
+  if (!Predicate.isObject(err)) return false;
+  const record = err as {
+    readonly _tag?: unknown;
+    readonly status?: unknown;
+    readonly response?: { readonly status?: unknown } | undefined;
+  };
+  if (record._tag === "EnvironmentHttpNotFoundError") return true;
+  const status =
+    typeof record.status === "number"
+      ? record.status
+      : typeof record.response?.status === "number"
+        ? record.response.status
+        : null;
+  return status === 404 || status === 405 || status === 501;
+};
+
+const mergeRevocations = (
+  base: ReadonlyArray<SkillSyncRevocation>,
+  extra: ReadonlyArray<SkillSyncRevocation>,
+  allowedDefinitions: ReadonlyArray<SkillDefinition>,
+): ReadonlyArray<SkillSyncRevocation> => {
+  const allowedById = new Map(allowedDefinitions.map((def) => [def.id, def] as const));
+  const merged = new Map<SkillId, SkillSyncRevocation>();
+  for (const rev of [...base, ...extra]) {
+    const allowedDef = allowedById.get(rev.skillId);
+    if (
+      allowedDef !== undefined &&
+      compareSkillClocks(allowedDef.propagation.clock, rev.clock) >= 0
+    ) {
+      continue;
+    }
+    const existing = merged.get(rev.skillId);
+    if (existing === undefined || compareSkillClocks(rev.clock, existing.clock) > 0) {
+      merged.set(rev.skillId, rev);
+    }
+  }
+  return Array.from(merged.values()).sort((left, right) =>
+    left.skillId < right.skillId ? -1 : left.skillId > right.skillId ? 1 : 0,
+  );
+};
+
+const buildPeerFilteredPayload = (
+  payload: SkillSyncPayload,
+  peerEnvironmentId: EnvironmentId,
+  previousPropagations: ReadonlyMap<SkillId, SkillPropagationPolicy> | undefined,
+  revokedAt: IsoDateTime,
+): SkillSyncPayload => {
+  const allowedDefinitions: Array<SkillDefinition> = [];
+  const derivedRevocations: Array<SkillSyncRevocation> = [];
+  for (const def of payload.definitions) {
+    if (isAllowedForTrustedPeer(def.propagation.value, peerEnvironmentId)) {
+      allowedDefinitions.push(def);
+      continue;
+    }
+    if (def.deleted.value !== null) continue;
+    const prevPolicy = previousPropagations?.get(def.id);
+    if (prevPolicy !== undefined && isAllowedForTrustedPeer(prevPolicy, peerEnvironmentId)) {
+      derivedRevocations.push({
+        skillId: def.id,
+        clock: def.propagation.clock,
+        revokedAt,
+      });
+    }
+  }
+  const revocations = mergeRevocations(
+    payload.revocations ?? [],
+    derivedRevocations,
+    allowedDefinitions,
+  );
+  return {
+    definitions: allowedDefinitions,
+    ...(revocations.length > 0 ? { revocations } : {}),
+  };
+};
+
+export class SkillSyncService extends Context.Service<
+  SkillSyncService,
+  {
+    readonly syncWithPeer: (
+      peerEnvironmentId: EnvironmentId,
+      payload?: SkillSyncPayload,
+    ) => Effect.Effect<void>;
+    readonly gossip: (
+      changed: SkillSyncPayload,
+      options?: SkillSyncGossipOptions,
+    ) => Effect.Effect<void>;
+    readonly handlePeerSync: (
+      payload: SkillSyncPayload,
+      sourceEnvironmentId: EnvironmentId,
+    ) => Effect.Effect<SkillSyncResult, SkillManagerError>;
+    readonly serveBlobForPeer: (
+      skillId: SkillId,
+      digest: SkillDigest,
+      sourceEnvironmentId: EnvironmentId,
+    ) => Effect.Effect<
+      Uint8Array,
+      SkillBlobForbiddenError | SkillBlobNotFoundError | SkillManagerError
+    >;
+    readonly fetchBlobFromPeers: (
+      skillId: SkillId,
+      digest: SkillDigest,
+      preferredPeerIds?: ReadonlyArray<EnvironmentId>,
+    ) => Effect.Effect<boolean>;
+    readonly materializeMissingSkills: (preferredPeerId?: EnvironmentId) => Effect.Effect<void>;
+    readonly drain: Effect.Effect<void>;
+    readonly start: Effect.Effect<void, never, Scope.Scope>;
+  }
+>()("t3/skills/SkillSyncService") {}
+
+const make = Effect.gen(function* () {
+  const skillManager = yield* SkillManager.SkillManager;
+  const syncStore = yield* SkillSyncStore.SkillSyncStore;
+  const blobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  const peerLinks = yield* PeerLinks.PeerLinks;
+  const httpClient = yield* PeerLinks.peerHttpClient;
+
+  const nowIso = DateTime.now.pipe(Effect.map((now) => IsoDateTime.make(DateTime.formatIso(now))));
+
+  const pendingRevocationsByPeer = new Map<EnvironmentId, Map<SkillId, SkillSyncRevocation>>();
+  const inFlightPeerDownloads = new Map<string, Deferred.Deferred<boolean>>();
+  const inFlightMaterializations = new Map<string, Deferred.Deferred<boolean>>();
+
+  const recordPendingRevocation = (
+    peerEnvironmentId: EnvironmentId,
+    revocation: SkillSyncRevocation,
+  ) => {
+    let map = pendingRevocationsByPeer.get(peerEnvironmentId);
+    if (map === undefined) {
+      map = new Map<SkillId, SkillSyncRevocation>();
+      pendingRevocationsByPeer.set(peerEnvironmentId, map);
+    }
+    const existing = map.get(revocation.skillId);
+    if (existing === undefined || compareSkillClocks(revocation.clock, existing.clock) > 0) {
+      map.set(revocation.skillId, revocation);
+    }
+  };
+
+  const clearDeliveredRevocations = (
+    peerEnvironmentId: EnvironmentId,
+    delivered: ReadonlyArray<SkillSyncRevocation>,
+  ) => {
+    const map = pendingRevocationsByPeer.get(peerEnvironmentId);
+    if (map === undefined) return;
+    for (const rev of delivered) {
+      const stored = map.get(rev.skillId);
+      if (stored !== undefined && compareSkillClocks(stored.clock, rev.clock) <= 0) {
+        map.delete(rev.skillId);
+      }
+    }
+    if (map.size === 0) {
+      pendingRevocationsByPeer.delete(peerEnvironmentId);
+    }
+  };
+
+  const clearStalePendingRevocationForAllowed = (
+    peerEnvironmentId: EnvironmentId,
+    definition: SkillDefinition,
+  ) => {
+    const map = pendingRevocationsByPeer.get(peerEnvironmentId);
+    if (map === undefined) return;
+    const stored = map.get(definition.id);
+    if (
+      stored !== undefined &&
+      compareSkillClocks(definition.propagation.clock, stored.clock) >= 0
+    ) {
+      map.delete(definition.id);
+      if (map.size === 0) {
+        pendingRevocationsByPeer.delete(peerEnvironmentId);
+      }
+    }
+  };
+
+  // Single-flight deduplication per (skillId, digest) so concurrent sync triggers never duplicate downloads.
+  const runSingleFlight = (
+    registry: Map<string, Deferred.Deferred<boolean>>,
+    key: string,
+    work: Effect.Effect<boolean>,
+  ): Effect.Effect<boolean> =>
+    Effect.suspend(() => {
+      const existing = registry.get(key);
+      if (existing !== undefined) {
+        return Deferred.await(existing);
+      }
+      const deferred = Deferred.makeUnsafe<boolean>();
+      registry.set(key, deferred);
+      return work.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logDebug("Single-flight skill materialization failed", { key, cause }).pipe(
+              Effect.as(false),
+            ),
+        ),
+        Effect.tap((result) => Deferred.succeed(deferred, result)),
+        Effect.onInterrupt(() => Deferred.succeed(deferred, false).pipe(Effect.ignore)),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (registry.get(key) === deferred) {
+              registry.delete(key);
+            }
+          }),
+        ),
+      );
+    });
+
+  const fetchBlobFromPeers: SkillSyncService["Service"]["fetchBlobFromPeers"] = Effect.fn(
+    "SkillSyncService.fetchBlobFromPeers",
+  )(function* (skillId, digest, preferredPeerIds) {
+    if (peerLinks.disabled !== undefined) return false;
+    const key = `${skillId}\0${digest}`;
+    return yield* runSingleFlight(
+      inFlightPeerDownloads,
+      key,
+      Effect.gen(function* () {
+        const [selfEnvId, definition] = yield* Effect.all([
+          environment.getEnvironmentId,
+          syncStore.getDefinition(skillId).pipe(Effect.orElseSucceed(() => null)),
+        ]);
+        if (definition === null || !isDefinitionActiveOnEnvironment(definition, selfEnvId)) {
+          return false;
+        }
+        const peerNames = yield* peerLinks.names.pipe(Effect.orElseSucceed(() => []));
+        const candidates: Array<EnvironmentId> = [];
+        const seen = new Set<EnvironmentId>([selfEnvId]);
+        for (const candidate of [
+          ...(preferredPeerIds ?? []),
+          ...peerNames.map((entry) => entry.environmentId),
+        ]) {
+          if (seen.has(candidate)) continue;
+          seen.add(candidate);
+          // Never probe a peer that is not allowed by this skill's propagation policy.
+          if (!isAllowedForTrustedPeer(definition.propagation.value, candidate)) continue;
+          candidates.push(candidate);
+        }
+
+        for (const peerEnvironmentId of candidates) {
+          const resolved = yield* peerLinks.resolve(peerEnvironmentId).pipe(
+            Effect.tapError((cause) =>
+              Effect.logDebug("Could not resolve peer for skill blob transfer", {
+                peerEnvironmentId,
+                skillId,
+                digest,
+                cause,
+              }),
+            ),
+            Effect.option,
+          );
+          if (resolved._tag === "None") continue;
+          const peer = resolved.value;
+          if (peer.link !== undefined && peer.link.access !== "full-access") continue;
+          if (peer.capabilities !== undefined && peer.capabilities.skillSync !== true) continue;
+
+          const authHeaders = {
+            ...PeerLinks.peerAuthHeaders(peer),
+            [PEER_SKILL_SYNC_SOURCE_HEADER]: selfEnvId,
+          };
+          const client = yield* HttpApiClient.make(PeerSkillSyncApi, {
+            baseUrl: peer.url,
+            transformClient: HttpClient.mapRequest((request) =>
+              HttpClientRequest.setHeaders(request, authHeaders),
+            ),
+          }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+
+          const downloaded = yield* client.peerLink
+            .skillsBlob({
+              headers: {},
+              params: { skillId, digest },
+            })
+            .pipe(
+              Effect.provideService(
+                HttpIncomingMessage.MaxBodySize,
+                ByteSize.bytes(SKILL_BLOB_MAX_BYTES),
+              ),
+              Effect.timeout(PEER_SKILL_BLOB_TIMEOUT),
+              Effect.tapError((cause) =>
+                Effect.logDebug("Peer skill blob download failed", {
+                  peerEnvironmentId,
+                  skillId,
+                  digest,
+                  cause,
+                }),
+              ),
+              Effect.option,
+            );
+          if (downloaded._tag === "None") continue;
+
+          const latestDef = yield* syncStore
+            .getDefinition(skillId)
+            .pipe(Effect.orElseSucceed(() => null));
+          if (latestDef === null || !isDefinitionActiveOnEnvironment(latestDef, selfEnvId)) {
+            return false;
+          }
+
+          const imported = yield* blobTransfer
+            .importBlob({
+              skillId,
+              digest,
+              bytes: downloaded.value,
+            })
+            .pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("Rejected invalid skill blob received from peer", {
+                  peerEnvironmentId,
+                  skillId,
+                  digest,
+                  cause,
+                }),
+              ),
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+          if (imported) {
+            return true;
+          }
+        }
+        return false;
+      }),
+    );
+  });
+
+  const materializeSkillVersion = Effect.fn("SkillSyncService.materializeSkillVersion")(function* (
+    skillId: SkillId,
+    digest: SkillDigest,
+    preferredPeerId: EnvironmentId | undefined,
+  ) {
+    const key = `${skillId}\0${digest}`;
+    return yield* runSingleFlight(
+      inFlightMaterializations,
+      key,
+      Effect.gen(function* () {
+        // Priority 1: reuse locally verified version if already present on disk.
+        const localHit = yield* skillManager
+          .tryActivateLocalVersion({ skillId, digest })
+          .pipe(Effect.orElseSucceed(() => false));
+        if (localHit) return true;
+
+        // Priority 2: pull from a portable enabled upstream source and verify exact digest match.
+        const fromSource = yield* skillManager
+          .tryMaterializeFromSource({ skillId, digest })
+          .pipe(
+            Effect.orElseSucceed(() => ({ materialized: false, reason: "fetch-failed" }) as const),
+          );
+        if (fromSource.materialized) return true;
+
+        // Priority 3: transfer directly from an authorized online peer and verify digest.
+        return yield* fetchBlobFromPeers(
+          skillId,
+          digest,
+          preferredPeerId !== undefined ? [preferredPeerId] : undefined,
+        );
+      }),
+    );
+  });
+
+  const materializeMissingSkills: SkillSyncService["Service"]["materializeMissingSkills"] =
+    Effect.fn("SkillSyncService.materializeMissingSkills")(function* (preferredPeerId) {
+      const [selfEnvId, definitions, installations] = yield* Effect.all([
+        environment.getEnvironmentId,
+        syncStore.listDefinitions.pipe(Effect.orElseSucceed(() => [])),
+        syncStore.listInstallations.pipe(Effect.orElseSucceed(() => [])),
+      ]);
+      const installationBySkillId = new Map(
+        installations.map((inst) => [inst.skillId, inst] as const),
+      );
+      const targets: Array<{ readonly skillId: SkillId; readonly digest: SkillDigest }> = [];
+      for (const def of definitions) {
+        if (!isDefinitionActiveOnEnvironment(def, selfEnvId)) continue;
+        const desiredDigest = def.desiredRelease.value.digest;
+        const inst = installationBySkillId.get(def.id);
+        if (inst !== undefined) {
+          if (
+            inst.status === "metadata-only" ||
+            inst.status === "not-in-scope" ||
+            inst.status === "local-modified"
+          ) {
+            continue;
+          }
+          if (
+            inst.status === "installed" &&
+            inst.installedDigest === desiredDigest &&
+            inst.localVersions.includes(desiredDigest)
+          ) {
+            continue;
+          }
+          if (inst.status === "version-conflict" && inst.localVersions.includes(desiredDigest)) {
+            continue;
+          }
+        }
+        targets.push({ skillId: def.id, digest: desiredDigest });
+      }
+      if (targets.length === 0) return;
+      yield* Effect.forEach(
+        targets,
+        (target) => materializeSkillVersion(target.skillId, target.digest, preferredPeerId),
+        { concurrency: 2, discard: true },
+      );
+    });
+
+  const materializationWorker = yield* makeDrainableWorker(
+    (preferredPeerId: EnvironmentId | undefined) => materializeMissingSkills(preferredPeerId),
+  );
+
+  const handlePeerSync: SkillSyncService["Service"]["handlePeerSync"] = Effect.fn(
+    "SkillSyncService.handlePeerSync",
+  )(function* (payload, sourceEnvironmentId) {
+    const applied = yield* skillManager.applyRemoteDefinitions({
+      definitions: payload.definitions,
+      revocations: payload.revocations,
+      sourcePeerEnvironmentId: sourceEnvironmentId,
+    });
+    const timestamp = yield* nowIso;
+    const mergedById = new Map(applied.merged.map((def) => [def.id, def] as const));
+
+    const snapshotDefinitions = applied.merged.filter((def) =>
+      isAllowedForTrustedPeer(def.propagation.value, sourceEnvironmentId),
+    );
+    const changedDefinitions = applied.changed.filter((def) =>
+      isAllowedForTrustedPeer(def.propagation.value, sourceEnvironmentId),
+    );
+
+    // Offline revocation convergence: revoke any definition the peer still holds that is no longer authorized for it.
+    const offlineRevocations: Array<SkillSyncRevocation> = [];
+    for (const incomingDef of payload.definitions) {
+      const mergedDef = mergedById.get(incomingDef.id);
+      if (
+        mergedDef !== undefined &&
+        mergedDef.deleted.value === null &&
+        !isAllowedForTrustedPeer(mergedDef.propagation.value, sourceEnvironmentId)
+      ) {
+        offlineRevocations.push({
+          skillId: mergedDef.id,
+          clock: mergedDef.propagation.clock,
+          revokedAt: timestamp,
+        });
+      }
+    }
+
+    const pendingForSource = Array.from(
+      pendingRevocationsByPeer.get(sourceEnvironmentId)?.values() ?? [],
+    );
+    const snapshotRevocations = mergeRevocations(
+      offlineRevocations,
+      pendingForSource,
+      snapshotDefinitions,
+    );
+    if (pendingForSource.length > 0) {
+      clearDeliveredRevocations(sourceEnvironmentId, pendingForSource);
+    }
+
+    if (applied.changed.length > 0) {
+      yield* materializationWorker.enqueue(sourceEnvironmentId);
+    }
+
+    return {
+      changed: { definitions: changedDefinitions },
+      snapshot: {
+        definitions: snapshotDefinitions,
+        ...(snapshotRevocations.length > 0 ? { revocations: snapshotRevocations } : {}),
+      },
+    } satisfies SkillSyncResult;
+  });
+
+  const serveBlobForPeer: SkillSyncService["Service"]["serveBlobForPeer"] = Effect.fn(
+    "SkillSyncService.serveBlobForPeer",
+  )(function* (skillId, digest, sourceEnvironmentId) {
+    const definition = yield* syncStore.getDefinition(skillId);
+    if (
+      definition === null ||
+      definition.deleted.value !== null ||
+      !isAllowedForTrustedPeer(definition.propagation.value, sourceEnvironmentId)
+    ) {
+      return yield* new SkillBlobForbiddenError({
+        skillId,
+        peerEnvironmentId: sourceEnvironmentId,
+      });
+    }
+    return yield* blobTransfer.encodeBlob({ skillId, digest }).pipe(
+      Effect.catchTags({
+        SkillManagerError: (error) =>
+          error.reason === "not-found"
+            ? Effect.fail(new SkillBlobNotFoundError({ skillId, digest }))
+            : Effect.fail(error),
+      }),
+    );
+  });
+
+  const syncWithPeerOutcome = Effect.fn("SkillSyncService.syncWithPeerOutcome")(function* (
+    peerEnvironmentId: EnvironmentId,
+    payload: SkillSyncPayload | undefined,
+    allowFollowUp: boolean,
+  ): Effect.fn.Return<"synced" | "skipped" | "rejected" | "failed"> {
+    if (peerLinks.disabled !== undefined) {
+      return "skipped";
+    }
+    let peerSupportsSkillSync: boolean | undefined;
+    return yield* Effect.gen(function* () {
+      const [resolved, self] = yield* Effect.all([
+        peerLinks.resolve(peerEnvironmentId),
+        environment.getDescriptor,
+      ]);
+      // Fenced / read-only links cannot mutate a peer's skills; skip outbound write sync.
+      if (resolved.link !== undefined && resolved.link.access !== "full-access") {
+        return "skipped" as const;
+      }
+      peerSupportsSkillSync = resolved.capabilities?.skillSync;
+      if (resolved.capabilities !== undefined && resolved.capabilities.skillSync !== true) {
+        yield* Effect.logDebug("Peer does not advertise skillSync capability; skipping", {
+          peerEnvironmentId,
+        });
+        return "skipped" as const;
+      }
+
+      const timestamp = yield* nowIso;
+      const pendingForPeer = Array.from(
+        pendingRevocationsByPeer.get(peerEnvironmentId)?.values() ?? [],
+      );
+      let outbound: SkillSyncPayload;
+      if (payload !== undefined) {
+        const filtered = buildPeerFilteredPayload(payload, peerEnvironmentId, undefined, timestamp);
+        const revocations = mergeRevocations(
+          filtered.revocations ?? [],
+          pendingForPeer,
+          filtered.definitions,
+        );
+        outbound = {
+          definitions: filtered.definitions,
+          ...(revocations.length > 0 ? { revocations } : {}),
+        };
+        if (hasPayloadChanges(payload) && !hasPayloadChanges(outbound)) {
+          return "skipped" as const;
+        }
+      } else {
+        const localDefinitions = yield* syncStore.listDefinitions;
+        const allowedDefinitions = localDefinitions.filter((def) =>
+          isAllowedForTrustedPeer(def.propagation.value, peerEnvironmentId),
+        );
+        const revocations = mergeRevocations([], pendingForPeer, allowedDefinitions);
+        outbound = {
+          definitions: allowedDefinitions,
+          ...(revocations.length > 0 ? { revocations } : {}),
+        };
+      }
+
+      const authHeaders = {
+        ...PeerLinks.peerAuthHeaders(resolved),
+        [PEER_SKILL_SYNC_SOURCE_HEADER]: self.environmentId,
+      };
+      const client = yield* HttpApiClient.make(PeerSkillSyncApi, {
+        baseUrl: resolved.url,
+        transformClient: HttpClient.mapRequest((request) =>
+          HttpClientRequest.setHeaders(request, authHeaders),
+        ),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+
+      const response = yield* client.peerLink
+        .skillsSync({
+          headers: {},
+          payload: outbound,
+        })
+        .pipe(Effect.timeout(PEER_SKILL_SYNC_TIMEOUT));
+      if (outbound.revocations !== undefined && outbound.revocations.length > 0) {
+        clearDeliveredRevocations(peerEnvironmentId, outbound.revocations);
+      }
+      yield* peerLinks.recordOutcome(peerEnvironmentId, { error: null }).pipe(Effect.ignore);
+
+      if (hasPayloadChanges(response.snapshot)) {
+        const applied = yield* skillManager.applyRemoteDefinitions({
+          definitions: response.snapshot.definitions,
+          revocations: response.snapshot.revocations,
+          sourcePeerEnvironmentId: peerEnvironmentId,
+        });
+        if (applied.changed.length > 0 || response.snapshot.definitions.length > 0) {
+          yield* materializationWorker.enqueue(peerEnvironmentId);
+        }
+      }
+
+      if (allowFollowUp) {
+        const localAfter = yield* syncStore.listDefinitions;
+        const localAfterById = new Map(localAfter.map((def) => [def.id, def] as const));
+        const localAfterForPeer = localAfter.filter((def) =>
+          isAllowedForTrustedPeer(def.propagation.value, peerEnvironmentId),
+        );
+        const peerMissingDefs = mergeSkillDefinitions(
+          response.snapshot.definitions,
+          localAfterForPeer,
+        ).changed;
+
+        // Symmetric offline revocation: if peer still sent a definition we already revoked for it, push the revocation back.
+        const followUpTimestamp = yield* nowIso;
+        const symmetricRevocations: Array<SkillSyncRevocation> = [];
+        for (const remoteDef of response.snapshot.definitions) {
+          const mergedDef = localAfterById.get(remoteDef.id);
+          if (
+            mergedDef !== undefined &&
+            mergedDef.deleted.value === null &&
+            !isAllowedForTrustedPeer(mergedDef.propagation.value, peerEnvironmentId)
+          ) {
+            symmetricRevocations.push({
+              skillId: mergedDef.id,
+              clock: mergedDef.propagation.clock,
+              revokedAt: followUpTimestamp,
+            });
+          }
+        }
+        const remainingPending = Array.from(
+          pendingRevocationsByPeer.get(peerEnvironmentId)?.values() ?? [],
+        );
+        const followUpRevocations = mergeRevocations(
+          symmetricRevocations,
+          remainingPending,
+          peerMissingDefs,
+        );
+        if (peerMissingDefs.length > 0 || followUpRevocations.length > 0) {
+          const followUpPayload: SkillSyncPayload = {
+            definitions: peerMissingDefs,
+            ...(followUpRevocations.length > 0 ? { revocations: followUpRevocations } : {}),
+          };
+          yield* client.peerLink
+            .skillsSync({
+              headers: {},
+              payload: followUpPayload,
+            })
+            .pipe(Effect.timeout(PEER_SKILL_SYNC_TIMEOUT));
+          if (followUpRevocations.length > 0) {
+            clearDeliveredRevocations(peerEnvironmentId, followUpRevocations);
+          }
+        }
+      }
+      return "synced" as const;
+    }).pipe(
+      Effect.catchCause((cause) => {
+        if (isAuthorizationRejection(cause)) {
+          return Effect.logDebug("Peer skill sync refused by authorization/policy", {
+            peerEnvironmentId,
+            cause,
+          }).pipe(Effect.as("rejected" as const));
+        }
+        if (peerSupportsSkillSync !== true && isUnsupportedPeerRoute(cause)) {
+          return Effect.logDebug("Peer does not support skill sync route yet; skipping", {
+            peerEnvironmentId,
+          }).pipe(Effect.as("skipped" as const));
+        }
+        return peerLinks
+          .recordOutcome(peerEnvironmentId, { error: Cause.pretty(cause).slice(0, 240) })
+          .pipe(
+            Effect.ignore,
+            Effect.andThen(Effect.logDebug("Peer skill sync failed", { peerEnvironmentId, cause })),
+            Effect.as("failed" as const),
+          );
+      }),
+    );
+  });
+
+  const syncWithPeer: SkillSyncService["Service"]["syncWithPeer"] = (peerEnvironmentId, payload) =>
+    syncWithPeerOutcome(peerEnvironmentId, payload, true).pipe(Effect.asVoid);
+
+  const gossip: SkillSyncService["Service"]["gossip"] = Effect.fn("SkillSyncService.gossip")(
+    function* (changed, options) {
+      if (!hasPayloadChanges(changed) || peerLinks.disabled !== undefined) return;
+      const peers = yield* peerLinks.names.pipe(Effect.orElseSucceed(() => []));
+      const targets = peers.filter((peer) => peer.environmentId !== options?.excludeEnvironmentId);
+      if (targets.length === 0) return;
+      const timestamp = yield* nowIso;
+      yield* Effect.forEach(
+        targets,
+        (peer) => {
+          const peerPayload = buildPeerFilteredPayload(
+            changed,
+            peer.environmentId,
+            options?.previousPropagations,
+            timestamp,
+          );
+          for (const def of peerPayload.definitions) {
+            clearStalePendingRevocationForAllowed(peer.environmentId, def);
+          }
+          for (const rev of peerPayload.revocations ?? []) {
+            recordPendingRevocation(peer.environmentId, rev);
+          }
+          if (!hasPayloadChanges(peerPayload)) return Effect.void;
+          return syncWithPeer(peer.environmentId, peerPayload);
+        },
+        { concurrency: 4, discard: true },
+      );
+    },
+  );
+
+  const start: SkillSyncService["Service"]["start"] = Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const inFlightPeers = new Set<EnvironmentId>();
+    const dirtyPeers = new Set<EnvironmentId>();
+    const retryAttemptByPeer = new Map<EnvironmentId, number>();
+
+    const schedulePeerSync = Effect.fn("SkillSyncService.schedulePeerSync")(function* (
+      peerEnvironmentId: EnvironmentId,
+      resetRetries: boolean,
+    ) {
+      if (peerLinks.disabled !== undefined) return;
+      if (resetRetries) {
+        retryAttemptByPeer.delete(peerEnvironmentId);
+      }
+      if (inFlightPeers.has(peerEnvironmentId)) {
+        dirtyPeers.add(peerEnvironmentId);
+        return;
+      }
+      inFlightPeers.add(peerEnvironmentId);
+      yield* Effect.gen(function* () {
+        try {
+          while (true) {
+            dirtyPeers.delete(peerEnvironmentId);
+            const outcome = yield* syncWithPeerOutcome(peerEnvironmentId, undefined, true);
+            if (outcome === "synced" || outcome === "skipped" || outcome === "rejected") {
+              retryAttemptByPeer.delete(peerEnvironmentId);
+              if (!dirtyPeers.has(peerEnvironmentId)) break;
+              continue;
+            }
+            const attempt = retryAttemptByPeer.get(peerEnvironmentId) ?? 0;
+            const delay = PEER_SKILL_SYNC_RETRY_DELAYS[attempt];
+            if (delay === undefined) {
+              retryAttemptByPeer.delete(peerEnvironmentId);
+              break;
+            }
+            retryAttemptByPeer.set(peerEnvironmentId, attempt + 1);
+            yield* Effect.sleep(delay);
+          }
+        } finally {
+          inFlightPeers.delete(peerEnvironmentId);
+        }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("Peer skill sync worker stopped", { peerEnvironmentId, cause }),
+        ),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
+    });
+
+    const scheduleGossip = Effect.fn("SkillSyncService.scheduleGossip")(function* (
+      event: SkillManager.SkillSyncDeltaEvent,
+    ) {
+      if (!hasPayloadChanges(event.changed) || peerLinks.disabled !== undefined) return;
+      const peers = yield* peerLinks.names.pipe(Effect.orElseSucceed(() => []));
+      const timestamp = yield* nowIso;
+      for (const peer of peers) {
+        if (peer.environmentId === event.sourcePeerEnvironmentId) continue;
+        const peerPayload = buildPeerFilteredPayload(
+          event.changed,
+          peer.environmentId,
+          event.previousPropagations,
+          timestamp,
+        );
+        for (const def of peerPayload.definitions) {
+          clearStalePendingRevocationForAllowed(peer.environmentId, def);
+        }
+        for (const rev of peerPayload.revocations ?? []) {
+          recordPendingRevocation(peer.environmentId, rev);
+        }
+        if (!hasPayloadChanges(peerPayload)) continue;
+        yield* schedulePeerSync(peer.environmentId, false);
+      }
+    });
+
+    yield* skillManager.syncChanges.pipe(
+      Stream.runForEach(scheduleGossip),
+      Effect.catchCause((cause) => Effect.logDebug("Skill sync gossip stream stopped", { cause })),
+      Effect.forkScoped,
+    );
+    if (peerLinks.linkEvents !== undefined) {
+      yield* peerLinks.linkEvents.pipe(
+        Stream.runForEach((peerEnvironmentId) =>
+          schedulePeerSync(peerEnvironmentId, true).pipe(
+            Effect.andThen(materializationWorker.enqueue(peerEnvironmentId)),
+          ),
+        ),
+        Effect.catchCause((cause) => Effect.logDebug("Skill sync link stream stopped", { cause })),
+        Effect.forkScoped,
+      );
+    }
+    yield* peerLinks.names.pipe(
+      Effect.flatMap((peers) =>
+        Effect.forEach(peers, (peer) => schedulePeerSync(peer.environmentId, true), {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+      ),
+      Effect.andThen(materializationWorker.enqueue(undefined)),
+      Effect.catchCause((cause) => Effect.logDebug("Initial peer skill sync failed", { cause })),
+      Effect.forkScoped,
+    );
+  });
+
+  return SkillSyncService.of({
+    syncWithPeer,
+    gossip,
+    handlePeerSync,
+    serveBlobForPeer,
+    fetchBlobFromPeers,
+    materializeMissingSkills,
+    drain: materializationWorker.drain,
+    start,
+  });
+});
+
+export const layer = Layer.effect(SkillSyncService, make);

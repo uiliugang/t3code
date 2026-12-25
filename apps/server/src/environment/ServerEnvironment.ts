@@ -300,6 +300,7 @@ export const make = Effect.gen(function* () {
       threadPullRequests: true,
       multiRepositoryWorkspaces: true,
       repositoryTags: true,
+      skillSync: true,
       projectConfigurationImport: true,
       threadPullRequestWatch: true,
       threadPullRequestAutoMerge: true,

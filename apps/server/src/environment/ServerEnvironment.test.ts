@@ -151,6 +151,7 @@ it.layer(
         expect(descriptor.capabilities).toMatchObject({
           multiRepositoryWorkspaces: true,
           repositoryTags: true,
+          skillSync: true,
           settledWorktreeCleanup: true,
           subagentSettledWorktreeCleanup: true,
           storageCleanupRun: true,

@@ -13,10 +13,12 @@ import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./assets/WorkspacePreviewRevisions.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
+import * as SkillBlobTransfer from "./skills/SkillBlobTransfer.ts";
 import * as SkillManager from "./skills/SkillManager.ts";
 import * as SkillHost from "./skills/SkillHost.ts";
 import * as SkillPackages from "./skills/SkillPackages.ts";
 import * as SkillProjectionRegistry from "./skills/SkillProjectionRegistry.ts";
+import * as SkillSyncService from "./skills/SkillSyncService.ts";
 import * as SkillSyncStore from "./skills/SkillSyncStore.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
@@ -1223,6 +1225,8 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Syncs repo tags across linked peers on mutations and link/reconnect events.
   Layer.effectDiscard(TagSync.TagSync.pipe(Effect.flatMap((sync) => sync.start))),
+  // Syncs managed skill definitions and blobs across linked peers on mutations and link/reconnect events.
+  Layer.effectDiscard(SkillSyncService.SkillSyncService.pipe(Effect.flatMap((sync) => sync.start))),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
@@ -1259,7 +1263,12 @@ const layerMakeRoutes = Layer.mergeAll(
       PeerThreadRelay.layer,
       PeerClientPairing.layer,
       TagSync.layer,
-    ).pipe(Layer.provideMerge(PeerMcpClient.layer), Layer.provideMerge(PeerLinks.layer)),
+      SkillSyncService.layer,
+    ).pipe(
+      Layer.provideMerge(SkillBlobTransfer.layer),
+      Layer.provideMerge(PeerMcpClient.layer),
+      Layer.provideMerge(PeerLinks.layer),
+    ),
   ),
   Layer.provide(
     SpeechService.layer.pipe(

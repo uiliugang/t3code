@@ -2,6 +2,7 @@ import {
   EnvironmentHttpApi,
   EnvironmentHttpForbiddenError,
   EnvironmentHttpInternalServerError,
+  EnvironmentHttpNotFoundError,
   EnvironmentHttpUnauthorizedError,
   EnvironmentId,
   managedCapabilityDenial,
@@ -15,6 +16,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SkillSyncService from "../skills/SkillSyncService.ts";
 import * as TagService from "../tags/TagService.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 
@@ -39,7 +41,58 @@ export const layer = HttpApiBuilder.group(
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
     const issuer = yield* PeerClientPairing.PeerClientPairingIssuer;
     const tagServiceOption = yield* Effect.serviceOption(TagService.TagService);
+    const skillSyncServiceOption = yield* Effect.serviceOption(SkillSyncService.SkillSyncService);
     const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+
+    // Shared peer-link full-access guard runs under the enclosing route handler span.
+    const authorizeFullAccessPeer = Effect.fnUntraced(function* (
+      request: HttpServerRequest.HttpServerRequest,
+      forbiddenMessage: string,
+    ) {
+      if (request.headers.origin !== undefined) {
+        return yield* new EnvironmentHttpForbiddenError({
+          message: "This route does not accept browser requests.",
+        });
+      }
+      const caller = yield* auth.authenticateMcpClient(request).pipe(
+        Effect.mapError((error) =>
+          EnvironmentAuth.isServerAuthCredentialError(error)
+            ? new EnvironmentHttpUnauthorizedError({
+                message: "Only a linked environment's session is accepted here.",
+              })
+            : new EnvironmentHttpInternalServerError({
+                message: "The session could not be checked.",
+              }),
+        ),
+      );
+      const managedPolicy = Option.isSome(serverSettingsOption)
+        ? serverSettingsOption.value.managedPolicy
+        : undefined;
+      const linksDisabled = managedCapabilityDenial(managedPolicy, "linkedEnvironments");
+      if (linksDisabled !== undefined) {
+        return yield* new EnvironmentHttpForbiddenError({
+          message: linksDisabled,
+        });
+      }
+      const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
+      if (
+        !caller.peerLink ||
+        caller.access !== "full-access" ||
+        (maxRuntimeMode !== undefined && maxRuntimeMode !== "full-access")
+      ) {
+        return yield* new EnvironmentHttpForbiddenError({
+          message: forbiddenMessage,
+        });
+      }
+      return caller;
+    });
+
+    const readSourceEnvironmentId = (request: HttpServerRequest.HttpServerRequest) => {
+      const sourceHeader = request.headers[PEER_TAG_SYNC_SOURCE_HEADER];
+      return typeof sourceHeader === "string"
+        ? Option.getOrUndefined(decodeSourceEnvironmentId(sourceHeader))
+        : undefined;
+    };
     return handlers
       .handle(
         "clientPairing",
@@ -88,52 +141,17 @@ export const layer = HttpApiBuilder.group(
         "tagsSync",
         Effect.fn("environment.peerLink.tagsSync")(function* (args) {
           const request = yield* HttpServerRequest.HttpServerRequest;
-          if (request.headers.origin !== undefined) {
-            return yield* new EnvironmentHttpForbiddenError({
-              message: "This route does not accept browser requests.",
-            });
-          }
-          const caller = yield* auth.authenticateMcpClient(request).pipe(
-            Effect.mapError((error) =>
-              EnvironmentAuth.isServerAuthCredentialError(error)
-                ? new EnvironmentHttpUnauthorizedError({
-                    message: "Only a linked environment's session is accepted here.",
-                  })
-                : new EnvironmentHttpInternalServerError({
-                    message: "The session could not be checked.",
-                  }),
-            ),
+          yield* authorizeFullAccessPeer(
+            request,
+            "Only a full-access linked environment may sync tags here.",
           );
-          const managedPolicy = Option.isSome(serverSettingsOption)
-            ? serverSettingsOption.value.managedPolicy
-            : undefined;
-          const linksDisabled = managedCapabilityDenial(managedPolicy, "linkedEnvironments");
-          if (linksDisabled !== undefined) {
-            return yield* new EnvironmentHttpForbiddenError({
-              message: linksDisabled,
-            });
-          }
-          const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
-          if (
-            !caller.peerLink ||
-            caller.access !== "full-access" ||
-            (maxRuntimeMode !== undefined && maxRuntimeMode !== "full-access")
-          ) {
-            return yield* new EnvironmentHttpForbiddenError({
-              message: "Only a full-access linked environment may sync tags here.",
-            });
-          }
           if (Option.isNone(tagServiceOption)) {
             return {
               changed: { tags: [], repositoryTags: [] },
               snapshot: { tags: [], repositoryTags: [] },
             };
           }
-          const sourceHeader = request.headers[PEER_TAG_SYNC_SOURCE_HEADER];
-          const sourceEnvironmentId =
-            typeof sourceHeader === "string"
-              ? Option.getOrUndefined(decodeSourceEnvironmentId(sourceHeader))
-              : undefined;
+          const sourceEnvironmentId = readSourceEnvironmentId(request);
           return yield* tagServiceOption.value
             .applyRemoteSync(args.payload, sourceEnvironmentId)
             .pipe(
@@ -143,6 +161,76 @@ export const layer = HttpApiBuilder.group(
                     message: error.message,
                   }),
               ),
+            );
+        }),
+      )
+      .handle(
+        "skillsSync",
+        Effect.fn("environment.peerLink.skillsSync")(function* (args) {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          yield* authorizeFullAccessPeer(
+            request,
+            "Only a full-access linked environment may sync skills here.",
+          );
+          const sourceEnvironmentId = readSourceEnvironmentId(request);
+          if (sourceEnvironmentId === undefined) {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "A valid x-t3-source-environment-id header is required for skill sync.",
+            });
+          }
+          if (Option.isNone(skillSyncServiceOption)) {
+            return {
+              changed: { definitions: [] },
+              snapshot: { definitions: [] },
+            };
+          }
+          return yield* skillSyncServiceOption.value
+            .handlePeerSync(args.payload, sourceEnvironmentId)
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new EnvironmentHttpInternalServerError({
+                    message: error.message,
+                  }),
+              ),
+            );
+        }),
+      )
+      .handle(
+        "skillsBlob",
+        Effect.fn("environment.peerLink.skillsBlob")(function* (args) {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          yield* noStore;
+          yield* authorizeFullAccessPeer(
+            request,
+            "Only a full-access linked environment may download skill packages here.",
+          );
+          const sourceEnvironmentId = readSourceEnvironmentId(request);
+          if (sourceEnvironmentId === undefined) {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "A valid x-t3-source-environment-id header is required for skill blobs.",
+            });
+          }
+          if (Option.isNone(skillSyncServiceOption)) {
+            return yield* new EnvironmentHttpNotFoundError({
+              message: "Skill sync is not available on this environment.",
+            });
+          }
+          return yield* skillSyncServiceOption.value
+            .serveBlobForPeer(args.params.skillId, args.params.digest, sourceEnvironmentId)
+            .pipe(
+              Effect.catchTags({
+                SkillBlobForbiddenError: (error) =>
+                  Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
+                SkillBlobNotFoundError: (error) =>
+                  Effect.fail(new EnvironmentHttpNotFoundError({ message: error.message })),
+                SkillManagerError: (error) =>
+                  Effect.fail(
+                    error.reason === "not-found"
+                      ? new EnvironmentHttpNotFoundError({ message: error.message })
+                      : new EnvironmentHttpInternalServerError({ message: error.message }),
+                  ),
+              }),
             );
         }),
       );

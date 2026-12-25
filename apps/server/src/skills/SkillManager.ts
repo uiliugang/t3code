@@ -40,6 +40,7 @@ import {
   type SkillSnapshot,
   type SkillSource,
   type SkillSourceKind,
+  type SkillSyncPayload,
   type SkillSyncRevocation,
   type SkillSyncSummaryItem,
   type SkillTarget,
@@ -61,6 +62,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import { makeSkillDiscovery } from "./SkillDiscovery.ts";
@@ -93,6 +95,25 @@ export interface SkillSyncedState {
   readonly installations: ReadonlyArray<SkillInstallation>;
   readonly releases: ReadonlyArray<SkillRelease>;
 }
+
+export interface SkillSyncDeltaEvent {
+  readonly changed: SkillSyncPayload;
+  readonly previousPropagations?: ReadonlyMap<SkillId, SkillPropagationPolicy> | undefined;
+  readonly sourcePeerEnvironmentId?: EnvironmentId | undefined;
+}
+
+type TryMaterializeFromSourceReason =
+  | "not-found"
+  | "deleted"
+  | "not-in-scope"
+  | "non-portable-source"
+  | "source-unavailable"
+  | "digest-mismatch"
+  | "fetch-failed";
+
+export type TryMaterializeFromSourceResult =
+  | { readonly materialized: true; readonly directory: string }
+  | { readonly materialized: false; readonly reason: TryMaterializeFromSourceReason };
 
 export interface ApplyRemoteDefinitionsInput {
   readonly definitions: ReadonlyArray<SkillDefinition>;
@@ -276,9 +297,18 @@ export class SkillManager extends Context.Service<
     readonly importVersionArchive: (
       input: ImportVersionArchiveInput,
     ) => Effect.Effect<ImportVersionArchiveResult, SkillManagerError>;
+    readonly tryActivateLocalVersion: (input: {
+      readonly skillId: SkillId;
+      readonly digest: SkillDigest;
+    }) => Effect.Effect<boolean, SkillManagerError>;
+    readonly tryMaterializeFromSource: (input: {
+      readonly skillId: SkillId;
+      readonly digest: SkillDigest;
+    }) => Effect.Effect<TryMaterializeFromSourceResult, SkillManagerError>;
     readonly readPackageFile: (
       input: ReadSkillPackageFileInput,
     ) => Effect.Effect<ReadSkillPackageFileResult, SkillManagerError>;
+    readonly syncChanges: Stream.Stream<SkillSyncDeltaEvent>;
     readonly tick: Effect.Effect<void>;
     readonly snapshot: Effect.Effect<SkillSnapshot, SkillManagerError>;
     readonly changes: Stream.Stream<SkillSnapshot, SkillManagerError>;
@@ -316,6 +346,11 @@ const make = Effect.gen(function* () {
   yield* syncStore.migrateLegacyCatalogIfNeeded(environmentId);
   const state = yield* Ref.make<SkillCatalog>(catalog);
   const revision = yield* SubscriptionRef.make(0);
+  const syncDeltaPubSub = yield* PubSub.unbounded<SkillSyncDeltaEvent>();
+  const publishSyncDelta = (event: SkillSyncDeltaEvent) =>
+    event.changed.definitions.length === 0 && (event.changed.revocations?.length ?? 0) === 0
+      ? Effect.void
+      : PubSub.publish(syncDeltaPubSub, event).pipe(Effect.asVoid);
   const writeLock = yield* Semaphore.make(1);
   const jobLock = yield* Semaphore.make(1);
   const copyLock = yield* Semaphore.make(1);
@@ -1032,7 +1067,7 @@ const make = Effect.gen(function* () {
       readonly versionLabel?: string | undefined;
     },
   ) {
-    yield* syncLock.withPermits(1)(
+    const publishedDef = yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
         const skillId = SkillSyncStore.legacySkillIdToSkillId(skill.id);
         const existingDef = yield* syncStore.getDefinition(skillId);
@@ -1156,15 +1191,17 @@ const make = Effect.gen(function* () {
           ...baseInstallation,
           cliExports: refreshedExports.cliExports,
         });
+        return nextDef;
       }),
     );
+    yield* publishSyncDelta({ changed: { definitions: [publishedDef] } });
   });
   const syncManagedSkillMetaOnly = Effect.fnUntraced(function* (skill: ManagedSkill) {
-    yield* syncLock.withPermits(1)(
+    const publishedDef = yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
         const skillId = SkillSyncStore.legacySkillIdToSkillId(skill.id);
         const existingDef = yield* syncStore.getDefinition(skillId);
-        if (existingDef === null || existingDef.deleted.value !== null) return;
+        if (existingDef === null || existingDef.deleted.value !== null) return null;
         const currentCatalog = yield* Ref.get(state);
         const source = currentCatalog.sources.find((entry) => entry.id === skill.sourceId);
         const sourceKind: SkillSourceKind =
@@ -1175,31 +1212,34 @@ const make = Effect.gen(function* () {
               ? "local"
               : "skills");
         const clock = yield* syncStore.advanceClock(environmentId);
-        yield* syncStore.upsertDefinitions([
-          {
-            ...existingDef,
-            meta: {
-              value: {
-                name: skill.name,
-                description: skill.description,
-                source: {
-                  kind: sourceKind,
-                  sourceId: skill.sourceId,
-                  locator: skill.locator,
-                  requestedSkill: skill.requestedSkill,
-                  ...(source?.registry ? { registry: source.registry } : {}),
-                },
-                policy: skill.policy,
+        const nextDef: SkillDefinition = {
+          ...existingDef,
+          meta: {
+            value: {
+              name: skill.name,
+              description: skill.description,
+              source: {
+                kind: sourceKind,
+                sourceId: skill.sourceId,
+                locator: skill.locator,
+                requestedSkill: skill.requestedSkill,
+                ...(source?.registry ? { registry: source.registry } : {}),
               },
-              clock,
+              policy: skill.policy,
             },
+            clock,
           },
-        ]);
+        };
+        yield* syncStore.upsertDefinitions([nextDef]);
+        return nextDef;
       }),
     );
+    if (publishedDef !== null) {
+      yield* publishSyncDelta({ changed: { definitions: [publishedDef] } });
+    }
   });
   const recordSyncTombstone = Effect.fnUntraced(function* (legacySkillId: string) {
-    yield* syncLock.withPermits(1)(
+    const publishedDef = yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
         const skillId = SkillSyncStore.legacySkillIdToSkillId(legacySkillId);
         const existingDef = yield* syncStore.getDefinition(skillId);
@@ -1210,15 +1250,19 @@ const make = Effect.gen(function* () {
         }
         if (existingDef !== null && existingDef.deleted.value === null) {
           const clock = yield* syncStore.advanceClock(environmentId);
-          yield* syncStore.upsertDefinitions([
-            {
-              ...existingDef,
-              deleted: { value: IsoDateTime.make(yield* now), clock },
-            },
-          ]);
+          const tombstone: SkillDefinition = {
+            ...existingDef,
+            deleted: { value: IsoDateTime.make(yield* now), clock },
+          };
+          yield* syncStore.upsertDefinitions([tombstone]);
+          return tombstone;
         }
+        return null;
       }),
     );
+    if (publishedDef !== null) {
+      yield* publishSyncDelta({ changed: { definitions: [publishedDef] } });
+    }
   });
   const linkPath = (skill: ManagedSkill, target: SkillTarget & { readonly entryName?: string }) =>
     path.join(target.directory, target.entryName ?? skill.name);
@@ -2386,12 +2430,12 @@ const make = Effect.gen(function* () {
     if (restore) yield* restoreBackups(skill);
     // Unassigned library versions and original backups remain available after management ends.
     const skillId = SkillSyncStore.legacySkillIdToSkillId(skill.id);
-    yield* syncLock.withPermits(1)(
+    const updatedSyncDef = yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
         const existingDef = yield* syncStore.getDefinition(skillId);
         if (existingDef === null || existingDef.deleted.value !== null) {
           yield* syncStore.deleteInstallation(skillId);
-          return;
+          return null;
         }
         const prop = existingDef.propagation.value;
         const envScope = existingDef.scope.value.environments;
@@ -2403,46 +2447,46 @@ const make = Effect.gen(function* () {
         const nowIso = IsoDateTime.make(yield* now);
         if (prop.mode === "local-only" || onlyThisEnv) {
           yield* syncStore.deleteInstallation(skillId);
-          yield* syncStore.upsertDefinitions([
-            {
-              ...existingDef,
-              deleted: { value: nowIso, clock },
-            },
-          ]);
+          const nextDef: SkillDefinition = {
+            ...existingDef,
+            deleted: { value: nowIso, clock },
+          };
+          yield* syncStore.upsertDefinitions([nextDef]);
+          return nextDef;
         } else if (envScope.mode === "selected") {
           yield* syncStore.deleteInstallation(skillId);
-          yield* syncStore.upsertDefinitions([
-            {
-              ...existingDef,
-              scope: {
-                value: {
-                  ...existingDef.scope.value,
-                  environments: {
-                    mode: "selected",
-                    ids: envScope.ids.filter((id) => id !== environmentId),
-                  },
+          const nextDef: SkillDefinition = {
+            ...existingDef,
+            scope: {
+              value: {
+                ...existingDef.scope.value,
+                environments: {
+                  mode: "selected",
+                  ids: envScope.ids.filter((id) => id !== environmentId),
                 },
-                clock,
               },
+              clock,
             },
-          ]);
+          };
+          yield* syncStore.upsertDefinitions([nextDef]);
+          return nextDef;
         } else if (prop.mode === "selected-environments") {
           yield* syncStore.deleteInstallation(skillId);
-          yield* syncStore.upsertDefinitions([
-            {
-              ...existingDef,
-              scope: {
-                value: {
-                  ...existingDef.scope.value,
-                  environments: {
-                    mode: "selected",
-                    ids: prop.environmentIds.filter((id) => id !== environmentId),
-                  },
+          const nextDef: SkillDefinition = {
+            ...existingDef,
+            scope: {
+              value: {
+                ...existingDef.scope.value,
+                environments: {
+                  mode: "selected",
+                  ids: prop.environmentIds.filter((id) => id !== environmentId),
                 },
-                clock,
               },
+              clock,
             },
-          ]);
+          };
+          yield* syncStore.upsertDefinitions([nextDef]);
+          return nextDef;
         } else {
           // Keep trusted-all + all-environments intact for other peers, but opt out locally.
           yield* syncStore.saveInstallation({
@@ -2458,9 +2502,13 @@ const make = Effect.gen(function* () {
             cliExports: [],
             lastSyncedAt: nowIso,
           });
+          return null;
         }
       }),
     );
+    if (updatedSyncDef !== null) {
+      yield* publishSyncDelta({ changed: { definitions: [updatedSyncDef] } });
+    }
     const current = yield* Ref.get(state);
     yield* save({ ...current, skills: current.skills.filter((entry) => entry.id !== skill.id) });
     if (yield* filePresent(activePath(skill.id))) yield* fs.remove(activePath(skill.id));
@@ -4581,6 +4629,17 @@ const make = Effect.gen(function* () {
             yield* SubscriptionRef.update(revision, (n) => n + 1);
           }
 
+          const previousPropagations = new Map<SkillId, SkillPropagationPolicy>();
+          for (const def of mergedResult.changed) {
+            const prior = localById.get(def.id);
+            if (
+              prior !== undefined &&
+              compareSkillClocks(prior.propagation.clock, def.propagation.clock) !== 0
+            ) {
+              previousPropagations.set(def.id, prior.propagation.value);
+            }
+          }
+
           return {
             result: {
               merged: mergedResult.merged,
@@ -4589,10 +4648,22 @@ const make = Effect.gen(function* () {
               revokedSkillIds,
               clockSkewWarnings,
             } satisfies ApplyRemoteDefinitionsResult,
+            previousPropagations,
             shouldRefreshDiscovery: refreshedDirs.size > 0 || revokedSkillIds.length > 0,
           };
         }),
       );
+      if (outcome.result.changed.length > 0) {
+        yield* publishSyncDelta({
+          changed: { definitions: outcome.result.changed },
+          ...(outcome.previousPropagations.size > 0
+            ? { previousPropagations: outcome.previousPropagations }
+            : {}),
+          ...(input.sourcePeerEnvironmentId !== undefined
+            ? { sourcePeerEnvironmentId: input.sourcePeerEnvironmentId }
+            : {}),
+        });
+      }
       if (outcome.shouldRefreshDiscovery) {
         yield* refreshDiscovery;
       }
@@ -4725,12 +4796,25 @@ const make = Effect.gen(function* () {
           }
           yield* Ref.set(gcDirty, true);
           yield* SubscriptionRef.update(revision, (n) => n + 1);
+          const previousPropagations =
+            input.propagation !== undefined
+              ? new Map<SkillId, SkillPropagationPolicy>([
+                  [existing.id, existing.propagation.value],
+                ])
+              : undefined;
           return {
             result: { definition: nextDef, installation: nextInstallation },
+            previousPropagations,
             shouldRefreshDiscovery: touchedDirs.size > 0,
           };
         }),
       );
+      yield* publishSyncDelta({
+        changed: { definitions: [outcome.result.definition] },
+        ...(outcome.previousPropagations !== undefined
+          ? { previousPropagations: outcome.previousPropagations }
+          : {}),
+      });
       if (outcome.shouldRefreshDiscovery) {
         yield* refreshDiscovery;
       }
@@ -4849,6 +4933,7 @@ const make = Effect.gen(function* () {
                   definition: existingDef,
                   installation: nextInst,
                 } satisfies ResolveSkillConflictResult,
+                publishedDefinitions: [] as ReadonlyArray<SkillDefinition>,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -4945,6 +5030,7 @@ const make = Effect.gen(function* () {
                   definition: nextDef,
                   installation: nextInst,
                 } satisfies ResolveSkillConflictResult,
+                publishedDefinitions: [nextDef] as ReadonlyArray<SkillDefinition>,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5082,6 +5168,7 @@ const make = Effect.gen(function* () {
                   installation: nextOriginalInst,
                   copiedSkillId,
                 } satisfies ResolveSkillConflictResult,
+                publishedDefinitions: [copiedDef] as ReadonlyArray<SkillDefinition>,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5156,12 +5243,16 @@ const make = Effect.gen(function* () {
                   definition: nextDef,
                   installation: nextInst,
                 } satisfies ResolveSkillConflictResult,
+                publishedDefinitions: [nextDef] as ReadonlyArray<SkillDefinition>,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
           }
         }),
       );
+      if (outcome.publishedDefinitions.length > 0) {
+        yield* publishSyncDelta({ changed: { definitions: outcome.publishedDefinitions } });
+      }
       if (outcome.shouldRefreshDiscovery) {
         yield* refreshDiscovery;
       }
@@ -5523,6 +5614,325 @@ const make = Effect.gen(function* () {
     ),
   );
 
+  const tryActivateLocalVersion = Effect.fn("SkillManager.tryActivateLocalVersion")(
+    function* (input: { readonly skillId: SkillId; readonly digest: SkillDigest }) {
+      if (!SAFE_SKILL_SEGMENT.test(input.skillId) || !SAFE_SKILL_SEGMENT.test(input.digest)) {
+        return false;
+      }
+      const versionDir = versionPath(input.skillId, input.digest);
+      const baselineDir = baselinePath(input.skillId, input.digest);
+      const hasVersion = yield* fs.exists(path.join(versionDir, "SKILL.md"));
+      const sourceDir = hasVersion
+        ? versionDir
+        : (yield* fs.exists(path.join(baselineDir, "SKILL.md")))
+          ? baselineDir
+          : null;
+      if (sourceDir === null) return false;
+      const inspected = yield* packages.inspect(sourceDir).pipe(Effect.option);
+      if (
+        inspected._tag === "None" ||
+        !(yield* packages
+          .matchesDigest(inspected.value, input.digest)
+          .pipe(Effect.orElseSucceed(() => false)))
+      ) {
+        return false;
+      }
+      const outcome = yield* syncLock.withPermits(1)(
+        Effect.gen(function* () {
+          const definition = yield* syncStore.getDefinition(input.skillId);
+          if (
+            definition === null ||
+            definition.deleted.value !== null ||
+            !isAllowedOnThisEnvironment(definition)
+          ) {
+            return { activated: false, touchedDirectories: [] as ReadonlyArray<string> };
+          }
+          if (!hasVersion) {
+            yield* storeImmutableVersion(input.skillId, sourceDir, {
+              expectedDigest: input.digest,
+              label: definition.desiredRelease.value.versionLabel,
+            });
+          } else {
+            yield* readOrCacheRelease(
+              input.skillId,
+              input.digest,
+              definition.desiredRelease.value.versionLabel,
+            );
+          }
+          const rawInst = yield* syncStore.getInstallation(input.skillId);
+          const checkedInst =
+            rawInst === null ? null : yield* detectInstallationLocalModifications(rawInst);
+          const nowIso = IsoDateTime.make(yield* now);
+          const base: SkillInstallation = checkedInst ?? {
+            skillId: input.skillId,
+            environmentId,
+            installedDigest: null,
+            actualDigest: null,
+            availableUpstreamDigest: null,
+            status: "waiting-transfer",
+            failureReason: null,
+            failureDetail: null,
+            localVersions: [],
+            cliExports: [],
+            lastSyncedAt: nowIso,
+          };
+          const localVersions = Array.from(new Set([...base.localVersions, input.digest]));
+          const shouldActivate =
+            definition.desiredRelease.value.digest === input.digest &&
+            base.status !== "local-modified" &&
+            base.status !== "version-conflict" &&
+            base.status !== "metadata-only";
+          if (!shouldActivate) {
+            if (!base.localVersions.includes(input.digest)) {
+              yield* syncStore.saveInstallation({ ...base, localVersions, lastSyncedAt: nowIso });
+            }
+            return { activated: true, touchedDirectories: [] as ReadonlyArray<string> };
+          }
+          const refreshed =
+            definition.scope.value.tags.mode === "all" && base.installedDigest !== input.digest
+              ? yield* refreshActiveCliExports(input.skillId, definition, base, input.digest)
+              : { cliExports: base.cliExports, touchedDirectories: [] as ReadonlyArray<string> };
+          yield* syncStore.saveInstallation({
+            ...base,
+            installedDigest: input.digest,
+            actualDigest: input.digest,
+            availableUpstreamDigest: null,
+            status: "installed",
+            failureReason: null,
+            failureDetail: null,
+            localVersions,
+            cliExports: refreshed.cliExports,
+            lastSyncedAt: nowIso,
+          });
+          yield* Ref.set(gcDirty, true);
+          yield* SubscriptionRef.update(revision, (n) => n + 1);
+          return { activated: true, touchedDirectories: refreshed.touchedDirectories };
+        }),
+      );
+      if (outcome.touchedDirectories.length > 0) {
+        const registered = yield* allTargets;
+        const dirSet = new Set(outcome.touchedDirectories);
+        const affected = registered.filter((target) => dirSet.has(target.directory));
+        if (affected.length > 0) yield* host.refresh(affected);
+        yield* refreshDiscovery;
+      }
+      return outcome.activated;
+    },
+    Effect.mapError((cause) =>
+      isSkillManagerError(cause)
+        ? cause
+        : new SkillManagerError({ operation: "tryActivateLocalVersion", reason: "io", cause }),
+    ),
+  );
+
+  const tryMaterializeFromSource = Effect.fn("SkillManager.tryMaterializeFromSource")(
+    function* (input: { readonly skillId: SkillId; readonly digest: SkillDigest }) {
+      if (!SAFE_SKILL_SEGMENT.test(input.skillId) || !SAFE_SKILL_SEGMENT.test(input.digest)) {
+        return {
+          materialized: false,
+          reason: "not-found",
+        } satisfies TryMaterializeFromSourceResult;
+      }
+      const definition = yield* syncStore.getDefinition(input.skillId);
+      if (definition === null) {
+        return {
+          materialized: false,
+          reason: "not-found",
+        } satisfies TryMaterializeFromSourceResult;
+      }
+      if (definition.deleted.value !== null) {
+        return {
+          materialized: false,
+          reason: "deleted",
+        } satisfies TryMaterializeFromSourceResult;
+      }
+      if (!isAllowedOnThisEnvironment(definition)) {
+        return {
+          materialized: false,
+          reason: "not-in-scope",
+        } satisfies TryMaterializeFromSourceResult;
+      }
+      const sourceRef = definition.meta.value.source;
+      if (sourceRef.kind === "local" || sourceRef.locator.trim().length === 0) {
+        return {
+          materialized: false,
+          reason: "non-portable-source",
+        } satisfies TryMaterializeFromSourceResult;
+      }
+      const sources = (yield* Ref.get(state)).sources;
+      const registryMatches = (entry: SkillSource) =>
+        sourceRef.registry === undefined ||
+        sourceRef.registry === "" ||
+        entry.registry === sourceRef.registry;
+      const matchingSource =
+        sources.find(
+          (entry) =>
+            entry.enabled &&
+            entry.id === sourceRef.sourceId &&
+            entry.kind === sourceRef.kind &&
+            registryMatches(entry),
+        ) ??
+        sources.find(
+          (entry) => entry.enabled && entry.kind === sourceRef.kind && registryMatches(entry),
+        );
+      if (matchingSource === undefined) {
+        return {
+          materialized: false,
+          reason: "source-unavailable",
+        } satisfies TryMaterializeFromSourceResult;
+      }
+      const staging = path.join(root, "staging", yield* random.uuidV4().pipe(Effect.orDie));
+      return yield* Effect.gen(function* () {
+        const fetched = yield* packages
+          .fetch({
+            source: matchingSource,
+            locator: sourceRef.locator,
+            skill: sourceRef.requestedSkill,
+            staging,
+          })
+          .pipe(
+            Effect.tapError((cause) =>
+              Effect.logDebug("Upstream skill fetch failed; falling back to peer transfer", {
+                skillId: input.skillId,
+                digest: input.digest,
+                sourceId: matchingSource.id,
+                cause,
+              }),
+            ),
+            Effect.option,
+          );
+        if (fetched._tag === "None") {
+          return {
+            materialized: false,
+            reason: "fetch-failed",
+          } satisfies TryMaterializeFromSourceResult;
+        }
+        const inspected = yield* packages.inspect(fetched.value.directory).pipe(Effect.option);
+        if (inspected._tag === "None") {
+          return {
+            materialized: false,
+            reason: "fetch-failed",
+          } satisfies TryMaterializeFromSourceResult;
+        }
+        if (inspected.value.digest !== input.digest) {
+          return {
+            materialized: false,
+            reason: "digest-mismatch",
+          } satisfies TryMaterializeFromSourceResult;
+        }
+        const outcome = yield* syncLock.withPermits(1)(
+          Effect.gen(function* () {
+            const currentDef = yield* syncStore.getDefinition(input.skillId);
+            if (currentDef === null) {
+              return {
+                result: {
+                  materialized: false,
+                  reason: "not-found",
+                } satisfies TryMaterializeFromSourceResult,
+                touchedDirectories: [] as ReadonlyArray<string>,
+              };
+            }
+            if (currentDef.deleted.value !== null) {
+              return {
+                result: {
+                  materialized: false,
+                  reason: "deleted",
+                } satisfies TryMaterializeFromSourceResult,
+                touchedDirectories: [] as ReadonlyArray<string>,
+              };
+            }
+            if (!isAllowedOnThisEnvironment(currentDef)) {
+              return {
+                result: {
+                  materialized: false,
+                  reason: "not-in-scope",
+                } satisfies TryMaterializeFromSourceResult,
+                touchedDirectories: [] as ReadonlyArray<string>,
+              };
+            }
+            yield* storeImmutableVersion(input.skillId, fetched.value.directory, {
+              expectedDigest: input.digest,
+              label: currentDef.desiredRelease.value.versionLabel,
+            });
+            const rawInst = yield* syncStore.getInstallation(input.skillId);
+            const checkedInst =
+              rawInst === null ? null : yield* detectInstallationLocalModifications(rawInst);
+            const nowIso = IsoDateTime.make(yield* now);
+            const base: SkillInstallation = checkedInst ?? {
+              skillId: input.skillId,
+              environmentId,
+              installedDigest: null,
+              actualDigest: null,
+              availableUpstreamDigest: null,
+              status: "waiting-transfer",
+              failureReason: null,
+              failureDetail: null,
+              localVersions: [],
+              cliExports: [],
+              lastSyncedAt: nowIso,
+            };
+            const localVersions = Array.from(new Set([...base.localVersions, input.digest]));
+            const shouldActivate =
+              currentDef.desiredRelease.value.digest === input.digest &&
+              base.status !== "local-modified" &&
+              base.status !== "version-conflict" &&
+              base.status !== "metadata-only";
+            let touchedDirectories: ReadonlyArray<string> = [];
+            if (shouldActivate) {
+              const refreshed =
+                currentDef.scope.value.tags.mode === "all"
+                  ? yield* refreshActiveCliExports(input.skillId, currentDef, base, input.digest)
+                  : { cliExports: base.cliExports, touchedDirectories: [] };
+              touchedDirectories = refreshed.touchedDirectories;
+              yield* syncStore.saveInstallation({
+                ...base,
+                installedDigest: input.digest,
+                actualDigest: input.digest,
+                availableUpstreamDigest: null,
+                status: "installed",
+                failureReason: null,
+                failureDetail: null,
+                localVersions,
+                cliExports: refreshed.cliExports,
+                lastSyncedAt: nowIso,
+              });
+            } else {
+              yield* syncStore.saveInstallation({
+                ...base,
+                localVersions,
+                lastSyncedAt: nowIso,
+              });
+            }
+            yield* Ref.set(gcDirty, true);
+            yield* SubscriptionRef.update(revision, (n) => n + 1);
+            return {
+              result: {
+                materialized: true,
+                directory: versionPath(input.skillId, input.digest),
+              } satisfies TryMaterializeFromSourceResult,
+              touchedDirectories,
+            };
+          }),
+        );
+        if (outcome.touchedDirectories.length > 0) {
+          const registered = yield* allTargets;
+          const dirSet = new Set(outcome.touchedDirectories);
+          const affected = registered.filter((target) => dirSet.has(target.directory));
+          if (affected.length > 0) yield* host.refresh(affected);
+          yield* refreshDiscovery;
+        }
+        return outcome.result;
+      }).pipe(
+        Effect.ensuring(fs.remove(staging, { recursive: true, force: true }).pipe(Effect.ignore)),
+      );
+    },
+    Effect.mapError((cause) =>
+      isSkillManagerError(cause)
+        ? cause
+        : new SkillManagerError({ operation: "tryMaterializeFromSource", reason: "io", cause }),
+    ),
+  );
+
   const readPackageFile = Effect.fn("SkillManager.readPackageFile")(
     function* (input: ReadSkillPackageFileInput) {
       if (
@@ -5607,7 +6017,10 @@ const make = Effect.gen(function* () {
     setCliExport,
     exportVersionArchive,
     importVersionArchive,
+    tryActivateLocalVersion,
+    tryMaterializeFromSource,
     readPackageFile,
+    syncChanges: Stream.fromPubSub(syncDeltaPubSub),
     exportSkill: Effect.fn("SkillManager.exportSkill")(
       function* (input: SkillCopySource) {
         const current = yield* Ref.get(state);

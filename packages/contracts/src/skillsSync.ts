@@ -267,6 +267,12 @@ export const SkillSyncPayload = Schema.Struct({
 });
 export type SkillSyncPayload = typeof SkillSyncPayload.Type;
 
+export const SkillSyncResult = Schema.Struct({
+  changed: SkillSyncPayload,
+  snapshot: SkillSyncPayload,
+});
+export type SkillSyncResult = typeof SkillSyncResult.Type;
+
 export const SkillBlobManifestFile = Schema.Struct({
   path: TrimmedNonEmptyString,
   size: NonNegativeInt,
