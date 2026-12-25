@@ -1270,6 +1270,23 @@ const make = Effect.gen(function* () {
     return revokedSessionIds.length;
   }, Effect.uninterruptible);
 
+  const readSessionRow = (id: AuthSessionId) =>
+    authSessions
+      .getById({ sessionId: id })
+      .pipe(
+        Effect.mapError(
+          (cause) => new SessionCredentialVerificationError({ sessionId: id, cause }),
+        ),
+      );
+
+  const isRenewalSuccessorValid = (
+    original: AuthSessions.AuthSessionRecord,
+    successor: AuthSessions.AuthSessionRecord,
+  ): boolean =>
+    successor.revokedAt === null &&
+    successor.subject === original.subject &&
+    original.scopes.every((scope) => successor.scopes.includes(scope));
+
   const awaitInvalidation = Effect.fn(function* (
     sessionId: AuthSessionId,
     proofKeyThumbprint?: string,
@@ -1278,16 +1295,8 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Subscribe before reading: revocation can race with the WebSocket upgrade.
         const subscription = yield* PubSub.subscribe(changesPubSub);
-        const readRow = (id: AuthSessionId) =>
-          authSessions
-            .getById({ sessionId: id })
-            .pipe(
-              Effect.mapError(
-                (cause) => new SessionCredentialVerificationError({ sessionId: id, cause }),
-              ),
-            );
         const chain = new Set([sessionId]);
-        const original = yield* readRow(sessionId);
+        const original = yield* readSessionRow(sessionId);
         if (Option.isNone(original) || original.value.revokedAt !== null) return;
         // Media tickets carry no proof key, so their streams follow the session's own.
         const renewalKey =
@@ -1306,7 +1315,7 @@ const make = Effect.gen(function* () {
           while (true) {
             const change = yield* PubSub.take(subscription);
             if (change.type !== "clientRemoved" || !chain.has(change.sessionId)) continue;
-            const row = yield* readRow(change.sessionId);
+            const row = yield* readSessionRow(change.sessionId);
             if (Option.isNone(row) || row.value.revokedAt !== null) return;
           }
         });
@@ -1327,7 +1336,7 @@ const make = Effect.gen(function* () {
               );
             if (Option.isNone(latest)) return;
             if (latest.value === current.sessionId) {
-              const renewed = yield* readRow(current.sessionId);
+              const renewed = yield* readSessionRow(current.sessionId);
               if (
                 Option.isNone(renewed) ||
                 renewed.value.revokedAt !== null ||
@@ -1339,13 +1348,11 @@ const make = Effect.gen(function* () {
             }
             if (chain.has(latest.value)) return;
             chain.add(latest.value);
-            const successor = yield* readRow(latest.value);
+            const successor = yield* readSessionRow(latest.value);
             // A renewed socket retains its original scopes and must honor revocation of every predecessor.
             if (
               Option.isNone(successor) ||
-              successor.value.revokedAt !== null ||
-              successor.value.subject !== original.value.subject ||
-              !original.value.scopes.every((scope) => successor.value.scopes.includes(scope))
+              !isRenewalSuccessorValid(original.value, successor.value)
             )
               return;
             current = successor.value;
@@ -1359,14 +1366,24 @@ const make = Effect.gen(function* () {
   const isSessionActive = Effect.fn("SessionStore.isSessionActive")(function* (
     sessionId: AuthSessionId,
   ) {
-    const row = yield* authSessions
-      .getById({ sessionId })
+    const original = yield* readSessionRow(sessionId);
+    if (Option.isNone(original) || original.value.revokedAt !== null) return false;
+    const now = yield* DateTime.now;
+    if (original.value.expiresAt.epochMilliseconds > now.epochMilliseconds) return true;
+    const renewalKey = original.value.proofKeyThumbprint;
+    if (renewalKey === null || original.value.subject === NOISE_SESSION_SUBJECT) return false;
+    const latest = yield* authSessions
+      .latestForProofKey(renewalKey)
       .pipe(
         Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
       );
-    if (Option.isNone(row) || row.value.revokedAt !== null) return false;
-    const now = yield* DateTime.now;
-    return row.value.expiresAt.epochMilliseconds > now.epochMilliseconds;
+    if (Option.isNone(latest) || latest.value === sessionId) return false;
+    const successor = yield* readSessionRow(latest.value);
+    return (
+      Option.isSome(successor) &&
+      isRenewalSuccessorValid(original.value, successor.value) &&
+      successor.value.expiresAt.epochMilliseconds > now.epochMilliseconds
+    );
   });
 
   return SessionStore.of({
