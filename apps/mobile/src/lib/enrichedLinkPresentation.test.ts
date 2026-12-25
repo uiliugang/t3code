@@ -181,4 +181,33 @@ describe("Enriched link presentation", () => {
       ),
     ).toBe("See /Ponytail-Review and $design.");
   });
+
+  it("matches Claude managed t3:<name> skills and declaredName aliases while preserving primary-name priority", () => {
+    const managedDcim = {
+      name: "t3:dcim",
+      aliases: ["dcim"],
+      path: "managed://sk-dcim/dig/SKILL.md",
+    };
+    const managedReview = {
+      name: "t3:review",
+      aliases: ["review"],
+      path: "managed://sk-review/dig/SKILL.md",
+    };
+    const projectReview = {
+      name: "review",
+      path: "/repo/.claude/skills/review/SKILL.md",
+    };
+    const skills = [managedReview, projectReview, managedDcim];
+
+    const regex = enrichedSkillLinkRegex(skills)!;
+    expect(regex.exec("Run $t3:dcim now")?.[0]).toBe("$t3:dcim");
+    expect(regex.exec("Run $dcim now")?.[0]).toBe("$dcim");
+    expect(enrichedSkillReference("$t3:dcim", skills)).toBe(managedDcim);
+    expect(enrichedSkillReference("$dcim", skills)).toBe(managedDcim);
+    expect(enrichedSkillReference("$review", skills)).toBe(projectReview);
+    expect(enrichedSkillReference(formatLeadingSlashSkillHref("/DCIM"), skills)).toBe(managedDcim);
+    expect(rewriteLeadingSlashSkillForMarkdown("/dcim check", skills)).toBe(
+      `[/dcim](${formatLeadingSlashSkillHref("/dcim")}) check`,
+    );
+  });
 });

@@ -4,6 +4,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import {
+  buildTagScopeOptions,
+  normalizeCanonicalTagIds,
+} from "@t3tools/client-runtime/state/skills";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import type {
   EnvironmentId,
@@ -46,13 +50,13 @@ import {
 } from "../../state/skills";
 import {
   buildDefaultCopySkillName,
-  buildMobileTagScopeOptions,
   getCliExportBlockReason,
   hasEmptySelectedPropagation,
   mergeEnvironmentChipOptions,
-  normalizeCanonicalTagIds,
   pickPreferredSkillEnvironmentId,
   propagationDraftEquals,
+  resolveLocalOnlyOriginOptions,
+  resolvePolicyUpdateEnvironmentId,
   resolvePreviewPackageDigest,
   scopeDraftEquals,
   shortSkillDigest,
@@ -128,6 +132,7 @@ function SkillScopeSection(props: {
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">;
   readonly primaryActionEnvId: EnvironmentId | null;
+  readonly writablePolicyEnvIds: ReadonlySet<EnvironmentId>;
   readonly canUpdatePolicy: boolean;
   readonly feedback: ScopeFeedback | null;
   readonly onFeedbackChange: (feedback: ScopeFeedback | null) => void;
@@ -147,6 +152,10 @@ function SkillScopeSection(props: {
   const initialPropagation = item.definition.propagation.value;
   const initialScope = item.definition.scope.value;
   const initialPolicy = item.definition.meta.value.policy;
+  const defaultLocalOnlyOriginEnvId =
+    initialPropagation.mode === "local-only"
+      ? initialPropagation.originEnvironmentId
+      : (item.originEnvironmentId ?? props.primaryActionEnvId);
 
   const [propagationMode, setPropagationMode] = useState<SkillPropagationPolicy["mode"]>(
     initialPropagation.mode,
@@ -157,6 +166,9 @@ function SkillScopeSection(props: {
       : initialPropagation.mode === "local-only"
         ? [initialPropagation.originEnvironmentId]
         : connectedEnvironments.map((env) => env.environmentId),
+  );
+  const [localOnlyOriginEnvId, setLocalOnlyOriginEnvId] = useState<EnvironmentId | null>(
+    defaultLocalOnlyOriginEnvId,
   );
   const [envScopeMode, setEnvScopeMode] = useState<"all" | "selected">(
     initialScope.environments.mode,
@@ -174,12 +186,7 @@ function SkillScopeSection(props: {
   const [saving, setSaving] = useState(false);
 
   const normalizedTagScopeIds = normalizeCanonicalTagIds(tagScopeIds, tagRegistry);
-
-  const originEnvironmentId =
-    item.originEnvironmentId ??
-    (initialPropagation.mode === "local-only"
-      ? initialPropagation.originEnvironmentId
-      : props.primaryActionEnvId);
+  const effectiveLocalOnlyOriginEnvId = localOnlyOriginEnvId ?? defaultLocalOnlyOriginEnvId;
 
   const propagationEnvOptions = mergeEnvironmentChipOptions(
     connectedEnvironments,
@@ -191,6 +198,12 @@ function SkillScopeSection(props: {
     ],
     environmentLabels,
   );
+  const localOnlyEnvOptions = resolveLocalOnlyOriginOptions(
+    item,
+    connectedEnvironments,
+    effectiveLocalOnlyOriginEnvId,
+    environmentLabels,
+  );
   const envScopeOptions = mergeEnvironmentChipOptions(
     connectedEnvironments,
     [
@@ -200,10 +213,23 @@ function SkillScopeSection(props: {
     environmentLabels,
   );
 
-  const tagOptions = buildMobileTagScopeOptions(tagRegistry, [
+  const tagOptions = buildTagScopeOptions(tagRegistry, [
     ...normalizedTagScopeIds,
     ...(initialScope.tags.mode === "selected" ? initialScope.tags.ids : []),
   ]);
+
+  const originEnvOption =
+    effectiveLocalOnlyOriginEnvId !== null
+      ? localOnlyEnvOptions.find((env) => env.environmentId === effectiveLocalOnlyOriginEnvId)
+      : undefined;
+  const originEnvName =
+    originEnvOption !== undefined
+      ? originEnvOption.offline
+        ? gt`${{ environment: originEnvOption.label }} (offline)`
+        : originEnvOption.label
+      : effectiveLocalOnlyOriginEnvId !== null
+        ? (environmentLabels.get(effectiveLocalOnlyOriginEnvId) ?? effectiveLocalOnlyOriginEnvId)
+        : null;
 
   const emptySelectedPropagation = hasEmptySelectedPropagation(propagationMode, propagationEnvIds);
 
@@ -212,7 +238,7 @@ function SkillScopeSection(props: {
       initialPropagation,
       propagationMode,
       propagationEnvIds,
-      originEnvironmentId,
+      effectiveLocalOnlyOriginEnvId,
     ) ||
     !scopeDraftEquals(
       initialScope,
@@ -245,11 +271,12 @@ function SkillScopeSection(props: {
     ) {
       return;
     }
+    const resolvedLocalOnlyOrigin = effectiveLocalOnlyOriginEnvId ?? props.primaryActionEnvId;
     const nextPropagation: SkillPropagationPolicy =
       propagationMode === "local-only"
         ? {
             mode: "local-only",
-            originEnvironmentId: originEnvironmentId ?? props.primaryActionEnvId,
+            originEnvironmentId: resolvedLocalOnlyOrigin,
           }
         : propagationMode === "selected-environments"
           ? {
@@ -265,11 +292,21 @@ function SkillScopeSection(props: {
           ? { mode: "all" }
           : { mode: "selected", ids: [...normalizedTagScopeIds] },
     };
+    const saveEnvironmentId = resolvePolicyUpdateEnvironmentId({
+      item,
+      propagationMode,
+      localOnlyOriginEnvId: resolvedLocalOnlyOrigin,
+      primaryActionEnvId: props.primaryActionEnvId,
+      writablePolicyEnvIds: props.writablePolicyEnvIds,
+    });
+    if (saveEnvironmentId === null) {
+      return;
+    }
 
     setSaving(true);
     onFeedbackChange(null);
     const result = await actions.updatePolicyOrScope({
-      environmentId: props.primaryActionEnvId,
+      environmentId: saveEnvironmentId,
       input: {
         skillId: item.skillId,
         propagation: nextPropagation,
@@ -355,6 +392,48 @@ function SkillScopeSection(props: {
               />
             ) : null}
           </View>
+        ) : null}
+        {propagationMode === "local-only" ? (
+          item.kind === "shared" && localOnlyEnvOptions.length > 1 ? (
+            <View className="gap-2 pt-1">
+              <Text className="text-xs font-t3-medium text-foreground-muted">
+                {gt`Origin environment`}
+              </Text>
+              <View className="flex-row flex-wrap gap-2">
+                {localOnlyEnvOptions.map((env) => {
+                  const selected = effectiveLocalOnlyOriginEnvId === env.environmentId;
+                  return (
+                    <Chip
+                      key={env.environmentId}
+                      label={env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
+                      selected={selected}
+                      disabled={disabled}
+                      onPress={() => {
+                        onFeedbackChange(null);
+                        setLocalOnlyOriginEnvId(env.environmentId);
+                      }}
+                    />
+                  );
+                })}
+              </View>
+              <Text className="text-xs text-foreground-muted">
+                {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+              </Text>
+            </View>
+          ) : (
+            <View className="gap-1 pt-1">
+              {originEnvName !== null ? (
+                <Text className="text-xs text-foreground-muted">
+                  {gt`Origin environment: ${{ environment: originEnvName }}`}
+                </Text>
+              ) : null}
+              {item.kind === "shared" ? (
+                <Text className="text-xs text-foreground-muted">
+                  {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+                </Text>
+              ) : null}
+            </View>
+          )
         ) : null}
       </View>
 
@@ -1327,6 +1406,7 @@ export function SkillDetailSheet(props: {
             environmentLabels={environmentLabels}
             tagRegistry={tagRegistry}
             primaryActionEnvId={policyActionEnvId}
+            writablePolicyEnvIds={writablePolicyEnvIds}
             canUpdatePolicy={canUpdatePolicy}
             feedback={scopeFeedback}
             onFeedbackChange={setScopeFeedback}

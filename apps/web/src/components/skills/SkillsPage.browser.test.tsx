@@ -909,3 +909,132 @@ it("M3 re-review: never routes policy writes or package previews to an environme
     .toBeVisible();
   expect(actions.readPackageFile).not.toHaveBeenCalled();
 });
+
+it("m3 & m4: preserves pending unknown tag chips on save, displays read-only origin for local-only skills, and lets shared skills pick local-only origin environment", async () => {
+  const pendingTagId = TagId.make("tag-pending-remote");
+  const {
+    overrides,
+    actions,
+    registry: baseRegistry,
+  } = buildWorkbenchFixture({
+    includeConflict: false,
+    propagation: { mode: "selected-environments", environmentIds: [ENV_MAC, ENV_OFFLINE] },
+  });
+
+  // Replace dcim-triage definition so its tag scope includes both a known tag and an unsynced tagId.
+  const skDcimId = SkillId.make("sk-dcim");
+  const dcimDefWithPending = makeDefinition({
+    id: skDcimId,
+    name: "dcim-triage",
+    description: "DCIM alarm triage runbook",
+    digest: "dig-dcim-2",
+    tags: { mode: "selected", ids: [TAG_DCIM, pendingTagId] },
+  });
+  const healthyDef = baseRegistry.definitions.find(
+    (definition) => definition.id === SkillId.make("sk-healthy"),
+  )!;
+  const localDef = baseRegistry.localOnlySkills[0]!.definition;
+
+  const registry = deriveMergedSkillsRegistry([
+    {
+      environmentId: ENV_MAC,
+      definitions: [healthyDef, dcimDefWithPending, localDef],
+      installations: [
+        makeInstallation(healthyDef.id, ENV_MAC, "dig-healthy-1", "installed"),
+        makeInstallation(skDcimId, ENV_MAC, "dig-dcim-2", "installed"),
+        makeInstallation(localDef.id, ENV_MAC, "dig-local-1", "installed"),
+      ],
+      releases: [
+        makeRelease(healthyDef.id, "alpha-healthy", "dig-healthy-1"),
+        makeRelease(skDcimId, "dcim-triage", "dig-dcim-2"),
+        makeRelease(localDef.id, "local-secret-helper", "dig-local-1"),
+      ],
+    },
+    {
+      environmentId: ENV_LINUX,
+      definitions: [healthyDef, dcimDefWithPending],
+      installations: [
+        makeInstallation(healthyDef.id, ENV_LINUX, "dig-healthy-1", "installed"),
+        makeInstallation(skDcimId, ENV_LINUX, "dig-dcim-2", "installed"),
+      ],
+      releases: [
+        makeRelease(healthyDef.id, "alpha-healthy", "dig-healthy-1"),
+        makeRelease(skDcimId, "dcim-triage", "dig-dcim-2"),
+      ],
+    },
+  ]);
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <SidebarProvider>
+        <SkillsPage overrides={{ ...overrides, registry }} />
+      </SidebarProvider>
+    </AppAtomRegistryProvider>,
+    { router: "/skills" },
+  );
+
+  // m3: dcim-triage renders the unsynced tag chip and preserves it when saving propagation changes.
+  await userEvent.click(
+    screen.container.querySelector<HTMLElement>('[data-skill-row="shared:sk-dcim"]')!,
+  );
+  const pendingChip = page.getByRole("button", { name: `#${pendingTagId}` });
+  await expect.element(pendingChip).toBeVisible();
+  await expect.element(pendingChip).toHaveAttribute("aria-pressed", "true");
+
+  // m4: switching shared dcim-triage to local-only renders origin environment radio chips and revocation hint.
+  await userEvent.click(page.getByRole("button", { name: "Local only" }));
+  await expect
+    .element(
+      page.getByText(
+        "This skill will only remain on the selected environment; copies on other environments will be revoked.",
+      ),
+    )
+    .toBeVisible();
+  const macOriginRadio = page.getByRole("radio", { name: "MacBook Pro" });
+  const linuxOriginRadio = page.getByRole("radio", { name: "GM3Pro" });
+  await expect.element(macOriginRadio).toHaveAttribute("aria-checked", "true");
+  await userEvent.click(linuxOriginRadio);
+  await expect.element(linuxOriginRadio).toHaveAttribute("aria-checked", "true");
+
+  await userEvent.click(page.getByRole("button", { name: "Save scope" }));
+  expect(actions.updatePolicyOrScope).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      environmentId: ENV_LINUX,
+      input: expect.objectContaining({
+        skillId: skDcimId,
+        propagation: { mode: "local-only", originEnvironmentId: ENV_LINUX },
+        scope: expect.objectContaining({
+          tags: { mode: "selected", ids: [TAG_DCIM, pendingTagId] },
+        }),
+      }),
+    }),
+  );
+
+  // m4: selecting an offline origin environment on a shared skill still submits via online writable primaryActionEnvId.
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(
+    screen.container.querySelector<HTMLElement>('[data-skill-row="shared:sk-healthy"]')!,
+  );
+  await userEvent.click(page.getByRole("button", { name: "Local only" }));
+  const offlineOriginRadio = page.getByRole("radio", { name: "Offline Server (offline)" });
+  await expect.element(offlineOriginRadio).toBeVisible();
+  await userEvent.click(offlineOriginRadio);
+  await userEvent.click(page.getByRole("button", { name: "Save scope" }));
+  expect(actions.updatePolicyOrScope).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      environmentId: ENV_MAC,
+      input: expect.objectContaining({
+        skillId: healthyDef.id,
+        propagation: { mode: "local-only", originEnvironmentId: ENV_OFFLINE },
+      }),
+    }),
+  );
+
+  // m4: existing local-only skill displays its read-only origin environment instead of radio chips.
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(
+    screen.container.querySelector<HTMLElement>('[data-skill-row="local:env-mac:sk-local-only"]')!,
+  );
+  await expect.element(page.getByText("Origin environment: MacBook Pro")).toBeVisible();
+  expect(document.querySelector('[role="radiogroup"]')).toBeNull();
+});

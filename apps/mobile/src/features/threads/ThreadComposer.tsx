@@ -140,6 +140,7 @@ import { ComposerPopoverAnchor } from "./ComposerPopoverAnchor";
 import { ComposerQueuedEditAttachments } from "./ComposerQueuedEdit";
 import { watchShownPage } from "./threadForkNavigation";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
+import { useComposerEffectiveSkills } from "./useComposerEffectiveSkills";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import {
@@ -593,6 +594,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     const prefix = before !== undefined && !/\s/u.test(before) ? " " : "";
     insertComposerDraftText(session.draftKey, `${prefix}${reference} `, target);
   };
+  const effectiveSkills = useComposerEffectiveSkills({
+    environmentId: props.environmentId,
+    providerStatus: selectedProviderStatus,
+    cwd: props.projectCwd,
+    activeProjectId: props.selectedThread.projectId,
+    activeThreadShell: props.selectedThread,
+    isDraft: props.isDraft,
+    draftKey: composerDraftKey,
+    serverSettings: props.serverConfig?.settings,
+  });
   const composerMenu = useComposerCommandMenu({
     projects,
     draftMessage: draftMessage,
@@ -610,6 +621,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     pullRequestRepository: project?.repositoryIdentity?.displayName ?? null,
     threadPullRequests: props.selectedThread.pullRequests,
     selectedProviderStatus,
+    skills: effectiveSkills,
     hasThread: !props.isDraft,
     hasCompactableConversation: props.hasCompactableConversation,
     onChangeDraftMessage: props.onChangeDraftMessage,

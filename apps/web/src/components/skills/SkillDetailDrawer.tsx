@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  buildTagScopeOptions,
+  normalizeCanonicalTagIds,
+} from "@t3tools/client-runtime/state/skills";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
   type EnvironmentId,
@@ -130,13 +134,17 @@ function scopeDraftEquals(
   envIds: ReadonlyArray<EnvironmentId>,
   tagMode: "all" | "selected",
   tagIds: ReadonlyArray<TagId>,
+  tagRegistry: Pick<MergedTagRegistry, "tagsById">,
 ): boolean {
   const envsEqual =
     saved.environments.mode === envMode &&
     (saved.environments.mode === "all" || sameStringSet(saved.environments.ids, envIds));
+  const savedTagIds =
+    saved.tags.mode === "selected" ? normalizeCanonicalTagIds(saved.tags.ids, tagRegistry) : [];
+  const draftTagIds = tagMode === "selected" ? normalizeCanonicalTagIds(tagIds, tagRegistry) : [];
   const tagsEqual =
     saved.tags.mode === tagMode &&
-    (saved.tags.mode === "all" || sameStringSet(saved.tags.ids, tagIds));
+    (saved.tags.mode === "all" || sameStringSet(savedTagIds, draftTagIds));
   return envsEqual && tagsEqual;
 }
 
@@ -146,6 +154,7 @@ function SkillScopePropagationSection({
   environmentLabels,
   tagRegistry,
   primaryActionEnvId,
+  writablePolicyEnvIds,
   canUpdatePolicy,
 }: {
   readonly item: WorkbenchSkillItem;
@@ -153,6 +162,7 @@ function SkillScopePropagationSection({
   readonly environmentLabels?: ReadonlyMap<EnvironmentId, string> | undefined;
   readonly tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">;
   readonly primaryActionEnvId: EnvironmentId | null;
+  readonly writablePolicyEnvIds: ReadonlySet<EnvironmentId>;
   readonly canUpdatePolicy: boolean;
 }) {
   const gt = useGT();
@@ -165,6 +175,10 @@ function SkillScopePropagationSection({
   const initialPropagation = item.definition.propagation.value;
   const initialScope = item.definition.scope.value;
   const initialPolicy = item.definition.meta.value.policy;
+  const defaultLocalOnlyOriginEnvId =
+    initialPropagation.mode === "local-only"
+      ? initialPropagation.originEnvironmentId
+      : (item.originEnvironmentId ?? primaryActionEnvId);
 
   const [propagationMode, setPropagationMode] = useState<SkillPropagationPolicy["mode"]>(
     initialPropagation.mode,
@@ -176,6 +190,9 @@ function SkillScopePropagationSection({
         ? [initialPropagation.originEnvironmentId]
         : connectedEnvironments.map((env) => env.environmentId),
   );
+  const [localOnlyOriginEnvId, setLocalOnlyOriginEnvId] = useState<EnvironmentId | null>(
+    defaultLocalOnlyOriginEnvId,
+  );
   const [envScopeMode, setEnvScopeMode] = useState<"all" | "selected">(
     initialScope.environments.mode,
   );
@@ -184,16 +201,15 @@ function SkillScopePropagationSection({
   );
   const [tagScopeMode, setTagScopeMode] = useState<"all" | "selected">(initialScope.tags.mode);
   const [tagScopeIds, setTagScopeIds] = useState<ReadonlyArray<TagId>>(() =>
-    initialScope.tags.mode === "selected" ? [...initialScope.tags.ids] : [],
+    initialScope.tags.mode === "selected"
+      ? normalizeCanonicalTagIds(initialScope.tags.ids, tagRegistry)
+      : [],
   );
   const [policy, setPolicy] = useState<SkillUpdatePolicy>(initialPolicy);
   const [saving, setSaving] = useState(false);
 
-  const originEnvironmentId =
-    item.originEnvironmentId ??
-    (initialPropagation.mode === "local-only"
-      ? initialPropagation.originEnvironmentId
-      : primaryActionEnvId);
+  const normalizedTagScopeIds = normalizeCanonicalTagIds(tagScopeIds, tagRegistry);
+  const effectiveLocalOnlyOriginEnvId = localOnlyOriginEnvId ?? defaultLocalOnlyOriginEnvId;
 
   const propagationEnvOptions = mergeEnvironmentChipOptions(
     connectedEnvironments,
@@ -205,6 +221,18 @@ function SkillScopePropagationSection({
     ],
     environmentLabels,
   );
+  const localOnlyEnvOptions = mergeEnvironmentChipOptions(
+    connectedEnvironments,
+    [
+      ...(effectiveLocalOnlyOriginEnvId !== null ? [effectiveLocalOnlyOriginEnvId] : []),
+      ...(initialPropagation.mode === "selected-environments"
+        ? initialPropagation.environmentIds
+        : []),
+      ...Array.from(item.definitionEnvironmentIds),
+      ...Array.from(item.installations.keys()),
+    ],
+    environmentLabels,
+  );
   const envScopeOptions = mergeEnvironmentChipOptions(
     connectedEnvironments,
     [
@@ -213,6 +241,23 @@ function SkillScopePropagationSection({
     ],
     environmentLabels,
   );
+  const tagOptions = buildTagScopeOptions(tagRegistry, [
+    ...normalizedTagScopeIds,
+    ...(initialScope.tags.mode === "selected" ? initialScope.tags.ids : []),
+  ]);
+
+  const originEnvOption =
+    effectiveLocalOnlyOriginEnvId !== null
+      ? localOnlyEnvOptions.find((env) => env.environmentId === effectiveLocalOnlyOriginEnvId)
+      : undefined;
+  const originEnvName =
+    originEnvOption !== undefined
+      ? originEnvOption.offline
+        ? gt`${{ environment: originEnvOption.label }} (offline)`
+        : originEnvOption.label
+      : effectiveLocalOnlyOriginEnvId !== null
+        ? (environmentLabels?.get(effectiveLocalOnlyOriginEnvId) ?? effectiveLocalOnlyOriginEnvId)
+        : null;
 
   const hasEmptySelectedPropagation =
     propagationMode === "selected-environments" && propagationEnvIds.length === 0;
@@ -222,20 +267,28 @@ function SkillScopePropagationSection({
       initialPropagation,
       propagationMode,
       propagationEnvIds,
-      originEnvironmentId,
+      effectiveLocalOnlyOriginEnvId,
     ) ||
-    !scopeDraftEquals(initialScope, envScopeMode, envScopeIds, tagScopeMode, tagScopeIds) ||
+    !scopeDraftEquals(
+      initialScope,
+      envScopeMode,
+      envScopeIds,
+      tagScopeMode,
+      normalizedTagScopeIds,
+      tagRegistry,
+    ) ||
     policy !== initialPolicy;
 
   const handleSave = async () => {
     if (primaryActionEnvId === null || !canUpdatePolicy || saving || hasEmptySelectedPropagation) {
       return;
     }
+    const resolvedLocalOnlyOrigin = effectiveLocalOnlyOriginEnvId ?? primaryActionEnvId;
     const nextPropagation: SkillPropagationPolicy =
       propagationMode === "local-only"
         ? {
             mode: "local-only",
-            originEnvironmentId: originEnvironmentId ?? primaryActionEnvId,
+            originEnvironmentId: resolvedLocalOnlyOrigin,
           }
         : propagationMode === "selected-environments"
           ? {
@@ -246,12 +299,22 @@ function SkillScopePropagationSection({
     const nextScope: SkillScope = {
       environments:
         envScopeMode === "all" ? { mode: "all" } : { mode: "selected", ids: [...envScopeIds] },
-      tags: tagScopeMode === "all" ? { mode: "all" } : { mode: "selected", ids: [...tagScopeIds] },
+      tags:
+        tagScopeMode === "all"
+          ? { mode: "all" }
+          : { mode: "selected", ids: [...normalizedTagScopeIds] },
     };
+    const saveEnvironmentId =
+      propagationMode === "local-only" &&
+      writablePolicyEnvIds.has(resolvedLocalOnlyOrigin) &&
+      (item.definitionEnvironmentIds.has(resolvedLocalOnlyOrigin) ||
+        item.installations.has(resolvedLocalOnlyOrigin))
+        ? resolvedLocalOnlyOrigin
+        : primaryActionEnvId;
 
     setSaving(true);
     const result = await actions.updatePolicyOrScope({
-      environmentId: primaryActionEnvId,
+      environmentId: saveEnvironmentId,
       input: {
         skillId: item.skillId,
         propagation: nextPropagation,
@@ -344,6 +407,59 @@ function SkillScopePropagationSection({
             ) : null}
           </div>
         ) : null}
+        {propagationMode === "local-only" ? (
+          item.kind === "shared" && localOnlyEnvOptions.length > 1 ? (
+            <div className="flex flex-col gap-2 pt-1">
+              <span className="text-xs font-medium text-muted-foreground">
+                {gt`Origin environment`}
+              </span>
+              <div
+                role="radiogroup"
+                aria-label={gt`Origin environment`}
+                className="flex flex-wrap gap-2"
+              >
+                {localOnlyEnvOptions.map((env) => {
+                  const selected = effectiveLocalOnlyOriginEnvId === env.environmentId;
+                  return (
+                    <button
+                      key={env.environmentId}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      disabled={!canUpdatePolicy || saving}
+                      data-privacy="project"
+                      onClick={() => setLocalOnlyOriginEnvId(env.environmentId)}
+                      className={cn(
+                        "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                        selected
+                          ? "border-primary bg-primary/12 font-medium text-foreground"
+                          : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
+                      )}
+                    >
+                      {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1 pt-1">
+              {originEnvName !== null ? (
+                <p data-privacy="project" className="text-xs text-muted-foreground">
+                  {gt`Origin environment: ${{ environment: originEnvName }}`}
+                </p>
+              ) : null}
+              {item.kind === "shared" ? (
+                <p className="text-xs text-muted-foreground">
+                  {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+                </p>
+              ) : null}
+            </div>
+          )
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-2">
@@ -420,8 +536,8 @@ function SkillScopePropagationSection({
           >
             {gt`All tags`}
           </button>
-          {tagRegistry.tags.map((tag) => {
-            const selected = tagScopeMode === "selected" && tagScopeIds.includes(tag.id);
+          {tagOptions.map((tag) => {
+            const selected = tagScopeMode === "selected" && normalizedTagScopeIds.includes(tag.id);
             return (
               <button
                 key={tag.id}
@@ -434,7 +550,7 @@ function SkillScopePropagationSection({
                     setTagScopeIds([tag.id]);
                     return;
                   }
-                  setTagScopeIds((current) => toggleIdInList(current, tag.id));
+                  setTagScopeIds(toggleIdInList(normalizedTagScopeIds, tag.id));
                 }}
                 className={cn(
                   "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
@@ -443,12 +559,12 @@ function SkillScopePropagationSection({
                     : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
                 )}
               >
-                #{tag.name}
+                {tag.label}
               </button>
             );
           })}
         </div>
-        {tagScopeMode === "selected" && tagScopeIds.length === 0 ? (
+        {tagScopeMode === "selected" && normalizedTagScopeIds.length === 0 ? (
           <p className="text-xs text-warning-foreground">
             {gt`No tag groups selected; this skill fails closed and will not activate in any session.`}
           </p>
@@ -1501,6 +1617,7 @@ export function SkillDetailDrawer({
             environmentLabels={environmentLabels}
             tagRegistry={tagRegistry}
             primaryActionEnvId={policyActionEnvId}
+            writablePolicyEnvIds={writablePolicyEnvIds}
             canUpdatePolicy={canUpdatePolicy}
           />
         </div>

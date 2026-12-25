@@ -50,7 +50,6 @@ import {
   resolveLatestForkTarget,
 } from "@t3tools/client-runtime/state/threads";
 import { useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
-import { resolveProviderSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import {
@@ -247,6 +246,7 @@ import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { SideChatTaskControl } from "./SideChatTaskControl";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
+import { useComposerEffectiveSkills } from "./useComposerEffectiveSkills";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
@@ -1422,14 +1422,20 @@ function ThreadDetailBody(
       ? null
       : { width: Math.max(0, columnWidth - controlInsets.left - controlInsets.right) };
   const selectedInstanceId = props.selectedThread.modelSelection.instanceId;
-  const selectedProviderSkills = (() => {
-    const provider = props.serverConfig?.providers.find(
+  const selectedProviderStatus =
+    props.serverConfig?.providers.find(
       (candidate) => candidate.instanceId === selectedInstanceId,
-    );
-    return provider
-      ? resolveProviderSkillsForCwd(provider, props.threadCwd ?? props.projectWorkspaceRoot)
-      : [];
-  })();
+    ) ?? null;
+  const selectedProviderSkills = useComposerEffectiveSkills({
+    environmentId: props.environmentId,
+    providerStatus: selectedProviderStatus,
+    cwd: props.threadCwd ?? props.projectWorkspaceRoot,
+    activeProjectId: props.selectedThread.projectId,
+    activeThreadShell: props.selectedThread,
+    isDraft: Boolean(props.draftMode),
+    draftKey: props.composerDraftKey,
+    serverSettings: props.serverConfig?.settings,
+  });
 
   const currentPendingApprovals = () =>
     props.selectedThreadDetailRef === null

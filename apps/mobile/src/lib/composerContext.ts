@@ -137,14 +137,25 @@ export function environmentComposerContext(
 export type ComposerSkill = Pick<
   ServerProviderSkill,
   "name" | "displayName" | "enabled" | "userInvocable"
->;
+> & {
+  readonly aliases?: ReadonlyArray<string> | undefined;
+};
 
 export function composerSkillLabels(skills: ReadonlyArray<ComposerSkill>) {
-  return new Map(
-    skills
-      .filter(isProviderSkillUserInvocable)
-      .map((skill) => [skill.name, formatProviderSkillDisplayName(skill)]),
-  );
+  const invocable = skills.filter(isProviderSkillUserInvocable);
+  const labels = new Map<string, string>();
+  for (const skill of invocable) {
+    labels.set(skill.name, formatProviderSkillDisplayName(skill));
+  }
+  for (const skill of invocable) {
+    const label = formatProviderSkillDisplayName(skill);
+    for (const alias of skill.aliases ?? []) {
+      if (!labels.has(alias)) {
+        labels.set(alias, label);
+      }
+    }
+  }
+  return labels;
 }
 
 function findComposerSkillLabel(

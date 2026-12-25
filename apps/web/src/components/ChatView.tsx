@@ -149,7 +149,6 @@ import {
   type PreviewAnnotationPayload,
   ProviderInstanceId,
   type ServerProvider,
-  type ServerProviderSkill,
   type ScopedThreadRef,
   type ThreadId,
   ProviderInteractionMode,
@@ -363,6 +362,7 @@ import {
   findUserInvocableProviderSkill,
   resolveProvidersForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import type { ComposerEffectiveSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
 import { useComposerEffectiveSkills } from "../hooks/useComposerEffectiveSkills";
 import { vcsEnvironment } from "../state/vcs";
 import {
@@ -854,7 +854,7 @@ export default function ChatView(props: ChatViewProps) {
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
   const composerRef = useComposerHandleContext() ?? localComposerRef;
-  const queuedRunEditSkillsRef = useRef<ReadonlyArray<ServerProviderSkill>>([]);
+  const queuedRunEditSkillsRef = useRef<ReadonlyArray<ComposerEffectiveSkill>>([]);
   const queuedRunEdit = useQueuedRunEdit({
     environmentId,
     routeThreadRef,

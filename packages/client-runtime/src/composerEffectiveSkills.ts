@@ -1,9 +1,6 @@
-import {
-  resolveProviderSkillsForCwd,
-  resolveProviderSkillSourceKind,
-} from "@t3tools/client-runtime/providerSkills";
-import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
-import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
+import { resolveProviderSkillsForCwd, resolveProviderSkillSourceKind } from "./providerSkills.ts";
+import { normalizeProjectPathForComparison } from "./state/projects.ts";
+import type { MergedTagRegistry } from "./state/tags.ts";
 import {
   resolveRepositoryKey,
   type EffectiveSkill,
@@ -195,6 +192,7 @@ export function resolveComposerThreadSkillContext(input: {
 }
 
 export interface ComposerEffectiveSkill extends ServerProviderSkill {
+  readonly aliases?: ReadonlyArray<string> | undefined;
   readonly managedSkillId?: SkillId | undefined;
   readonly managedDigest?: SkillDigest | null | undefined;
   readonly managedOrigin?: EffectiveSkill["origin"] | undefined;
@@ -420,7 +418,8 @@ export function resolveComposerEffectiveSkills(
   for (const skill of effective.skills) {
     if (skill.origin === "managed") {
       mapped.push({
-        name: skill.declaredName,
+        name: skill.invocationName,
+        ...(skill.aliases.length > 0 ? { aliases: skill.aliases } : {}),
         ...(skill.description.length > 0 ? { description: skill.description } : {}),
         path: `managed://${skill.skillId}/${skill.digest ?? "latest"}/SKILL.md`,
         scope: "personal",
@@ -448,6 +447,7 @@ export function resolveComposerEffectiveSkills(
         enabled: true,
       }),
       name: raw?.name ?? skill.declaredName,
+      ...(skill.aliases.length > 0 ? { aliases: skill.aliases } : {}),
       ...(skill.description.length > 0 ? { description: skill.description } : {}),
       enabled: (raw?.enabled ?? true) && skill.eligible && skill.enabled,
       userInvocationOnly: skill.disableModelInvocation,

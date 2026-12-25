@@ -1,6 +1,7 @@
-import type {
-  LocalOnlySkillEntry,
-  MergedSkillsRegistry,
+import {
+  normalizeCanonicalTagIds,
+  type LocalOnlySkillEntry,
+  type MergedSkillsRegistry,
 } from "@t3tools/client-runtime/state/skills";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
@@ -285,11 +286,11 @@ export function formatWorkbenchScopeSummary(
     return `${envPart} · ${resolve(msg("No tags"))}`;
   }
 
+  const normalizedTagIds = normalizeCanonicalTagIds(tags.ids, tagRegistry);
   const tagLabels: Array<string> = [];
-  for (const rawId of tags.ids) {
-    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById);
-    const entity = canonical !== null ? tagRegistry.activeTagsById.get(canonical) : undefined;
-    tagLabels.push(`#${entity?.name ?? rawId}`);
+  for (const tagId of normalizedTagIds) {
+    const entity = tagRegistry.activeTagsById.get(tagId);
+    tagLabels.push(`#${entity?.name ?? tagId}`);
   }
   const visibleTags =
     tagLabels.length <= 2

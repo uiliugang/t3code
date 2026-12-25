@@ -1,5 +1,6 @@
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import type { ComposerPathSearchTarget } from "@t3tools/client-runtime/state/threads";
+import type { ComposerEffectiveSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
 import {
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
@@ -13,7 +14,6 @@ import {
   type ProviderInstanceId,
   type PullRequestContextMetadata,
   type ScopedThreadRef,
-  type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
 import {
@@ -71,7 +71,7 @@ export type ComposerCommandItem =
       id: string;
       type: "skill";
       provider: ProviderDriverKind;
-      skill: ServerProviderSkill;
+      skill: ComposerEffectiveSkill;
       label: string;
       description: string;
     }

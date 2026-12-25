@@ -20,7 +20,11 @@ import {
   isComposerManagedSkill,
   resolveComposerEffectiveSkills,
   resolveComposerThreadSkillContext,
-} from "./composerEffectiveSkills";
+} from "./composerEffectiveSkills.ts";
+import {
+  findUserInvocableProviderSkill,
+  getProviderSlashCommandsForSlashMenu,
+} from "./providerSkills.ts";
 
 const ENV_A = EnvironmentId.make("env-a");
 const ENV_B = EnvironmentId.make("env-b");
@@ -52,6 +56,7 @@ function makeTag(id: TagId, name: string): TagEntity {
 function makeProvider(
   driver: ServerProvider["driver"],
   skills: ServerProvider["skills"],
+  slashCommands: ServerProvider["slashCommands"] = [],
 ): ServerProvider {
   return {
     instanceId: ProviderInstanceId.make(`${driver}-1`),
@@ -63,7 +68,7 @@ function makeProvider(
     auth: { status: "authenticated" },
     checkedAt: NOW,
     models: [],
-    slashCommands: [],
+    slashCommands,
     skills,
   };
 }
@@ -671,9 +676,11 @@ describe("resolveComposerEffectiveSkills", () => {
       threadToolOverrides: null,
     });
 
-    const deployEntries = skills.filter((s) => s.name === "deploy");
+    // Under Claude native projection, managed `deploy` exposes `t3:deploy` with alias `deploy`.
+    const deployEntries = skills.filter((s) => s.name === "t3:deploy");
     expect(deployEntries).toHaveLength(1);
     expect(deployEntries[0]?.enabled).toBe(true);
+    expect(deployEntries[0]?.aliases).toEqual(["deploy"]);
     expect(isComposerManagedSkill(deployEntries[0]!)).toBe(true);
 
     expect(skills.find((s) => s.name === "active-leak")).toBeUndefined();
@@ -685,11 +692,176 @@ describe("resolveComposerEffectiveSkills", () => {
     expect(enabledReview).toHaveLength(1);
     expect(isComposerManagedSkill(enabledReview[0]!)).toBe(false);
     expect(enabledReview[0]?.managedOrigin).toBe("project");
-    const managedReview = skills.find((s) => s.name === "review" && isComposerManagedSkill(s));
+    const managedReview = skills.find((s) => s.name === "t3:review" && isComposerManagedSkill(s));
     expect(managedReview?.enabled).toBe(false);
+    expect(managedReview?.aliases).toEqual(["review"]);
 
     const stagingProjectSkill = skills.find((s) => s.name === "staging");
     expect(stagingProjectSkill?.enabled).toBe(true);
     expect(stagingProjectSkill?.managedOrigin).toBe("project");
+  });
+
+  it("M1: exposes t3:<name> + aliases on Claude, filters disabled/out-of-scope managed slash commands, and protects same-name project skills", () => {
+    const enabledManagedId = SkillId.make("sk-dcim");
+    const disabledManagedId = SkillId.make("sk-disabled");
+    const outOfScopeManagedId = SkillId.make("sk-other-tag");
+    const shadowedManagedId = SkillId.make("sk-shadowed");
+
+    const syncedState: SkillSyncedState = {
+      environmentId: ENV_A,
+      definitions: [
+        makeManagedDefinition({
+          id: enabledManagedId,
+          name: "dcim",
+          digest: "dig-dcim",
+          tags: { mode: "selected", ids: [TAG_DCIM] },
+        }),
+        makeManagedDefinition({
+          id: disabledManagedId,
+          name: "stale-export",
+          digest: "dig-disabled",
+        }),
+        makeManagedDefinition({
+          id: outOfScopeManagedId,
+          name: "restricted-ops",
+          digest: "dig-restricted",
+          tags: { mode: "selected", ids: [TAG_OTHER] },
+        }),
+        makeManagedDefinition({
+          id: shadowedManagedId,
+          name: "review",
+          digest: "dig-review",
+        }),
+      ],
+      installations: [
+        makeInstallation(enabledManagedId, "dig-dcim"),
+        makeInstallation(disabledManagedId, "dig-disabled"),
+        makeInstallation(outOfScopeManagedId, "dig-restricted"),
+        makeInstallation(shadowedManagedId, "dig-review"),
+      ],
+      releases: [
+        makeRelease(enabledManagedId, "dcim", "dig-dcim"),
+        makeRelease(disabledManagedId, "stale-export", "dig-disabled"),
+        makeRelease(outOfScopeManagedId, "restricted-ops", "dig-restricted"),
+        makeRelease(shadowedManagedId, "review", "dig-review"),
+      ],
+    };
+
+    const claudeSlashCommands = [
+      { name: "t3:dcim", description: "managed projection" },
+      { name: "dcim", description: "exported alias" },
+      { name: "t3:stale-export", description: "stale managed projection" },
+      { name: "stale-export", description: "stale ~/.claude/skills export" },
+      { name: "t3:restricted-ops", description: "out-of-scope projection" },
+      { name: "restricted-ops", description: "out-of-scope export" },
+      { name: "t3:review", description: "shadowed managed projection" },
+      { name: "review", description: "project skill command" },
+      { name: "compact", description: "native command" },
+    ];
+    const claudeProvider = makeProvider(
+      ProviderDriverKind.make("claudeAgent"),
+      [
+        {
+          name: "review",
+          path: "/workspace/app/.claude/skills/review/SKILL.md",
+          scope: "project",
+          enabled: true,
+        },
+      ],
+      claudeSlashCommands,
+    );
+
+    const claudeSkills = resolveComposerEffectiveSkills({
+      environmentId: ENV_A,
+      skillSyncSupported: true,
+      skillSyncedState: syncedState,
+      providerStatus: claudeProvider,
+      cwd: "/workspace/app",
+      tagRegistry,
+      repositoryKeys: ["repo:dcim"],
+      scratchTagIds: [],
+      serverSettings: {
+        disabledManagedSkillIds: [disabledManagedId],
+        disabledSkills: [],
+        projectSettingsOverrides: {},
+        skillSyncBridgeOptIn: false,
+      },
+      projectId: PROJECT_ID,
+      threadToolOverrides: null,
+    });
+
+    const dcim = claudeSkills.find((s) => s.managedSkillId === enabledManagedId);
+    expect(dcim?.name).toBe("t3:dcim");
+    expect(dcim?.aliases).toEqual(["dcim"]);
+    expect(dcim?.enabled).toBe(true);
+
+    // Lookup finds managed Claude skill via both invocationName and declaredName alias.
+    expect(findUserInvocableProviderSkill(claudeSkills, "t3:dcim")).toBe(dcim);
+    expect(findUserInvocableProviderSkill(claudeSkills, "dcim")).toBe(dcim);
+
+    // Same-name enabled project skill wins over disabled managed alias.
+    const projectReview = claudeSkills.find(
+      (s) => s.name === "review" && s.managedOrigin === "project",
+    );
+    expect(findUserInvocableProviderSkill(claudeSkills, "review")).toBe(projectReview);
+
+    // On Claude, both enabled skills' aliases and disabled/out-of-scope managed export commands are filtered out.
+    const visibleClaudeCommands = getProviderSlashCommandsForSlashMenu(
+      claudeSlashCommands,
+      claudeSkills,
+      ProviderDriverKind.make("claudeAgent"),
+      true,
+    );
+    expect(visibleClaudeCommands.map((cmd) => cmd.name)).toEqual(["compact"]);
+
+    // On Antigravity (nativeCommandsShadowSkills = true), disabled managed export commands are still blocked,
+    // while a same-name enabled project skill's command is NOT blocked.
+    const agyProvider = makeProvider(
+      ProviderDriverKind.make("antigravity"),
+      [
+        {
+          name: "review",
+          path: "/workspace/app/.agents/skills/review/SKILL.md",
+          scope: "project",
+          enabled: true,
+        },
+      ],
+      [
+        { name: "stale-export" },
+        { name: "restricted-ops" },
+        { name: "review" },
+        { name: "compact" },
+      ],
+    );
+    const agySkills = resolveComposerEffectiveSkills({
+      environmentId: ENV_A,
+      skillSyncSupported: true,
+      skillSyncedState: syncedState,
+      providerStatus: agyProvider,
+      cwd: "/workspace/app",
+      tagRegistry,
+      repositoryKeys: ["repo:dcim"],
+      scratchTagIds: [],
+      serverSettings: {
+        disabledManagedSkillIds: [disabledManagedId],
+        disabledSkills: [],
+        projectSettingsOverrides: {},
+        skillSyncBridgeOptIn: false,
+      },
+      projectId: PROJECT_ID,
+      threadToolOverrides: null,
+    });
+    // Non-Claude providers keep declaredName without aliases.
+    const agyDcim = agySkills.find((s) => s.managedSkillId === enabledManagedId);
+    expect(agyDcim?.name).toBe("dcim");
+    expect(agyDcim?.aliases).toBeUndefined();
+
+    const visibleAgyCommands = getProviderSlashCommandsForSlashMenu(
+      agyProvider.slashCommands,
+      agySkills,
+      ProviderDriverKind.make("antigravity"),
+      true,
+    );
+    expect(visibleAgyCommands.map((cmd) => cmd.name)).toEqual(["review", "compact"]);
   });
 });

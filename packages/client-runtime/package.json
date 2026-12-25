@@ -296,6 +296,10 @@
       "types": "./src/providerSkills.ts",
       "default": "./src/providerSkills.ts"
     },
+    "./composerEffectiveSkills": {
+      "types": "./src/composerEffectiveSkills.ts",
+      "default": "./src/composerEffectiveSkills.ts"
+    },
     "./providerUpdateRequiredModels": {
       "types": "./src/providerUpdateRequiredModels.ts",
       "default": "./src/providerUpdateRequiredModels.ts"

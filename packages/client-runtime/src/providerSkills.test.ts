@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   createProviderWorkspaceSnapshotRefreshAtomFamily,
   dedupeSlashMenuItems,
+  findUserInvocableProviderSkill,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   providerSkillInstructions,
@@ -111,6 +112,108 @@ describe("getProviderSlashCommandsForSlashMenu", () => {
     expect(dedupeSlashMenuItems([skillItem, commandItem])).toEqual([commandItem]);
     expect(dedupeSlashMenuItems([skillItem])).toEqual([skillItem]);
     expect(getProviderSlashCommandsForSlashMenu([command], [skill], driver, false)).toEqual([]);
+  });
+
+  it("matches skills by alias with primary-name and exact-case precedence", () => {
+    const managed = {
+      name: "t3:dcim",
+      aliases: ["dcim"],
+      path: "managed://sk-1/dig-1/SKILL.md",
+      enabled: true,
+    };
+    const project = {
+      name: "review",
+      path: "/repo/.claude/skills/review/SKILL.md",
+      enabled: true,
+    };
+    const shadowedManaged = {
+      name: "t3:review",
+      aliases: ["review"],
+      path: "managed://sk-2/dig-2/SKILL.md",
+      enabled: true,
+    };
+    const mixedCaseAlias = {
+      name: "t3:DeployProd",
+      aliases: ["DeployProd"],
+      path: "managed://sk-3/dig-3/SKILL.md",
+      enabled: true,
+    };
+    const disabledManaged = {
+      name: "t3:disabled",
+      aliases: ["disabled"],
+      path: "managed://sk-4/dig-4/SKILL.md",
+      enabled: false,
+    };
+    const list = [shadowedManaged, project, managed, mixedCaseAlias, disabledManaged];
+
+    expect(findUserInvocableProviderSkill(list, "t3:dcim")).toBe(managed);
+    expect(findUserInvocableProviderSkill(list, "dcim")).toBe(managed);
+    // Exact primary `name` beats an earlier skill's exact `alias`.
+    expect(findUserInvocableProviderSkill(list, "review")).toBe(project);
+    expect(findUserInvocableProviderSkill(list, "t3:review")).toBe(shadowedManaged);
+    // Case-sensitive mode rejects mismatched case on both name and alias.
+    expect(findUserInvocableProviderSkill(list, "deployprod")).toBeUndefined();
+    expect(findUserInvocableProviderSkill(list, "t3:deployprod")).toBeUndefined();
+    // Case-insensitive mode checks name before alias.
+    expect(findUserInvocableProviderSkill(list, "t3:deployprod", { caseInsensitive: true })).toBe(
+      mixedCaseAlias,
+    );
+    expect(findUserInvocableProviderSkill(list, "deployprod", { caseInsensitive: true })).toBe(
+      mixedCaseAlias,
+    );
+    expect(
+      findUserInvocableProviderSkill(list, "disabled", { caseInsensitive: true }),
+    ).toBeUndefined();
+  });
+
+  it("hides enabled skill aliases and disabled managed export commands without blocking same-name enabled skills", () => {
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    const agyDriver = ProviderDriverKind.make("antigravity");
+    const skills = [
+      {
+        name: "t3:dcim",
+        aliases: ["dcim"],
+        path: "managed://sk-dcim/dig/SKILL.md",
+        enabled: true,
+        managedOrigin: "managed" as const,
+      },
+      {
+        name: "t3:blocked",
+        aliases: ["blocked"],
+        path: "managed://sk-blocked/dig/SKILL.md",
+        enabled: false,
+        managedOrigin: "managed" as const,
+      },
+      {
+        name: "t3:shared-name",
+        aliases: ["shared-name"],
+        path: "managed://sk-shared/dig/SKILL.md",
+        enabled: false,
+        managedOrigin: "managed" as const,
+      },
+      {
+        name: "shared-name",
+        path: "/repo/.agents/skills/shared-name/SKILL.md",
+        enabled: true,
+        managedOrigin: "project" as const,
+      },
+    ];
+    const commands = [
+      { name: "t3:dcim" },
+      { name: "dcim" },
+      { name: "t3:blocked" },
+      { name: "blocked" },
+      { name: "t3:shared-name" },
+      { name: "shared-name" },
+      { name: "compact" },
+    ];
+
+    expect(
+      getProviderSlashCommandsForSlashMenu(commands, skills, claudeDriver, true).map((c) => c.name),
+    ).toEqual(["compact"]);
+    expect(
+      getProviderSlashCommandsForSlashMenu(commands, skills, agyDriver, true).map((c) => c.name),
+    ).toEqual(["t3:dcim", "dcim", "shared-name", "compact"]);
   });
 });
 

@@ -14,7 +14,7 @@ import {
   resolveComposerEffectiveSkills,
   resolveComposerThreadSkillContext,
   type ComposerEffectiveSkill,
-} from "../lib/composerEffectiveSkills";
+} from "@t3tools/client-runtime/composerEffectiveSkills";
 import { useProjects } from "../state/entities";
 import { serverEnvironment } from "../state/server";
 import { skillAtoms } from "../state/skills";

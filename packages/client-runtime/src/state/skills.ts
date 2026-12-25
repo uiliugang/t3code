@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   type ExecutionEnvironmentCapabilities,
   mergeSkillDefinitions,
+  resolveCanonicalTagId,
   type SkillDefinition,
   type SkillDigest,
   type SkillId,
@@ -10,6 +11,7 @@ import {
   type SkillRelease,
   type SkillReleaseConflict,
   type SkillSyncedState,
+  type TagId,
   type TagRegistrySnapshot,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -27,6 +29,7 @@ import {
   createRuntimeCommand,
 } from "./runtime.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
+import type { MergedTagRegistry } from "./tags.ts";
 import {
   createSkillSyncBridgeCoordinator,
   INITIAL_SKILL_SYNC_BRIDGE_STATUS,
@@ -92,6 +95,44 @@ export function skillReleaseKey(skillId: SkillId, digest: SkillDigest): string {
 
 export function localOnlySkillKey(originEnvironmentId: EnvironmentId, skillId: SkillId): string {
   return `${originEnvironmentId}\0${skillId}`;
+}
+
+export function normalizeCanonicalTagIds(
+  rawIds: ReadonlyArray<TagId>,
+  tagRegistry: Pick<MergedTagRegistry, "tagsById">,
+): TagId[] {
+  const result: TagId[] = [];
+  const seen = new Set<TagId>();
+  for (const rawId of rawIds) {
+    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById) ?? rawId;
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    result.push(canonical);
+  }
+  return result;
+}
+
+export function buildTagScopeOptions(
+  tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">,
+  extraTagIds: ReadonlyArray<TagId>,
+): ReadonlyArray<{ readonly id: TagId; readonly label: string }> {
+  const list: Array<{ readonly id: TagId; readonly label: string }> = [];
+  const seen = new Set<TagId>();
+  for (const tag of tagRegistry.tags) {
+    const canonical = resolveCanonicalTagId(tag.id, tagRegistry.tagsById) ?? tag.id;
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    const entity = tagRegistry.activeTagsById.get(canonical) ?? tag;
+    list.push({ id: canonical, label: `#${entity.name}` });
+  }
+  for (const rawId of extraTagIds) {
+    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById) ?? rawId;
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    const entity = tagRegistry.activeTagsById.get(canonical);
+    list.push({ id: canonical, label: `#${entity?.name ?? canonical}` });
+  }
+  return list;
 }
 
 const EMPTY_MERGED_SKILLS_REGISTRY: MergedSkillsRegistry = Object.freeze({

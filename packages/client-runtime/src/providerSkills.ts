@@ -34,9 +34,9 @@ export function providerSkillSearchText(value: string | undefined): string {
   return value?.toLowerCase().normalize("NFC") ?? "";
 }
 
-export function dedupeProviderSkillsByName(
-  skills: ReadonlyArray<ServerProviderSkill>,
-): ServerProviderSkill[] {
+export function dedupeProviderSkillsByName<Skill extends ServerProviderSkill>(
+  skills: ReadonlyArray<Skill>,
+): Skill[] {
   const seenNames = new Set<string>();
   return skills.filter((skill) => {
     const normalizedName = skill.name.trim().toLowerCase();
@@ -59,59 +59,129 @@ export function isProviderSkillUserInvocable(
 }
 
 /**
- * Finds an enabled, user-invocable skill by exact name, or case-insensitively when asked.
- * Exact matches win, so a case-colliding skill keeps precedence.
+ * Finds an enabled, user-invocable skill by exact name or alias, or case-insensitively when asked.
+ * Exact matches win (`name` before `aliases`), so a primary name or case-colliding skill keeps precedence.
  */
 export function findUserInvocableProviderSkill<
-  Skill extends Pick<ServerProviderSkill, "name" | "enabled" | "userInvocable">,
+  Skill extends Pick<ServerProviderSkill, "name" | "enabled" | "userInvocable"> & {
+    readonly aliases?: ReadonlyArray<string> | undefined;
+  },
 >(
   skills: ReadonlyArray<Skill> | undefined,
   name: string,
   options?: { readonly caseInsensitive?: boolean },
 ): Skill | undefined {
   if (!skills) return undefined;
-  const exact = skills.find((skill) => skill.name === name && isProviderSkillUserInvocable(skill));
-  if (exact || !options?.caseInsensitive) return exact;
+  const exactName = skills.find(
+    (skill) => skill.name === name && isProviderSkillUserInvocable(skill),
+  );
+  if (exactName) return exactName;
+  const exactAlias = skills.find(
+    (skill) =>
+      isProviderSkillUserInvocable(skill) &&
+      skill.aliases?.some((alias) => alias === name) === true,
+  );
+  if (exactAlias || !options?.caseInsensitive) return exactAlias;
   const lower = name.toLowerCase();
-  return skills.find(
+  const insensitiveName = skills.find(
     (skill) => skill.name.toLowerCase() === lower && isProviderSkillUserInvocable(skill),
+  );
+  if (insensitiveName) return insensitiveName;
+  return skills.find(
+    (skill) =>
+      isProviderSkillUserInvocable(skill) &&
+      skill.aliases?.some((alias) => alias.toLowerCase() === lower) === true,
   );
 }
 
-export function getProviderSkillsForSlashMenu(
-  skills: ReadonlyArray<ServerProviderSkill>,
+export function getProviderSkillsForSlashMenu<Skill extends ServerProviderSkill>(
+  skills: ReadonlyArray<Skill>,
   showSkillsInSlashMenu: boolean,
-): ServerProviderSkill[] {
+): Skill[] {
   return showSkillsInSlashMenu
     ? dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable))
     : [];
 }
 
+type SlashMenuProviderSkill = Pick<ServerProviderSkill, "name" | "enabled" | "userInvocable"> & {
+  readonly aliases?: ReadonlyArray<string> | undefined;
+  readonly managedOrigin?: "project" | "managed" | "provider-native" | undefined;
+};
+
+function addSkillNamesAndAliases(target: Set<string>, skill: SlashMenuProviderSkill): void {
+  const normalizedName = skill.name.trim().toLowerCase();
+  if (normalizedName.length > 0) {
+    target.add(normalizedName);
+  }
+  for (const alias of skill.aliases ?? []) {
+    const normalizedAlias = alias.trim().toLowerCase();
+    if (normalizedAlias.length > 0) {
+      target.add(normalizedAlias);
+    }
+  }
+}
+
 /**
  * Claude Code lists each user-invocable skill as a native command too; those stay hidden even when skills are.
- * Providers whose same-named commands run natively keep them, and `dedupeSlashMenuItems` drops the skill instead.
+ * Disabled or out-of-scope managed skills also hide stale external-export slash commands unless an enabled
+ * skill claims the same name. Providers whose same-named commands run natively keep enabled ones, and
+ * `dedupeSlashMenuItems` drops the skill instead.
  */
 export function getProviderSlashCommandsForSlashMenu(
   slashCommands: ReadonlyArray<ServerProviderSlashCommand>,
-  skills: ReadonlyArray<ServerProviderSkill>,
+  skills: ReadonlyArray<SlashMenuProviderSkill>,
   driver: ServerProvider["driver"],
   showSkillsInSlashMenu = true,
 ): ReadonlyArray<ServerProviderSlashCommand> {
-  if (showSkillsInSlashMenu && getProviderClient(driver)?.nativeCommandsShadowSkills) {
-    return slashCommands;
+  const enabledSkillNames = new Set<string>();
+  for (const skill of skills) {
+    if (skill.enabled) {
+      addSkillNamesAndAliases(enabledSkillNames, skill);
+    }
   }
 
-  const skillNames = new Set(
-    skills.filter(isProviderSkillUserInvocable).map((skill) => skill.name.trim().toLowerCase()),
+  const blockedManagedCommandNames = new Set<string>();
+  for (const skill of skills) {
+    if (skill.managedOrigin !== "managed" || skill.enabled) continue;
+    const normalizedName = skill.name.trim().toLowerCase();
+    if (normalizedName.length > 0 && !enabledSkillNames.has(normalizedName)) {
+      blockedManagedCommandNames.add(normalizedName);
+    }
+    for (const alias of skill.aliases ?? []) {
+      const normalizedAlias = alias.trim().toLowerCase();
+      if (normalizedAlias.length > 0 && !enabledSkillNames.has(normalizedAlias)) {
+        blockedManagedCommandNames.add(normalizedAlias);
+      }
+    }
+  }
+
+  if (showSkillsInSlashMenu && getProviderClient(driver)?.nativeCommandsShadowSkills) {
+    if (blockedManagedCommandNames.size === 0) {
+      return slashCommands;
+    }
+    return slashCommands.filter(
+      (command) => !blockedManagedCommandNames.has(command.name.trim().toLowerCase()),
+    );
+  }
+
+  const hiddenCommandNames = new Set<string>(blockedManagedCommandNames);
+  for (const skill of skills) {
+    if (isProviderSkillUserInvocable(skill)) {
+      addSkillNamesAndAliases(hiddenCommandNames, skill);
+    }
+  }
+  return slashCommands.filter(
+    (command) => !hiddenCommandNames.has(command.name.trim().toLowerCase()),
   );
-  return slashCommands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
 }
 
 export function dedupeSlashMenuItems<
   T extends {
     readonly type: string;
     readonly command?: string | ServerProviderSlashCommand;
-    readonly skill?: ServerProviderSkill;
+    readonly skill?: ServerProviderSkill & {
+      readonly aliases?: ReadonlyArray<string> | undefined;
+    };
   },
 >(items: T[]): T[] {
   const commands = new Set<string>();
@@ -120,7 +190,12 @@ export function dedupeSlashMenuItems<
       commands.add(item.command.name.trim().toLowerCase());
     }
   }
-  return items.filter((item) => !item.skill || !commands.has(item.skill.name.trim().toLowerCase()));
+  return items.filter(
+    (item) =>
+      !item.skill ||
+      (!commands.has(item.skill.name.trim().toLowerCase()) &&
+        !item.skill.aliases?.some((alias) => commands.has(alias.trim().toLowerCase()))),
+  );
 }
 
 export function resolveProviderSkillSourceKind(

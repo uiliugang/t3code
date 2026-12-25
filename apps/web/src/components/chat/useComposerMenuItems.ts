@@ -30,6 +30,7 @@ import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import type { ComposerTrigger } from "../../composer-logic";
 import type { DraftId } from "../../composerDraftStore";
 import { basenameOfPath } from "../../pierre-icons";
+import type { ComposerEffectiveSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
 import {
   dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
@@ -115,7 +116,7 @@ export function useComposerMenuItems({
   readonly compactSlashCommandAvailable: boolean;
   readonly slashCommandAtPromptStart: boolean;
   readonly selectedProvider: ProviderDriverKind;
-  readonly selectedProviderSkills: ServerProvider["skills"];
+  readonly selectedProviderSkills: ReadonlyArray<ComposerEffectiveSkill>;
   readonly selectedProviderSlashCommands: ServerProvider["slashCommands"];
   readonly showSkillsInSlashMenu: boolean;
   readonly workspaceSkillsScanning: boolean;

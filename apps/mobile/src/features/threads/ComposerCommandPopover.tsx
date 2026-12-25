@@ -1,3 +1,4 @@
+import type { ComposerEffectiveSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
 import {
   resolveProviderSkillSourceKind,
   type ProviderSkillSourceKind,
@@ -9,7 +10,6 @@ import {
   type EnvironmentMachineKind,
   type PullRequestContextMetadata,
   type ScopedThreadRef,
-  type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
 import type { ComposerTriggerKind } from "@t3tools/shared/composerTrigger";
@@ -82,7 +82,7 @@ export type ComposerCommandItem =
   | {
       readonly id: string;
       readonly type: "skill";
-      readonly skill: ServerProviderSkill;
+      readonly skill: ComposerEffectiveSkill;
       readonly label: string;
       readonly description: string;
     }

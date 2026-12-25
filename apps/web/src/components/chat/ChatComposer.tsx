@@ -379,7 +379,7 @@ import {
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
 import { useComposerEffectiveSkills } from "../../hooks/useComposerEffectiveSkills";
-import { isComposerManagedSkill } from "../../lib/composerEffectiveSkills";
+import { isComposerManagedSkill } from "@t3tools/client-runtime/composerEffectiveSkills";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import {
   useHasSoftwareKeyboard,

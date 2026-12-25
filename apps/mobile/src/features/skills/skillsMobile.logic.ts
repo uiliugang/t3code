@@ -1,6 +1,7 @@
-import type {
-  LocalOnlySkillEntry,
-  MergedSkillsRegistry,
+import {
+  normalizeCanonicalTagIds,
+  type LocalOnlySkillEntry,
+  type MergedSkillsRegistry,
 } from "@t3tools/client-runtime/state/skills";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
@@ -523,42 +524,46 @@ export function scopeDraftEquals(
   return envsEqual && tagsEqual;
 }
 
-export function normalizeCanonicalTagIds(
-  rawIds: ReadonlyArray<TagId>,
-  tagRegistry: Pick<MergedTagRegistry, "tagsById">,
-): TagId[] {
-  const result: TagId[] = [];
-  const seen = new Set<TagId>();
-  for (const rawId of rawIds) {
-    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById) ?? rawId;
-    if (seen.has(canonical)) continue;
-    seen.add(canonical);
-    result.push(canonical);
-  }
-  return result;
+export function resolveLocalOnlyOriginOptions(
+  item: MobileSkillItem,
+  connectedEnvironments: ReadonlyArray<MobileSkillEnvironmentSummary>,
+  selectedOriginEnvId: EnvironmentId | null,
+  environmentLabels: ReadonlyMap<EnvironmentId, string> | undefined,
+): ReadonlyArray<MobileEnvironmentChipOption> {
+  const initialPropagation = item.definition.propagation.value;
+  return mergeEnvironmentChipOptions(
+    connectedEnvironments,
+    [
+      ...(selectedOriginEnvId !== null ? [selectedOriginEnvId] : []),
+      ...(initialPropagation.mode === "selected-environments"
+        ? initialPropagation.environmentIds
+        : []),
+      ...Array.from(item.definitionEnvironmentIds),
+      ...Array.from(item.installations.keys()),
+    ],
+    environmentLabels,
+  );
 }
 
-export function buildMobileTagScopeOptions(
-  tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">,
-  extraTagIds: ReadonlyArray<TagId>,
-): ReadonlyArray<{ readonly id: TagId; readonly label: string }> {
-  const list: Array<{ readonly id: TagId; readonly label: string }> = [];
-  const seen = new Set<TagId>();
-  for (const tag of tagRegistry.tags) {
-    const canonical = resolveCanonicalTagId(tag.id, tagRegistry.tagsById) ?? tag.id;
-    if (seen.has(canonical)) continue;
-    seen.add(canonical);
-    const entity = tagRegistry.activeTagsById.get(canonical) ?? tag;
-    list.push({ id: canonical, label: `#${entity.name}` });
+export function resolvePolicyUpdateEnvironmentId(input: {
+  readonly item: MobileSkillItem;
+  readonly propagationMode: SkillPropagationPolicy["mode"];
+  readonly localOnlyOriginEnvId: EnvironmentId | null;
+  readonly primaryActionEnvId: EnvironmentId | null;
+  readonly writablePolicyEnvIds: ReadonlySet<EnvironmentId>;
+}): EnvironmentId | null {
+  const { item, propagationMode, localOnlyOriginEnvId, primaryActionEnvId, writablePolicyEnvIds } =
+    input;
+  if (
+    propagationMode === "local-only" &&
+    localOnlyOriginEnvId !== null &&
+    writablePolicyEnvIds.has(localOnlyOriginEnvId) &&
+    (item.definitionEnvironmentIds.has(localOnlyOriginEnvId) ||
+      item.installations.has(localOnlyOriginEnvId))
+  ) {
+    return localOnlyOriginEnvId;
   }
-  for (const rawId of extraTagIds) {
-    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById) ?? rawId;
-    if (seen.has(canonical)) continue;
-    seen.add(canonical);
-    const entity = tagRegistry.activeTagsById.get(canonical);
-    list.push({ id: canonical, label: `#${entity?.name ?? canonical}` });
-  }
-  return list;
+  return primaryActionEnvId;
 }
 
 export function resolvePreviewPackageDigest(

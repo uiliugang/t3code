@@ -1,4 +1,8 @@
-import { deriveMergedSkillsRegistry } from "@t3tools/client-runtime/state/skills";
+import {
+  buildTagScopeOptions,
+  deriveMergedSkillsRegistry,
+  normalizeCanonicalTagIds,
+} from "@t3tools/client-runtime/state/skills";
 import {
   EnvironmentId,
   IsoDateTime,
@@ -18,7 +22,6 @@ import type { MessageResolver } from "../../i18n/messages";
 import {
   buildDefaultCopySkillName,
   buildMobileSkillItems,
-  buildMobileTagScopeOptions,
   classifyMobileSkillStatus,
   countAttentionSkills,
   createMobileSkillSelection,
@@ -28,9 +31,10 @@ import {
   hasEmptySelectedPropagation,
   isCliExportBlockedByTagScope,
   mergeEnvironmentChipOptions,
-  normalizeCanonicalTagIds,
   pickPreferredSkillEnvironmentId,
   propagationDraftEquals,
+  resolveLocalOnlyOriginOptions,
+  resolvePolicyUpdateEnvironmentId,
   resolvePreviewPackageDigest,
   resolveSelectedMobileSkillItem,
   scopeDraftEquals,
@@ -795,7 +799,7 @@ describe("skillsMobile.logic", () => {
       TAG_NET,
     ]);
 
-    const options = buildMobileTagScopeOptions(
+    const options = buildTagScopeOptions(
       {
         tags: Array.from(tagRegistry.activeTagsById.values()),
         ...tagRegistry,
@@ -822,5 +826,92 @@ describe("skillsMobile.logic", () => {
         tagRegistry,
       ),
     ).toBe(true);
+  });
+
+  it("m4: builds local-only origin chip options with offline state and routes policy save to writable holder", () => {
+    const sharedDef = makeDefinition({
+      id: "sk-shared-local-only",
+      name: "shared-to-local",
+      propagation: { mode: "selected-environments", environmentIds: [ENV_MAC, ENV_OFFLINE] },
+    });
+    const registry = deriveMergedSkillsRegistry([
+      {
+        environmentId: ENV_MAC,
+        definitions: [sharedDef],
+        installations: [
+          makeInstallation({
+            skillId: "sk-shared-local-only",
+            environmentId: ENV_MAC,
+            status: "installed",
+          }),
+        ],
+        releases: [],
+      },
+      {
+        environmentId: ENV_LINUX,
+        definitions: [sharedDef],
+        installations: [
+          makeInstallation({
+            skillId: "sk-shared-local-only",
+            environmentId: ENV_LINUX,
+            status: "installed",
+          }),
+        ],
+        releases: [],
+      },
+    ]);
+    const item = buildMobileSkillItems(registry)[0]!;
+    const connected = [
+      { environmentId: ENV_MAC, label: "MacBook Pro", connected: true },
+      { environmentId: ENV_LINUX, label: "GM3Pro", connected: true },
+    ];
+
+    expect(resolveLocalOnlyOriginOptions(item, connected, ENV_MAC, envLabels)).toEqual([
+      { environmentId: ENV_MAC, label: "MacBook Pro", offline: false },
+      { environmentId: ENV_LINUX, label: "GM3Pro", offline: false },
+      { environmentId: ENV_OFFLINE, label: "Offline Box", offline: true },
+    ]);
+
+    // Online writable origin holding the skill receives the update directly.
+    expect(
+      resolvePolicyUpdateEnvironmentId({
+        item,
+        propagationMode: "local-only",
+        localOnlyOriginEnvId: ENV_LINUX,
+        primaryActionEnvId: ENV_MAC,
+        writablePolicyEnvIds: new Set([ENV_MAC, ENV_LINUX]),
+      }),
+    ).toBe(ENV_LINUX);
+
+    // Offline or read-only origin falls back to primaryActionEnvId.
+    expect(
+      resolvePolicyUpdateEnvironmentId({
+        item,
+        propagationMode: "local-only",
+        localOnlyOriginEnvId: ENV_OFFLINE,
+        primaryActionEnvId: ENV_MAC,
+        writablePolicyEnvIds: new Set([ENV_MAC, ENV_LINUX]),
+      }),
+    ).toBe(ENV_MAC);
+    expect(
+      resolvePolicyUpdateEnvironmentId({
+        item,
+        propagationMode: "local-only",
+        localOnlyOriginEnvId: ENV_LINUX,
+        primaryActionEnvId: ENV_MAC,
+        writablePolicyEnvIds: new Set([ENV_MAC]),
+      }),
+    ).toBe(ENV_MAC);
+
+    // Non-local-only modes always keep primaryActionEnvId.
+    expect(
+      resolvePolicyUpdateEnvironmentId({
+        item,
+        propagationMode: "trusted-all",
+        localOnlyOriginEnvId: ENV_LINUX,
+        primaryActionEnvId: ENV_MAC,
+        writablePolicyEnvIds: new Set([ENV_MAC, ENV_LINUX]),
+      }),
+    ).toBe(ENV_MAC);
   });
 });

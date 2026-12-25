@@ -13,10 +13,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { queuedRunMoves } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
-import {
-  findUserInvocableProviderSkill,
-  resolveProviderSkillsForCwd,
-} from "@t3tools/client-runtime/providerSkills";
+import { findUserInvocableProviderSkill } from "@t3tools/client-runtime/providerSkills";
 import {
   AuthOrchestrationOperateScope,
   type ChatAttachment,
@@ -66,6 +63,7 @@ import {
   buildCancelQueuedRunCommand,
   resolveThreadQueueRowControls,
 } from "./threadQueueControlPresentation";
+import { readComposerEffectiveSkillsFromRegistry } from "./useComposerEffectiveSkills";
 
 const REMOVE_ACTION_WIDTH = 76;
 const THUMBNAIL_LIMIT = 3;
@@ -216,7 +214,15 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       const provider = serverConfig?.providers.find(
         (candidate) => candidate.instanceId === modelSelection.instanceId,
       );
-      const skills = provider ? resolveProviderSkillsForCwd(provider, threadCwd) : [];
+      const skills = readComposerEffectiveSkillsFromRegistry({
+        environmentId: target.environmentId,
+        providerStatus: provider ?? null,
+        cwd: threadCwd,
+        activeProjectId: thread?.projectId ?? threadShell?.projectId ?? null,
+        activeThreadShell: thread ?? threadShell,
+        inheritedParentTagIds: thread?.inheritedTagIds,
+        threadToolOverrides: thread?.toolOverrides ?? threadShell?.source?.toolOverrides ?? null,
+      });
       beginQueuedRunEdit(
         threadKey,
         {
