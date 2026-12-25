@@ -304,20 +304,55 @@ export function pickPreferredSkillEnvironmentId(
   options?: {
     readonly writableEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
     readonly definitionEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
+    readonly requireMaterializedPackage?: boolean | undefined;
   },
 ): EnvironmentId | null {
-  if (item.kind === "local-only") {
-    return item.originEnvironmentId;
-  }
-  const writable = options?.writableEnvironmentIds;
-  const definitionHolders = options?.definitionEnvironmentIds ?? item.definitionEnvironmentIds;
-  const isWritable = (envId: EnvironmentId) => writable === undefined || writable.has(envId);
   const hasInstalled = (envId: EnvironmentId) => {
     const inst = item.installations.get(envId);
     return inst !== undefined && inst.installedDigest !== null;
   };
+  const hasMaterializedPackage = (envId: EnvironmentId) => {
+    const inst = item.installations.get(envId);
+    return inst !== undefined && (inst.installedDigest !== null || inst.localVersions.length > 0);
+  };
+  if (item.kind === "local-only") {
+    if (options?.requireMaterializedPackage === true) {
+      return hasMaterializedPackage(item.originEnvironmentId) ? item.originEnvironmentId : null;
+    }
+    return item.originEnvironmentId;
+  }
+
+  const writable = options?.writableEnvironmentIds;
+  const definitionHolders = options?.definitionEnvironmentIds ?? item.definitionEnvironmentIds;
+  const isWritable = (envId: EnvironmentId) => writable === undefined || writable.has(envId);
   const holdsSkill = (envId: EnvironmentId) =>
     definitionHolders.has(envId) || item.installations.has(envId);
+
+  if (options?.requireMaterializedPackage === true) {
+    if (writable !== undefined) {
+      for (const envId of connectedSkillSyncEnvironmentIds) {
+        if (isWritable(envId) && hasInstalled(envId)) {
+          return envId;
+        }
+      }
+      for (const envId of connectedSkillSyncEnvironmentIds) {
+        if (isWritable(envId) && hasMaterializedPackage(envId)) {
+          return envId;
+        }
+      }
+    }
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (hasInstalled(envId)) {
+        return envId;
+      }
+    }
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (hasMaterializedPackage(envId)) {
+        return envId;
+      }
+    }
+    return null;
+  }
 
   if (writable !== undefined) {
     for (const envId of connectedSkillSyncEnvironmentIds) {
@@ -327,11 +362,6 @@ export function pickPreferredSkillEnvironmentId(
     }
     for (const envId of connectedSkillSyncEnvironmentIds) {
       if (isWritable(envId) && holdsSkill(envId)) {
-        return envId;
-      }
-    }
-    for (const envId of connectedSkillSyncEnvironmentIds) {
-      if (isWritable(envId)) {
         return envId;
       }
     }
@@ -346,5 +376,5 @@ export function pickPreferredSkillEnvironmentId(
       return envId;
     }
   }
-  return connectedSkillSyncEnvironmentIds[0] ?? null;
+  return null;
 }

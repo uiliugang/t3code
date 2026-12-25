@@ -186,12 +186,14 @@ export function deriveMergedSkillsRegistry(
       } else {
         sharedSkillIdsInEnv.add(definition.id);
         sharedFromEnv.push(definition);
-        let holderEnvs = definitionEnvironmentIdsBySkillId.get(definition.id);
-        if (holderEnvs === undefined) {
-          holderEnvs = new Set<EnvironmentId>();
-          definitionEnvironmentIdsBySkillId.set(definition.id, holderEnvs);
+        if (definition.deleted.value === null) {
+          let holderEnvs = definitionEnvironmentIdsBySkillId.get(definition.id);
+          if (holderEnvs === undefined) {
+            holderEnvs = new Set<EnvironmentId>();
+            definitionEnvironmentIdsBySkillId.set(definition.id, holderEnvs);
+          }
+          holderEnvs.add(state.environmentId);
         }
-        holderEnvs.add(state.environmentId);
       }
     }
 

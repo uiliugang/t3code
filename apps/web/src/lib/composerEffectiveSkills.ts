@@ -235,8 +235,10 @@ export interface ResolveComposerEffectiveSkillsInput {
   readonly stateDir?: string | null | undefined;
 }
 
+const PROVIDER_SKILL_ROOT_PATTERN =
+  /(?:^|\/)\.(?:claude|agents|codex|cursor|pi|opencode)\/skills\//i;
 const INTERNAL_MANAGED_SKILL_PATH_PATTERN =
-  /(?:^|\/)skills\/(?:versions|projections|active|baselines|library|working|staging)(?:\/|$)/i;
+  /(?:^|\/)skills\/(?:versions|projections|active|baselines|library|working|staging)\/(?!SKILL\.md$)[^/]+/i;
 
 function normalizePath(pathValue: string): string {
   const trimmed = pathValue.trim().replaceAll("\\", "/");
@@ -263,6 +265,9 @@ function isInternalManagedSkillPath(
     if (isPathInside(skillsRoot, normalized)) {
       return true;
     }
+  }
+  if (PROVIDER_SKILL_ROOT_PATTERN.test(normalized)) {
+    return false;
   }
   return INTERNAL_MANAGED_SKILL_PATH_PATTERN.test(normalized);
 }

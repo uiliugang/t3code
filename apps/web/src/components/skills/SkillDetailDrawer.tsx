@@ -1370,6 +1370,7 @@ export function SkillDetailDrawer({
   const previewEnvId = pickPreferredSkillEnvironmentId(item, connectedEnvIds, {
     writableEnvironmentIds: readableFileEnvIds,
     definitionEnvironmentIds: item.definitionEnvironmentIds,
+    requireMaterializedPackage: true,
   });
   const canReadPreviewFile = previewEnvId !== null && readableFileEnvIds.has(previewEnvId);
   const previewEnv =

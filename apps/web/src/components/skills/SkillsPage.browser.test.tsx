@@ -487,19 +487,20 @@ it("B1 & M4: Manage submode uses non-destructive unmanage for Stop managing, off
     locator: "org/skills",
     requestedSkill: "team-lint",
     policy: "automatic",
-    status: "installed",
+    status: "ready",
     activeDigest: "dig-lint-1",
     availableDigest: null,
-    failureReason: null,
-    failureDetail: null,
+    failure: null,
+    checkedAt: NOW,
     bindings: [],
     versions: [],
     backups: [
-      { targetId: "directory:shared", originalPath: "/home/user/.agents/skills/team-lint" },
+      {
+        original: "/home/user/.agents/skills/team-lint",
+        backup: "/state/skills/backups/managed-sk-1/team-lint",
+      },
     ],
-    installedAt: NOW,
-    updatedAt: NOW,
-  } as unknown as ManagedSkill;
+  };
 
   const { overrides, actions } = buildWorkbenchFixture({
     includeConflict: false,
@@ -789,4 +790,122 @@ it("M3: aggregates write permissions across environments, keeps install target s
   await expect
     .element(page.getByRole("dialog").getByRole("button", { name: "Install" }))
     .toBeDisabled();
+});
+
+it("M3 re-review: never routes policy writes or package previews to an environment lacking an active definition or materialized package", async () => {
+  const macOnlySkillId = SkillId.make("sk-mac-only-metadata");
+  const macOnlyDefinition: SkillDefinition = {
+    id: macOnlySkillId,
+    createdAt: NOW,
+    createdByEnvironmentId: ENV_MAC,
+    meta: {
+      value: {
+        name: "mac-only-skill",
+        description: "Only synced on read-only MacBook Pro in metadata-only state",
+        source: {
+          kind: "skills",
+          sourceId: "community",
+          locator: "org/mac-only",
+          requestedSkill: "",
+        },
+        policy: "manual",
+      },
+      clock: makeClock(40),
+    },
+    desiredRelease: {
+      value: {
+        digest: "dig-mac-only-1",
+        changeKind: "manual",
+        updatedByEnvironmentId: ENV_MAC,
+      },
+      clock: makeClock(40),
+    },
+    propagation: {
+      value: { mode: "selected-environments", environmentIds: [ENV_MAC] },
+      clock: makeClock(40),
+    },
+    scope: {
+      value: { environments: { mode: "all" }, tags: { mode: "all" } },
+      clock: makeClock(40),
+    },
+    deleted: { value: null, clock: makeClock(40) },
+  };
+  const macMetadataOnlyInstallation: SkillInstallation = {
+    skillId: macOnlySkillId,
+    environmentId: ENV_MAC,
+    installedDigest: null,
+    actualDigest: null,
+    availableUpstreamDigest: null,
+    status: "metadata-only",
+    failureReason: null,
+    failureDetail: null,
+    localVersions: [],
+    cliExports: [],
+    lastSyncedAt: NOW,
+  };
+  // ENV_LINUX holds only a deleted tombstone, NOT an active definition.
+  const linuxTombstoneDefinition: SkillDefinition = {
+    ...macOnlyDefinition,
+    deleted: { value: NOW, clock: makeClock(10, ENV_LINUX) },
+  };
+
+  const registry = deriveMergedSkillsRegistry([
+    {
+      environmentId: ENV_MAC,
+      definitions: [macOnlyDefinition],
+      installations: [macMetadataOnlyInstallation],
+      releases: [],
+    },
+    {
+      environmentId: ENV_LINUX,
+      definitions: [linuxTombstoneDefinition],
+      installations: [],
+      releases: [],
+    },
+  ]);
+
+  const { overrides, actions } = buildWorkbenchFixture({
+    includeConflict: false,
+    permissions: {
+      canManageByEnvironment: new Map([
+        [ENV_MAC, false],
+        [ENV_LINUX, true],
+      ]),
+      canUpdatePolicyByEnvironment: new Map([
+        [ENV_MAC, false],
+        [ENV_LINUX, true],
+      ]),
+      canReadPackageFileByEnvironment: new Map([
+        [ENV_MAC, false],
+        [ENV_LINUX, true],
+      ]),
+      canResolveConflict: true,
+      canSetCliExport: true,
+      canSetBridgeOptIn: true,
+    },
+  });
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <SidebarProvider>
+        <SkillsPage overrides={{ ...overrides, registry }} />
+      </SidebarProvider>
+    </AppAtomRegistryProvider>,
+    { router: "/skills" },
+  );
+
+  await userEvent.click(
+    screen.container.querySelector<HTMLElement>('[data-skill-row="shared:sk-mac-only-metadata"]')!,
+  );
+
+  // ENV_MAC is read-only and ENV_LINUX only has a tombstone -> Save scope must be disabled.
+  await expect.element(page.getByRole("button", { name: "Save scope" })).toBeDisabled();
+  expect(actions.updatePolicyOrScope).not.toHaveBeenCalled();
+
+  // Content & Versions must show the unmaterialized empty state instead of querying ENV_LINUX.
+  await userEvent.click(page.getByRole("tab", { name: "Content & Versions" }));
+  await expect
+    .element(page.getByText("No online environment holds a materialized package for preview."))
+    .toBeVisible();
+  expect(actions.readPackageFile).not.toHaveBeenCalled();
 });

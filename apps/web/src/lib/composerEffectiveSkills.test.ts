@@ -647,6 +647,13 @@ describe("resolveComposerEffectiveSkills", () => {
         path: "/workspace/app/.claude/skills/review/SKILL.md",
         enabled: true,
       },
+      // Project skill named `staging` under `.claude/skills/staging/SKILL.md` must NOT be misclassified as internal storage.
+      {
+        name: "staging",
+        path: "/workspace/app/.claude/skills/staging/SKILL.md",
+        scope: "project",
+        enabled: true,
+      },
     ]);
 
     const skills = resolveComposerEffectiveSkills({
@@ -680,5 +687,9 @@ describe("resolveComposerEffectiveSkills", () => {
     expect(enabledReview[0]?.managedOrigin).toBe("project");
     const managedReview = skills.find((s) => s.name === "review" && isComposerManagedSkill(s));
     expect(managedReview?.enabled).toBe(false);
+
+    const stagingProjectSkill = skills.find((s) => s.name === "staging");
+    expect(stagingProjectSkill?.enabled).toBe(true);
+    expect(stagingProjectSkill?.managedOrigin).toBe("project");
   });
 });
