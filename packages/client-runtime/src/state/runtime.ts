@@ -104,6 +104,11 @@ interface EnvironmentQueryAtomOptions<Input, A, E, R> extends Omit<
   readonly staleTimeMs?: number;
   readonly idleTtlMs?: number;
   readonly refreshIntervalMs?: number;
+  /**
+   * Decides whether the current query result should arm the periodic `refreshIntervalMs` timer.
+   * Defaults to refreshing every non-final result.
+   */
+  readonly shouldRefreshOnInterval?: (result: AsyncResult.AsyncResult<A, unknown>) => boolean;
   /** Each change of the returned signal refreshes the query; `query` is the data it refreshes. */
   readonly refreshTrigger?: (
     target: {
@@ -1023,12 +1028,15 @@ export function createEnvironmentQueryAtomFamily<R, ER, Input, A, E>(
     if (entry === undefined) {
       const isFinal = (result: AsyncResult.AsyncResult<A, unknown>) =>
         options.isFinal !== undefined && Option.exists(AsyncResult.value(result), options.isFinal);
+      const stopIntervalRefresh = (result: AsyncResult.AsyncResult<A, unknown>) =>
+        isFinal(result) ||
+        (options.shouldRefreshOnInterval !== undefined && !options.shouldRefreshOnInterval(result));
       // Interval and trigger wrappers stay outside the cache TTL so unmounted queries stop
       // polling and drop their subscription to `cache` immediately while `cache` stays warm.
       const intervalQuery =
         options.refreshIntervalMs === undefined
           ? cache
-          : cache.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, isFinal));
+          : cache.pipe(refreshEveryUntilFinal(options.refreshIntervalMs, stopIntervalRefresh));
       const refreshTrigger = options.refreshTrigger?.(target, cache);
       const active =
         refreshTrigger === undefined

@@ -693,6 +693,9 @@ export function createAssetEnvironmentAtoms<R, E>(
     staleTimeMs: ASSET_URL_REFRESH_INTERVAL_MS,
     idleTtlMs: ASSET_URL_IDLE_TTL_MS,
     refreshIntervalMs: ASSET_URL_REFRESH_INTERVAL_MS,
+    // Only live or transiently failed URLs need periodic renewal; a missing file has no signed
+    // URL expiring in 30 minutes and should wait for a revision, remount, or explicit refresh.
+    shouldRefreshOnInterval: (result) => !isAssetNotFoundResult(result),
     isFailureStale: ({ environmentId, input }, result, atomRegistry) => {
       if (!isAssetNotFoundResult(result)) return true;
       const entry = notFoundBackoff
