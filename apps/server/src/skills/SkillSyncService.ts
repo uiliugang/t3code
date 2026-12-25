@@ -131,6 +131,38 @@ const isAllowedForRemotePeer = (
     bridgeOptedIn: false,
   });
 
+const isAllowedForPeerSource = (
+  policy: SkillPropagationPolicy,
+  peerEnvironmentId: EnvironmentId,
+  sourceEnvironmentVerified: boolean,
+): boolean => {
+  if (policy.mode === "local-only") return false;
+  if (!sourceEnvironmentVerified && policy.mode === "selected-environments") {
+    return false;
+  }
+  return isAllowedForRemotePeer(policy, peerEnvironmentId);
+};
+
+const filterInboundPeerDefinitions = (
+  definitions: ReadonlyArray<SkillDefinition>,
+  selfEnvId: EnvironmentId,
+  localBeforeIds: ReadonlySet<SkillId>,
+): ReadonlyArray<SkillDefinition> => {
+  const selfTrust = { peerTrusted: true, bridgeOptedIn: false } as const;
+  return definitions.filter((def) => {
+    if (
+      def.propagation.value.mode === "local-only" &&
+      def.propagation.value.originEnvironmentId !== selfEnvId
+    ) {
+      return false;
+    }
+    if (def.deleted.value !== null && localBeforeIds.has(def.id)) {
+      return true;
+    }
+    return isEnvironmentAllowedByPropagation(def.propagation.value, selfEnvId, selfTrust);
+  });
+};
+
 const isDefinitionActiveOnSelf = (
   definition: SkillDefinition,
   selfEnvironmentId: EnvironmentId,
@@ -250,6 +282,7 @@ export class SkillSyncService extends Context.Service<
     readonly handlePeerSync: (
       payload: SkillSyncPayload,
       sourceEnvironmentId: EnvironmentId,
+      options?: { readonly sourceEnvironmentVerified?: boolean | undefined },
     ) => Effect.Effect<SkillSyncResult, EnvironmentHttpForbiddenError | SkillManagerError>;
     readonly getClientSyncSummary: Effect.Effect<SkillSyncSummaryResult, SkillManagerError>;
     readonly applyClientSync: (
@@ -259,6 +292,7 @@ export class SkillSyncService extends Context.Service<
       skillId: SkillId,
       digest: SkillDigest,
       sourceEnvironmentId: EnvironmentId,
+      options?: { readonly sourceEnvironmentVerified?: boolean | undefined },
     ) => Effect.Effect<
       Uint8Array,
       SkillBlobForbiddenError | SkillBlobNotFoundError | SkillManagerError
@@ -848,36 +882,46 @@ const make = Effect.gen(function* () {
 
   const handlePeerSync: SkillSyncService["Service"]["handlePeerSync"] = Effect.fn(
     "SkillSyncService.handlePeerSync",
-  )(function* (payload, sourceEnvironmentId) {
+  )(function* (payload, sourceEnvironmentId, options) {
     const selfEnvId = yield* environment.getEnvironmentId;
     if (sourceEnvironmentId === selfEnvId) {
       return yield* new EnvironmentHttpForbiddenError({
         message: "Source environment cannot match the target environment for skill sync.",
       });
     }
+    const sourceEnvironmentVerified = options?.sourceEnvironmentVerified ?? true;
+    const localBefore = yield* syncStore.listDefinitions;
+    const localBeforeIds = new Set(localBefore.map((def) => def.id));
+    const acceptedDefinitions = filterInboundPeerDefinitions(
+      payload.definitions,
+      selfEnvId,
+      localBeforeIds,
+    );
     const applied = yield* skillManager.applyRemoteDefinitions({
-      definitions: payload.definitions,
+      definitions: acceptedDefinitions,
       revocations: payload.revocations,
-      sourcePeerEnvironmentId: sourceEnvironmentId,
+      ...(sourceEnvironmentVerified ? { sourcePeerEnvironmentId: sourceEnvironmentId } : {}),
     });
     const timestamp = yield* nowIso;
     const mergedById = new Map(applied.merged.map((def) => [def.id, def] as const));
 
     const snapshotDefinitions = applied.merged.filter((def) =>
-      isAllowedForRemotePeer(def.propagation.value, sourceEnvironmentId),
+      isAllowedForPeerSource(def.propagation.value, sourceEnvironmentId, sourceEnvironmentVerified),
     );
     const changedDefinitions = applied.changed.filter((def) =>
-      isAllowedForRemotePeer(def.propagation.value, sourceEnvironmentId),
+      isAllowedForPeerSource(def.propagation.value, sourceEnvironmentId, sourceEnvironmentVerified),
     );
 
     // Offline revocation convergence: revoke any definition the peer still holds that is no longer authorized for it.
+    // For unverified legacy tokens, only revoke local-only skills and never inspect or clear per-peer revocation queues.
     const offlineRevocations: Array<SkillSyncRevocation> = [];
     for (const incomingDef of payload.definitions) {
       const mergedDef = mergedById.get(incomingDef.id);
-      if (
-        mergedDef !== undefined &&
-        !isAllowedForRemotePeer(mergedDef.propagation.value, sourceEnvironmentId)
-      ) {
+      if (mergedDef === undefined) continue;
+      const shouldRevoke = sourceEnvironmentVerified
+        ? !isAllowedForRemotePeer(mergedDef.propagation.value, sourceEnvironmentId)
+        : mergedDef.propagation.value.mode === "local-only";
+      if (shouldRevoke) {
         offlineRevocations.push({
           skillId: mergedDef.id,
           clock: mergedDef.propagation.clock,
@@ -886,20 +930,22 @@ const make = Effect.gen(function* () {
       }
     }
 
-    const pendingForSource = Array.from(
-      pendingRevocationsByPeer.get(sourceEnvironmentId)?.values() ?? [],
-    );
+    const pendingForSource = sourceEnvironmentVerified
+      ? Array.from(pendingRevocationsByPeer.get(sourceEnvironmentId)?.values() ?? [])
+      : [];
     const snapshotRevocations = mergeRevocations(
       offlineRevocations,
       pendingForSource,
       snapshotDefinitions,
     );
-    if (pendingForSource.length > 0) {
+    if (sourceEnvironmentVerified && pendingForSource.length > 0) {
       clearDeliveredRevocations(sourceEnvironmentId, pendingForSource);
     }
 
     if (applied.changed.length > 0) {
-      yield* materializationWorker.enqueue(sourceEnvironmentId);
+      yield* materializationWorker.enqueue(
+        sourceEnvironmentVerified ? sourceEnvironmentId : undefined,
+      );
     }
 
     return {
@@ -913,7 +959,7 @@ const make = Effect.gen(function* () {
 
   const serveBlobForPeer: SkillSyncService["Service"]["serveBlobForPeer"] = Effect.fn(
     "SkillSyncService.serveBlobForPeer",
-  )(function* (skillId, digest, sourceEnvironmentId) {
+  )(function* (skillId, digest, sourceEnvironmentId, options) {
     const selfEnvId = yield* environment.getEnvironmentId;
     if (sourceEnvironmentId === selfEnvId) {
       return yield* new SkillBlobForbiddenError({
@@ -921,11 +967,16 @@ const make = Effect.gen(function* () {
         peerEnvironmentId: sourceEnvironmentId,
       });
     }
+    const sourceEnvironmentVerified = options?.sourceEnvironmentVerified ?? true;
     const definition = yield* syncStore.getDefinition(skillId);
     if (
       definition === null ||
       definition.deleted.value !== null ||
-      !isAllowedForRemotePeer(definition.propagation.value, sourceEnvironmentId)
+      !isAllowedForPeerSource(
+        definition.propagation.value,
+        sourceEnvironmentId,
+        sourceEnvironmentVerified,
+      )
     ) {
       return yield* new SkillBlobForbiddenError({
         skillId,
@@ -1022,12 +1073,18 @@ const make = Effect.gen(function* () {
       yield* peerLinks.recordOutcome(peerEnvironmentId, { error: null }).pipe(Effect.ignore);
 
       if (hasPayloadChanges(response.snapshot)) {
+        const localBeforeResponse = yield* syncStore.listDefinitions;
+        const acceptedResponseDefs = filterInboundPeerDefinitions(
+          response.snapshot.definitions,
+          self.environmentId,
+          new Set(localBeforeResponse.map((def) => def.id)),
+        );
         const applied = yield* skillManager.applyRemoteDefinitions({
-          definitions: response.snapshot.definitions,
+          definitions: acceptedResponseDefs,
           revocations: response.snapshot.revocations,
           sourcePeerEnvironmentId: peerEnvironmentId,
         });
-        if (applied.changed.length > 0 || response.snapshot.definitions.length > 0) {
+        if (applied.changed.length > 0 || acceptedResponseDefs.length > 0) {
           yield* materializationWorker.enqueue(peerEnvironmentId);
         }
       }
@@ -1082,8 +1139,14 @@ const make = Effect.gen(function* () {
             clearDeliveredRevocations(peerEnvironmentId, followUpRevocations);
           }
           if (hasPayloadChanges(followUpResponse.snapshot)) {
+            const localBeforeFollowUp = yield* syncStore.listDefinitions;
+            const acceptedFollowUpDefs = filterInboundPeerDefinitions(
+              followUpResponse.snapshot.definitions,
+              self.environmentId,
+              new Set(localBeforeFollowUp.map((def) => def.id)),
+            );
             const followUpApplied = yield* skillManager.applyRemoteDefinitions({
-              definitions: followUpResponse.snapshot.definitions,
+              definitions: acceptedFollowUpDefs,
               revocations: followUpResponse.snapshot.revocations,
               sourcePeerEnvironmentId: peerEnvironmentId,
             });

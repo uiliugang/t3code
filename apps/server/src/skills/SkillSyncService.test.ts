@@ -561,6 +561,11 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
             name: "local-secret",
             propagation: { mode: "local-only", originEnvironmentId: envA },
           });
+          const selectedBSkill = yield* nodeA.seedSkill({
+            skillId: SkillId.make("selected-b"),
+            name: "selected-b",
+            propagation: { mode: "selected-environments", environmentIds: [envA, envB] },
+          });
           const selectedCSkill = yield* nodeA.seedSkill({
             skillId: SkillId.make("selected-c"),
             name: "selected-c",
@@ -600,16 +605,31 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           }
           const baseUrl = `http://127.0.0.1:${address.port}`;
 
-          const fullPeerSession = yield* auth.issueMcpClientSession({
-            label: "Link · Peer",
+          const legacyUnboundPeerSession = yield* auth.issueMcpClientSession({
+            label: "Link · Legacy Peer",
             access: "full-access",
             peerLink: true,
+            client: { deviceType: "bot" },
+          });
+          const peerBSession = yield* auth.issueMcpClientSession({
+            label: "Link · Peer B",
+            access: "full-access",
+            peerLink: true,
+            peerEnvironmentId: envB,
+            client: { deviceType: "bot" },
+          });
+          const peerCSession = yield* auth.issueMcpClientSession({
+            label: "Link · Peer C",
+            access: "full-access",
+            peerLink: true,
+            peerEnvironmentId: envC,
             client: { deviceType: "bot" },
           });
           const autoPeerSession = yield* auth.issueMcpClientSession({
             label: "Link · Auto",
             access: "auto",
             peerLink: true,
+            peerEnvironmentId: envB,
             client: { deviceType: "bot" },
           });
           const nonLinkSession = yield* auth.issueMcpClientSession({
@@ -619,7 +639,11 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
             client: { deviceType: "bot" },
           });
 
-          const postSync = (bearer: string | undefined, headers: Record<string, string> = {}) =>
+          const postSync = (
+            bearer: string | undefined,
+            headers: Record<string, string> = {},
+            payload: SkillSyncPayload = { definitions: [] },
+          ) =>
             HttpClient.execute(
               HttpClientRequest.post(`${baseUrl}/peer/skills/sync`).pipe(
                 HttpClientRequest.setHeaders({
@@ -627,7 +651,7 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
                   ...headers,
                 }),
                 HttpClientRequest.setBody(
-                  HttpBody.text(JSON.stringify({ definitions: [] }), "application/json"),
+                  HttpBody.text(JSON.stringify(payload), "application/json"),
                 ),
               ),
             ).pipe(Effect.provide(FetchHttpClient.layer));
@@ -656,27 +680,30 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
             (yield* postSync(nonLinkSession.token, { "x-t3-source-environment-id": envB })).status,
           ).toBe(403);
           expect(
-            (yield* postSync(fullPeerSession.token, {
+            (yield* postSync(peerBSession.token, {
               origin: "https://evil.example",
               "x-t3-source-environment-id": envB,
             })).status,
           ).toBe(403);
-          expect((yield* postSync(fullPeerSession.token)).status).toBe(403);
+          expect((yield* postSync(legacyUnboundPeerSession.token)).status).toBe(403);
           expect(
-            (yield* postSync(fullPeerSession.token, { "x-t3-source-environment-id": "   " }))
-              .status,
+            (yield* postSync(legacyUnboundPeerSession.token, {
+              "x-t3-source-environment-id": "   ",
+            })).status,
           ).toBe(403);
           // Spoofing the target's own environmentId must be rejected with 403 on both routes and service methods.
           expect(
-            (yield* postSync(fullPeerSession.token, { "x-t3-source-environment-id": envA })).status,
-          ).toBe(403);
-          expect(
-            (yield* getBlob("local-secret", localSkill.digest, fullPeerSession.token, {
+            (yield* postSync(legacyUnboundPeerSession.token, {
               "x-t3-source-environment-id": envA,
             })).status,
           ).toBe(403);
           expect(
-            (yield* getBlob("shared-all", sharedSkill.digest, fullPeerSession.token, {
+            (yield* getBlob("local-secret", localSkill.digest, legacyUnboundPeerSession.token, {
+              "x-t3-source-environment-id": envA,
+            })).status,
+          ).toBe(403);
+          expect(
+            (yield* getBlob("shared-all", sharedSkill.digest, legacyUnboundPeerSession.token, {
               "x-t3-source-environment-id": envA,
             })).status,
           ).toBe(403);
@@ -687,44 +714,109 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           );
           expect(selfBlobErr._tag).toBe("SkillBlobForbiddenError");
 
-          // Valid sync from Peer B receives ONLY shared-all; local-secret and selected-c never leak.
-          const syncRespB = yield* postSync(fullPeerSession.token, {
+          // Bound Peer C forging x-t3-source-environment-id: envB is strictly rejected with 403 on sync & blob.
+          expect(
+            (yield* postSync(peerCSession.token, { "x-t3-source-environment-id": envB })).status,
+          ).toBe(403);
+          expect(
+            (yield* getBlob("selected-b", selectedBSkill.digest, peerCSession.token, {
+              "x-t3-source-environment-id": envB,
+            })).status,
+          ).toBe(403);
+
+          // Legacy unbound token fails closed: cannot see or download selected-environments even with header envB/envC,
+          // while still allowed to sync and download trusted-all.
+          const legacySyncResp = yield* postSync(legacyUnboundPeerSession.token, {
+            "x-t3-source-environment-id": envB,
+          });
+          expect(legacySyncResp.status).toBe(200);
+          const legacySyncJson = (yield* legacySyncResp.json) as SkillSyncResult;
+          expect(legacySyncJson.snapshot.definitions.map((d) => d.id)).toEqual([
+            sharedSkill.definition.id,
+          ]);
+          expect(
+            (yield* getBlob("selected-b", selectedBSkill.digest, legacyUnboundPeerSession.token, {
+              "x-t3-source-environment-id": envB,
+            })).status,
+          ).toBe(403);
+          expect(
+            (yield* getBlob("selected-c", selectedCSkill.digest, legacyUnboundPeerSession.token, {
+              "x-t3-source-environment-id": envC,
+            })).status,
+          ).toBe(403);
+          expect(
+            (yield* getBlob("shared-all", sharedSkill.digest, legacyUnboundPeerSession.token, {
+              "x-t3-source-environment-id": envB,
+            })).status,
+          ).toBe(200);
+
+          // Verified Peer B receives shared-all and selected-b (never local-secret or selected-c).
+          const syncRespB = yield* postSync(peerBSession.token, {
             "x-t3-source-environment-id": envB,
           });
           expect(syncRespB.status).toBe(200);
           const syncJsonB = (yield* syncRespB.json) as SkillSyncResult;
-          expect(syncJsonB.snapshot.definitions.map((d) => d.id)).toEqual([
-            sharedSkill.definition.id,
-          ]);
+          expect(syncJsonB.snapshot.definitions.map((d) => d.id).toSorted()).toEqual(
+            [selectedBSkill.definition.id, sharedSkill.definition.id].toSorted(),
+          );
+
+          // Abnormal peer pushing a foreign local-only definition or unauthorized selected-environments definition
+          // must be filtered out inbound and never written to A's skill_definitions.
+          const foreignLocalId = SkillId.make("foreign-local-poison");
+          const foreignSelectedId = SkillId.make("foreign-selected-poison");
+          const poisonClock = { physicalMs: 1_700_000_999_000, logical: 0, environmentId: envB };
+          const poisonResp = yield* postSync(
+            peerBSession.token,
+            { "x-t3-source-environment-id": envB },
+            {
+              definitions: [
+                {
+                  ...sharedSkill.definition,
+                  id: foreignLocalId,
+                  propagation: {
+                    value: { mode: "local-only", originEnvironmentId: envB },
+                    clock: poisonClock,
+                  },
+                },
+                {
+                  ...sharedSkill.definition,
+                  id: foreignSelectedId,
+                  propagation: {
+                    value: { mode: "selected-environments", environmentIds: [envB, envC] },
+                    clock: poisonClock,
+                  },
+                },
+              ],
+            },
+          );
+          expect(poisonResp.status).toBe(200);
+          expect(yield* nodeA.syncStore.getDefinition(foreignLocalId)).toBeNull();
+          expect(yield* nodeA.syncStore.getDefinition(foreignSelectedId)).toBeNull();
 
           // Blob route 403/404/200 checks + cache-control: no-store.
           expect(
-            (yield* getBlob("shared-all", sharedSkill.digest, fullPeerSession.token)).status,
+            (yield* getBlob("shared-all", sharedSkill.digest, legacyUnboundPeerSession.token))
+              .status,
           ).toBe(403);
           expect(
-            (yield* getBlob("local-secret", localSkill.digest, fullPeerSession.token, {
+            (yield* getBlob("local-secret", localSkill.digest, peerBSession.token, {
               "x-t3-source-environment-id": envB,
             })).status,
           ).toBe(403);
           expect(
-            (yield* getBlob("selected-c", selectedCSkill.digest, fullPeerSession.token, {
+            (yield* getBlob("selected-c", selectedCSkill.digest, peerBSession.token, {
               "x-t3-source-environment-id": envB,
             })).status,
           ).toBe(403);
           expect(
-            (yield* getBlob("shared-all", "nonexistent-digest", fullPeerSession.token, {
+            (yield* getBlob("shared-all", "nonexistent-digest", peerBSession.token, {
               "x-t3-source-environment-id": envB,
             })).status,
           ).toBe(404);
 
-          const blobRespB = yield* getBlob(
-            "shared-all",
-            sharedSkill.digest,
-            fullPeerSession.token,
-            {
-              "x-t3-source-environment-id": envB,
-            },
-          );
+          const blobRespB = yield* getBlob("shared-all", sharedSkill.digest, peerBSession.token, {
+            "x-t3-source-environment-id": envB,
+          });
           expect(blobRespB.status).toBe(200);
           expect(blobRespB.headers["cache-control"]).toContain("no-store");
           const blobBytes = new Uint8Array(yield* blobRespB.arrayBuffer);
@@ -735,11 +827,11 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           });
           expect(decoded.files.map((f) => f.path)).toEqual(["SKILL.md"]);
 
-          // Authorized Peer C can download selected-c.
+          // Authorized Peer C (with bound token) can download selected-c.
           const blobRespC = yield* getBlob(
             "selected-c",
             selectedCSkill.digest,
-            fullPeerSession.token,
+            peerCSession.token,
             {
               "x-t3-source-environment-id": envC,
             },
@@ -3089,6 +3181,114 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           ).toBe(true);
           expect(yield* Queue.take(observed)).toBe(2);
           yield* Fiber.interrupt(subFiber);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+  );
+
+  it.effect(
+    "prevents unverified legacy tokens and spoofed peers from draining pendingRevocations and rejects unknown/deleted importVersionArchive without disk residue (B3 & M4)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const envA = EnvironmentId.make("env-pending-a");
+          const envB = EnvironmentId.make("env-pending-b");
+          const envC = EnvironmentId.make("env-pending-c");
+          const nodeA = yield* makeSkillNode(envA);
+
+          const revocable = yield* nodeA.seedSkill({
+            skillId: SkillId.make("revocable-skill"),
+            name: "revocable-skill",
+            propagation: { mode: "trusted-all" },
+          });
+
+          // Fail outbound gossip to B so revocation stays queued in pendingRevocationsByPeer[envB].
+          const peerLinksA = makePeerLinksStub([{ envId: envB, url: "https://env-b.offline" }], {
+            resolveOverride: () =>
+              Effect.fail(new PeerLinkError({ reason: "unreachable", message: "offline" })),
+          });
+          const syncA = yield* buildSkillSync(
+            nodeA,
+            peerLinksA,
+            HttpClient.make(() => Effect.die("unexpected outbound HTTP")),
+          );
+
+          // Narrow propagation from trusted-all to local-only and enqueue gossip so B gets a pending revocation.
+          const narrowed = yield* nodeA.manager.updateSkillPolicyOrScope({
+            skillId: revocable.definition.id,
+            propagation: { mode: "local-only", originEnvironmentId: envA },
+          });
+          yield* syncA.gossip(
+            { definitions: [narrowed.definition] },
+            {
+              previousPropagations: new Map([[revocable.definition.id, { mode: "trusted-all" }]]),
+            },
+          );
+
+          // Unverified legacy token claiming envB MUST NOT see or clear B's pendingRevocations.
+          const legacyPull = yield* syncA.handlePeerSync({ definitions: [] }, envB, {
+            sourceEnvironmentVerified: false,
+          });
+          expect(legacyPull.snapshot.revocations ?? []).toEqual([]);
+
+          // Verified Peer C pulling gets no revocations for B.
+          const peerCPull = yield* syncA.handlePeerSync({ definitions: [] }, envC, {
+            sourceEnvironmentVerified: true,
+          });
+          expect(peerCPull.snapshot.revocations ?? []).toEqual([]);
+
+          // Real verified Peer B pulling STILL receives its pending revocation intact.
+          const peerBPull = yield* syncA.handlePeerSync({ definitions: [] }, envB, {
+            sourceEnvironmentVerified: true,
+          });
+          expect(peerBPull.snapshot.revocations?.map((r) => r.skillId)).toEqual([
+            revocable.definition.id,
+          ]);
+
+          // M4: importVersionArchive for unknown or deleted skillId fails cleanly with zero disk residue under versions/.
+          const archive = yield* nodeA.manager.exportVersionArchive({
+            skillId: revocable.definition.id,
+            digest: revocable.digest,
+          });
+          const archiveFiles = archive.files.map((file) => ({
+            path: file.path,
+            contentsBase64: file.contentsBase64,
+            mode: file.mode,
+          }));
+          const unknownSkillId = SkillId.make("unknown-archive-target");
+          const unknownRes = yield* nodeA.manager
+            .importVersionArchive({
+              skillId: unknownSkillId,
+              digest: revocable.digest,
+              files: archiveFiles,
+            })
+            .pipe(Effect.result);
+          expect(unknownRes._tag).toBe("Failure");
+          expect(
+            yield* fs.exists(path.join(nodeA.stateDir, "skills", "versions", unknownSkillId)),
+          ).toBe(false);
+
+          const deletedSkillId = SkillId.make("deleted-archive-target");
+          const delClock = yield* nodeA.syncStore.advanceClock(envA);
+          yield* nodeA.syncStore.upsertDefinitions([
+            {
+              ...revocable.definition,
+              id: deletedSkillId,
+              deleted: { value: IsoDateTime.make("2026-01-03T00:00:00.000Z"), clock: delClock },
+            },
+          ]);
+          const deletedRes = yield* nodeA.manager
+            .importVersionArchive({
+              skillId: deletedSkillId,
+              digest: revocable.digest,
+              files: archiveFiles,
+            })
+            .pipe(Effect.result);
+          expect(deletedRes._tag).toBe("Failure");
+          expect(
+            yield* fs.exists(path.join(nodeA.stateDir, "skills", "versions", deletedSkillId)),
+          ).toBe(false);
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
   );

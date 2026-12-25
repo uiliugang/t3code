@@ -70,6 +70,13 @@ export class SkillProjectionRegistry extends Context.Service<
     readonly leaseCodexVersionRoots: (
       entries: ReadonlyArray<SkillVersionRootEntry>,
     ) => Effect.Effect<CodexVersionRootsLease, SkillManagerError, Scope.Scope>;
+    readonly filterHealthyEntries?: <E extends SkillProjectionEntry>(
+      kind: "claude" | "pi" | "codex",
+      entries: ReadonlyArray<E>,
+    ) => Effect.Effect<{
+      readonly healthy: ReadonlyArray<E>;
+      readonly dropped: ReadonlyArray<{ readonly entry: E; readonly reason: string }>;
+    }>;
     readonly activeLeasedVersions: Effect.Effect<ReadonlySet<string>>;
     readonly activeLeasedProjections: Effect.Effect<ReadonlySet<string>>;
     readonly releasedProjections: Effect.Effect<ReadonlyMap<string, number>>;
@@ -151,13 +158,65 @@ const make = Effect.gen(function* () {
       });
     }
     const candidate = entry.packageDir ?? path.join(versionsRoot, entry.skillId, entry.digest);
-    if (!(yield* fs.exists(candidate))) {
+    const stat = yield* fs.stat(candidate).pipe(Effect.option);
+    if (stat._tag === "None" || stat.value.type !== "Directory") {
       return yield* new SkillManagerError({
         operation: "projection",
         reason: "not-found",
       });
     }
+    const skillMdStat = yield* fs.stat(path.join(candidate, "SKILL.md")).pipe(Effect.option);
+    if (skillMdStat._tag === "None" || skillMdStat.value.type !== "File") {
+      return yield* new SkillManagerError({
+        operation: "projection",
+        reason: "invalid-package",
+      });
+    }
     return yield* fs.realPath(candidate);
+  });
+
+  const filterHealthyEntries = Effect.fn("SkillProjectionRegistry.filterHealthyEntries")(function* <
+    E extends SkillProjectionEntry,
+  >(kind: "claude" | "pi" | "codex", entries: ReadonlyArray<E>) {
+    const healthy: Array<E> = [];
+    const dropped: Array<{ readonly entry: E; readonly reason: string }> = [];
+    const seenNames = new Set<string>();
+    const ordered =
+      kind === "codex"
+        ? entries
+        : [...entries].sort(
+            (left, right) =>
+              compareStrings(left.declaredName, right.declaredName) ||
+              compareStrings(left.skillId, right.skillId) ||
+              compareStrings(left.digest, right.digest),
+          );
+    for (const entry of ordered) {
+      if (kind !== "codex") {
+        if (!SAFE_SEGMENT_PATTERN.test(entry.declaredName)) {
+          dropped.push({ entry, reason: "invalid-declared-name" });
+          continue;
+        }
+        const lower = entry.declaredName.toLowerCase();
+        if (seenNames.has(lower)) {
+          dropped.push({ entry, reason: "duplicate-declared-name" });
+          continue;
+        }
+      }
+      const resolved = yield* resolveVersionDir(entry).pipe(Effect.result);
+      if (resolved._tag === "Failure") {
+        const failure = resolved.failure;
+        dropped.push({
+          entry,
+          reason: isSkillManagerError(failure) ? failure.reason : "io",
+        });
+        continue;
+      }
+      if (kind !== "codex") {
+        seenNames.add(entry.declaredName.toLowerCase());
+      }
+      healthy.push(entry);
+    }
+    return { healthy, dropped };
   });
 
   const computeManifestHash = Effect.fnUntraced(function* (payload: unknown) {
@@ -442,6 +501,7 @@ const make = Effect.gen(function* () {
     leaseClaudePluginProjection,
     leasePiProjection,
     leaseCodexVersionRoots,
+    filterHealthyEntries,
     activeLeasedVersions,
     activeLeasedProjections,
     releasedProjections,

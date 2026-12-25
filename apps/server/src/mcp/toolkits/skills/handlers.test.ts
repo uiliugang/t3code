@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -113,6 +114,23 @@ const outsideClientScope = (): McpInvocationContext.McpInvocationScope => ({
   requestNamespace: "client:outside",
   thread: undefined,
   client: { sessionId: "outside-1", label: "Outside CLI", access: "read-only" },
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+});
+
+const linkedPeerFullAccessScope = (
+  peerEnvironmentId?: EnvironmentId,
+): McpInvocationContext.McpInvocationScope => ({
+  environmentId: envId,
+  requestNamespace: "client:peer-1",
+  thread: undefined,
+  client: {
+    sessionId: "peer-1",
+    label: "Linked Peer",
+    access: "full-access",
+    linked: true,
+    ...(peerEnvironmentId === undefined ? {} : { peerEnvironmentId }),
+  },
   capabilities: new Set(["orchestration"]),
   issuedAt: 0,
 });
@@ -286,6 +304,7 @@ const makeHarness = Effect.fn("SkillsRuntimeTest.makeHarness")(function* (direct
     manager,
     syncStore,
     tags,
+    server,
     callTool,
     installSkill,
     setScratchTags: (ids: ReadonlyArray<TagId>) => Ref.set(scratchTagsRef, ids),
@@ -408,13 +427,36 @@ it.effect(
         totalMatched: 1,
       });
 
-      // Outside client with no threadId fails closed on tag-scoped skills and still omits manual-only.
+      // Outside clients and linked peers (no scope.thread) must never see or call t3_skill_list / t3_skill_read.
       yield* harness.setThreadManagedOverrides({});
-      const outside = yield* harness.callTool("t3_skill_list", outsideClientScope());
-      expect(outside.json).toMatchObject({
-        skills: [{ skillId: generalId, name: "code-review" }],
-        totalMatched: 1,
-      });
+      for (const [label, externalScope] of [
+        ["outside-client", outsideClientScope()],
+        ["linked-peer-unbound", linkedPeerFullAccessScope()],
+        ["linked-peer-bound", linkedPeerFullAccessScope(remoteEnvId)],
+      ] as const) {
+        const listExit = yield* Effect.exit(harness.callTool("t3_skill_list", externalScope));
+        expect(Exit.isFailure(listExit), `${label}:list`).toBe(true);
+        const readExit = yield* Effect.exit(
+          harness.callTool("t3_skill_read", externalScope, { skill: "code-review" }),
+        );
+        expect(Exit.isFailure(readExit), `${label}:read`).toBe(true);
+        const listEnabledWhen = Context.getOrUndefined(
+          SkillsRuntimeToolkit.tools.t3_skill_list.annotations,
+          McpSchema.EnabledWhen,
+        );
+        const readEnabledWhen = Context.getOrUndefined(
+          SkillsRuntimeToolkit.tools.t3_skill_read.annotations,
+          McpSchema.EnabledWhen,
+        );
+        expect(listEnabledWhen, `${label}:list-enabled-when`).toBeDefined();
+        expect(readEnabledWhen, `${label}:read-enabled-when`).toBeDefined();
+        const isEnabled = (predicate: typeof listEnabledWhen) =>
+          Effect.sync(() => predicate!(mcpClient.initializePayload)).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, externalScope),
+          );
+        expect(yield* isEnabled(listEnabledWhen), `${label}:list-hidden`).toBe(false);
+        expect(yield* isEnabled(readEnabledWhen), `${label}:read-hidden`).toBe(false);
+      }
 
       // Native-projection providers (Claude & Codex) return empty list from t3_skill_list
       // and are rejected by t3_skill_read so single-delivery path invariants hold.

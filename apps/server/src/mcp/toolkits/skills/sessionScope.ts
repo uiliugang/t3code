@@ -339,6 +339,24 @@ export function isPropagationAllowedForEnv(
   );
 }
 
+export function isPropagationAllowedForLinkedPeer(
+  definition: SkillDefinition,
+  selfEnvironmentId: EnvironmentId,
+  peerEnvironmentId: EnvironmentId | undefined,
+): boolean {
+  if (definition.deleted.value !== null) return false;
+  const policy = definition.propagation.value;
+  if (policy.mode === "local-only") return false;
+  if (policy.mode === "selected-environments") {
+    return (
+      peerEnvironmentId !== undefined &&
+      peerEnvironmentId !== selfEnvironmentId &&
+      policy.environmentIds.includes(peerEnvironmentId)
+    );
+  }
+  return true;
+}
+
 export function isUnrestrictedFullAccessCaller(
   scope: McpInvocationContext.McpInvocationScope,
   thread: OrchestrationV2AppThread | OrchestrationV2ThreadShell | null,

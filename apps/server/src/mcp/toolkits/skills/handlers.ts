@@ -210,7 +210,7 @@ export const layer = McpToolAccess.toLayer(
     const services = yield* captureSessionSkillServices;
 
     return {
-      t3_skill_list: McpToolAccess.reads(({ query, limit }) =>
+      t3_skill_list: McpToolAccess.readsAsCaller(({ query, limit }) =>
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const skillManager = yield* SkillManager.SkillManager;
@@ -297,7 +297,7 @@ export const layer = McpToolAccess.toLayer(
           };
         }),
       ),
-      t3_skill_read: McpToolAccess.reads(({ skill, file, startLine, maxLines }) =>
+      t3_skill_read: McpToolAccess.readsAsCaller(({ skill, file, startLine, maxLines }) =>
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const skillManager = yield* SkillManager.SkillManager;

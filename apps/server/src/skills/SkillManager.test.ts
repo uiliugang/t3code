@@ -3798,10 +3798,43 @@ if (selected === "*" || !selected) {
         expect(summary).toHaveLength(1);
         const { skillId, desiredDigest } = summary[0]!;
 
-        // Export and re-import archive under a distinct SkillId.
+        // Export and re-import archive under a distinct SkillId that has an active in-scope definition.
         const archive = yield* manager.exportVersionArchive({ skillId, digest: desiredDigest });
         expect(archive.manifest.fileCount).toBe(3);
         const importedSkillId = SkillId.make("imported-copy");
+        const unknownImport = yield* manager
+          .importVersionArchive({
+            skillId: importedSkillId,
+            digest: desiredDigest,
+            files: archive.files.map((file) => ({
+              path: file.path,
+              contentsBase64: file.contentsBase64,
+              mode: file.mode,
+            })),
+          })
+          .pipe(Effect.result);
+        expect(unknownImport._tag).toBe("Failure");
+        if (unknownImport._tag === "Failure")
+          expect(unknownImport.failure.reason).toBe("not-found");
+        expect(yield* fs.exists(`${stateDir}/skills/versions/${importedSkillId}`)).toBe(false);
+
+        const baseSyncedDef = (yield* manager.listSyncedState).definitions[0]!;
+        yield* manager.applyRemoteDefinitions({
+          definitions: [
+            {
+              ...baseSyncedDef,
+              id: importedSkillId,
+              scope: {
+                ...baseSyncedDef.scope,
+                value: { environments: { mode: "all" }, tags: { mode: "all" } },
+              },
+              propagation: {
+                ...baseSyncedDef.propagation,
+                value: { mode: "trusted-all" },
+              },
+            },
+          ],
+        });
         const imported = yield* manager.importVersionArchive({
           skillId: importedSkillId,
           digest: desiredDigest,
@@ -3814,10 +3847,10 @@ if (selected === "*" || !selected) {
         expect(imported.release.digest).toBe(desiredDigest);
         expect(yield* fs.exists(`${imported.directory}/.t3-release.json`)).toBe(true);
 
-        // Digest mismatch on import is rejected cleanly.
+        // Digest mismatch on import is rejected cleanly for an existing definition.
         const badImport = yield* manager
           .importVersionArchive({
-            skillId: SkillId.make("bad-copy"),
+            skillId: importedSkillId,
             digest: "wrong-digest",
             files: archive.files.map((file) => ({
               path: file.path,
@@ -3828,6 +3861,9 @@ if (selected === "*" || !selected) {
           .pipe(Effect.result);
         expect(badImport._tag).toBe("Failure");
         if (badImport._tag === "Failure") expect(badImport.failure.reason).toBe("invalid-package");
+        expect(
+          yield* fs.exists(`${stateDir}/skills/versions/${importedSkillId}/wrong-digest`),
+        ).toBe(false);
 
         // readPackageFile enforces path safety and line/byte caps.
         const slice = yield* manager.readPackageFile({
@@ -3873,7 +3909,9 @@ if (selected === "*" || !selected) {
         });
         expect(revocationResult.revokedSkillIds).toEqual([skillId]);
         expect(yield* fs.exists(`${target}/review`)).toBe(false);
-        expect(yield* manager.syncSummary).toEqual([]);
+        expect((yield* manager.syncSummary).map((entry) => entry.skillId)).toEqual([
+          importedSkillId,
+        ]);
         const revokedBackups = yield* fs.readDirectory(
           `${stateDir}/skills/backups/revoked/${skillId}`,
         );
@@ -4572,6 +4610,213 @@ if (selected === "*" || !selected) {
         const afterRemoteSync = (yield* manager.listSyncedState).installations[0]!;
         expect(afterRemoteSync.status).toBe("metadata-only");
         expect(afterRemoteSync.installedDigest).toBeNull();
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "revokes legacy bindings on tag-scope narrowing and remote deletion tombstones without rebuilding after refresh or restart (B2)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, directory, stateDir, source, target, manager, restart } = yield* harness;
+        const sourceToDelete = `${directory}/source-to-delete`;
+        yield* fs.makeDirectory(sourceToDelete, { recursive: true });
+        yield* fs.writeFileString(
+          `${sourceToDelete}/SKILL.md`,
+          "---\nname: remote-del\ndescription: Remote deleted skill\n---\nInitial.\n",
+        );
+
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: ["fixture"],
+          bindingScope: "all",
+        });
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: sourceToDelete,
+          skill: "",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+
+        const snapBefore = yield* manager.snapshot;
+        const reviewSkill = snapBefore.skills.find((s) => s.name === "review")!;
+        const remoteDelSkill = snapBefore.skills.find((s) => s.name === "remote-del")!;
+        const reviewId = SkillSyncStore.legacySkillIdToSkillId(reviewSkill.id);
+        const remoteDelId = SkillSyncStore.legacySkillIdToSkillId(remoteDelSkill.id);
+
+        // Active legacy bindings are mirrored in synced installation cliExports and present on disk.
+        expect(yield* fs.exists(`${target}/review/SKILL.md`)).toBe(true);
+        const syncedBefore = yield* manager.listSyncedState;
+        expect(
+          syncedBefore.installations
+            .find((inst) => inst.skillId === reviewId)
+            ?.cliExports.some((exp) => exp.targetId === "fixture" && exp.status === "exported"),
+        ).toBe(true);
+
+        // Diverge active working copy before narrowing scope -> backup is preserved and symlink removed.
+        yield* fs.writeFileString(`${target}/review/script.sh`, "local-legacy-unsaved");
+        yield* manager.updateSkillPolicyOrScope({
+          skillId: reviewId,
+          scope: {
+            environments: { mode: "all" },
+            tags: { mode: "selected", ids: [TagId.make("tag-dcim")] },
+          },
+        });
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+        expect(
+          (yield* manager.snapshot).skills.find((s) => s.id === reviewSkill.id)?.bindings,
+        ).toEqual([]);
+        const scopeBackups = yield* fs.readDirectory(
+          `${stateDir}/skills/backups/cli-exports/${reviewId}`,
+        );
+        expect(scopeBackups.length).toBeGreaterThanOrEqual(1);
+
+        // Refresh/reconcileAllSkills, configure adding targets, and restart must NEVER rebuild global bindings.
+        yield* manager.mutate({ type: "refresh" });
+        yield* manager.drain;
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+
+        yield* manager.mutate({
+          type: "configure",
+          id: reviewSkill.id,
+          policy: "manual",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+        expect((yield* manager.snapshot).lastFailureReason).toBe("conflict");
+
+        const restarted = yield* restart;
+        yield* restarted.drain;
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+        expect(
+          (yield* restarted.snapshot).skills.find((s) => s.id === reviewSkill.id)?.bindings,
+        ).toEqual([]);
+
+        // Remote deletion tombstone cleans legacy bindings, activePath, baselines, working, and skill_catalog,
+        // backing up uncommitted edits first.
+        yield* fs.writeFileString(
+          `${target}/remote-del/SKILL.md`,
+          "---\nname: remote-del\ndescription: Remote deleted skill\n---\nEdited before remote delete.\n",
+        );
+        const remoteDelDef = (yield* restarted.listSyncedState).definitions.find(
+          (def) => def.id === remoteDelId,
+        )!;
+        const peerEnv = EnvironmentId.make("env-remote");
+        yield* restarted.applyRemoteDefinitions({
+          definitions: [
+            {
+              ...remoteDelDef,
+              deleted: {
+                value: IsoDateTime.make("2026-01-02T00:00:00.000Z"),
+                clock: {
+                  physicalMs: remoteDelDef.deleted.clock.physicalMs + 10_000,
+                  logical: 0,
+                  environmentId: peerEnv,
+                },
+              },
+            },
+          ],
+        });
+        expect(yield* fs.exists(`${target}/remote-del`)).toBe(false);
+        expect(yield* fs.exists(`${stateDir}/skills/active/${remoteDelSkill.id}`)).toBe(false);
+        expect(yield* fs.exists(`${stateDir}/skills/baselines/${remoteDelSkill.id}`)).toBe(false);
+        expect(yield* fs.exists(`${stateDir}/skills/working/${remoteDelSkill.id}`)).toBe(false);
+        expect((yield* restarted.snapshot).skills.some((s) => s.id === remoteDelSkill.id)).toBe(
+          false,
+        );
+        const delBackups = yield* fs.readDirectory(
+          `${stateDir}/skills/backups/deleted/${remoteDelId}`,
+        );
+        expect(delBackups).toHaveLength(1);
+        expect(
+          yield* fs.readFileString(
+            `${stateDir}/skills/backups/deleted/${remoteDelId}/${delBackups[0]}/SKILL.md`,
+          ),
+        ).toContain("Edited before remote delete.");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "backs up and disables installation cliExports on target disable and cleans cliExports on unmanage (m1)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, directory, stateDir, source, target, manager } = yield* harness;
+        const sourceSecond = `${directory}/source-second`;
+        yield* fs.makeDirectory(sourceSecond, { recursive: true });
+        yield* fs.writeFileString(
+          `${sourceSecond}/SKILL.md`,
+          "---\nname: second-skill\ndescription: Second skill\n---\nSecond.\n",
+        );
+
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: sourceSecond,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const snap = yield* manager.snapshot;
+        const reviewLegacy = snap.skills.find((s) => s.name === "review")!;
+        const secondLegacy = snap.skills.find((s) => s.name === "second-skill")!;
+        const reviewId = SkillSyncStore.legacySkillIdToSkillId(reviewLegacy.id);
+        const secondId = SkillSyncStore.legacySkillIdToSkillId(secondLegacy.id);
+
+        // Export via setCliExport, edit external copy, then disable the target -> backs up and disables cliExport.
+        yield* manager.setCliExport({ skillId: reviewId, targetId: "fixture", enabled: true });
+        yield* fs.writeFileString(`${target}/review/script.sh`, "edited-before-target-disable");
+        yield* manager.mutate({ type: "target.configure", targetId: "fixture", enabled: false });
+        yield* manager.drain;
+
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+        const afterDisableInst = (yield* manager.listSyncedState).installations.find(
+          (inst) => inst.skillId === reviewId,
+        )!;
+        expect(afterDisableInst.cliExports[0]).toMatchObject({
+          targetId: "fixture",
+          exportedDigest: null,
+          status: "disabled",
+        });
+        const targetDisableBackups = yield* fs.readDirectory(
+          `${stateDir}/skills/backups/cli-exports/${reviewId}`,
+        );
+        expect(targetDisableBackups).toHaveLength(1);
+        expect(
+          yield* fs.readFileString(
+            `${stateDir}/skills/backups/cli-exports/${reviewId}/${targetDisableBackups[0]}/script.sh`,
+          ),
+        ).toBe("edited-before-target-disable");
+
+        // Re-enable target, export both skills via setCliExport, then unmanage with restore:false and restore:true.
+        yield* manager.mutate({ type: "target.configure", targetId: "fixture", enabled: true });
+        yield* manager.drain;
+        yield* manager.setCliExport({ skillId: reviewId, targetId: "fixture", enabled: true });
+        yield* manager.setCliExport({ skillId: secondId, targetId: "fixture", enabled: true });
+        expect(yield* fs.exists(`${target}/review/SKILL.md`)).toBe(true);
+        expect(yield* fs.exists(`${target}/second-skill/SKILL.md`)).toBe(true);
+
+        yield* manager.mutate({ type: "unmanage", id: reviewLegacy.id, restore: false });
+        yield* manager.mutate({ type: "unmanage", id: secondLegacy.id, restore: true });
+        yield* manager.drain;
+
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+        expect(yield* fs.exists(`${target}/second-skill`)).toBe(false);
+        expect((yield* manager.listSyncedState).installations).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

@@ -50,6 +50,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { TestClock } from "effect/testing";
 import { HttpServer } from "effect/http";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -5841,6 +5842,246 @@ it.effect(
             idleTimeoutMs: 60_000,
             registryLayer: ProviderAdapterRegistry.layerSingle(claudeAdapter),
             mcpProviderSessionsLayer: pausingSessionsLayer,
+            serverSettingsLayer: ServerSettings.layerTest(DEFAULT_SERVER_SETTINGS),
+            skillManagerLayer: Layer.succeed(SkillManager.SkillManager, fakeSkillManager),
+            skillProjectionRegistryLayer: Layer.succeed(
+              SkillProjectionRegistry.SkillProjectionRegistry,
+              projectionRegistry,
+            ),
+            tagServiceLayer: Layer.succeed(TagService.TagService, fakeTagService),
+            serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, testServerConfig),
+            managedFoldersLayer: Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+              isScratchProject: () => Effect.succeed(true),
+            } as unknown as ManagedProjectFolders.ManagedProjectFolders["Service"]),
+          }),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "MCP-fallback warm session refreshes skill v1 -> v2 and disableModelInvocation immediately without disconnecting (M2)",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-psm-mcp-fallback-m2-" });
+      const envId = EnvironmentId.make("env-local");
+      const now = yield* DateTime.now;
+      const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+      const skillId = SkillId.make("ops-check");
+      const digestV1 = "digest-ops-v1";
+      const digestV2 = "digest-ops-v2";
+
+      const v1Dir = path.join(stateDir, "skills", "versions", skillId, digestV1);
+      const v2Dir = path.join(stateDir, "skills", "versions", skillId, digestV2);
+      yield* fs.makeDirectory(v1Dir, { recursive: true });
+      yield* fs.makeDirectory(v2Dir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(v1Dir, "SKILL.md"),
+        "---\nname: ops-check\ndescription: Ops v1\n---\nV1\n",
+      );
+      yield* fs.writeFileString(
+        path.join(v2Dir, "SKILL.md"),
+        "---\nname: ops-check\ndescription: Ops v2 manual only\ndisable-model-invocation: true\n---\nV2\n",
+      );
+
+      const makeSynced = (digest: string, disableModelInvocation: boolean): SkillSyncedState => {
+        const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envId };
+        return {
+          environmentId: envId,
+          definitions: [
+            {
+              id: skillId,
+              createdAt: nowIso,
+              createdByEnvironmentId: envId,
+              meta: {
+                value: {
+                  name: "ops-check",
+                  description: disableModelInvocation ? "Ops v2 manual only" : "Ops v1",
+                  source: {
+                    kind: "local",
+                    sourceId: "local",
+                    locator: "/tmp/ops-check",
+                    requestedSkill: "ops-check",
+                  },
+                  policy: "manual",
+                },
+                clock,
+              },
+              desiredRelease: {
+                value: { digest, changeKind: "manual", updatedByEnvironmentId: envId },
+                clock,
+              },
+              propagation: { value: { mode: "local-only", originEnvironmentId: envId }, clock },
+              scope: { value: { environments: { mode: "all" }, tags: { mode: "all" } }, clock },
+              deleted: { value: null, clock },
+            },
+          ],
+          installations: [
+            {
+              skillId,
+              environmentId: envId,
+              installedDigest: digest,
+              actualDigest: digest,
+              availableUpstreamDigest: null,
+              status: "installed",
+              failureReason: null,
+              failureDetail: null,
+              localVersions: [digest],
+              cliExports: [],
+              lastSyncedAt: nowIso,
+            },
+          ],
+          releases: [
+            {
+              skillId,
+              digest,
+              createdAt: nowIso,
+              declaredName: "ops-check",
+              description: disableModelInvocation ? "Ops v2 manual only" : "Ops v1",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              fileCount: 1,
+              totalBytes: 64,
+            },
+          ],
+        };
+      };
+
+      const syncedRef = yield* SubscriptionRef.make<SkillSyncedState>(makeSynced(digestV1, false));
+      const testServerConfig = ServerConfig.ServerConfig.of({
+        ...(yield* ServerConfig.ServerConfig.pipe(
+          Effect.provide(ServerConfig.layerTest(stateDir, { prefix: "t3-psm-m2-cfg-" })),
+        )),
+        stateDir,
+      });
+      const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+        Effect.provide(
+          SkillProjectionRegistry.layer.pipe(
+            Layer.provide(Layer.succeed(ServerConfig.ServerConfig, testServerConfig)),
+          ),
+        ),
+      );
+      const fakeSkillManager = {
+        listSyncedState: SubscriptionRef.get(syncedRef),
+        syncedChanges: SubscriptionRef.changes(syncedRef),
+      } as unknown as SkillManager.SkillManager["Service"];
+      const fakeTagService = {
+        snapshot: Effect.succeed({ tags: [], repositoryTags: [] } satisfies TagRegistrySnapshot),
+        changes: Stream.fromEffect(
+          Effect.succeed({ tags: [], repositoryTags: [] } satisfies TagRegistrySnapshot),
+        ),
+      } as unknown as TagService.TagService["Service"];
+
+      const state = yield* Ref.make(emptyState);
+      const rawMcpSessions = yield* McpProviderSessions.McpProviderSessions.pipe(
+        Effect.provide(McpProviderSessions.layer),
+      );
+      const mcpSessionsLayer = Layer.succeed(
+        McpProviderSessions.McpProviderSessions,
+        rawMcpSessions,
+      );
+
+      const agInstanceId = ProviderInstanceId.make("antigravity");
+      const agSelection: ModelSelection = {
+        instanceId: agInstanceId,
+        model: "gemini-3-flash",
+      };
+      const baseAdapter = yield* makeProviderAdapter(state, {
+        capabilities: ExclusiveCapabilities,
+      }).pipe(Effect.provide(mcpSessionsLayer));
+      const agAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+        ...baseAdapter,
+        instanceId: agInstanceId,
+        driver: ProviderDriverKind.make("antigravity"),
+        openSession: (openInput) =>
+          baseAdapter.openSession(openInput).pipe(
+            Effect.map((runtime) => ({
+              ...runtime,
+              instanceId: agInstanceId,
+              driver: ProviderDriverKind.make("antigravity"),
+            })),
+          ),
+      };
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+
+        const threadId = ThreadId.make("thread-m2-mcp-fallback");
+        const sessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: agInstanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+
+        const runtime1 = yield* manager.open({
+          threadId,
+          providerSessionId: sessionId,
+          modelSelection: agSelection,
+          runtimePolicy,
+        });
+        const initialMcp = yield* mcpSessions.read(threadId);
+        assert.equal(initialMcp?.tools?.managedSkills?.mcpFallbackSkills.length, 1);
+        assert.equal(initialMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV1);
+        assert.equal(
+          initialMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
+          false,
+        );
+
+        // Upgrade skill v1 -> v2 with disableModelInvocation: true while warm session stays open.
+        yield* SubscriptionRef.set(syncedRef, makeSynced(digestV2, true));
+        yield* Effect.yieldNow;
+
+        const thread = yield* projectionStore.getThread(threadId);
+        const refreshed = yield* initialMcp!.refreshGatewayTools!(thread);
+        assert.equal(refreshed?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV2);
+        assert.equal(
+          refreshed?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
+          true,
+        );
+
+        // Stored mcpSession matches immediately and warm open() reuses the live session without disconnecting.
+        const storedMcp = yield* mcpSessions.read(threadId);
+        assert.equal(storedMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV2);
+        assert.equal(
+          storedMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
+          true,
+        );
+
+        const runtime2 = yield* manager.open({
+          threadId,
+          providerSessionId: sessionId,
+          modelSelection: agSelection,
+          runtimePolicy,
+        });
+        assert.equal(runtime2.providerSession.id, runtime1.providerSession.id);
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+        const afterOpenMcp = yield* mcpSessions.read(threadId);
+        assert.equal(afterOpenMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.digest, digestV2);
+        assert.equal(
+          afterOpenMcp?.tools?.managedSkills?.mcpFallbackSkills[0]?.disableModelInvocation,
+          true,
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            registryLayer: ProviderAdapterRegistry.layerSingle(agAdapter),
+            mcpProviderSessionsLayer: mcpSessionsLayer,
             serverSettingsLayer: ServerSettings.layerTest(DEFAULT_SERVER_SETTINGS),
             skillManagerLayer: Layer.succeed(SkillManager.SkillManager, fakeSkillManager),
             skillProjectionRegistryLayer: Layer.succeed(

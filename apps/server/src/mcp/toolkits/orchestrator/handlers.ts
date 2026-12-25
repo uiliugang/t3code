@@ -34,6 +34,7 @@ import {
   isAncestorOfInternalSkillStorage,
   isHardScopeGateFailure,
   isPropagationAllowedForEnv,
+  isPropagationAllowedForLinkedPeer,
   isRelativeLocalSkillLocator,
   isUnrestrictedFullAccessCaller,
   looksLikeLocalSkillLocator,
@@ -92,6 +93,18 @@ function isManagedSkillVisibleInList(
   }
   const skillId = SkillSyncStore.legacySkillIdToSkillId(rawSkillId);
   const definition = resolved.definitionsById.get(skillId);
+  if (scope.client?.linked === true) {
+    if (
+      definition === undefined ||
+      !isPropagationAllowedForLinkedPeer(
+        definition,
+        resolved.environmentId,
+        scope.client.peerEnvironmentId,
+      )
+    ) {
+      return false;
+    }
+  }
   if (
     definition !== undefined &&
     !isPropagationAllowedForEnv(definition, resolved.environmentId, resolved.settings)
@@ -129,6 +142,24 @@ const assertManagedSkillPermitted = Effect.fn("OrchestratorSkills.assertManagedS
     }
     const skillId = SkillSyncStore.legacySkillIdToSkillId(rawSkillId);
     const definition = resolved.definitionsById.get(skillId);
+    if (scope.client?.linked === true) {
+      if (
+        definition === undefined ||
+        !isPropagationAllowedForLinkedPeer(
+          definition,
+          resolved.environmentId,
+          scope.client.peerEnvironmentId,
+        )
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            mode === "manage"
+              ? `Skill '${rawSkillId}' cannot be propagated to or managed by this linked peer. ${PROPAGATION_POLICY_UI_ONLY_MESSAGE}`
+              : `Skill '${rawSkillId}' is restricted from access by this linked peer.`,
+        });
+      }
+    }
     if (definition === undefined) return;
 
     if (!isPropagationAllowedForEnv(definition, resolved.environmentId, resolved.settings)) {

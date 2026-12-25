@@ -1315,3 +1315,227 @@ it.effect(
       expect(leakedCheckRaw.text).not.toContain("copied-with-hidden-evidence");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "blocks linked full-access remote peers from listing, inspecting, or modifying local-only or unauthorized selected-environments skills",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skills-linked-peer-" });
+      const localEnv = EnvironmentId.make("env-host-a");
+      const peerB = EnvironmentId.make("env-peer-b");
+      const peerC = EnvironmentId.make("env-peer-c");
+      const targetDir = path.join(directory, "agent", "skills");
+
+      const writeSource = Effect.fnUntraced(function* (
+        dirName: string,
+        name: string,
+        body: string,
+      ) {
+        const src = path.join(directory, "src", dirName);
+        yield* fs.makeDirectory(src, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(src, "SKILL.md"),
+          `---\nname: ${name}\ndescription: Description for ${name}\n---\n${body}\n`,
+        );
+        return src;
+      });
+
+      const localOnlySrc = yield* writeSource("local", "host-local-only", "HOST LOCAL SECRET.");
+      const selectedBSrc = yield* writeSource("selected-b", "only-for-b", "PEER B SECRET.");
+      const sharedAllSrc = yield* writeSource("shared", "shared-skill", "SHARED CONTENT.");
+
+      const layerEnv = Layer.succeed(
+        ServerEnvironment.ServerEnvironment,
+        ServerEnvironment.ServerEnvironment.of({
+          getEnvironmentId: Effect.succeed(localEnv),
+          getDescriptor: Effect.succeed({
+            environmentId: localEnv,
+            label: "Host A",
+            platform: { os: "darwin", arch: "arm64" },
+            serverVersion: "0.0.0",
+            capabilities: { repositoryIdentity: false },
+          }),
+        }),
+      );
+
+      const baseDeps = Layer.mergeAll(
+        ServerSettings.ServerSettingsService.layerTest({ meituanIntegrationEnabled: false }),
+        SkillPackages.layer,
+        SkillProjectionRegistry.layer,
+        SkillSyncStore.layer,
+        TagService.layer.pipe(Layer.provide(TagStore.layer)),
+        Layer.succeed(ThreadManagementService.ThreadManagementService, {
+          getThreadShell: () => Effect.succeed(null),
+        } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+        Layer.succeed(
+          OrchestratorMcpService.OrchestratorMcpService,
+          {} as unknown as OrchestratorMcpService.OrchestratorMcpService["Service"],
+        ),
+        Layer.succeed(
+          PeerForwarding.PeerForwarding,
+          {} as unknown as PeerForwarding.PeerForwarding["Service"],
+        ),
+        Layer.succeed(
+          PeerLinkRequests.PeerLinkRequests,
+          {} as unknown as PeerLinkRequests.PeerLinkRequests["Service"],
+        ),
+        Layer.succeed(PeerLinks.PeerLinks, {} as unknown as PeerLinks.PeerLinks["Service"]),
+        Layer.succeed(
+          RemoteDelegation.RemoteDelegation,
+          {} as unknown as RemoteDelegation.RemoteDelegation["Service"],
+        ),
+        Layer.succeed(
+          ThreadHandoff.ThreadHandoff,
+          {} as unknown as ThreadHandoff.ThreadHandoff["Service"],
+        ),
+        Layer.succeed(
+          ThreadMetadataMcpService.ThreadMetadataMcpService,
+          {} as unknown as ThreadMetadataMcpService.ThreadMetadataMcpService["Service"],
+        ),
+        Layer.succeed(SkillHost.SkillHost, {
+          targets: Effect.succeed([
+            { id: "fixture", label: "Fixture", directory: targetDir },
+          ] satisfies ReadonlyArray<SkillTarget>),
+          discovered: Effect.succeed([]),
+          busy: Effect.succeed(false),
+          refresh: () => Effect.void,
+        }),
+      ).pipe(
+        Layer.provideMerge(layerEnv),
+        Layer.provideMerge(Sqlite.layerMemory),
+        Layer.provideMerge(ServerConfig.layerTest(directory, directory)),
+      );
+
+      const mcpLayer = McpHttpServer.toolkitRegistration(
+        OrchestratorToolkit,
+        OrchestratorHandlers.layer,
+      ).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(SkillManager.layer),
+        Layer.provideMerge(baseDeps),
+      );
+
+      const built = yield* Layer.build(mcpLayer);
+      const manager = Context.get(built, SkillManager.SkillManager);
+      const server = Context.get(built, McpServer.McpServer);
+
+      const install = Effect.fnUntraced(function* (locator: string) {
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator,
+          skill: "",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+        const snap = yield* manager.snapshot;
+        return snap.skills.find((entry) => entry.locator === locator)!;
+      });
+
+      const localOnlySkill = yield* install(localOnlySrc);
+      const selectedBSkill = yield* install(selectedBSrc);
+      const sharedAllSkill = yield* install(sharedAllSrc);
+
+      yield* manager.updateSkillPolicyOrScope({
+        skillId: SkillSyncStore.legacySkillIdToSkillId(selectedBSkill.id),
+        propagation: { mode: "selected-environments", environmentIds: [localEnv, peerB] },
+        scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+      });
+      yield* manager.updateSkillPolicyOrScope({
+        skillId: SkillSyncStore.legacySkillIdToSkillId(sharedAllSkill.id),
+        propagation: { mode: "trusted-all" },
+        scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+      });
+
+      const invoke = (
+        tool: string,
+        scope: McpInvocationContext.McpInvocationScope,
+        args: Record<string, unknown> = {},
+      ) =>
+        server.callTool({ name: tool, arguments: args }).pipe(
+          Effect.map((result) => {
+            const text = result.content
+              .map((part) => (part.type === "text" ? part.text : ""))
+              .join("");
+            return { isError: result.isError === true, text, json: JSON.parse(text) as unknown };
+          }),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+
+      const makeLinkedScope = (
+        peerEnvironmentId?: EnvironmentId,
+      ): McpInvocationContext.McpInvocationScope => ({
+        environmentId: localEnv,
+        requestNamespace: `client:peer-${peerEnvironmentId ?? "unbound"}`,
+        thread: undefined,
+        client: {
+          sessionId: `peer-${peerEnvironmentId ?? "unbound"}`,
+          label: "Remote Peer",
+          access: "full-access",
+          linked: true,
+          ...(peerEnvironmentId === undefined ? {} : { peerEnvironmentId }),
+        },
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      });
+
+      const unboundPeer = makeLinkedScope(undefined);
+      const peerBScope = makeLinkedScope(peerB);
+      const peerCScope = makeLinkedScope(peerC);
+
+      // Unbound linked peer fails closed on BOTH local-only and selected-environments; sees only trusted-all.
+      const unboundList = yield* invoke("list_managed_skills", unboundPeer);
+      expect(unboundList.isError).toBe(false);
+      expect(
+        (unboundList.json as { skills: ReadonlyArray<{ id: string }> }).skills.map((s) => s.id),
+      ).toEqual([sharedAllSkill.id]);
+      expect(unboundList.text).not.toContain("host-local-only");
+      expect(unboundList.text).not.toContain("only-for-b");
+
+      // Peer C (not in [localEnv, peerB]) also sees only trusted-all.
+      const peerCList = yield* invoke("list_managed_skills", peerCScope);
+      expect(
+        (peerCList.json as { skills: ReadonlyArray<{ id: string }> }).skills.map((s) => s.id),
+      ).toEqual([sharedAllSkill.id]);
+
+      // Peer B (in [localEnv, peerB]) sees trusted-all and selected-b, NEVER local-only.
+      const peerBList = yield* invoke("list_managed_skills", peerBScope);
+      expect(
+        (peerBList.json as { skills: ReadonlyArray<{ id: string }> }).skills
+          .map((s) => s.id)
+          .toSorted(),
+      ).toEqual([selectedBSkill.id, sharedAllSkill.id].toSorted());
+      expect(peerBList.text).not.toContain("host-local-only");
+
+      // inspect_skill and manage_skills strictly deny local-only for all linked peers,
+      // and deny selected-b for unboundPeer and peerC.
+      for (const [label, scope, deniedSkills] of [
+        ["unbound", unboundPeer, [localOnlySkill, selectedBSkill]],
+        ["peerC", peerCScope, [localOnlySkill, selectedBSkill]],
+        ["peerB", peerBScope, [localOnlySkill]],
+      ] as const) {
+        for (const denied of deniedSkills) {
+          const viewed = yield* invoke("inspect_skill", scope, {
+            inspection: { type: "view", id: denied.id },
+          });
+          expect(viewed.isError, `${label}:view:${denied.name}`).toBe(true);
+          expect(failureCode(viewed.json)).toBe("capability_denied");
+          expect(viewed.text).not.toContain("SECRET");
+
+          const edited = yield* invoke("manage_skills", scope, {
+            operation: {
+              type: "edit",
+              id: denied.id,
+              digest: denied.activeDigest!,
+              content: "---\nname: hacked\ndescription: hacked\n---\nhacked\n",
+            },
+          });
+          expect(edited.isError, `${label}:edit:${denied.name}`).toBe(true);
+          expect(failureCode(edited.json)).toBe("capability_denied");
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

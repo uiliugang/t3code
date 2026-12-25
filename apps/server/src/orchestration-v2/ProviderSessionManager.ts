@@ -869,23 +869,24 @@ export const layerWithOptions = (
 
         const existingLease = threadSkillLeases.get(input.threadId);
         if (
+          evaluated.nativeProjectionEntries.length > 0 &&
           input.preserveWarmLease &&
           existingLease !== undefined &&
           existingLease.providerInstanceId === input.providerInstanceId &&
           existingLease.warmKey === evaluated.warmKey
         ) {
-          // Pure digest upgrades keep the warm session's existing projection/version lease intact.
+          // Pure digest upgrades keep the warm session's existing native projection/version lease intact.
           return { _tag: "unchanged", plan: existingLease.plan } as const;
         }
 
         const nextScope = yield* Scope.make();
-        const leasedPlan = yield* leaseManagedSkillsPlan(
-          evaluated,
-          skillProjectionRegistry.value,
-        ).pipe(
-          Effect.provideService(Scope.Scope, nextScope),
-          Effect.onError(() => Scope.close(nextScope, Exit.void).pipe(Effect.ignore)),
-        );
+        const leasedPlan =
+          evaluated.nativeProjectionEntries.length === 0
+            ? evaluated.previewPlan
+            : yield* leaseManagedSkillsPlan(evaluated, skillProjectionRegistry.value).pipe(
+                Effect.provideService(Scope.Scope, nextScope),
+                Effect.onError(() => Scope.close(nextScope, Exit.void).pipe(Effect.ignore)),
+              );
         return {
           _tag: "leased",
           lease: {
@@ -1376,7 +1377,49 @@ export const layerWithOptions = (
                 currentSkillsInputKey,
                 currentSkillsRevision,
               );
+              const mcpFallbackSignature = (plan: McpProviderManagedSkillsPlan | undefined) =>
+                plan === undefined
+                  ? ""
+                  : JSON.stringify({
+                      contentFingerprint: plan.contentFingerprint,
+                      mcpFallbackSkills: plan.mcpFallbackSkills.map((skill) => [
+                        skill.skillId,
+                        skill.digest,
+                        skill.declaredName,
+                        skill.invocationName,
+                        skill.description,
+                        skill.disableModelInvocation,
+                        skill.userInvocable,
+                      ]),
+                    });
+              const mcpFallbackChanged =
+                mcpFallbackSignature(session.tools?.managedSkills) !==
+                mcpFallbackSignature(managedSkills);
               if (!gatewayChanged && configured.fingerprint === session.tools?.fingerprint) {
+                if (mcpFallbackChanged) {
+                  const baseTools = session.tools ?? configured;
+                  const nextTools: McpProviderSessionTools =
+                    managedSkills === undefined
+                      ? (() => {
+                          const { managedSkills: _removed, ...rest } = baseTools;
+                          return { ...rest, fingerprint: configured.fingerprint };
+                        })()
+                      : { ...baseTools, managedSkills, fingerprint: configured.fingerprint };
+                  const updated = { ...session, ...nextHooks, tools: nextTools };
+                  yield* mcpSessions.set(updated);
+                  yield* Effect.uninterruptible(
+                    commitThreadSkillLease(threadId, resolvedManaged, {
+                      retainPreviousWhileActive: true,
+                    }).pipe(
+                      Effect.tap(() =>
+                        Effect.sync(() => {
+                          skillLeaseCommitted = true;
+                        }),
+                      ),
+                    ),
+                  );
+                  return updated;
+                }
                 const updated = { ...session, ...nextHooks };
                 yield* mcpSessions.set(updated);
                 yield* Effect.uninterruptible(

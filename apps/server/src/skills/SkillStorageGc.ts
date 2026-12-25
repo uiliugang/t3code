@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SkillProjectionRegistry from "./SkillProjectionRegistry.ts";
+import * as SkillSyncStore from "./SkillSyncStore.ts";
 
 const DEFAULT_MAX_RETAINED_VERSIONS = 5;
 const DEFAULT_STALE_STAGING_MAX_AGE_MS = 60 * 60 * 1000;
@@ -122,6 +123,7 @@ export const makeSkillStorageGc = Effect.gen(function* () {
 
     const knownLegacy = new Map(input.skills.map((skill) => [skill.id, skill]));
     const managedSkillIds = new Set<string>(knownLegacy.keys());
+    const protectedSkillIds = new Set<string>();
     const revokedCleanupSet = new Set<SkillId>(input.revokedCleanupSkillIds ?? []);
     for (const skillId of revokedCleanupSet) {
       managedSkillIds.add(skillId);
@@ -129,19 +131,26 @@ export const makeSkillStorageGc = Effect.gen(function* () {
     const protectedDigestsBySkill = new Map<string, Set<string>>();
 
     for (const skill of input.skills) {
-      addProtectedDigest(protectedDigestsBySkill, skill.id, skill.activeDigest);
-      addProtectedDigest(protectedDigestsBySkill, skill.id, skill.availableDigest);
-      addProtectedDigest(protectedDigestsBySkill, skill.id, skill.pendingActivation?.digest);
-      addProtectedDigest(protectedDigestsBySkill, skill.id, skill.pendingUnmanage?.digest);
-      const retained = maxRetainedVersions > 0 ? skill.versions.slice(-maxRetainedVersions) : [];
-      for (const version of retained) {
-        addProtectedDigest(protectedDigestsBySkill, skill.id, version.digest);
+      const normalizedSkillId = SkillSyncStore.legacySkillIdToSkillId(skill.id);
+      protectedSkillIds.add(skill.id);
+      protectedSkillIds.add(normalizedSkillId);
+      managedSkillIds.add(normalizedSkillId);
+      for (const idKey of new Set([skill.id, normalizedSkillId])) {
+        addProtectedDigest(protectedDigestsBySkill, idKey, skill.activeDigest);
+        addProtectedDigest(protectedDigestsBySkill, idKey, skill.availableDigest);
+        addProtectedDigest(protectedDigestsBySkill, idKey, skill.pendingActivation?.digest);
+        addProtectedDigest(protectedDigestsBySkill, idKey, skill.pendingUnmanage?.digest);
+        const retained = maxRetainedVersions > 0 ? skill.versions.slice(-maxRetainedVersions) : [];
+        for (const version of retained) {
+          addProtectedDigest(protectedDigestsBySkill, idKey, version.digest);
+        }
       }
     }
 
     for (const definition of input.definitions ?? []) {
       managedSkillIds.add(definition.id);
       if (definition.deleted.value === null) {
+        protectedSkillIds.add(definition.id);
         addProtectedDigest(
           protectedDigestsBySkill,
           definition.id,
@@ -152,6 +161,7 @@ export const makeSkillStorageGc = Effect.gen(function* () {
 
     for (const installation of input.installations ?? []) {
       managedSkillIds.add(installation.skillId);
+      protectedSkillIds.add(installation.skillId);
       addProtectedDigest(
         protectedDigestsBySkill,
         installation.skillId,
@@ -213,6 +223,46 @@ export const makeSkillStorageGc = Effect.gen(function* () {
               : yield* removeTree(target);
           if (removed) removedVersions += 1;
         }
+        if (
+          area === "versions" &&
+          !protectedSkillIds.has(skillId) &&
+          !revokedCleanupSet.has(skillId as SkillId) &&
+          (yield* list(directory)).length === 0
+        ) {
+          yield* removeTree(directory);
+        }
+      }
+    }
+
+    // Sweep top-level orphan directories under versions/ that belong to no active definition, installation, or catalog entry.
+    const versionsRoot = path.join(input.root, "versions");
+    for (const skillId of yield* list(versionsRoot)) {
+      if (protectedSkillIds.has(skillId) || managedSkillIds.has(skillId)) continue;
+      const skillDir = path.join(versionsRoot, skillId);
+      const leasedForSkill = protectedDigestsBySkill.get(skillId);
+      const entries = yield* list(skillDir);
+      if (entries.length === 0) {
+        if (yield* removeTree(skillDir)) removedVersions += 1;
+        continue;
+      }
+      let keptAny = false;
+      for (const digest of entries) {
+        if (leasedForSkill?.has(digest)) {
+          keptAny = true;
+          continue;
+        }
+        const target = path.join(skillDir, digest);
+        const removed = Option.isSome(projectionRegistry)
+          ? yield* projectionRegistry.value.pruneVersionIfUnleased(
+              SkillProjectionRegistry.formatSkillVersionKey(skillId, digest),
+              removeTree(target),
+            )
+          : yield* removeTree(target);
+        if (removed) removedVersions += 1;
+        else keptAny = true;
+      }
+      if (!keptAny && (yield* list(skillDir)).length === 0) {
+        yield* removeTree(skillDir);
       }
     }
 

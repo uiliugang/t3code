@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -10,6 +11,7 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   SkillId,
+  SkillManagerError,
   type SkillSyncedState,
   TagId,
   type TagRegistrySnapshot,
@@ -18,9 +20,15 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
-import { evaluateManagedSkillsForSession } from "./EffectiveSkillResolver.ts";
+import * as ServerConfig from "../config.ts";
+import {
+  evaluateManagedSkillsForSession,
+  leaseManagedSkillsPlan,
+} from "./EffectiveSkillResolver.ts";
+import * as SkillProjectionRegistry from "./SkillProjectionRegistry.ts";
 
 const makeThread = (
   id: ThreadId,
@@ -444,5 +452,234 @@ describe("EffectiveSkillResolver", () => {
           [realDcimV1File, realLocalExportFile].toSorted(),
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "masks active legacy skill.bindings for both Claude skillOverrides and Codex disabled paths",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-resolver-legacy-bind-" });
+        const stateDir = path.join(rootDir, "state");
+        const fakeHome = path.join(rootDir, "home");
+        const envLocal = EnvironmentId.make("env-local");
+        const skillId = SkillId.make("legacy-review");
+        const digest = "digest-legacy-v1";
+        const versionDir = path.join(stateDir, "skills", "versions", skillId, digest);
+        const workingDir = path.join(stateDir, "skills", "working", skillId, "work-1");
+        const claudeSkillsDir = path.join(fakeHome, ".claude", "skills");
+        const codexSkillsDir = path.join(fakeHome, ".agents", "skills");
+
+        for (const dir of [versionDir, workingDir, claudeSkillsDir, codexSkillsDir]) {
+          yield* fs.makeDirectory(dir, { recursive: true });
+        }
+        yield* fs.writeFileString(
+          path.join(versionDir, "SKILL.md"),
+          "---\nname: legacy-review\n---\n",
+        );
+        yield* fs.writeFileString(
+          path.join(workingDir, "SKILL.md"),
+          "---\nname: legacy-review\n---\n",
+        );
+        yield* fs.symlink(workingDir, path.join(claudeSkillsDir, "legacy-review"));
+        yield* fs.symlink(workingDir, path.join(codexSkillsDir, "legacy-review"));
+
+        const now = yield* DateTime.now;
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+        const syncedState = makeSkillState({
+          envId: envLocal,
+          nowIso,
+          skillId,
+          name: "legacy-review",
+          digest,
+          cliExports: [],
+        });
+
+        const claudeEval = yield* evaluateManagedSkillsForSession({
+          environmentId: envLocal,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          providerKind: ProviderDriverKind.make("claudeAgent"),
+          thread: makeThread(ThreadId.make("thread:legacy-claude"), now),
+          settings: DEFAULT_SERVER_SETTINGS,
+          syncedState,
+          tagSnapshot: { tags: [], repositoryTags: [] },
+          stateDir,
+          isScratch: true,
+          legacyBindings: [
+            {
+              skillId,
+              targetId: "claude-user",
+              directory: claudeSkillsDir,
+              entryName: "legacy-review",
+            },
+          ],
+          fileSystem: fs,
+          path,
+        });
+        assert.deepEqual(claudeEval.previewPlan.claudeExportDedupeNames, ["legacy-review"]);
+
+        const codexEval = yield* evaluateManagedSkillsForSession({
+          environmentId: envLocal,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerKind: ProviderDriverKind.make("codex"),
+          thread: makeThread(ThreadId.make("thread:legacy-codex"), now),
+          settings: DEFAULT_SERVER_SETTINGS,
+          syncedState,
+          tagSnapshot: { tags: [], repositoryTags: [] },
+          stateDir,
+          isScratch: true,
+          legacyBindings: [
+            {
+              skillId,
+              targetId: "directory:shared",
+              directory: codexSkillsDir,
+              entryName: "legacy-review",
+            },
+          ],
+          fileSystem: fs,
+          path,
+        });
+        const realWorkingSkill = yield* fs.realPath(path.join(workingDir, "SKILL.md"));
+        const realCodexSymlinkSkill = path.join(
+          yield* fs.realPath(codexSkillsDir),
+          "legacy-review",
+          "SKILL.md",
+        );
+        assert.includeMembers(
+          [...(codexEval.previewPlan.codexDisabledPaths ?? [])],
+          [realWorkingSkill, realCodexSymlinkSkill],
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "isolates corrupted single entries in leaseManagedSkillsPlan and strips codexExtraRoots when lease fails",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-resolver-lease-m5-" });
+        const envLocal = EnvironmentId.make("env-local");
+        const healthyId = SkillId.make("healthy-skill");
+        const corruptId = SkillId.make("corrupt-skill");
+        const healthyDigest = "digest-healthy-1";
+        const corruptDigest = "digest-corrupt-1";
+
+        const healthyDir = path.join(baseDir, "skills", "versions", healthyId, healthyDigest);
+        const corruptDir = path.join(baseDir, "skills", "versions", corruptId, corruptDigest);
+        yield* fs.makeDirectory(healthyDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(healthyDir, "SKILL.md"),
+          "---\nname: healthy-skill\n---\n",
+        );
+        // Corrupted entry: directory exists on disk but SKILL.md is missing.
+        yield* fs.makeDirectory(corruptDir, { recursive: true });
+        const realHealthyDir = yield* fs.realPath(healthyDir);
+
+        const now = yield* DateTime.now;
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+        const stateHealthy = makeSkillState({
+          envId: envLocal,
+          nowIso,
+          skillId: healthyId,
+          name: "healthy-skill",
+          digest: healthyDigest,
+        });
+        const stateCorrupt = makeSkillState({
+          envId: envLocal,
+          nowIso,
+          skillId: corruptId,
+          name: "corrupt-skill",
+          digest: corruptDigest,
+        });
+        const syncedState: SkillSyncedState = {
+          environmentId: envLocal,
+          definitions: [...stateHealthy.definitions, ...stateCorrupt.definitions],
+          installations: [...stateHealthy.installations, ...stateCorrupt.installations],
+          releases: [...stateHealthy.releases, ...stateCorrupt.releases],
+        };
+
+        const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+          Effect.provide(
+            SkillProjectionRegistry.layer.pipe(
+              Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
+              Layer.provide(NodeCrypto.layer),
+            ),
+          ),
+        );
+
+        // 1. Claude & Pi: corrupt entry is skipped and excluded from enabledManaged while healthy entry is leased.
+        const claudeEvaluated = yield* evaluateManagedSkillsForSession({
+          environmentId: envLocal,
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          providerKind: ProviderDriverKind.make("claudeAgent"),
+          thread: makeThread(ThreadId.make("thread:m5-claudeAgent"), now),
+          settings: DEFAULT_SERVER_SETTINGS,
+          syncedState,
+          tagSnapshot: { tags: [], repositoryTags: [] },
+          stateDir: baseDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        const claudePlan = yield* leaseManagedSkillsPlan(claudeEvaluated, projectionRegistry);
+        assert.deepEqual(
+          claudePlan.enabledManaged.map((entry) => entry.skillId),
+          [healthyId],
+        );
+        assert.isDefined(claudePlan.claudePluginDir);
+        assert.isTrue(
+          yield* fs.exists(path.join(claudePlan.claudePluginDir!, "skills", "healthy-skill")),
+        );
+        assert.isFalse(
+          yield* fs.exists(path.join(claudePlan.claudePluginDir!, "skills", "corrupt-skill")),
+        );
+
+        const piPlan = yield* leaseManagedSkillsPlan(
+          { ...claudeEvaluated, providerKind: "pi" },
+          projectionRegistry,
+        );
+        assert.deepEqual(
+          piPlan.enabledManaged.map((entry) => entry.skillId),
+          [healthyId],
+        );
+        assert.isDefined(piPlan.piProjectionDir);
+        assert.isTrue(yield* fs.exists(path.join(piPlan.piProjectionDir!, "healthy-skill")));
+        assert.isFalse(yield* fs.exists(path.join(piPlan.piProjectionDir!, "corrupt-skill")));
+
+        // 2. Codex: healthy entry is leased into codexExtraRoots; corrupt entry is dropped.
+        const codexEval = yield* evaluateManagedSkillsForSession({
+          environmentId: envLocal,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerKind: ProviderDriverKind.make("codex"),
+          thread: makeThread(ThreadId.make("thread:m5-codex"), now),
+          settings: DEFAULT_SERVER_SETTINGS,
+          syncedState,
+          tagSnapshot: { tags: [], repositoryTags: [] },
+          stateDir: baseDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        const codexPlan = yield* leaseManagedSkillsPlan(codexEval, projectionRegistry);
+        assert.deepEqual(codexPlan.codexExtraRoots, [realHealthyDir]);
+        assert.deepEqual(
+          codexPlan.enabledManaged.map((entry) => entry.skillId),
+          [healthyId],
+        );
+
+        // 3. Total lease failure for Codex MUST strip codexExtraRoots to [] (never mount unleased dirs).
+        const failingRegistry: SkillProjectionRegistry.SkillProjectionRegistry["Service"] = {
+          ...projectionRegistry,
+          leaseCodexVersionRoots: () =>
+            Effect.fail(new SkillManagerError({ operation: "projection", reason: "io" })),
+        };
+        const codexFallback = yield* leaseManagedSkillsPlan(codexEval, failingRegistry);
+        assert.deepEqual(codexFallback.codexExtraRoots, []);
+        assert.isUndefined(codexFallback.claudePluginDir);
+        assert.isUndefined(codexFallback.piProjectionDir);
+        assert.deepEqual(codexFallback.enabledManaged, []);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

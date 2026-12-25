@@ -5,7 +5,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as SkillManager from "../../../skills/SkillManager.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -39,7 +39,8 @@ const SkillListTool = Tool.make("t3_skill_list", {
   .annotate(Tool.Title, "List session managed skills")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SkillReadTool = Tool.make("t3_skill_read", {
   description:
@@ -69,6 +70,7 @@ const SkillReadTool = Tool.make("t3_skill_read", {
   .annotate(Tool.Title, "Read a session managed skill")
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const SkillsRuntimeToolkit = Toolkit.make(SkillListTool, SkillReadTool);

@@ -84,7 +84,7 @@ it.effect("removes stale working directories and unmanaged skill directories", (
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
-it.effect("prunes unreferenced versions and baselines while preserving unmanaged storage", () =>
+it.effect("prunes unreferenced versions, orphan version directories, and baselines", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -121,8 +121,8 @@ it.effect("prunes unreferenced versions and baselines while preserving unmanaged
       ],
     });
 
-    // alpha keeps d0-d3 and the last five (d5-d9); beta keeps b3-b7.
-    expect(result.removedVersions).toBe(2 + 3 + 3);
+    // alpha keeps d0-d3 and the last five (d5-d9); beta keeps b3-b7; orphan versions/gamma/x0 is swept.
+    expect(result.removedVersions).toBe(2 + 3 + 3 + 1);
     expect(result.trimmedVersions.get("alpha")?.map((entry) => entry.digest)).toEqual([
       "d0",
       "d1",
@@ -147,8 +147,7 @@ it.effect("prunes unreferenced versions and baselines while preserving unmanaged
     expect(yield* fs.exists(path.join(root, "baselines/alpha/d4"))).toBe(false);
     expect(yield* fs.exists(path.join(root, "versions/beta/b2"))).toBe(false);
     expect(yield* fs.exists(path.join(root, "versions/beta/b3"))).toBe(true);
-    // Unmanaged skills keep their library versions for later adoption.
-    expect(yield* fs.exists(path.join(root, "versions/gamma/x0"))).toBe(true);
+    expect(yield* fs.exists(path.join(root, "versions/gamma"))).toBe(false);
     expect(yield* fs.exists(path.join(root, "baselines/gamma/x0"))).toBe(true);
   }).pipe(Effect.provide(NodeServices.layer)),
 );
@@ -424,38 +423,54 @@ it.effect(
           });
 
         const revokedId = SkillId.make("revoked-skill");
+        const orphanId = SkillId.make("orphan-unknown");
         yield* writeVersion(revokedId, "d-leased");
         yield* writeVersion(revokedId, "d-unleased");
-        yield* writeVersion("unmanaged-lib", "d-keep");
+        yield* writeVersion("protected-lib", "d-keep");
+        yield* writeVersion(orphanId, "d-orphan-leased");
+        yield* writeVersion(orphanId, "d-orphan-stale");
 
         const registry = yield* SkillProjectionRegistry.SkillProjectionRegistry;
         const gc = yield* makeSkillStorageGc;
         const scope = yield* Scope.make();
         yield* registry
-          .leaseCodexVersionRoots([{ skillId: revokedId, digest: "d-leased" }])
+          .leaseCodexVersionRoots([
+            { skillId: revokedId, digest: "d-leased" },
+            { skillId: orphanId, digest: "d-orphan-leased" },
+          ])
           .pipe(Scope.provide(scope));
 
+        const definitions = [syncDefinition("protected-lib", "d-keep")];
         const firstPass = yield* gc.collect({
           root,
           skills: [],
+          definitions,
           revokedCleanupSkillIds: [revokedId],
         });
-        expect(firstPass.removedVersions).toBe(1);
+        expect(firstPass.removedVersions).toBe(2);
         expect(firstPass.cleanedRevokedSkillIds).toEqual([]);
         expect(yield* fs.exists(path.join(root, "versions", revokedId, "d-unleased"))).toBe(false);
         expect(yield* fs.exists(path.join(root, "versions", revokedId, "d-leased"))).toBe(true);
-        expect(yield* fs.exists(path.join(root, "versions/unmanaged-lib/d-keep"))).toBe(true);
+        expect(yield* fs.exists(path.join(root, "versions", orphanId, "d-orphan-stale"))).toBe(
+          false,
+        );
+        expect(yield* fs.exists(path.join(root, "versions", orphanId, "d-orphan-leased"))).toBe(
+          true,
+        );
+        expect(yield* fs.exists(path.join(root, "versions/protected-lib/d-keep"))).toBe(true);
 
         yield* Scope.close(scope, Exit.void);
         const secondPass = yield* gc.collect({
           root,
           skills: [],
+          definitions,
           revokedCleanupSkillIds: [revokedId],
         });
-        expect(secondPass.removedVersions).toBe(1);
+        expect(secondPass.removedVersions).toBe(2);
         expect(secondPass.cleanedRevokedSkillIds).toEqual([revokedId]);
         expect(yield* fs.exists(path.join(root, "versions", revokedId))).toBe(false);
-        expect(yield* fs.exists(path.join(root, "versions/unmanaged-lib/d-keep"))).toBe(true);
+        expect(yield* fs.exists(path.join(root, "versions", orphanId))).toBe(false);
+        expect(yield* fs.exists(path.join(root, "versions/protected-lib/d-keep"))).toBe(true);
       }).pipe(
         Effect.provide(
           SkillProjectionRegistry.layer.pipe(
