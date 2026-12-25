@@ -1,8 +1,22 @@
-import type { ProjectId, ServerSettings, ThreadToolOverrides } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import {
+  SkillId,
+  type DisabledManagedSkillIds,
+  type ProjectId,
+  type ServerSettings,
+  type ThreadToolOverrides,
+} from "@t3tools/contracts";
 
-import { mergeProjectDisabledSkills } from "./projectSettings.ts";
+import {
+  mergeProjectDisabledManagedSkillIds,
+  mergeProjectDisabledSkills,
+} from "./projectSettings.ts";
 
-type EffectiveTools = Pick<ServerSettings, "disabledSkills" | "mcpServers">;
+const isSkillId = Schema.is(SkillId);
+
+type EffectiveTools = Pick<ServerSettings, "disabledSkills" | "mcpServers"> & {
+  readonly disabledManagedSkillIds?: DisabledManagedSkillIds;
+};
 
 export function isSkillDisabled(disabledSkills: ReadonlyArray<string>, name: string): boolean {
   const lowered = name.toLowerCase();
@@ -82,16 +96,38 @@ export function applyThreadToolOverrides<Tools extends EffectiveTools>(
 ): Tools {
   const servers = overrides?.mcpServers ?? {};
   const skills = overrides?.skills ?? {};
-  if (Object.keys(servers).length === 0 && Object.keys(skills).length === 0) return effective;
-  const mcpServers = Object.fromEntries(
-    Object.entries(effective.mcpServers).map(([name, server]) => [
-      name,
-      Object.hasOwn(servers, name) ? { ...server, enabled: servers[name]! } : server,
-    ]),
-  ) as Tools["mcpServers"];
-  const disabledSkills = mergeProjectDisabledSkills(
-    effective.disabledSkills,
-    Object.fromEntries(Object.entries(skills).map(([name, on]) => [name, !on])),
+  const managedSkillIds = overrides?.managedSkillIds ?? {};
+  const hasServerOverrides = Object.keys(servers).length > 0;
+  const hasSkillOverrides = Object.keys(skills).length > 0;
+  const hasManagedSkillOverrides =
+    effective.disabledManagedSkillIds !== undefined && Object.keys(managedSkillIds).length > 0;
+  if (!hasServerOverrides && !hasSkillOverrides && !hasManagedSkillOverrides) return effective;
+  const mcpServers = hasServerOverrides
+    ? (Object.fromEntries(
+        Object.entries(effective.mcpServers).map(([name, server]) => [
+          name,
+          Object.hasOwn(servers, name) ? { ...server, enabled: servers[name]! } : server,
+        ]),
+      ) as Tools["mcpServers"])
+    : effective.mcpServers;
+  const disabledSkills = hasSkillOverrides
+    ? mergeProjectDisabledSkills(
+        effective.disabledSkills,
+        Object.fromEntries(Object.entries(skills).map(([name, on]) => [name, !on])),
+      )
+    : effective.disabledSkills;
+  if (!hasManagedSkillOverrides || effective.disabledManagedSkillIds === undefined) {
+    return { ...effective, mcpServers, disabledSkills };
+  }
+  const managedOverrides: Record<SkillId, boolean> = {};
+  for (const [id, on] of Object.entries(managedSkillIds)) {
+    if (typeof on === "boolean" && isSkillId(id)) {
+      managedOverrides[id] = !on;
+    }
+  }
+  const disabledManagedSkillIds = mergeProjectDisabledManagedSkillIds(
+    effective.disabledManagedSkillIds,
+    managedOverrides,
   );
-  return { ...effective, mcpServers, disabledSkills };
+  return { ...effective, mcpServers, disabledSkills, disabledManagedSkillIds };
 }

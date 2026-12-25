@@ -25,6 +25,10 @@
       "types": "./src/skillsUi.ts",
       "import": "./src/skillsUi.ts"
     },
+    "./effectiveSkills": {
+      "types": "./src/effectiveSkills.ts",
+      "import": "./src/effectiveSkills.ts"
+    },
     "./threadPrediction": {
       "types": "./src/threadPrediction.ts",
       "import": "./src/threadPrediction.ts"

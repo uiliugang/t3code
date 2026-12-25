@@ -144,6 +144,27 @@ describe("thread tool overrides", () => {
       ),
     ).toBe(true);
   });
+
+  it("merges managedSkillIds into disabledManagedSkillIds when effective tools carry it", () => {
+    const skillA = SkillId.make("550e8400-e29b-41d4-a716-446655440001");
+    const skillB = SkillId.make("550e8400-e29b-41d4-a716-446655440002");
+    const skillC = SkillId.make("550e8400-e29b-41d4-a716-446655440003");
+
+    expect(
+      applyThreadToolOverrides(
+        { ...effective, disabledManagedSkillIds: [skillA, skillB] },
+        { managedSkillIds: { [skillA]: true, [skillC]: false } },
+      ),
+    ).toEqual({
+      ...effective,
+      disabledManagedSkillIds: [skillB, skillC],
+    });
+
+    // When effective tools omit disabledManagedSkillIds, managedSkillIds does not synthesize it.
+    expect(applyThreadToolOverrides(effective, { managedSkillIds: { [skillA]: false } })).toBe(
+      effective,
+    );
+  });
 });
 
 describe("mcpServers patches", () => {
