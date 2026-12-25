@@ -68,7 +68,6 @@ import type {
   PullRequestActivity,
   PullRequestCommitStats,
   PullRequestCheckContexts,
-  PullRequestCheckContextsLegacy,
   PullRequestCore,
   PullRequestFilesViewed,
   PullRequestFileStats,
@@ -82,6 +81,7 @@ import type {
   RepositoryReferences,
   ReferenceCandidate,
   ReviewerCandidates,
+  SubjectPermissions,
   ViewerPermissions,
 } from "./pullRequestReads.graphql.ts";
 import type {
@@ -308,7 +308,9 @@ export function toPullRequestNodeId(result: {
   return result.repository?.pullRequest?.id ?? null;
 }
 
-export function isSubjectOfPullRequest(result: PullRequestSubject.Result): boolean {
+export function isSubjectOfPullRequest(
+  result: PullRequestSubject.Result | SubjectPermissions.Result,
+): boolean {
   const expected = result.repository?.pullRequest?.id ?? null;
   const node = result.node;
   const actual =
@@ -2014,7 +2016,9 @@ export interface GitHubViewerAccess {
   readonly headSha?: string | null | undefined;
 }
 
-export function toViewerPermissions(result: ViewerPermissions.Result): GitHubViewerAccess | null {
+export function toViewerPermissions(
+  result: ViewerPermissions.Result | SubjectPermissions.Result,
+): GitHubViewerAccess | null {
   const repository = result.repository;
   if (repository == null) return null;
   const headSha =
