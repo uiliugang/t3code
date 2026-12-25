@@ -318,11 +318,17 @@ export const resolveBranchTarget = Effect.fn("PullRequestsToolkit.resolveBranchT
   // unless it is another branch's or another repository's.
   let opened: ReturnType<typeof threadPullRequestsOf>[number] | undefined;
   if (thread.branchPullRequest == null) {
+    const listingProject =
+      project?.repositoryIdentity?.origin === undefined
+        ? undefined
+        : projectForPullRequestListing(project);
     const candidates = threadPullRequestsOf(thread).filter(
       (link) =>
         link.source === "created" &&
         (link.snapshot === null || link.snapshot.headBranch === thread.branch) &&
-        (project?.repositoryIdentity == null || isProjectPullRequest(project, link)),
+        (project?.repositoryIdentity == null ||
+          isProjectPullRequest(project, link) ||
+          (listingProject !== undefined && isProjectPullRequest(listingProject, link))),
     );
     if (project?.repositoryIdentity != null) {
       opened = candidates.at(-1);

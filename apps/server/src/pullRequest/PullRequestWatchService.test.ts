@@ -1043,6 +1043,57 @@ describe("PullRequestWatchService", () => {
           expect(forkResult.repository).toBe("t3tools/t3code");
           expect(forkResult.number).toBe(7);
 
+          const crossHostForkProject: OrchestrationProjectShell = {
+            ...baseProject,
+            repositoryIdentity: {
+              canonicalKey: "gitlab.com/t3tools/t3code",
+              locator: {
+                source: "git-remote",
+                remoteName: "upstream",
+                remoteUrl: "git@gitlab.com:t3tools/t3code.git",
+              },
+              provider: SourceControlProviderKind.make("gitlab"),
+              displayName: "t3tools/t3code",
+              origin: {
+                canonicalKey: "github.com/contributor/t3code",
+                remoteUrl: "git@github.com:contributor/t3code.git",
+                displayName: "contributor/t3code",
+              },
+            },
+          };
+          const crossUpstreamLink: ThreadPullRequestLink = {
+            ...makeLink(9, { source: "created", headBranch: "feature" }),
+            host: "gitlab.com",
+            repository: "t3tools/t3code",
+            url: "https://gitlab.com/t3tools/t3code/-/merge_requests/9",
+          };
+          const crossOriginLink: ThreadPullRequestLink = {
+            ...makeLink(42, { source: "created", headBranch: "feature" }),
+            host: "github.com",
+            repository: "contributor/t3code",
+            url: "https://github.com/contributor/t3code/pull/42",
+          };
+          const crossOnlyHarness = yield* makeHarness({
+            project: crossHostForkProject,
+            thread: makeThread([crossOriginLink], { branch: "feature", branchPullRequest: null }),
+          });
+          const crossOnlyResult = yield* crossOnlyHarness.setWatching(true, {});
+          expect(crossOnlyResult.host).toBe("github.com");
+          expect(crossOnlyResult.repository).toBe("contributor/t3code");
+          expect(crossOnlyResult.number).toBe(42);
+
+          const crossLatestHarness = yield* makeHarness({
+            project: crossHostForkProject,
+            thread: makeThread([crossUpstreamLink, crossOriginLink], {
+              branch: "feature",
+              branchPullRequest: null,
+            }),
+          });
+          const crossLatestResult = yield* crossLatestHarness.setWatching(true, {});
+          expect(crossLatestResult.host).toBe("github.com");
+          expect(crossLatestResult.repository).toBe("contributor/t3code");
+          expect(crossLatestResult.number).toBe(42);
+
           const noIdentityProject: OrchestrationProjectShell = {
             ...baseProject,
             repositoryIdentity: null,
