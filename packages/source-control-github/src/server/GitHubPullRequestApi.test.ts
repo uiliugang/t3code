@@ -2316,6 +2316,74 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect(
+    "skips PullRequestSearch when skipSearch is set and the listing can serve the read",
+    () =>
+      Effect.gen(function* () {
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind === "graphql" && call.operationName === "PullRequestList") {
+            return Effect.succeed(
+              output(
+                encodeJson({
+                  data: {
+                    repository: {
+                      pullRequests: {
+                        pageInfo: lastPage,
+                        nodes: rows(1, 7, () => ({ state: "MERGED" })),
+                      },
+                    },
+                  },
+                }),
+              ),
+            );
+          }
+          if (call.kind === "graphql" && call.operationName === "PullRequestStackMembership") {
+            return Effect.succeed(
+              output(encodeJson({ data: { r0: { pullRequest: { stack: null } } } })),
+            );
+          }
+          return Effect.succeed(emptySearch());
+        });
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+
+        const batch = yield* cli.listPullRequests({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          state: "merged",
+          involvement: "all",
+          viewer: "bilal",
+          limit: 10,
+          skipSearch: true,
+        });
+
+        expect(batch.items.map((item) => item.number)).toEqual([7]);
+        assert.isFalse(batch.continues);
+        expect(
+          mockedExecute.mock.calls.some(
+            ([call]) => call.kind === "graphql" && call.operationName === "PullRequestSearch",
+          ),
+        ).toBe(false);
+
+        yield* cli.listPullRequests({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          state: "merged",
+          involvement: "all",
+          viewer: "bilal",
+          limit: 10,
+          query: "fix",
+          skipSearch: true,
+        });
+        expect(
+          mockedExecute.mock.calls.some(
+            ([call]) => call.kind === "graphql" && call.operationName === "PullRequestSearch",
+          ),
+        ).toBe(true);
+      }),
+  );
+
   const actionState = (
     pullRequest: Readonly<Record<string, unknown>> = {},
     autoMergeAllowed = true,

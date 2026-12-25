@@ -4,8 +4,10 @@ import * as Cache from "effect/Cache";
 import * as Duration from "effect/Duration";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Hash from "effect/Hash";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type {
   PullRequestActor,
   PullRequestCapabilities,
@@ -27,7 +29,11 @@ import {
   type ProviderRepositoryRef,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { KnownWorkflowRuns, type KnownWorkflowRun } from "./gitHubConditionalChecks.ts";
-import { reviewBody, toMergeability } from "./gitHubPullRequestJson.ts";
+import {
+  openWatchFingerprintHeadSha,
+  reviewBody,
+  toMergeability,
+} from "./gitHubPullRequestJson.ts";
 import * as Arr from "effect/Array";
 import type {
   GitHubPullRequestListItem,
@@ -250,6 +256,7 @@ function loginAvatarUrl(login: string, host: string): string | null {
 const SEARCH_COVERAGE_TTL = Duration.hours(1);
 const SEARCH_COVERAGE_CAPACITY = 4096;
 const SEARCH_COVERAGE_CONCURRENCY = 4;
+const KNOWN_OPEN_HEAD_SHA_CAPACITY = 256;
 
 /**
  * Whether GitHub search covers a repository. `cwd` only says where to ask, so equality ignores
@@ -323,7 +330,7 @@ export const make = Effect.gen(function* () {
     timeToLive: (exit) => (Exit.isSuccess(exit) ? SEARCH_COVERAGE_TTL : Duration.zero),
   });
   const coverageOf = (
-    input: Parameters<NonNullable<PullRequestProviderApi["listChangeRequestsAcross"]>>[0],
+    input: { readonly cwd: string; readonly host: string; readonly viewer: string },
     repository: string,
   ) =>
     new SearchCoverage(
@@ -379,99 +386,142 @@ export const make = Effect.gen(function* () {
       cause: error,
     });
 
+  const knownOpenHeadSha = new Map<string, string>();
+  const prHeadKey = (input: {
+    readonly host: string;
+    readonly repository: string;
+    readonly number: number;
+  }) => `${input.host.toLowerCase()}\0${input.repository.trim().toLowerCase()}\0${input.number}`;
+  const rememberOpenHeadSha = (
+    input: { readonly host: string; readonly repository: string; readonly number: number },
+    headSha: string | null | undefined,
+  ) => {
+    const key = prHeadKey(input);
+    knownOpenHeadSha.delete(key);
+    if (headSha == null || headSha.length === 0) return;
+    if (knownOpenHeadSha.size >= KNOWN_OPEN_HEAD_SHA_CAPACITY) {
+      const oldest = knownOpenHeadSha.keys().next().value;
+      if (oldest !== undefined) knownOpenHeadSha.delete(oldest);
+    }
+    knownOpenHeadSha.set(key, headSha);
+  };
+
   // Shares the enclosing getChangeRequest / getChangeRequestChecks span.
   const readChecks = Effect.fnUntraced(function* (
     input: ProviderRepositoryRef & { readonly number: number },
   ) {
-    const pullRequest = yield* cli.getPullRequestDetail(input);
-    const format = (
-      workflowApprovals: {
-        readonly runs: ReadonlyArray<GitHubWorkflowRunApproval>;
-        readonly unavailable: boolean;
-      },
-      unfinishedRuns: ReadonlyArray<GitHubWorkflowRunApproval>,
-    ) => ({
-      ...pullRequest,
-      author: withAvatar(pullRequest.author, new Map(), input.host),
-      checks: withWorkflowApprovals(
-        withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
-        workflowApprovals.runs,
-        workflowApprovals.unavailable,
-      ),
-      ...(workflowApprovals.unavailable
-        ? {}
-        : { workflowApprovalsRequired: workflowApprovals.runs.length }),
-    });
-    if (pullRequest.state !== "open") {
-      return format({ runs: [], unavailable: false }, []);
-    }
-    const headSha = pullRequest.headSha;
-    if (headSha == null) {
-      return format({ runs: [], unavailable: true }, []);
-    }
-    const readApprovals = (knownPullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null) => {
-      if (pullRequest.headRepositoryOwner == null) {
-        return Effect.succeed({
-          runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-          unavailable: true,
-        });
-      }
-      const approvalRead = cli.listWorkflowRunsRequiringApproval({
-        ...input,
-        headSha,
-        headBranch: pullRequest.headBranch,
-        headRepositoryOwner: pullRequest.headRepositoryOwner,
-        isCrossRepository: pullRequest.isCrossRepository === true,
-      });
-      return (
-        knownPullRequestRuns === null
-          ? approvalRead
-          : approvalRead.pipe(
-              Effect.provideService(KnownWorkflowRuns, {
-                headSha,
-                runs: knownPullRequestRuns,
-              }),
-            )
-      ).pipe(
-        Effect.matchEffect({
-          onFailure: (error) =>
-            error._tag === "GitHubApiRateLimitError" ||
-            error._tag === "SourceControlRateLimitPausedError"
-              ? Effect.fail(error)
-              : Effect.succeed({
-                  runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-                  unavailable: true,
-                }),
-          onSuccess: (runs) => Effect.succeed({ runs, unavailable: false }),
-        }),
+    const readHeadRunsFor = (headSha: string) =>
+      cli.listHeadWorkflowRuns({ ...input, headSha }).pipe(
+        Effect.catchIf(
+          (error) =>
+            error._tag !== "GitHubApiRateLimitError" &&
+            error._tag !== "SourceControlRateLimitPausedError",
+          () =>
+            Effect.succeed({
+              unfinished: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
+              pullRequestRuns: null,
+            }),
+        ),
       );
-    };
-    const readHeadRuns = cli.listHeadWorkflowRuns({ ...input, headSha }).pipe(
-      Effect.catchIf(
-        (error) =>
-          error._tag !== "GitHubApiRateLimitError" &&
-          error._tag !== "SourceControlRateLimitPausedError",
-        () =>
-          Effect.succeed({
-            unfinished: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
-            pullRequestRuns: null,
-          }),
-      ),
-    );
     const existingKnown = yield* KnownWorkflowRuns;
-    if (existingKnown !== null && existingKnown.headSha === headSha) {
-      if (existingKnown.unfinished !== undefined) {
-        const workflowApprovals = yield* readApprovals(null);
-        return format(workflowApprovals, existingKnown.unfinished);
-      }
-      const [workflowApprovals, headRuns] = yield* Effect.zip(readApprovals(null), readHeadRuns, {
-        concurrent: true,
-      });
-      return format(workflowApprovals, headRuns.unfinished);
-    }
-    const headRuns = yield* readHeadRuns;
-    const workflowApprovals = yield* readApprovals(headRuns.pullRequestRuns);
-    return format(workflowApprovals, headRuns.unfinished);
+    const speculativeHeadSha =
+      existingKnown === null ? knownOpenHeadSha.get(prHeadKey(input)) : undefined;
+
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const speculativeHeadRuns =
+          speculativeHeadSha === undefined
+            ? null
+            : yield* Effect.exit(readHeadRunsFor(speculativeHeadSha)).pipe(Effect.forkScoped);
+        const pullRequest = yield* cli.getPullRequestDetail(input);
+        rememberOpenHeadSha(input, pullRequest.state === "open" ? pullRequest.headSha : null);
+        const format = (
+          workflowApprovals: {
+            readonly runs: ReadonlyArray<GitHubWorkflowRunApproval>;
+            readonly unavailable: boolean;
+          },
+          unfinishedRuns: ReadonlyArray<GitHubWorkflowRunApproval>,
+        ) => ({
+          ...pullRequest,
+          author: withAvatar(pullRequest.author, new Map(), input.host),
+          checks: withWorkflowApprovals(
+            withUnfinishedWorkflowRuns(pullRequest.checks, unfinishedRuns),
+            workflowApprovals.runs,
+            workflowApprovals.unavailable,
+          ),
+          ...(workflowApprovals.unavailable
+            ? {}
+            : { workflowApprovalsRequired: workflowApprovals.runs.length }),
+        });
+        if (pullRequest.state !== "open") {
+          if (speculativeHeadRuns !== null) yield* Fiber.interrupt(speculativeHeadRuns);
+          return format({ runs: [], unavailable: false }, []);
+        }
+        const headSha = pullRequest.headSha;
+        if (headSha == null) {
+          if (speculativeHeadRuns !== null) yield* Fiber.interrupt(speculativeHeadRuns);
+          return format({ runs: [], unavailable: true }, []);
+        }
+        const readApprovals = (knownPullRequestRuns: ReadonlyArray<KnownWorkflowRun> | null) => {
+          if (pullRequest.headRepositoryOwner == null) {
+            return Effect.succeed({
+              runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
+              unavailable: true,
+            });
+          }
+          const approvalRead = cli.listWorkflowRunsRequiringApproval({
+            ...input,
+            headSha,
+            headBranch: pullRequest.headBranch,
+            headRepositoryOwner: pullRequest.headRepositoryOwner,
+            isCrossRepository: pullRequest.isCrossRepository === true,
+          });
+          return (
+            knownPullRequestRuns === null
+              ? approvalRead
+              : approvalRead.pipe(
+                  Effect.provideService(KnownWorkflowRuns, {
+                    headSha,
+                    runs: knownPullRequestRuns,
+                  }),
+                )
+          ).pipe(
+            Effect.matchEffect({
+              onFailure: (error) =>
+                error._tag === "GitHubApiRateLimitError" ||
+                error._tag === "SourceControlRateLimitPausedError"
+                  ? Effect.fail(error)
+                  : Effect.succeed({
+                      runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
+                      unavailable: true,
+                    }),
+              onSuccess: (runs) => Effect.succeed({ runs, unavailable: false }),
+            }),
+          );
+        };
+        if (existingKnown !== null && existingKnown.headSha === headSha) {
+          if (existingKnown.unfinished !== undefined) {
+            const workflowApprovals = yield* readApprovals(null);
+            return format(workflowApprovals, existingKnown.unfinished);
+          }
+          const [workflowApprovals, headRuns] = yield* Effect.zip(
+            readApprovals(null),
+            readHeadRunsFor(headSha),
+            { concurrent: true },
+          );
+          return format(workflowApprovals, headRuns.unfinished);
+        }
+        let headRuns: Effect.Success<ReturnType<typeof readHeadRunsFor>>;
+        if (speculativeHeadRuns !== null && headSha === speculativeHeadSha) {
+          headRuns = yield* yield* Fiber.join(speculativeHeadRuns);
+        } else {
+          if (speculativeHeadRuns !== null) yield* Fiber.interrupt(speculativeHeadRuns);
+          headRuns = yield* readHeadRunsFor(headSha);
+        }
+        const workflowApprovals = yield* readApprovals(headRuns.pullRequestRuns);
+        return format(workflowApprovals, headRuns.unfinished);
+      }),
+    );
   });
 
   const toProviderChangeRequestDetail = (
@@ -542,33 +592,35 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(fail("getViewer"))),
 
     listChangeRequests: (input) =>
-      cli
-        .listPullRequests({
-          cwd: input.cwd,
-          repository: input.repository,
-          host: input.host,
-          state: input.state,
-          involvement: input.involvement,
-          viewer: input.viewer,
-          limit: input.limit,
-          query: input.query,
-          cursor: input.cursor,
-          filters: input.filters,
-        })
-        .pipe(
-          Effect.mapError(fail("listChangeRequests")),
-          Effect.flatMap((page) =>
-            resolveMergeability(input, page.items).pipe(
-              Effect.map((items) => ({
-                ...page,
-                items: items.map((item) => ({
-                  ...(page.continues ? withViewerRequested(item, input) : item),
-                  author: withAvatar(item.author, new Map<string, string>(), input.host),
-                })),
+      Cache.getSuccess(searchCoverage, coverageOf(input, input.repository)).pipe(
+        Effect.flatMap((coverage) =>
+          cli.listPullRequests({
+            cwd: input.cwd,
+            repository: input.repository,
+            host: input.host,
+            state: input.state,
+            involvement: input.involvement,
+            viewer: input.viewer,
+            limit: input.limit,
+            query: input.query,
+            cursor: input.cursor,
+            filters: input.filters,
+            ...(Option.isSome(coverage) && coverage.value === false ? { skipSearch: true } : {}),
+          }),
+        ),
+        Effect.mapError(fail("listChangeRequests")),
+        Effect.flatMap((page) =>
+          resolveMergeability(input, page.items).pipe(
+            Effect.map((items) => ({
+              ...page,
+              items: items.map((item) => ({
+                ...(page.continues ? withViewerRequested(item, input) : item),
+                author: withAvatar(item.author, new Map<string, string>(), input.host),
               })),
-            ),
+            })),
           ),
         ),
+      ),
 
     listChangeRequestsAcross: (input) =>
       cli
@@ -616,6 +668,15 @@ export const make = Effect.gen(function* () {
 
     getChangeRequestSummary: (input) =>
       cli.getPullRequestSummary(input).pipe(
+        Effect.tap((summary) =>
+          Effect.sync(() => {
+            if (summary.state !== "open") {
+              rememberOpenHeadSha(input, null);
+            } else if (summary.headSha != null) {
+              rememberOpenHeadSha(input, summary.headSha);
+            }
+          }),
+        ),
         Effect.map((summary) => ({
           ...summary,
           ...(summary.author === undefined
@@ -632,9 +693,16 @@ export const make = Effect.gen(function* () {
       cli.linkPullRequestStack(input).pipe(Effect.mapError(fail("linkChangeRequestStack"))),
 
     getChangeRequestWatchFingerprint: (input) =>
-      cli
-        .getPullRequestWatchFingerprint(input)
-        .pipe(Effect.mapError(fail("getChangeRequestWatchFingerprint"))),
+      cli.getPullRequestWatchFingerprint(input).pipe(
+        Effect.tap((fingerprint) =>
+          Effect.sync(() => {
+            if (fingerprint !== null) {
+              rememberOpenHeadSha(input, openWatchFingerprintHeadSha(fingerprint));
+            }
+          }),
+        ),
+        Effect.mapError(fail("getChangeRequestWatchFingerprint")),
+      ),
 
     changeRequestEvents: (input) => cli.pullRequestEvents(input),
 
