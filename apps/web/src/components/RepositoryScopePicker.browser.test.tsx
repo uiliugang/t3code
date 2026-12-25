@@ -304,6 +304,11 @@ describe("RepositoryScopePicker", () => {
 
     // Open dropdown: current environment is first, followed by remote, then All environments.
     await userEvent.click(envTrigger);
+    const triggerRect = envTrigger.element().getBoundingClientRect();
+    const popupEl = document.querySelector('[data-slot="select-popup"]');
+    expect(popupEl).not.toBeNull();
+    const popupRect = popupEl!.getBoundingClientRect();
+    expect(Math.abs(popupRect.width - triggerRect.width)).toBeLessThanOrEqual(2);
     const envOptions = page.getByTestId("repository-picker-env-option").elements();
     expect(envOptions.map((el) => el.getAttribute("data-environment-id"))).toEqual([
       ENV_A,
@@ -493,11 +498,15 @@ describe("RepositoryScopePicker", () => {
       const startBtn = page.getByRole("button", { name: "Start in #Beidou (No repo)" });
       await expect.element(startBtn).toBeDisabled();
       await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("listbox", { name: "Repositories" }))
+        .not.toBeInTheDocument();
       expect(onConfirm).not.toHaveBeenCalled();
 
       // Expanding intentionally enables starting on the restored environment.
       await userEvent.click(page.getByRole("button", { name: "Show all environments" }).first());
       await expect.element(startBtn).toBeEnabled();
+      await expect.element(page.getByRole("listbox", { name: "Repositories" })).toBeVisible();
       await expect.element(page.getByText("beidou-fe")).toBeVisible();
       await userEvent.click(startBtn);
       expect(onConfirm).toHaveBeenCalledExactlyOnceWith({

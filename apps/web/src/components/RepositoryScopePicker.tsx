@@ -504,8 +504,7 @@ export function RepositoryScopePicker({
                   <SelectPopup
                     align="end"
                     alignItemWithTrigger={false}
-                    matchTriggerWidth={false}
-                    className="min-w-44"
+                    className="w-(--anchor-width)"
                   >
                     {orderedEnvironments.map((environment) => {
                       const isCurrent =
@@ -532,7 +531,7 @@ export function RepositoryScopePicker({
                                 isRemote ? "text-info-foreground" : "text-muted-foreground",
                               )}
                             />
-                            <span data-privacy="project" className="min-w-0 flex-1 truncate">
+                            <span data-privacy="project" className="min-w-0 flex-1 wrap-anywhere">
                               {environment.label}
                             </span>
                             {isCurrent ? (
@@ -564,7 +563,7 @@ export function RepositoryScopePicker({
                           aria-hidden
                           className="size-3.5 shrink-0 text-muted-foreground"
                         />
-                        <span className="min-w-0 flex-1 truncate">{gt`All environments`}</span>
+                        <span className="min-w-0 flex-1 wrap-anywhere">{gt`All environments`}</span>
                       </span>
                     </SelectItem>
                   </SelectPopup>
@@ -728,9 +727,9 @@ export function RepositoryScopePicker({
 
             <div
               className="max-h-72 space-y-1 overflow-y-auto rounded-xl border border-border/75 bg-muted/20 p-1.5"
-              role="listbox"
-              aria-multiselectable="true"
-              aria-label={gt`Repositories`}
+              role={entries.length > 0 ? "listbox" : undefined}
+              aria-multiselectable={entries.length > 0 ? true : undefined}
+              aria-label={entries.length > 0 ? gt`Repositories` : undefined}
             >
               {entries.length === 0 ? (
                 <div className="flex flex-col items-center gap-2.5 py-8 text-center">
