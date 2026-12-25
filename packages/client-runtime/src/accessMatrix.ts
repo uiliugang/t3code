@@ -633,10 +633,6 @@ const openLinks = (environment: AccessEnvironment, nowMs: number) =>
 const linkRowKey = (environmentId: EnvironmentId, linkId: string) =>
   `link:${environmentId}:${linkId}`;
 
-/** Whether time runs down on the list, which then needs a clock that is right to the second. */
-export const hasOpenAccessLinks = (environments: ReadonlyArray<AccessEnvironment>) =>
-  environments.some(({ lists }) => lists !== null && lists.pairingLinks.length > 0);
-
 /** How long a link still works, in whole minutes, hours or days. */
 export function openLinkLeft(leftMs: number): string | Msg {
   const minutes = Math.floor(leftMs / 60_000);
