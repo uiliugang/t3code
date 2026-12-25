@@ -835,6 +835,17 @@ it.effect("lists GitHub Enterprise PRs for a stored unknown repository after hos
       crossExplicitUpstreamHost.url,
       "https://gitlab.com/team/project/-/merge_requests/7",
     );
+    const crossOriginRepoWithoutHost = yield* resolveTarget(
+      { repository: "contributor/project", number: 42 },
+      projectForNamedPullRequest(
+        { repository: "contributor/project", number: 42 },
+        addressedCrossFork,
+      ),
+    );
+    assert.strictEqual(
+      crossOriginRepoWithoutHost.url,
+      "https://code.example.test/contributor/project/pull/42",
+    );
     const crossExplicitOriginHost = yield* resolveTarget(
       { host: "code.example.test:8443", repository: "contributor/project", number: 42 },
       projectForNamedPullRequest(

@@ -172,7 +172,17 @@ export function projectForNamedPullRequest(
       ? project
       : listing;
   }
-  return wantedHost !== undefined && wantedHost === originHost && wantedHost !== upstreamHost
+  if (wantedHost !== undefined) {
+    return wantedHost === originHost && wantedHost !== upstreamHost ? listing : project;
+  }
+  const originSelector =
+    listing.repositoryIdentity == null
+      ? null
+      : sourceControlDefinitions.repositorySelector(listing.repositoryIdentity);
+  const upstreamSelector = sourceControlDefinitions.repositorySelector(identity);
+  return originSelector !== null &&
+    originSelector.toLowerCase() === input.repository.toLowerCase() &&
+    upstreamSelector?.toLowerCase() !== input.repository.toLowerCase()
     ? listing
     : project;
 }

@@ -1045,12 +1045,24 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             number: 42,
           });
           expect(read.url).toBe("https://code.example.test/contributor/project/pull/42");
+          const readWithoutHost = yield* harness.call("read_pull_request_guide", {
+            repository: "contributor/project",
+            number: 42,
+          });
+          expect(readWithoutHost.url).toBe("https://code.example.test/contributor/project/pull/42");
           const generatedWithoutDirect = yield* harness.call("write_pull_request_guides", {
             pullRequests: [
               { host: "code.example.test", repository: "contributor/project", number: 42 },
             ],
           });
-          expect(generatedWithoutDirect.guides).toMatchObject([{ number: 42, outcome: "failed" }]);
+          expect(generatedWithoutDirect.guides).toMatchObject([
+            {
+              number: 42,
+              url: "https://code.example.test/contributor/project/pull/42",
+              outcome: "failed",
+            },
+          ]);
+          expect(yield* Ref.get(harness.guideRequests)).toEqual([]);
 
           // A direct checkout of the target repo must win over a cross-host fork listed ahead of it.
           const directProjectId = ProjectId.make("project-direct");
