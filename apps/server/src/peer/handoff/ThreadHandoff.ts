@@ -15,6 +15,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
   type OrchestratorMcpImportedMessage,
+  type OrchestratorMcpThreadImportInput,
   type ProjectId,
   resolveWorkspaceCwd,
   type RuntimeMode,
@@ -1240,11 +1241,23 @@ const make = Effect.gen(function* () {
         }),
         ...(subagentBranches.length === 0 ? {} : { subagentBranches }),
       };
-      const importThere = forwarding.call(
-        scope,
-        ProjectToolkit.tools.t3_thread_import,
-        handoff.environmentId,
-        importArgs,
+      const placement: Pick<OrchestratorMcpThreadImportInput, "pin"> = thread.pinnedAt
+        ? { pin: { pinnedAt: thread.pinnedAt, orderKey: thread.pinOrderKey ?? null } }
+        : {};
+      const importWith = (args: typeof importArgs & typeof placement) =>
+        Effect.suspend(() =>
+          forwarding.call(
+            scope,
+            ProjectToolkit.tools.t3_thread_import,
+            handoff.environmentId,
+            args,
+          ),
+        );
+      const importThere = importWith({ ...importArgs, ...placement }).pipe(
+        Effect.catchIf(
+          (error) => refusesArgument(error, "pin") && !refusesArgument(error, "subagentBranches"),
+          () => importWith(importArgs),
+        ),
       );
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {

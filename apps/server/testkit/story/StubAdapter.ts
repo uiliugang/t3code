@@ -226,6 +226,9 @@ export const make = (input: {
             model: turn.modelSelection.model,
             cwd: turn.runtimePolicy.cwd,
             providerThreadId: turn.providerThread.id,
+            pendingBackgroundTaskIds: (turn.providerThread.pendingBackgroundTasks ?? []).map(
+              (task) => task.taskId,
+            ),
             raw: turn,
           });
           yield* turn.onPromptOffer ?? Effect.void;
@@ -251,6 +254,7 @@ export const make = (input: {
               providerTurnId: steer.providerTurnId,
               messageId: steer.message.messageId,
               text: steer.message.text,
+              delegatedCompletion: steer.message.delegatedCompletion !== undefined,
               raw: steer,
             })
             .pipe(Effect.asVoid),
