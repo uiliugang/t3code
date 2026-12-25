@@ -8346,6 +8346,8 @@
     ["environments"],
     ". Kept the existing selection there."
   ],
+  "ff56417bdb195448": ["Environment: ", ["environment"]],
+  "5d43b696c498ec9b": "Show all environments",
   "e52765b6de6e856c": "Apply to all",
   "5ddd22b70b76ed3e": "Open in side panel",
   "d8110806b37e275e": "Could not create thread",

@@ -3,11 +3,12 @@ import {
   ArrowLeftIcon,
   FolderIcon,
   SearchIcon,
+  ServerIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
 import * as DateTime from "effect/DateTime";
-import { useMessages } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -69,9 +70,12 @@ export interface SidebarArchivedViewInput {
   readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
   readonly projectKeys: ReadonlySet<string> | null;
   readonly scopedProjectNames: string;
+  readonly environmentScopeLabel?: string | null | undefined;
+  readonly environmentScopeIsPrivacySensitive?: boolean | undefined;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
   readonly onClearProjectScope: () => void;
+  readonly onClearEnvironmentScope?: (() => void) | undefined;
   readonly onExit: () => void;
   readonly onOpenThread: (target: ScopedThreadRef) => void;
   readonly routeThreadKey: string | null;
@@ -136,6 +140,9 @@ export function useSidebarArchivedThreads(input: SidebarArchivedViewInput): {
         onExit={input.onExit}
         projectScopeLabel={input.scopedProjectNames.length > 0 ? input.scopedProjectNames : null}
         onClearProjectScope={input.onClearProjectScope}
+        environmentScopeLabel={input.environmentScopeLabel ?? null}
+        environmentScopeIsPrivacySensitive={input.environmentScopeIsPrivacySensitive ?? false}
+        onClearEnvironmentScope={input.onClearEnvironmentScope}
       />
     ),
     content: (
@@ -144,6 +151,9 @@ export function useSidebarArchivedThreads(input: SidebarArchivedViewInput): {
         environmentLabelById={input.environmentLabelById}
         environmentIds={input.environmentIds}
         projectKeys={input.projectKeys}
+        hasEnvironmentFilter={
+          input.environmentScopeLabel !== undefined && input.environmentScopeLabel !== null
+        }
         query={input.query}
         hasMultipleEnvironments={hasMultipleEnvironments}
         routeThreadKey={input.routeThreadKey}
@@ -154,6 +164,9 @@ export function useSidebarArchivedThreads(input: SidebarArchivedViewInput): {
         onOpenThread={input.onOpenThread}
         onClearFilters={() => {
           input.onQueryChange("");
+          if (input.environmentScopeLabel !== undefined && input.environmentScopeLabel !== null) {
+            input.onClearEnvironmentScope?.();
+          }
           input.onClearProjectScope();
         }}
       />
@@ -168,6 +181,9 @@ function SidebarArchivedHeader({
   onExit,
   projectScopeLabel,
   onClearProjectScope,
+  environmentScopeLabel,
+  environmentScopeIsPrivacySensitive,
+  onClearEnvironmentScope,
 }: {
   readonly count: number | undefined;
   readonly query: string;
@@ -175,8 +191,12 @@ function SidebarArchivedHeader({
   readonly onExit: () => void;
   readonly projectScopeLabel: string | null;
   readonly onClearProjectScope: () => void;
+  readonly environmentScopeLabel: string | null;
+  readonly environmentScopeIsPrivacySensitive: boolean;
+  readonly onClearEnvironmentScope?: (() => void) | undefined;
 }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const returnSearchFocus = useRef(false);
@@ -294,7 +314,7 @@ function SidebarArchivedHeader({
         ) : null}
       </div>
       {projectScopeLabel !== null ? (
-        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground pointer-coarse:min-h-11">
           <FolderIcon className="size-3 shrink-0 text-(--sidebar-icon-color)" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">
             {t("Searching in {projects}", { projects: projectScopeLabel })}
@@ -317,6 +337,35 @@ function SidebarArchivedHeader({
           </SharedTooltipTrigger>
         </div>
       ) : null}
+      {environmentScopeLabel !== null ? (
+        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground pointer-coarse:min-h-11">
+          <ServerIcon className="size-3 shrink-0 text-(--sidebar-icon-color)" aria-hidden="true" />
+          <span
+            data-privacy={environmentScopeIsPrivacySensitive ? "project" : undefined}
+            className="min-w-0 flex-1 truncate"
+          >
+            {gt`Environment: ${{ environment: environmentScopeLabel }}`}
+          </span>
+          {onClearEnvironmentScope ? (
+            <SharedTooltipTrigger
+              label={gt`Show all environments`}
+              render={
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  className="shrink-0"
+                  aria-label={gt`Show all environments`}
+                  onClick={onClearEnvironmentScope}
+                />
+              }
+              side="bottom"
+            >
+              <XIcon className="size-3" />
+            </SharedTooltipTrigger>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -326,6 +375,7 @@ function SidebarArchivedThreads({
   environmentLabelById,
   environmentIds,
   projectKeys,
+  hasEnvironmentFilter,
   query,
   hasMultipleEnvironments,
   routeThreadKey,
@@ -340,6 +390,7 @@ function SidebarArchivedThreads({
   readonly environmentLabelById: ReadonlyMap<EnvironmentId, string>;
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
   readonly projectKeys: ReadonlySet<string> | null;
+  readonly hasEnvironmentFilter: boolean;
   readonly query: string;
   readonly hasMultipleEnvironments: boolean;
   readonly routeThreadKey: string | null;
@@ -362,7 +413,7 @@ function SidebarArchivedThreads({
   const [paging, setPaging] = useState({ key: resetKey, limit: ARCHIVED_PAGE_SIZE });
   const limit = paging.key === resetKey ? paging.limit : ARCHIVED_PAGE_SIZE;
   const visibleRows = rows.slice(0, limit);
-  const filtering = query.trim().length > 0 || projectKeys !== null;
+  const filtering = query.trim().length > 0 || projectKeys !== null || hasEnvironmentFilter;
 
   const runAction = async (action: ArchivedAction, row: ArchivedThreadRowData) => {
     const key = scopedThreadKey(row.target);

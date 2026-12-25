@@ -61,21 +61,30 @@ export function SidebarEnvironmentFilter(props: {
         : "text-destructive-foreground";
   const [expanded, setExpanded] = useState(!allSelected);
   const panelId = useId();
+  const summaryId = useId();
+  const singleSelected = props.selectedCount === 1 && !allSelected;
 
   return (
     <div className="shrink-0 border-t border-border/70 p-1">
       <button
         type="button"
         aria-label={props.label}
+        aria-describedby={totalCount > 0 ? summaryId : undefined}
         aria-expanded={expanded}
         aria-controls={panelId}
         onClick={() => setExpanded((value) => !value)}
         className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1 text-left text-base outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:min-h-7 sm:text-sm"
       >
         <ServerIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate">{props.label}</span>
+        <span
+          data-privacy={singleSelected ? "project" : undefined}
+          className="min-w-0 flex-1 truncate"
+        >
+          {props.label}
+        </span>
         {totalCount > 0 ? (
           <span
+            id={summaryId}
             className={cn(
               "inline-flex shrink-0 items-center gap-1.5 text-2xs font-medium tabular-nums",
               onlineSummaryTextClass,
@@ -112,8 +121,9 @@ export function SidebarEnvironmentFilter(props: {
             />
             <span>{gt`All environments`}</span>
           </label>
-          {props.environments.map((environment) => {
+          {props.environments.map((environment, index) => {
             const connected = props.connectedEnvironmentIds.has(environment.environmentId);
+            const statusId = `${panelId}-env-${index}-status`;
             return (
               <label
                 key={environment.environmentId}
@@ -122,6 +132,7 @@ export function SidebarEnvironmentFilter(props: {
               >
                 <Checkbox
                   aria-label={environment.label}
+                  aria-describedby={statusId}
                   checked={!props.excludedEnvironmentIds.has(environment.environmentId)}
                   onCheckedChange={(checked) => {
                     const liveIds = new Set(props.environments.map((item) => item.environmentId));
@@ -147,7 +158,7 @@ export function SidebarEnvironmentFilter(props: {
                 >
                   {environment.label}
                 </span>
-                <span className="inline-flex shrink-0 items-center gap-1.5">
+                <span id={statusId} className="inline-flex shrink-0 items-center gap-1.5">
                   {environment.environmentId === props.primaryEnvironmentId ? (
                     <span className="text-xs text-muted-foreground">{gt`This machine`}</span>
                   ) : null}

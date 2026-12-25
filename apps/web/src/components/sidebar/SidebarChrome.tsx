@@ -1,5 +1,10 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import { DEFAULT_BOT_ICON, effectiveBotName, isMeituanServiceEnabled } from "@t3tools/contracts";
+import {
+  DEFAULT_BOT_ICON,
+  effectiveBotName,
+  isMeituanServiceEnabled,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import {
   DndContext,
   PointerSensor,
@@ -135,28 +140,22 @@ export function SidebarScopeTrigger({
   trailing,
   children,
   className,
-  onBackdrop = false,
   ...props
 }: ComponentProps<typeof Button> & {
   icon: ReactNode;
   trailing?: ReactNode;
-  onBackdrop?: boolean;
 }) {
   return (
     <Button
       {...props}
-      variant={onBackdrop ? "media-navigation" : "ghost"}
+      variant="ghost"
       size="sm"
-      className={cn(
-        "min-w-0 max-w-full justify-start",
-        onBackdrop && "relative top-auto translate-y-0",
-        className,
-      )}
+      className={cn("min-w-0 max-w-full justify-start", className)}
     >
       {icon}
       <span className="min-w-0 truncate">{children}</span>
       {trailing}
-      <ChevronDownIcon className={onBackdrop ? "text-white/75" : "text-muted-foreground"} />
+      <ChevronDownIcon className="text-muted-foreground" />
     </Button>
   );
 }
@@ -220,9 +219,13 @@ interface SidebarShortcutItem {
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   archivedActive = false,
   onToggleArchived,
+  preferredEnvironmentId,
+  visibleEnvironmentIds,
 }: {
   archivedActive?: boolean;
   onToggleArchived?: (() => void) | undefined;
+  preferredEnvironmentId?: EnvironmentId | null | undefined;
+  visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -256,11 +259,25 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const serverConfigs = useServerConfigs();
   const visibleThreads = useQuietThreadShells();
-  const botTarget = resolveBotTarget({
-    connectedEnvironmentIds: environmentIds,
-    serverConfigs,
-    preferredEnvironmentId: preferences.environmentId ?? primaryEnvironmentId,
-  });
+  const visibleConnectedEnvironmentIds =
+    visibleEnvironmentIds != null
+      ? environmentIds.filter((id) => visibleEnvironmentIds.includes(id))
+      : environmentIds;
+  const effectivePreferredEnvironmentId =
+    preferredEnvironmentId ?? preferences.environmentId ?? primaryEnvironmentId;
+  const botTarget =
+    resolveBotTarget({
+      connectedEnvironmentIds: visibleConnectedEnvironmentIds,
+      serverConfigs,
+      preferredEnvironmentId: effectivePreferredEnvironmentId,
+    }) ??
+    (visibleEnvironmentIds != null
+      ? resolveBotTarget({
+          connectedEnvironmentIds: environmentIds,
+          serverConfigs,
+          preferredEnvironmentId: effectivePreferredEnvironmentId,
+        })
+      : null);
   const botIndicator =
     botTarget !== null
       ? resolveBotIndicatorState(
@@ -607,10 +624,14 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
   archivedActive,
   onToggleArchived,
   isElectron,
+  preferredEnvironmentId,
+  visibleEnvironmentIds,
 }: {
   archivedActive?: boolean;
   onToggleArchived?: (() => void) | undefined;
   isElectron?: boolean;
+  preferredEnvironmentId?: EnvironmentId | null | undefined;
+  visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
 }) {
   return (
     <SidebarFooter className="@container">
@@ -629,6 +650,8 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
         <SidebarUtilityMenu
           archivedActive={archivedActive ?? false}
           onToggleArchived={onToggleArchived}
+          preferredEnvironmentId={preferredEnvironmentId}
+          visibleEnvironmentIds={visibleEnvironmentIds}
         />
       </div>
     </SidebarFooter>

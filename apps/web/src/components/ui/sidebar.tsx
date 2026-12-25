@@ -383,6 +383,7 @@ function Sidebar({
                 "flex h-full w-full flex-col pb-safe pt-safe",
                 side === "left" ? "pl-safe" : "pr-safe",
               )}
+              data-slot="sidebar-inner"
               {...props}
             >
               {children}

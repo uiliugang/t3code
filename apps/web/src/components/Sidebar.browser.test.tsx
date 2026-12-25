@@ -58,7 +58,12 @@ import {
   useQuietThreadShells,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useEnvironmentIdentities } from "../state/environments";
+import { useArchivedThreadSnapshots } from "../lib/archivedThreadsState";
+import {
+  useEnvironmentIdentities,
+  useConnectedEnvironmentIds,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
 
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
@@ -115,10 +120,8 @@ vi.mock("./sidebar/SidebarChrome", async (original) => {
     ...actual,
     SidebarChromeHeader: (props: Parameters<typeof Header>[0]) =>
       chromeMock.renderHeader ? <Header {...props} /> : null,
-    SidebarChromeFooter: (props: {
-      archivedActive?: boolean;
-      onToggleArchived?: (() => void) | undefined;
-    }) => (chromeMock.renderFooter ? <Footer {...props} /> : null),
+    SidebarChromeFooter: (props: Parameters<typeof Footer>[0]) =>
+      chromeMock.renderFooter ? <Footer {...props} /> : null,
   };
 });
 vi.mock("../lib/archivedThreadsState", { spy: true });
@@ -795,6 +798,223 @@ it("ignores removed environments in the persisted exclusion filter", async () =>
   await page.getByRole("button", { name: "All environments" }).click();
   await page.getByRole("checkbox", { name: "Studio" }).click();
   expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([remote.environmentId]);
+});
+
+it("clears a stale legacy environment preference when changing the environment filter", async () => {
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  const previousPrefs = localStorage.getItem(SIDEBAR_PREFERENCES_KEY);
+  const ui = useUiStateStore.getState();
+  stack.defer(() => {
+    useUiStateStore.setState(ui, true);
+    if (previousPrefs === null) localStorage.removeItem(SIDEBAR_PREFERENCES_KEY);
+    else localStorage.setItem(SIDEBAR_PREFERENCES_KEY, previousPrefs);
+  });
+  const local = project("web");
+  const remote = { ...project("api"), environmentId: EnvironmentId.make("remote") };
+  const ghost = EnvironmentId.make("ghost");
+  localStorage.setItem(
+    SIDEBAR_PREFERENCES_KEY,
+    JSON.stringify({ shortcuts: [], environmentId: ghost }),
+  );
+  useUiStateStore.setState({ sidebarProjectScopeKeys: [], sidebarExcludedEnvironmentIds: [] });
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local.environmentId, label: "Laptop" },
+    { environmentId: remote.environmentId, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([local, remote]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    threadShell(local.id, 0),
+    { ...threadShell(remote.id, 1), environmentId: remote.environmentId },
+  ]);
+  stack.defer(() => vi.mocked(useEnvironmentIdentities).mockRestore());
+  stack.defer(() => vi.mocked(useProjects).mockRestore());
+  stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  await screen.getByRole("combobox", { name: "All projects", exact: true }).click();
+  await page.getByRole("button", { name: "All environments" }).click();
+  await page.getByRole("checkbox", { name: "Laptop" }).click();
+  expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([local.environmentId]);
+  expect(JSON.parse(localStorage.getItem(SIDEBAR_PREFERENCES_KEY) ?? "{}").environmentId).toBe(
+    undefined,
+  );
+});
+
+it("routes the footer Bot shortcut to a selected Bot-enabled environment instead of an excluded primary environment", async () => {
+  using stack = new DisposableStack();
+  chromeMock.renderFooter = true;
+  stack.defer(() => {
+    chromeMock.renderFooter = false;
+  });
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const localEnv = EnvironmentId.make("local");
+  const midEnv = EnvironmentId.make("mid");
+  const remoteEnv = EnvironmentId.make("remote");
+  const localProject = project("web");
+  const midProject = { ...project("worker"), environmentId: midEnv };
+  const remoteProject = { ...project("api"), environmentId: remoteEnv };
+  // Exclude primary (Bot on); keep mid (Bot off) and remote (Bot on).
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarExcludedEnvironmentIds: [localEnv],
+  });
+  vi.mocked(usePrimaryEnvironmentId).mockReturnValue(localEnv);
+  vi.mocked(useConnectedEnvironmentIds).mockReturnValue([localEnv, midEnv, remoteEnv]);
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: localEnv, label: "Laptop" },
+    { environmentId: midEnv, label: "Builder" },
+    { environmentId: remoteEnv, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([localProject, midProject, remoteProject]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    threadShell(localProject.id, 0),
+    { ...threadShell(midProject.id, 1), environmentId: midEnv },
+    { ...threadShell(remoteProject.id, 2), environmentId: remoteEnv },
+  ]);
+  const localConfig = makeServerConfig([], false, {
+    botEnabled: true,
+    botEntryPlacement: "sidebar_footer",
+    botName: "LocalBot",
+  });
+  const midConfig = makeServerConfig([], false, {
+    botEnabled: false,
+    botEntryPlacement: "sidebar_footer",
+    botName: "MidBot",
+  });
+  const remoteConfig = makeServerConfig([], false, {
+    botEnabled: true,
+    botEntryPlacement: "sidebar_footer",
+    botName: "StudioBot",
+  });
+  vi.mocked(useServerConfigs).mockReturnValue(
+    new Map<EnvironmentId, EnvironmentServerConfig>([
+      [
+        localEnv,
+        { ...localConfig, environment: { ...localConfig.environment, environmentId: localEnv } },
+      ],
+      [midEnv, { ...midConfig, environment: { ...midConfig.environment, environmentId: midEnv } }],
+      [
+        remoteEnv,
+        { ...remoteConfig, environment: { ...remoteConfig.environment, environmentId: remoteEnv } },
+      ],
+    ]),
+  );
+  stack.defer(() => {
+    vi.mocked(usePrimaryEnvironmentId).mockRestore();
+    vi.mocked(useConnectedEnvironmentIds).mockRestore();
+    vi.mocked(useEnvironmentIdentities).mockRestore();
+    vi.mocked(useProjects).mockRestore();
+    vi.mocked(useQuietThreadShells).mockRestore();
+    vi.mocked(useServerConfigs).mockRestore();
+  });
+
+  let navigatedLocation = "";
+  const rootRoute = createRootRoute({
+    component: () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>
+    ),
+  });
+  const indexRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => null,
+  });
+  const botRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/bot",
+    component: () => null,
+  });
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, botRoute]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  router.subscribe("onResolved", ({ toLocation }) => {
+    navigatedLocation = toLocation.href;
+  });
+  await router.load();
+
+  await using screen = await render(<RouterProvider router={router} />);
+  const botButton = screen.getByRole("button", { name: "StudioBot" });
+  await expect.element(botButton).toBeVisible();
+  await botButton.click();
+  await vi.waitFor(() => expect(navigatedLocation).toBe("/bot?env=remote"));
+});
+
+it("clears both project and environment scopes from the archived empty state without restoring the project scope", async () => {
+  using stack = new DisposableStack();
+  chromeMock.renderFooter = true;
+  stack.defer(() => {
+    chromeMock.renderFooter = false;
+  });
+  const ui = useUiStateStore.getState();
+  stack.defer(() => useUiStateStore.setState(ui, true));
+  const localEnv = EnvironmentId.make("local");
+  const remoteEnv = EnvironmentId.make("remote");
+  const localProject = project("web");
+  const remoteProject = { ...project("api"), environmentId: remoteEnv };
+  const remoteScopeKey = `${remoteEnv}:${remoteProject.workspaceRoot}`;
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [remoteScopeKey],
+    sidebarExcludedEnvironmentIds: [localEnv],
+  });
+  vi.mocked(useArchivedThreadSnapshots).mockReturnValue({
+    snapshots: [],
+    error: null,
+    isLoading: false,
+    refresh: vi.fn(),
+  });
+  vi.mocked(useConnectedEnvironmentIds).mockReturnValue([localEnv, remoteEnv]);
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: localEnv, label: "Laptop" },
+    { environmentId: remoteEnv, label: "Studio" },
+  ]);
+  vi.mocked(useProjects).mockReturnValue([localProject, remoteProject]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    threadShell(localProject.id, 0),
+    { ...threadShell(remoteProject.id, 1), environmentId: remoteEnv },
+  ]);
+  stack.defer(() => {
+    vi.mocked(useArchivedThreadSnapshots).mockRestore();
+    vi.mocked(useConnectedEnvironmentIds).mockRestore();
+    vi.mocked(useEnvironmentIdentities).mockRestore();
+    vi.mocked(useProjects).mockRestore();
+    vi.mocked(useQuietThreadShells).mockRestore();
+  });
+
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  await screen.getByRole("button", { name: "Archived" }).click();
+  await expect.element(screen.getByText("Searching in api")).toBeVisible();
+  await expect.element(screen.getByText("Environment: Studio")).toBeVisible();
+  await screen.getByRole("button", { name: "Show all archived threads" }).click();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
+  expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
+
+  // Also verify clearing when only a project filter is active (no environment exclusion).
+  await act(() => {
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: [remoteScopeKey],
+      sidebarExcludedEnvironmentIds: [],
+    });
+  });
+  await expect.element(screen.getByText("Searching in api")).toBeVisible();
+  await screen.getByRole("button", { name: "Show all archived threads" }).click();
+  expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([]);
+  expect(useUiStateStore.getState().sidebarExcludedEnvironmentIds).toEqual([]);
 });
 
 describe("sidebar render isolation", () => {

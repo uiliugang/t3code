@@ -7,6 +7,7 @@ import {
   SquarePenIcon,
   FolderIcon,
   FolderPlusIcon,
+  ServerIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -41,6 +42,9 @@ export interface SidebarThreadHeaderProps {
   viewOptions?: ReactNode;
   activeProjectScopeLabel?: string | null | undefined;
   onClearProjectScope?: (() => void) | undefined;
+  activeEnvironmentScopeLabel?: string | null | undefined;
+  activeEnvironmentScopeIsPrivacySensitive?: boolean | undefined;
+  onClearEnvironmentScope?: (() => void) | undefined;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -60,6 +64,9 @@ export function SidebarThreadHeader({
   viewOptions,
   activeProjectScopeLabel,
   onClearProjectScope,
+  activeEnvironmentScopeLabel,
+  activeEnvironmentScopeIsPrivacySensitive = false,
+  onClearEnvironmentScope,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -231,7 +238,7 @@ export function SidebarThreadHeader({
         </Menu>
       </div>
       {expanded && activeProjectScopeLabel ? (
-        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground pointer-coarse:min-h-11">
           <FolderIcon className="size-3 shrink-0 text-(--sidebar-icon-color)" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">
             {t("Searching in {projects}", { projects: activeProjectScopeLabel })}
@@ -248,6 +255,38 @@ export function SidebarThreadHeader({
                   aria-label={t("Show all projects")}
                   onClick={() => {
                     onClearProjectScope();
+                    searchInputRef.current?.focus();
+                  }}
+                />
+              }
+              side="bottom"
+            >
+              <XIcon className="size-3" />
+            </SharedTooltipTrigger>
+          ) : null}
+        </div>
+      ) : null}
+      {expanded && activeEnvironmentScopeLabel ? (
+        <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-2xs text-sidebar-muted-foreground pointer-coarse:min-h-11">
+          <ServerIcon className="size-3 shrink-0 text-(--sidebar-icon-color)" aria-hidden="true" />
+          <span
+            data-privacy={activeEnvironmentScopeIsPrivacySensitive ? "project" : undefined}
+            className="min-w-0 flex-1 truncate"
+          >
+            {gt`Environment: ${{ environment: activeEnvironmentScopeLabel }}`}
+          </span>
+          {onClearEnvironmentScope ? (
+            <SharedTooltipTrigger
+              label={gt`Show all environments`}
+              render={
+                <Button
+                  type="button"
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  className="shrink-0"
+                  aria-label={gt`Show all environments`}
+                  onClick={() => {
+                    onClearEnvironmentScope();
                     searchInputRef.current?.focus();
                   }}
                 />

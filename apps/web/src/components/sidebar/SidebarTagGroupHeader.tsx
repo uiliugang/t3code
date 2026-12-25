@@ -109,7 +109,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
     >
       <div
         className={cn(
-          "relative flex h-7 w-full items-center rounded-(--control-radius) transition-colors hover:bg-sidebar-row-hover",
+          "isolate relative flex h-7 w-full items-center rounded-(--control-radius) transition-colors hover:bg-sidebar-row-hover",
           showDropHighlight && "bg-sidebar-row-hover ring-1 ring-inset ring-primary/70",
         )}
       >
@@ -130,7 +130,7 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
                 }
               : undefined
           }
-          className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="relative z-10 flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
             {isTag ? (
@@ -170,33 +170,35 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
               label
             )}
           </span>
-          <span
-            className={cn(
-              "inline-flex shrink-0 items-center gap-1.5 transition-opacity",
-              canCreate &&
-                onNewThread &&
-                "group-hover/tag-group:opacity-0 group-focus-within/tag-group:opacity-0",
-            )}
-          >
-            {pinned ? (
-              <PinIcon
-                aria-label={gt`Pinned tag`}
-                className="size-3 shrink-0 text-sidebar-muted-foreground/70"
-              />
-            ) : null}
-            {dotClass ? (
-              <span
-                data-testid="sidebar-tag-group-dot"
-                data-dot-kind={dot}
-                className={cn("size-2 shrink-0 rounded-full", dotClass)}
-                aria-label={dotLabel ?? undefined}
-              />
-            ) : null}
+          <span className="inline-flex shrink-0 items-center gap-1.5">
             <span
-              data-testid="sidebar-tag-group-count"
-              className="shrink-0 text-2xs font-medium tabular-nums text-sidebar-muted-foreground/80"
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 transition-opacity",
+                canCreate &&
+                  onNewThread &&
+                  "pointer-fine:group-hover/tag-group:opacity-0 pointer-fine:group-focus-within/tag-group:opacity-0",
+              )}
             >
-              {totalCount}
+              {pinned ? (
+                <PinIcon
+                  aria-label={gt`Pinned tag`}
+                  className="size-3 shrink-0 text-sidebar-muted-foreground/70"
+                />
+              ) : null}
+              {dotClass ? (
+                <span
+                  data-testid="sidebar-tag-group-dot"
+                  data-dot-kind={dot}
+                  className={cn("size-2 shrink-0 rounded-full", dotClass)}
+                  aria-label={dotLabel ?? undefined}
+                />
+              ) : null}
+              <span
+                data-testid="sidebar-tag-group-count"
+                className="shrink-0 text-2xs font-medium tabular-nums text-sidebar-muted-foreground/80"
+              >
+                {totalCount}
+              </span>
             </span>
             <ChevronDownIcon
               aria-hidden
@@ -208,7 +210,15 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
           </span>
         </button>
         {canCreate && onNewThread ? (
-          <span className="absolute right-1.5 top-1/2 -translate-y-1/2 opacity-0 transition-opacity group-hover/tag-group:opacity-100 group-focus-within/tag-group:opacity-100">
+          <span
+            className={cn(
+              "shrink-0 transition-opacity",
+              "pointer-fine:pointer-events-none pointer-fine:absolute pointer-fine:end-7 pointer-fine:top-1/2 pointer-fine:z-20 pointer-fine:-translate-y-1/2 pointer-fine:opacity-0",
+              "pointer-fine:group-hover/tag-group:pointer-events-auto pointer-fine:group-hover/tag-group:opacity-100",
+              "pointer-fine:group-focus-within/tag-group:pointer-events-auto pointer-fine:group-focus-within/tag-group:opacity-100",
+              "not-pointer-fine:me-1",
+            )}
+          >
             <Button
               type="button"
               size="icon-micro"

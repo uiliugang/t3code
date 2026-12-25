@@ -11,6 +11,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  useEffect,
+  useId,
   useReducer,
   useRef,
   useState,
@@ -19,6 +21,7 @@ import {
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { shortcutLabelForCommand } from "~/keybindings";
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { usePrivacyModeEnabled } from "~/privacy/privacyMode";
 import { useConnectedEnvironmentIds } from "~/state/environments";
@@ -55,6 +58,20 @@ const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 function identityKey(value: string) {
   return value;
+}
+
+function measureSidebarPopupWidth(trigger: HTMLElement | null): number | null {
+  const sidebar = trigger?.closest<HTMLElement>('[data-slot="sidebar-inner"]');
+  if (!trigger || !sidebar) return null;
+  const sidebarRect = sidebar.getBoundingClientRect();
+  if (sidebarRect.width <= 0) return null;
+  const triggerRect = trigger.getBoundingClientRect();
+  const isRtl = getComputedStyle(sidebar).direction === "rtl";
+  const rawInset = isRtl
+    ? sidebarRect.right - triggerRect.right
+    : triggerRect.left - sidebarRect.left;
+  const inset = Math.max(8, Math.round(rawInset));
+  return Math.min(320, Math.max(184, Math.floor(sidebarRect.width - inset * 2)));
 }
 
 function ProjectScopeRowIcon(props: {
@@ -129,7 +146,18 @@ export function SidebarProjectScopeMenu({
   const [popupMounted, setPopupMounted] = useState(false);
   const [popupWidth, setPopupWidth] = useState<number | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const statusDescriptionId = useId();
   const hasPopupContent = menuState.open || popupMounted;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks sidebar resizes while the scope menu is open via ResizeObserver
+  useEffect(() => {
+    if (!menuState.open) return;
+    const sidebar = triggerRef.current?.closest<HTMLElement>('[data-slot="sidebar-inner"]');
+    if (!sidebar) return;
+    const syncWidth = () => setPopupWidth(measureSidebarPopupWidth(triggerRef.current));
+    syncWidth();
+    return observeResize(sidebar, syncWidth);
+  }, [menuState.open]);
   const baseFilter = ComboboxPrimitive.useFilter();
   const combobox = useVirtualizedCombobox();
   // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
@@ -279,24 +307,29 @@ export function SidebarProjectScopeMenu({
               : gt`${{ online: onlineSelectedCount }}/${{ total: selected.length }} online`;
   const statusIndicator =
     environments.length > 0 ? (
-      <SharedTooltipTrigger
-        label={statusTooltip}
-        render={
-          <span
-            data-environment-status={onlineState}
-            className="inline-flex shrink-0 items-center gap-1"
-          />
-        }
-      >
-        <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", statusDotClassName)} />
-        {statusBadgeText ? (
-          <span
-            className={cn("text-2xs leading-none font-medium tabular-nums", statusTextClassName)}
-          >
-            {statusBadgeText}
-          </span>
-        ) : null}
-      </SharedTooltipTrigger>
+      <>
+        <span id={statusDescriptionId} className="sr-only">
+          {statusTooltip}
+        </span>
+        <SharedTooltipTrigger
+          label={statusTooltip}
+          render={
+            <span
+              data-environment-status={onlineState}
+              className="inline-flex shrink-0 items-center gap-1"
+            />
+          }
+        >
+          <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", statusDotClassName)} />
+          {statusBadgeText ? (
+            <span
+              className={cn("text-2xs leading-none font-medium tabular-nums", statusTextClassName)}
+            >
+              {statusBadgeText}
+            </span>
+          ) : null}
+        </SharedTooltipTrigger>
+      </>
     ) : null;
   return (
     <Combobox
@@ -311,20 +344,7 @@ export function SidebarProjectScopeMenu({
         if (open) {
           suppressNextScopeChangeRef.current = false;
           setPopupMounted(true);
-          const sidebarRect = triggerRef.current
-            ?.closest<HTMLElement>('[data-slot="sidebar-inner"]')
-            ?.getBoundingClientRect();
-          const triggerRect = triggerRef.current?.getBoundingClientRect();
-          if (sidebarRect && sidebarRect.width > 0) {
-            const inset = triggerRect
-              ? Math.max(8, Math.round(triggerRect.left - sidebarRect.left))
-              : 8;
-            setPopupWidth(
-              Math.min(320, Math.max(184, Math.floor(sidebarRect.width - inset * 2 - 2))),
-            );
-          } else {
-            setPopupWidth(null);
-          }
+          setPopupWidth(measureSidebarPopupWidth(triggerRef.current));
         }
         if (!open) combobox.clearHighlight();
         dispatchMenu({ type: "open-changed", open });
@@ -364,6 +384,7 @@ export function SidebarProjectScopeMenu({
                 ? gt`${{ projects: projectAriaLabel }} · ${{ environments: environmentLabel }}`
                 : projectAriaLabel
             }
+            aria-describedby={environments.length > 0 ? statusDescriptionId : undefined}
             icon={
               selectedProject ? (
                 <ProjectFavicon

@@ -68,10 +68,16 @@ function archived(id: string, projectIdForThread = projectId): OrchestrationV2Th
 function Harness({
   query: initialQuery = "",
   projectKeys = null,
+  environmentScopeLabel = null,
+  environmentScopeIsPrivacySensitive = false,
+  onClearEnvironmentScope = vi.fn(),
   onOpenThread = vi.fn(),
 }: {
   readonly query?: string;
   readonly projectKeys?: ReadonlySet<string> | null;
+  readonly environmentScopeLabel?: string | null;
+  readonly environmentScopeIsPrivacySensitive?: boolean;
+  readonly onClearEnvironmentScope?: () => void;
   readonly onOpenThread?: (target: { environmentId: EnvironmentId; threadId: ThreadId }) => void;
 }) {
   const [query, setQuery] = useState(initialQuery);
@@ -81,9 +87,12 @@ function Harness({
     environmentLabelById: new Map([[environmentId, "Local"]]),
     projectKeys,
     scopedProjectNames: projectKeys === null ? "" : "Selected project",
+    environmentScopeLabel,
+    environmentScopeIsPrivacySensitive,
     query,
     onQueryChange: setQuery,
     onClearProjectScope: () => {},
+    onClearEnvironmentScope,
     onExit: () => setOpen(false),
     onOpenThread,
     routeThreadKey: null,
@@ -240,4 +249,28 @@ it("offers a clear action when filters match no archived threads", async () => {
   await expect
     .element(screen.getByRole("button", { name: "Show all archived threads" }))
     .toBeVisible();
+});
+
+it("shows the active environment scope in archived view and clears it from the empty state", async () => {
+  vi.mocked(useEnvironmentScope).mockReturnValue(true);
+  mockSnapshots([]);
+  const onClearEnvironmentScope = vi.fn();
+  await using screen = await render(
+    <Harness
+      environmentScopeLabel="Studio"
+      environmentScopeIsPrivacySensitive
+      onClearEnvironmentScope={onClearEnvironmentScope}
+    />,
+  );
+
+  const envBanner = screen.getByText("Environment: Studio");
+  await expect.element(envBanner).toBeVisible();
+  expect(envBanner.element().getAttribute("data-privacy")).toBe("project");
+  await expect.element(screen.getByText("No archived threads match your filters")).toBeVisible();
+
+  await screen.getByRole("button", { name: "Show all archived threads" }).click();
+  expect(onClearEnvironmentScope).toHaveBeenCalledTimes(1);
+
+  await screen.getByRole("button", { name: "Show all environments" }).click();
+  expect(onClearEnvironmentScope).toHaveBeenCalledTimes(2);
 });
