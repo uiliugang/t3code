@@ -1,4 +1,5 @@
 import "~/index.css";
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { deriveMergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
@@ -13,8 +14,12 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { isClientHostEnvironment } from "../state/clientHostEnvironment";
 import { render } from "../../test/render";
-import { RepositoryScopePicker } from "./RepositoryScopePicker";
+import {
+  RepositoryScopePicker,
+  resolvePickerClientHostEnvironmentId,
+} from "./RepositoryScopePicker";
 
 const ENV_A = EnvironmentId.make("env-a");
 const ENV_B = EnvironmentId.make("env-b");
@@ -269,6 +274,571 @@ describe("RepositoryScopePicker", () => {
       .element(page.getByRole("button", { name: "Start without repository" }))
       .toBeDisabled();
     expect(onConfirm).not.toHaveBeenCalled();
+    void screen;
+  });
+
+  it("defaults to currentEnvironmentId, sorts current environment first in the dropdown, and switches to remote or all environments", async () => {
+    const onConfirm = vi.fn();
+    const reversedLabels = new Map<EnvironmentId, string>([
+      [ENV_B, "GM3Pro"],
+      [ENV_A, "GM5pro"],
+    ]);
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_ONLY_B, REPO_BEIDOU]}
+        environmentLabelsById={reversedLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const envTrigger = page.getByTestId("repository-picker-env-trigger");
+    expect(envTrigger.element().textContent).toContain("GM5pro");
+    expect(envTrigger.element().textContent).toContain("This machine");
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+    await expect.element(page.getByText("only-b")).not.toBeInTheDocument();
+
+    // Open dropdown: current environment is first, followed by remote, then All environments.
+    await userEvent.click(envTrigger);
+    const triggerRect = envTrigger.element().getBoundingClientRect();
+    const popupEl = document.querySelector('[data-slot="select-popup"]');
+    expect(popupEl).not.toBeNull();
+    const popupRect = popupEl!.getBoundingClientRect();
+    expect(Math.abs(popupRect.width - triggerRect.width)).toBeLessThanOrEqual(2);
+    const envOptions = page.getByTestId("repository-picker-env-option").elements();
+    expect(envOptions.map((el) => el.getAttribute("data-environment-id"))).toEqual([
+      ENV_A,
+      ENV_B,
+      "all",
+    ]);
+
+    // Switching to "All environments" puts current-environment repositories above remote-only ones.
+    await userEvent.click(page.getByTestId("repository-picker-env-option").nth(2));
+    const rowsInAll = page.getByTestId("repository-picker-row").elements();
+    expect(rowsInAll.map((el) => el.getAttribute("data-repository-key"))).toEqual([
+      "repo:beidou-fe",
+      "repo:only-b",
+    ]);
+
+    // Switching to the remote environment shows the remote badge and only remote repositories.
+    await userEvent.click(envTrigger);
+    await userEvent.click(page.getByTestId("repository-picker-env-option").nth(1));
+    await expect.element(page.getByTestId("repository-picker-remote-indicator")).toBeVisible();
+    await expect.element(page.getByText("only-b")).toBeVisible();
+    await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
+
+    await userEvent.click(page.getByRole("option", { name: /only-b/ }));
+    await userEvent.click(page.getByRole("button", { name: "Start in only-b" }));
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith({
+      projectRef: { environmentId: ENV_B, projectId: REPO_ONLY_B.id },
+      selectedProjectIds: null,
+      initialScratchTagIds: null,
+    });
+    void screen;
+  });
+
+  it("does not label a remote browser primary environment as This machine, but defaults to a client host", async () => {
+    const remotePrimary = new PrimaryConnectionTarget({
+      environmentId: ENV_A,
+      label: "GM5pro",
+      httpBaseUrl: "https://remote.example",
+      wsBaseUrl: "wss://remote.example/ws",
+    });
+    const loopbackPrimary = new PrimaryConnectionTarget({
+      environmentId: ENV_A,
+      label: "GM5pro",
+      httpBaseUrl: "http://127.0.0.1:3773",
+      wsBaseUrl: "ws://127.0.0.1:3773/ws",
+    });
+
+    const remoteCurrentId = resolvePickerClientHostEnvironmentId({
+      localEnvironmentId: ENV_A,
+      isClientHost: isClientHostEnvironment(ENV_A, null, remotePrimary, false),
+    });
+    expect(remoteCurrentId).toBeNull();
+
+    {
+      await using remoteScreen = await render(
+        <RepositoryScopePicker
+          open
+          onOpenChange={() => {}}
+          initialTagFilter={null}
+          currentEnvironmentId={remoteCurrentId}
+          projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+          environmentLabelsById={ENV_LABELS}
+          tagRegistry={tagRegistry}
+          onConfirm={vi.fn()}
+        />,
+      );
+
+      await expect.element(page.getByText("This machine")).not.toBeInTheDocument();
+      expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+        "All environments",
+      );
+      void remoteScreen;
+    }
+
+    const localCurrentId = resolvePickerClientHostEnvironmentId({
+      localEnvironmentId: ENV_A,
+      isClientHost: isClientHostEnvironment(ENV_A, null, loopbackPrimary, false),
+    });
+    expect(localCurrentId).toBe(ENV_A);
+
+    await using localScreen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={localCurrentId}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    await expect.element(page.getByText("This machine")).toBeVisible();
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM5pro",
+    );
+    void localScreen;
+  });
+
+  it("respects excludedEnvironmentIds for default scope and target while letting users expand intentionally", async () => {
+    const envC = EnvironmentId.make("env-c");
+    const scratchB = makeProject({
+      id: ProjectId.make("scratch-b"),
+      environmentId: ENV_B,
+      title: "No project",
+      workspaceRoot: "/scratch-b",
+      isScratch: true,
+    });
+    const repoOnlyC = makeProject({
+      id: ProjectId.make("proj-only-c"),
+      environmentId: envC,
+      title: "only-c",
+      workspaceRoot: "/work/only-c",
+      canonicalKey: "repo:only-c",
+    });
+    const threeLabels = new Map<EnvironmentId, string>([
+      [ENV_B, "GM3Pro"],
+      [envC, "Studio"],
+      [ENV_A, "GM5pro"],
+    ]);
+    const onConfirm = vi.fn();
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        excludedEnvironmentIds={new Set([ENV_A])}
+        projects={[SCRATCH_A, scratchB, REPO_BEIDOU, REPO_ONLY_B, repoOnlyC]}
+        environmentLabelsById={threeLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    // Local ENV_A is excluded in the sidebar: open on "all" showing ENV_B and ENV_C, targeting ENV_B.
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "All environments",
+    );
+    await expect.element(page.getByText("only-b")).toBeVisible();
+    await expect.element(page.getByText("only-c")).toBeVisible();
+    await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
+    expect(
+      page.getByTestId("repository-picker-target-environment").element().textContent,
+    ).toContain("GM3Pro");
+
+    // Expanding intentionally reveals the excluded environment's repositories and keeps current machine first in the dropdown.
+    await userEvent.click(page.getByRole("button", { name: "Show all environments" }));
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+    await userEvent.click(page.getByTestId("repository-picker-env-trigger"));
+    expect(
+      page
+        .getByTestId("repository-picker-env-option")
+        .elements()
+        .map((el) => el.getAttribute("data-environment-id")),
+    ).toEqual([ENV_A, ENV_B, envC, "all"]);
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(page.getByRole("button", { name: "Start without repository" }));
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith({
+      projectRef: { environmentId: ENV_A, projectId: SCRATCH_A.id },
+      selectedProjectIds: null,
+      initialScratchTagIds: null,
+    });
+    void screen;
+  });
+
+  it("disables confirmation when all environments are excluded (even with a conflicting initialEnvironmentScope or sole env) until expanded", async () => {
+    const onConfirm = vi.fn();
+    {
+      await using screen = await render(
+        <RepositoryScopePicker
+          open
+          onOpenChange={() => {}}
+          initialTagFilter={TAG_A}
+          initialEnvironmentScope={ENV_A}
+          currentEnvironmentId={ENV_A}
+          excludedEnvironmentIds={new Set([ENV_A, ENV_B])}
+          projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+          environmentLabelsById={ENV_LABELS}
+          tagRegistry={tagRegistry}
+          onConfirm={onConfirm}
+        />,
+      );
+
+      const startBtn = page.getByRole("button", { name: "Start in #Beidou (No repo)" });
+      await expect.element(startBtn).toBeDisabled();
+      await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("listbox", { name: "Repositories" }))
+        .not.toBeInTheDocument();
+      expect(onConfirm).not.toHaveBeenCalled();
+
+      // Expanding intentionally enables starting on the restored environment.
+      await userEvent.click(page.getByRole("button", { name: "Show all environments" }).first());
+      await expect.element(startBtn).toBeEnabled();
+      await expect.element(page.getByRole("listbox", { name: "Repositories" })).toBeVisible();
+      await expect.element(page.getByText("beidou-fe")).toBeVisible();
+      await userEvent.click(startBtn);
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith({
+        projectRef: { environmentId: ENV_A, projectId: SCRATCH_A.id },
+        selectedProjectIds: null,
+        initialScratchTagIds: [TAG_A],
+      });
+      void screen;
+    }
+
+    // Sole environment excluded: empty state still offers a recovery action to restore it.
+    const soleConfirm = vi.fn();
+    await using soleScreen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={TAG_A}
+        initialEnvironmentScope={ENV_A}
+        currentEnvironmentId={ENV_A}
+        excludedEnvironmentIds={new Set([ENV_A])}
+        projects={[SCRATCH_A, REPO_BEIDOU]}
+        environmentLabelsById={new Map([[ENV_A, "GM5pro"]])}
+        tagRegistry={tagRegistry}
+        onConfirm={soleConfirm}
+      />,
+    );
+
+    const soleStartBtn = page.getByRole("button", { name: "Start in #Beidou (No repo)" });
+    await expect.element(soleStartBtn).toBeDisabled();
+    await userEvent.click(page.getByRole("button", { name: "Show all environments" }));
+    await expect.element(soleStartBtn).toBeEnabled();
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+    await userEvent.click(soleStartBtn);
+    expect(soleConfirm).toHaveBeenCalledExactlyOnceWith({
+      projectRef: { environmentId: ENV_A, projectId: SCRATCH_A.id },
+      selectedProjectIds: null,
+      initialScratchTagIds: [TAG_A],
+    });
+    void soleScreen;
+  });
+
+  it("masks identifying values in privacy mode across empty states, clones, disabled reasons, and confirm buttons", async () => {
+    const clone1 = makeProject({
+      id: ProjectId.make("dup-1"),
+      environmentId: ENV_A,
+      title: "dup",
+      workspaceRoot: "/work/secret-a/dup",
+      canonicalKey: "repo:dup",
+    });
+    const clone2 = makeProject({
+      id: ProjectId.make("dup-2"),
+      environmentId: ENV_A,
+      title: "dup",
+      workspaceRoot: "/work/secret-b/dup",
+      canonicalKey: "repo:dup",
+    });
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope="all"
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, clone1, clone2, REPO_ONLY_B]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    const dupRow = page.getByRole("option", { name: /secret-a\/dup/ });
+    await expect
+      .element(dupRow.element().querySelector('[data-privacy="project"]') as HTMLElement)
+      .toBeVisible();
+    const disambiguator = Array.from(
+      dupRow.element().querySelectorAll('[data-privacy="project"]'),
+    ).find((el) => el.textContent?.includes("secret-a/dup"));
+    expect(disambiguator).toBeTruthy();
+
+    await userEvent.click(dupRow);
+    await expect
+      .element(page.getByTestId("repository-picker-disabled-reason"))
+      .toHaveAttribute("data-privacy", "project");
+    const confirmBtn = page.getByRole("button", { name: "Start in dup" });
+    expect(confirmBtn.element().querySelector('[data-privacy="project"]')?.textContent).toBe("dup");
+
+    // Empty state on a single environment masks the environment name.
+    await userEvent.click(page.getByTestId("repository-picker-env-trigger"));
+    await userEvent.click(page.getByTestId("repository-picker-env-option").nth(1));
+    await userEvent.fill(page.getByRole("textbox", { name: "Search repositories" }), "nomatch-xyz");
+    const emptyMasked = Array.from(document.querySelectorAll('p [data-privacy="project"]')).find(
+      (el) => el.textContent === "GM3Pro",
+    );
+    expect(emptyMasked).toBeTruthy();
+    void screen;
+  });
+
+  it("preserves in-progress search and selection on late environment or sidebar scope changes and resets on reopen", async () => {
+    const onConfirm = vi.fn();
+    const envC = EnvironmentId.make("env-c");
+    const expandedLabels = new Map<EnvironmentId, string>([
+      [ENV_A, "GM5pro"],
+      [ENV_B, "GM3Pro"],
+      [envC, "Studio"],
+    ]);
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope={ENV_B}
+        currentEnvironmentId={null}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const searchInput = page.getByRole("textbox", { name: "Search repositories" });
+    await userEvent.fill(searchInput, "only-b");
+    await userEvent.click(page.getByRole("option", { name: /only-b/ }));
+
+    // Late discovery sets currentEnvironmentId and transitions sidebar initialEnvironmentScope ENV_B -> null.
+    await screen.rerender(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={expandedLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    await expect.element(searchInput).toHaveValue("only-b");
+    await expect
+      .element(page.getByRole("option", { name: /only-b/ }))
+      .toHaveAttribute("aria-selected", "true");
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM3Pro",
+    );
+
+    // Close and reopen: picker resets cleanly to currentEnvironmentId.
+    await screen.rerender(
+      <RepositoryScopePicker
+        open={false}
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={expandedLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+    await screen.rerender(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={expandedLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Search repositories" }))
+      .toHaveValue("");
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM5pro",
+    );
+    void screen;
+  });
+
+  it("collapses overflowing tag filters to one row with +N expansion and keeps an active overflow tag within visible bounds when collapsed", async () => {
+    const manyTags: TagEntity[] = Array.from({ length: 10 }, (_, index) => ({
+      id: TagId.make(`00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`),
+      name: index === 8 ? "OverflowActiveTag9" : `LongCategoryNameForTestingWrap${index + 1}`,
+      normalizedName:
+        index === 8 ? "overflowactivetag9" : `longcategorynamefortestingwrap${index + 1}`,
+      color: "blue",
+      sortOrder: index,
+      pinnedAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      updatedByEnvironmentId: ENV_A,
+      deletedAt: null,
+      mergedIntoTagId: null,
+    }));
+    const overflowRegistry = deriveMergedTagRegistry([
+      {
+        tags: manyTags,
+        repositoryTags: [
+          {
+            repositoryKey: "repo:beidou-fe",
+            tagId: manyTags[8]!.id,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={overflowRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    await expect
+      .element(page.getByRole("button", { name: "#LongCategoryNameForTestingWrap1" }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "#OverflowActiveTag9" }))
+      .not.toBeInTheDocument();
+    const toggleBtn = page.getByTestId("repository-picker-tags-toggle");
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(toggleBtn.element().textContent).toContain("+6");
+
+    // Expand to pick an overflow tag, then collapse and verify it stays inside the visible single-row strip.
+    await userEvent.click(toggleBtn);
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(page.getByRole("button", { name: "#OverflowActiveTag9" }));
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+
+    await userEvent.click(toggleBtn);
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    const activeTagBtn = page.getByRole("button", { name: "#OverflowActiveTag9" });
+    const allBtn = page.getByRole("button", { name: "All", exact: true });
+    const tagRow = page.getByTestId("repository-picker-tag-filters").element();
+    const scrollStrip = tagRow.firstElementChild as HTMLElement;
+    const stripRect = scrollStrip.getBoundingClientRect();
+    const activeRect = activeTagBtn.element().getBoundingClientRect();
+    const allRect = allBtn.element().getBoundingClientRect();
+    const toggleRect = toggleBtn.element().getBoundingClientRect();
+
+    expect(activeRect.left).toBeGreaterThanOrEqual(stripRect.left - 1);
+    expect(activeRect.right).toBeLessThanOrEqual(stripRect.right + 1);
+    expect(Math.abs(toggleRect.top - allRect.top)).toBeLessThan(8);
+    expect(Math.abs(activeRect.top - allRect.top)).toBeLessThan(8);
+
+    // Expanding and selecting the 4th long tag also promotes it within visible bounds when collapsed.
+    await userEvent.click(toggleBtn);
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(page.getByRole("button", { name: "#LongCategoryNameForTestingWrap4" }));
+    await userEvent.click(toggleBtn);
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    const fourthBtn = page.getByRole("button", { name: "#LongCategoryNameForTestingWrap4" });
+    const fourthStrip = page.getByTestId("repository-picker-tag-filters").element()
+      .firstElementChild as HTMLElement;
+    const fourthStripRect = fourthStrip.getBoundingClientRect();
+    const fourthRect = fourthBtn.element().getBoundingClientRect();
+    expect(fourthRect.left).toBeGreaterThanOrEqual(fourthStripRect.left - 1);
+    expect(fourthRect.right).toBeLessThanOrEqual(fourthStripRect.right + 1);
+    void screen;
+  });
+
+  it("promotes and reveals the active tag when four long tags overflow horizontally without a +N toggle", async () => {
+    const fourLongTags: TagEntity[] = Array.from({ length: 4 }, (_, index) => ({
+      id: TagId.make(`00000000-0000-4000-8001-${String(index + 1).padStart(12, "0")}`),
+      name: `LongCategoryNameFourTag${index + 1}`,
+      normalizedName: `longcategorynamefourtag${index + 1}`,
+      color: "blue",
+      sortOrder: index,
+      pinnedAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      updatedByEnvironmentId: ENV_A,
+      deletedAt: null,
+      mergedIntoTagId: null,
+    }));
+    const fourLongRegistry = deriveMergedTagRegistry([
+      {
+        tags: fourLongTags,
+        repositoryTags: [
+          {
+            repositoryKey: "repo:beidou-fe",
+            tagId: fourLongTags[3]!.id,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={fourLongRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    await expect.element(page.getByTestId("repository-picker-tags-toggle")).not.toBeInTheDocument();
+    const strip = page.getByTestId("repository-picker-tag-filters").element()
+      .firstElementChild as HTMLElement;
+    strip.scrollLeft = strip.scrollWidth;
+    await userEvent.click(page.getByRole("button", { name: "#LongCategoryNameFourTag4" }));
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+
+    expect(strip.scrollLeft).toBe(0);
+    const activeRect = page
+      .getByRole("button", { name: "#LongCategoryNameFourTag4" })
+      .element()
+      .getBoundingClientRect();
+    const stripRect = strip.getBoundingClientRect();
+    expect(activeRect.left).toBeGreaterThanOrEqual(stripRect.left - 1);
+    expect(activeRect.right).toBeLessThanOrEqual(stripRect.right + 1);
     void screen;
   });
 });

@@ -707,6 +707,56 @@ describe("RepositoryScopePickerSheet", () => {
       }),
     );
   });
+
+  it("resolves shared repository targets by ordered environment preference rather than alphabetical label", async () => {
+    const zuluEnv = EnvironmentId.make("env-zulu");
+    const alphaEnv = EnvironmentId.make("env-alpha");
+    const sharedOnZulu: EnvironmentProject = {
+      ...repoB,
+      id: ProjectId.make("proj-shared-zulu"),
+      environmentId: zuluEnv,
+    };
+    const sharedOnAlpha: EnvironmentProject = {
+      ...repoB,
+      id: ProjectId.make("proj-shared-alpha"),
+      environmentId: alphaEnv,
+    };
+    const onResolved = vi.fn();
+
+    using screen = render(
+      <RepositoryScopePickerSheet
+        projects={[sharedOnAlpha, sharedOnZulu]}
+        tagRegistry={harness.tagRegistry!}
+        environments={[
+          { environmentId: zuluEnv, label: "Zulu", connected: true, machineKind: "laptop" },
+          { environmentId: alphaEnv, label: "Alpha", connected: true, machineKind: "server" },
+        ]}
+        initialTagFilter={null}
+        onClose={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    const repoCheckbox = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="beidou-api"]',
+    )!;
+    act(() => repoCheckbox.click());
+
+    const confirmBtn = Array.from(screen.container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Continue with 1 repository"),
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    expect(onResolved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "single-repo",
+        environmentId: zuluEnv,
+        project: sharedOnZulu,
+      }),
+    );
+  });
 });
 
 describe("ScratchThreadTagSheet", () => {

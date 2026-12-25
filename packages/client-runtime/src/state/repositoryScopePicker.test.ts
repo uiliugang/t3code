@@ -14,6 +14,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   derivePickerRepositories,
   isMultiRootProject,
+  orderPickerEnvironments,
+  resolveInitialPickerEnvironmentScope,
   resolveNewThreadTagIntent,
   resolveProjectRepositoryKeys,
   type PickerProject,
@@ -338,6 +340,79 @@ describe("derivePickerRepositories", () => {
       "github.com/org/only-gm3",
       "github.com/org/only-gm5",
     ]);
+  });
+
+  it("prioritizes the preferred environment in entry ordering, environment badge order, and initial scope", () => {
+    const remoteAlpha = makeProject({
+      env: envGM3,
+      id: "remote-a",
+      title: "aaa-remote",
+      root: "/gm3/aaa-remote",
+    });
+    const sharedZeta = makeProject({
+      env: envGM3,
+      id: "shared-3",
+      title: "shared",
+      root: "/gm3/shared",
+    });
+    const sharedLocal = makeProject({
+      env: envGM5,
+      id: "shared-5",
+      title: "shared",
+      root: "/gm5/shared",
+    });
+    const localZeta = makeProject({
+      env: envGM5,
+      id: "local-z",
+      title: "zzz-local",
+      root: "/gm5/zzz-local",
+    });
+
+    const entries = derivePickerRepositories({
+      projects: [remoteAlpha, sharedZeta, sharedLocal, localZeta],
+      tagRegistry: registry,
+      environmentLabelsById: envLabels,
+      environmentScope: "all",
+      preferredEnvironmentId: envGM5,
+      showAllRepositories: true,
+    });
+
+    expect(entries.map((entry) => entry.displayName)).toEqual([
+      "shared",
+      "zzz-local",
+      "aaa-remote",
+    ]);
+    expect(entries[0]?.availableEnvironmentIds).toEqual([envGM5, envGM3]);
+
+    const envThird = EnvironmentId.make("gm4");
+    expect(
+      orderPickerEnvironments(
+        [{ environmentId: envGM3 }, { environmentId: envThird }, { environmentId: envGM5 }],
+        envGM5,
+      ).map((env) => env.environmentId),
+    ).toEqual([envGM5, envGM3, envThird]);
+
+    expect(
+      resolveInitialPickerEnvironmentScope({
+        explicitScope: undefined,
+        preferredEnvironmentId: envGM5,
+        availableEnvironmentIds: [envGM3, envGM5],
+      }),
+    ).toBe(envGM5);
+    expect(
+      resolveInitialPickerEnvironmentScope({
+        explicitScope: envGM3,
+        preferredEnvironmentId: envGM5,
+        availableEnvironmentIds: [envGM3, envGM5],
+      }),
+    ).toBe(envGM3);
+    expect(
+      resolveInitialPickerEnvironmentScope({
+        explicitScope: undefined,
+        preferredEnvironmentId: null,
+        availableEnvironmentIds: [envGM3, envGM5],
+      }),
+    ).toBe("all");
   });
 });
 
