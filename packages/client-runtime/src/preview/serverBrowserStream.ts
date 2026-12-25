@@ -2,6 +2,7 @@
 import {
   type DeviceHubAccess,
   type DeviceMediaSocket,
+  isDeviceHubAccessExpired,
   openDeviceMediaSocket,
   withDeviceHubQuery,
 } from "../device/hubAccess.ts";
@@ -310,6 +311,11 @@ export function createPreviewStreamClient(
 
   const connect = () => {
     if (stopped) return;
+    if (isDeviceHubAccessExpired(target.access)) {
+      stopped = true;
+      events.onUnauthorized();
+      return;
+    }
     const connectedPaused = paused;
     frameCapSupported = false;
     const ws = openDeviceMediaSocket(target.access, streamUrl());
@@ -484,7 +490,12 @@ export function createPreviewStreamClient(
         return;
       }
       // Rejected upgrades surface as 1006 before open for both cookies and tickets.
-      if (event.code === 1008 || event.code === 4401 || (!opened && event.code === 1006)) {
+      if (
+        event.code === 1008 ||
+        event.code === 4401 ||
+        (!opened && event.code === 1006) ||
+        isDeviceHubAccessExpired(target.access)
+      ) {
         stopped = true;
         events.onUnauthorized();
         return;

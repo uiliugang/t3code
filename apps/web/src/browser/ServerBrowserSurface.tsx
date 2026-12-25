@@ -617,6 +617,7 @@ export function ServerBrowserSurface(props: {
         onConnectedChange: (connected) => {
           connectedRef.current = connected;
           if (connected) {
+            unauthorizedRef.current = 0;
             syncNoFrameTimer(getDocumentHidden());
             return;
           }

@@ -682,6 +682,7 @@ describe("Noise-bridged device hub and preview tunnel auth", () => {
           hubBasePath: "/api/device-hub",
         }).pipe(Effect.provideService(HttpClient.HttpClient, unusedBaseHttp));
         expect(directAccess.query).toEqual({});
+        expect(directAccess.expiresAt).toBeUndefined();
         expect(mediaTicketCalls).toEqual([]);
 
         const bridgedTarget = new BridgedConnectionTarget({
@@ -713,6 +714,7 @@ describe("Noise-bridged device hub and preview tunnel auth", () => {
         }).pipe(Effect.provideService(HttpClient.HttpClient, unusedBaseHttp));
         expect(bridgedBrowserAccess.httpBase).toBe("https://noise.invalid/api/device-hub");
         expect(bridgedBrowserAccess.query).toEqual({ wsTicket: "media-ticket-b" });
+        expect(bridgedBrowserAccess.expiresAt).toBe(Date.parse("2099-01-01T00:05:00.000Z"));
 
         const bridgeOrigin = "http://127.0.0.1:4567/bridge-uuid/api/ssh-bridge/bridge_1234";
         const bridgedLoopbackNoise: PreparedConnection = {
@@ -743,6 +745,7 @@ describe("Noise-bridged device hub and preview tunnel auth", () => {
         }).pipe(Effect.provideService(HttpClient.HttpClient, unusedBaseHttp));
         expect(bridgedLoopbackAccess.httpBase).toBe(`${bridgeOrigin}/api/preview-stream`);
         expect(bridgedLoopbackAccess.query).toEqual({ wsTicket: "media-ticket-b" });
+        expect(bridgedLoopbackAccess.expiresAt).toBe(Date.parse("2099-01-01T00:05:00.000Z"));
         expect(mediaTicketCalls).toEqual([
           {
             url: "https://noise.invalid/api/ssh-bridge/bridge_1234/api/auth/websocket-ticket/media",
