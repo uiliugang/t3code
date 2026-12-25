@@ -5,12 +5,20 @@ import { readLocalStorageValue, useLocalStorage } from "../../hooks/useLocalStor
 export const SIDEBAR_PREFERENCES_KEY = "t3code:sidebar:preferences";
 const SidebarPreferences = Schema.Struct({
   shortcuts: ForwardCompatibleArray(
-    Schema.Literals(["settings", "bot", "pullRequests", "requirements", "usage", "archived"]),
+    Schema.Literals([
+      "settings",
+      "skills",
+      "bot",
+      "pullRequests",
+      "requirements",
+      "usage",
+      "archived",
+    ]),
   ),
   environmentId: Schema.optionalKey(EnvironmentId),
 });
 const DEFAULT_PREFERENCES: typeof SidebarPreferences.Type = {
-  shortcuts: ["settings", "bot", "pullRequests", "requirements", "usage", "archived"],
+  shortcuts: ["settings", "skills", "bot", "pullRequests", "requirements", "usage", "archived"],
 };
 
 const DEFAULT_SIDEBAR_SHORTCUT_SLOT_PX = 32;

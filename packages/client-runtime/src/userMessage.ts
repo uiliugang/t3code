@@ -37,6 +37,57 @@ export const IDLE_COMPACTION_TITLES = {
 
 const LEGACY_AUTOMATION_PREFIX = /^\[Triggered by schedule task: [^\r\n]+\]\r?\n\r?\n/;
 const LEGACY_AUTOMATION_MESSAGE_ID = /^scheduled-task-message:(.+):\d+:(?:scheduled|manual)$/;
+const INVOKED_SKILL_BLOCK_PATTERN =
+  /([ \t]*)<t3_invoked_skill\b([^>]*)>[\s\S]*?<\/t3_invoked_skill>([ \t]*)/gi;
+const INVOKED_SKILL_NAME_ATTR_PATTERN = /\bname\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+
+function unescapeXmlAttribute(value: string): string {
+  return value
+    .replaceAll("&quot;", '"')
+    .replaceAll("&apos;", "'")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+}
+
+function startsWithSkillInvocation(text: string, skillName: string): boolean {
+  const trimmed = text.trimStart();
+  if (trimmed.length === 0) return false;
+  const trigger = trimmed[0];
+  if (trigger !== "/" && trigger !== "$") return false;
+  const afterTrigger = trimmed.slice(1);
+  if (!afterTrigger.toLowerCase().startsWith(skillName.toLowerCase())) return false;
+  const boundary = afterTrigger[skillName.length];
+  return boundary === undefined || /\s/.test(boundary);
+}
+
+export function stripInvokedSkillWrappers(text: string): string {
+  if (!/<t3_invoked_skill\b/i.test(text)) return text;
+  let firstSkillName: string | null = null;
+  let matchedAny = false;
+  const stripped = text.replace(
+    INVOKED_SKILL_BLOCK_PATTERN,
+    (_match, leadingSpaces: string, rawAttrs: string, trailingSpaces: string) => {
+      matchedAny = true;
+      if (firstSkillName === null) {
+        const nameMatch = INVOKED_SKILL_NAME_ATTR_PATTERN.exec(rawAttrs);
+        const rawName = nameMatch?.[1] ?? nameMatch?.[2];
+        if (rawName !== undefined) {
+          const decoded = unescapeXmlAttribute(rawName).trim();
+          if (decoded.length > 0) {
+            firstSkillName = decoded;
+          }
+        }
+      }
+      return leadingSpaces.length > 0 && trailingSpaces.length > 0 ? " " : "";
+    },
+  );
+  if (!matchedAny) return text;
+  const remaining = stripped.replace(/\r?\n(?:[ \t]*\r?\n){2,}/g, "\n\n").trim();
+  if (firstSkillName === null) return remaining;
+  if (startsWithSkillInvocation(remaining, firstSkillName)) return remaining;
+  return remaining.length > 0 ? `/${firstSkillName} ${remaining}` : `/${firstSkillName}`;
+}
 
 export function fileQuotePreview(record: ReviewCommentContextRecord) {
   // A selection within an excerpt can have a zero-based index relative to that excerpt.
@@ -130,7 +181,7 @@ export function resolveUserMessagePresentation(message: {
   const guest = message.context?.guest;
   if (guest !== undefined) {
     return {
-      text: guest.text,
+      text: stripInvokedSkillWrappers(guest.text),
       attribution: "guest",
       scheduledTaskId: undefined,
       guestName: guest.name,
@@ -138,7 +189,7 @@ export function resolveUserMessagePresentation(message: {
   }
   if (message.scheduledTaskId !== undefined) {
     return {
-      text: message.text,
+      text: stripInvokedSkillWrappers(message.text),
       attribution: "automation",
       scheduledTaskId: message.scheduledTaskId,
     };
@@ -149,14 +200,16 @@ export function resolveUserMessagePresentation(message: {
     : undefined;
   if (legacyPrefix !== null && (legacyTaskId !== undefined || message.createdBy === "agent")) {
     return {
-      text: message.text.slice(legacyPrefix[0].length),
+      text: stripInvokedSkillWrappers(message.text.slice(legacyPrefix[0].length)),
       attribution: "automation",
       scheduledTaskId: legacyTaskId === undefined ? undefined : ScheduledTaskId.make(legacyTaskId),
     };
   }
   return {
     // The agent needs words to start a turn; people sent only the attachments.
-    text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text,
+    text: isAttachmentOnlyBootstrapPrompt(message.text)
+      ? ""
+      : stripInvokedSkillWrappers(message.text),
     attribution:
       message.createdBy !== "agent"
         ? null

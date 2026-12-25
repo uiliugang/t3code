@@ -21,6 +21,7 @@ import {
 } from "@dnd-kit/sortable";
 import {
   ArchiveIcon,
+  BookOpenIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
   ClipboardListIcon,
@@ -52,7 +53,9 @@ import { BOT_ICON_COMPONENTS } from "../bot/BotPetIcon";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import type { MergedSkillsRegistry } from "@t3tools/client-runtime/state/skills";
 import { issueEnvironment } from "../../state/issues";
+import { useMergedSkillsRegistry } from "../../state/skills";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarShortcut, type SidebarShortcutIndicator } from "./SidebarShortcut";
 import { computeVisibleSidebarShortcutCount, useSidebarPreferences } from "./sidebarPreferences";
@@ -200,6 +203,7 @@ export function SidebarBrandWidthProbe({
 
 type SidebarShortcutId =
   | "settings"
+  | "skills"
   | "bot"
   | "pullRequests"
   | "requirements"
@@ -221,11 +225,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   onToggleArchived,
   preferredEnvironmentId,
   visibleEnvironmentIds,
+  mergedSkillsRegistry,
 }: {
   archivedActive?: boolean;
   onToggleArchived?: (() => void) | undefined;
   preferredEnvironmentId?: EnvironmentId | null | undefined;
   visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
+  mergedSkillsRegistry?: MergedSkillsRegistry | undefined;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -253,6 +259,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
+  const liveMergedSkills = useMergedSkillsRegistry();
+  const mergedSkills = mergedSkillsRegistry ?? liveMergedSkills;
   const pullRequestsSupported = usePullRequestsSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
@@ -315,6 +323,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
     closeMobileSidebar();
     void navigate({ to: "/settings" });
   };
+  const handleSkillsClick = () => {
+    closeMobileSidebar();
+    void navigate({ to: "/skills" });
+  };
 
   const handleUsageClick = () => {
     if (isMobile) {
@@ -326,6 +338,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const BotShortcutIcon = BOT_ICON_COMPONENTS[botTarget?.settings.botIcon ?? DEFAULT_BOT_ICON];
   const botShortcutIndicator: SidebarShortcutIndicator | undefined =
     botIndicator === "attention" ? "warning" : botIndicator === "working" ? "primary" : undefined;
+  const skillsShortcutIndicator: SidebarShortcutIndicator | undefined =
+    mergedSkills.conflictCount > 0 || mergedSkills.failedCount > 0 ? "warning" : undefined;
   const shortcuts: SidebarShortcutItem[] = [
     {
       id: "settings",
@@ -334,6 +348,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       current: pathname.startsWith("/settings"),
       indicator: hasMcpFailures ? "warning" : undefined,
       onClick: handleSettingsClick,
+    },
+    {
+      id: "skills",
+      icon: <BookOpenIcon />,
+      label: gt`Skills`,
+      current: pathname === "/skills" || pathname.startsWith("/skills/"),
+      indicator: skillsShortcutIndicator,
+      onClick: handleSkillsClick,
     },
   ];
   if (
@@ -626,12 +648,14 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
   isElectron,
   preferredEnvironmentId,
   visibleEnvironmentIds,
+  mergedSkillsRegistry,
 }: {
   archivedActive?: boolean;
   onToggleArchived?: (() => void) | undefined;
   isElectron?: boolean;
   preferredEnvironmentId?: EnvironmentId | null | undefined;
   visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
+  mergedSkillsRegistry?: MergedSkillsRegistry | undefined;
 }) {
   return (
     <SidebarFooter className="@container">
@@ -652,6 +676,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
           onToggleArchived={onToggleArchived}
           preferredEnvironmentId={preferredEnvironmentId}
           visibleEnvironmentIds={visibleEnvironmentIds}
+          mergedSkillsRegistry={mergedSkillsRegistry}
         />
       </div>
     </SidebarFooter>

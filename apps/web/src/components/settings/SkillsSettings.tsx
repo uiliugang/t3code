@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
+import { Link } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import {
   AuthOrchestrationOperateScope,
@@ -44,6 +45,7 @@ import {
 import {
   ArrowDownToLineIcon,
   BanIcon,
+  BookOpenIcon,
   ChevronDownIcon,
   ChevronUpIcon,
   CircleAlertIcon,
@@ -61,6 +63,7 @@ import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettin
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { skillAtoms, useSkillActions } from "../../state/skills";
 import { useEnvironmentScope } from "../../state/session";
 import { shellEnvironment } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -99,12 +102,12 @@ import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuSeparator } from "../ui/men
 
 type Mutate = (input: SkillMutation) => Promise<boolean>;
 type Inspect = (input: SkillInspect) => Promise<SkillInspection | null>;
-interface SkillFileManager {
+export type SkillFileManager = {
   readonly label: string;
   readonly revealLabel: string;
   readonly canReveal: boolean;
   readonly open: (targetPath: string, options?: { readonly reveal?: boolean }) => Promise<void>;
-}
+};
 const SKILLS_COMMAND_EXAMPLE = "npx skills@1.7.4";
 
 function joinSkillPath(directory: string, entryName: string): string {
@@ -353,7 +356,7 @@ export function Targets({
     </div>
   );
 }
-type InstallDraft = Extract<SkillAction, { type: "install" }>;
+export type InstallDraft = Extract<SkillAction, { type: "install" }>;
 
 export function InstallDialog({
   data,
@@ -822,8 +825,8 @@ function OriginDialog({
     </Dialog>
   );
 }
-type AdoptionPreview = { skill: DiscoveredSkill; preview: SkillInspection };
-function AdoptDialog({
+export type AdoptionPreview = { skill: DiscoveredSkill; preview: SkillInspection };
+export function AdoptDialog({
   items,
   data,
   mutate,
@@ -1971,7 +1974,7 @@ export function SkillRow({
     </article>
   );
 }
-function SourceEditor({
+export function SourceEditor({
   source,
   mutate,
   disabled,
@@ -2140,7 +2143,7 @@ function SourceEditor({
   );
 }
 
-function TargetEditor({ mutate, disabled }: { mutate: Mutate; disabled: boolean }) {
+export function TargetEditor({ mutate, disabled }: { mutate: Mutate; disabled: boolean }) {
   const t = useUiTranslation();
   const [label, setLabel] = useState("");
   const [directory, setDirectory] = useState("");
@@ -2297,7 +2300,7 @@ export function AddSource({
   );
 }
 
-function OperationHistory({
+export function OperationHistory({
   data,
   mutate,
   canManage,
@@ -3408,6 +3411,221 @@ function EnvironmentSkills({
     </div>
   );
 }
+function SyncedEnvironmentSkillsSettings({
+  environmentId,
+  connected,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly connected: boolean;
+}) {
+  const t = useUiTranslation();
+  const gt = useGT();
+  const tabsId = useId();
+  const [tab, setTab] = useState<"sources" | "targets">("sources");
+  const [savingBridgeOptIn, setSavingBridgeOptIn] = useState(false);
+
+  const query = useEnvironmentQuery(serverEnvironment.skills({ environmentId, input: {} }));
+  const envSettings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const permitted = useAtomValue(serverEnvironment.mutateSkills.permissionAtom(environmentId));
+  const canSetBridgeOptIn = useAtomValue(skillAtoms.setBridgeOptIn.permissionAtom(environmentId));
+  const command = useAtomCommand(serverEnvironment.mutateSkills);
+  const skillActions = useSkillActions();
+  const meituanEnabled = useEnvironmentSettings(
+    environmentId,
+    (settings) => settings.meituanIntegrationEnabled,
+  );
+
+  const canManage = permitted && connected;
+  const bridgeOptIn = envSettings?.skillSyncBridgeOptIn === true;
+  const mutate: Mutate = async (input) =>
+    (await command({ environmentId, input }))._tag === "Success";
+
+  const data = query.data
+    ? {
+        ...query.data,
+        sources: query.data.sources.map((source) =>
+          source.kind === "mtskills" && !meituanEnabled ? { ...source, enabled: false } : source,
+        ),
+      }
+    : null;
+  const visibleSources =
+    data?.sources.filter((source) => source.kind !== "mtskills" || source.enabled) ?? [];
+  const skillsEnabled = visibleSources.some((source) => source.kind === "mtskills");
+
+  const handleBridgeOptInChange = async (checked: boolean) => {
+    if (!canSetBridgeOptIn || !connected || savingBridgeOptIn) return;
+    setSavingBridgeOptIn(true);
+    const result = await skillActions.setBridgeOptIn({
+      environmentId,
+      input: { skillSyncBridgeOptIn: checked },
+    });
+    setSavingBridgeOptIn(false);
+    if (result._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not update sync participation`,
+      });
+    }
+  };
+
+  return (
+    <div className="min-w-0 space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+        <div className="min-w-0 space-y-1">
+          <h3 className="text-sm font-medium text-foreground">{gt`Skills workbench`}</h3>
+          <p className="text-xs text-muted-foreground">
+            {gt`Manage cross-environment sync, propagation policies, tag scopes, conflicts, and CLI exports in the dedicated workbench.`}
+          </p>
+        </div>
+        <Button size="sm" variant="default" render={<Link to="/skills" />}>
+          <BookOpenIcon />
+          {gt`Open Skills workbench`}
+        </Button>
+      </div>
+
+      <div className="flex items-center justify-between gap-4 border-b border-border pb-4">
+        <div className="min-w-0 space-y-1">
+          <h3 className="text-sm font-medium text-foreground">
+            {gt`Participate in cross-environment skill sync`}
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            {gt`Allow client-bridge synchronization to include this environment in trusted-all skills when not directly peered.`}
+          </p>
+        </div>
+        <Switch
+          aria-label={gt`Participate in cross-environment skill sync`}
+          checked={bridgeOptIn}
+          disabled={!canSetBridgeOptIn || !connected || savingBridgeOptIn}
+          onCheckedChange={(checked) => void handleBridgeOptInChange(checked)}
+        />
+      </div>
+
+      {!data ? (
+        <p role={query.error ? "alert" : "status"} className="text-sm text-muted-foreground">
+          {t(
+            !connected
+              ? "Environment disconnected"
+              : query.error
+                ? "Skills could not be loaded. Reconnect the environment and retry."
+                : "Loading skills...",
+          )}
+        </p>
+      ) : (
+        <div className="space-y-4">
+          <div
+            role="tablist"
+            aria-label={gt`Local skill host operations`}
+            className="flex shrink-0 gap-4 border-b border-border"
+          >
+            {(["sources", "targets"] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                role="tab"
+                id={`${tabsId}-${item}`}
+                aria-controls={`${tabsId}-${item}-panel`}
+                aria-selected={tab === item}
+                onClick={() => setTab(item)}
+                className={
+                  tab === item
+                    ? "cursor-pointer border-b-2 border-primary py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring"
+                    : "cursor-pointer border-b-2 border-transparent py-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                }
+              >
+                {t(item === "sources" ? "Installation sources" : "Usage locations")}
+              </button>
+            ))}
+          </div>
+
+          {tab === "sources" ? (
+            <div
+              role="tabpanel"
+              id={`${tabsId}-sources-panel`}
+              aria-labelledby={`${tabsId}-sources`}
+            >
+              {visibleSources.map((source) => (
+                <SourceEditor
+                  key={`${source.id}:${source.enabled}:${source.label}:${source.executable}:${source.registry}`}
+                  source={source}
+                  mutate={mutate}
+                  disabled={!canManage}
+                />
+              ))}
+              <details className="py-4">
+                <summary className="cursor-pointer text-sm font-medium">{t("Add source")}</summary>
+                <AddSource mutate={mutate} disabled={!canManage} meituanEnabled={skillsEnabled} />
+              </details>
+            </div>
+          ) : (
+            <div
+              role="tabpanel"
+              id={`${tabsId}-targets-panel`}
+              aria-labelledby={`${tabsId}-targets`}
+            >
+              {skillTargetGroups(data.targets).map((group) => {
+                const name = group.targets
+                  .map((target) =>
+                    target.id === "directory:shared" ? t("Shared skills") : target.label,
+                  )
+                  .join(" · ");
+                return (
+                  <div key={group.directory} className="space-y-1.5 border-b border-border py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <h4 className="text-sm font-medium">{name}</h4>
+                        {!group.enabled && (
+                          <Badge variant="secondary">
+                            <BanIcon />
+                            {t("Disabled")}
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {!group.shared && !group.hasSkills && (
+                          <Action
+                            label={t("Remove location {name}", { name })}
+                            disabled={!canManage}
+                            onClick={() =>
+                              void mutate({ type: "target.remove", targetId: group.targets[0]!.id })
+                            }
+                          >
+                            <Trash2Icon />
+                          </Action>
+                        )}
+                        <Switch
+                          aria-label={t("Enable location {name}", { name })}
+                          checked={group.enabled}
+                          disabled={!canManage}
+                          onCheckedChange={(enabled) =>
+                            void mutate({
+                              type: "target.configure",
+                              targetId: group.targets[0]!.id,
+                              enabled,
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                    <p className="font-mono text-xs text-muted-foreground wrap-anywhere">
+                      {group.directory}
+                    </p>
+                  </div>
+                );
+              })}
+              <details className="py-4">
+                <summary className="cursor-pointer text-sm font-medium">
+                  {t("Add usage location")}
+                </summary>
+                <TargetEditor mutate={mutate} disabled={!canManage} />
+              </details>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SkillsSettings() {
   const t = useUiTranslation();
   const { search } = useSettingsScope();
@@ -3422,19 +3640,30 @@ export function SkillsSettings() {
           <p className="text-sm text-muted-foreground">{t("No environment selected")}</p>
         </SettingsSection>
       )}
-      {environments.map((environment) => (
-        <SettingsSection
-          key={environment.environmentId}
-          title={environment.label}
-          hideTitle={environments.length === 1}
-          variant="plain"
-        >
-          <EnvironmentSkills
-            environmentId={environment.environmentId}
-            connected={environment.connection.phase === "connected"}
-          />
-        </SettingsSection>
-      ))}
+      {environments.map((environment) => {
+        const supportsSkillSync =
+          environment.serverConfig?.environment.capabilities.skillSync === true;
+        return (
+          <SettingsSection
+            key={environment.environmentId}
+            title={environment.label}
+            hideTitle={environments.length === 1}
+            variant="plain"
+          >
+            {supportsSkillSync ? (
+              <SyncedEnvironmentSkillsSettings
+                environmentId={environment.environmentId}
+                connected={environment.connection.phase === "connected"}
+              />
+            ) : (
+              <EnvironmentSkills
+                environmentId={environment.environmentId}
+                connected={environment.connection.phase === "connected"}
+              />
+            )}
+          </SettingsSection>
+        );
+      })}
     </SettingsPageContainer>
   );
 }

@@ -90,4 +90,79 @@ describe("resolveUserMessagePresentation", () => {
       }),
     ).toEqual({ text: "Why?", attribution: "guest", scheduledTaskId: undefined, guestName: "Sam" });
   });
+
+  it("strips leading <t3_invoked_skill> wrappers and restores /<name> when absent", () => {
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: '<t3_invoked_skill name="deploy-prod" dir="/state/skills/versions/sk-1/d1" local_execution_available="true">\n# Deploy Prod\nAlways verify staging.\n</t3_invoked_skill>\n\nus-east-1',
+      }),
+    ).toEqual({
+      text: "/deploy-prod us-east-1",
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: '<t3_invoked_skill name="deploy-prod" dir="" local_execution_available="false">\nRun checklist.\n</t3_invoked_skill>',
+      }),
+    ).toEqual({
+      text: "/deploy-prod",
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+  });
+
+  it("strips <t3_invoked_skill> wrappers without duplicating existing /<name> or $<name> prefixes", () => {
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: '<t3_invoked_skill name="deploy-prod" dir="" local_execution_available="true">\nBody\n</t3_invoked_skill>\n\n/deploy-prod canary',
+      }),
+    ).toEqual({
+      text: "/deploy-prod canary",
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: '$deploy-prod canary\n\n<t3_invoked_skill name="deploy-prod" dir="" local_execution_available="true">\nBody\n</t3_invoked_skill>',
+      }),
+    ).toEqual({
+      text: "$deploy-prod canary",
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+  });
+
+  it("strips inline <t3_invoked_skill> wrappers and unescapes XML attribute entities", () => {
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: 'Please check <t3_invoked_skill name="ops&amp;deploy" dir="/tmp" local_execution_available="true">\nSteps\n</t3_invoked_skill> staging',
+      }),
+    ).toEqual({
+      text: "/ops&deploy Please check staging",
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+  });
+
+  it("leaves assistant messages untouched", () => {
+    const raw = '<t3_invoked_skill name="demo">example</t3_invoked_skill>';
+    expect(resolveUserMessagePresentation({ role: "assistant", text: raw })).toEqual({
+      text: raw,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+  });
 });
