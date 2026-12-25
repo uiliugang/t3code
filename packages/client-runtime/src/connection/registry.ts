@@ -434,6 +434,43 @@ export const make = Effect.gen(function* () {
     yield* Scope.close(lease.scope, Exit.void);
   });
 
+  const bridgeHostStatus = (
+    viaEnvironmentId: EnvironmentId,
+  ): Effect.Effect<EnvironmentSupervisor.BridgeHostAvailability> =>
+    SubscriptionRef.get(serviceScopes).pipe(
+      Effect.flatMap((scopes) => {
+        const lease = scopes.get(viaEnvironmentId);
+        if (lease === undefined) {
+          return SubscriptionRef.get(entries).pipe(
+            Effect.map((current) => {
+              const targetEntry = current.get(viaEnvironmentId);
+              return targetEntry !== undefined &&
+                targetEntry.enabled &&
+                targetEntry.unsupportedReason === undefined
+                ? ("connecting" as const)
+                : ("unavailable" as const);
+            }),
+          );
+        }
+        return Effect.all([
+          SubscriptionRef.get(lease.supervisor.prepared),
+          SubscriptionRef.get(lease.supervisor.session),
+          SubscriptionRef.get(lease.supervisor.state),
+        ]).pipe(
+          Effect.map(([prepared, session, state]) => {
+            if (Option.isSome(prepared) && Option.isSome(session)) return "live" as const;
+            if (
+              state.phase === "connecting" ||
+              (state.phase === "backoff" && state.desired && state.attempt <= 2)
+            ) {
+              return "connecting" as const;
+            }
+            return "unavailable" as const;
+          }),
+        );
+      }),
+    );
+
   const createServiceScope = Effect.fn("EnvironmentRegistry.createServiceScope")(
     (entry: ConnectionCatalogEntry) =>
       Effect.uninterruptible(
@@ -446,6 +483,7 @@ export const make = Effect.gen(function* () {
             initiallyDesired: entry.enabled && entry.unsupportedReason === undefined,
             learnRoutes: (input) => learnRoutes({ environmentId, ...input }),
             followLabel: (label) => followServerLabel(environmentId, label),
+            bridgeHostStatus,
           }).pipe(
             Effect.provideService(Connectivity.Connectivity, connectivity),
             Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
