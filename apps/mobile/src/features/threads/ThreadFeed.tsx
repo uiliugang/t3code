@@ -5,7 +5,6 @@ import {
 } from "@t3tools/client-runtime/secret-request";
 import { Atom } from "effect/reactivity";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
-import { WorkItemMessageAction } from "../work-items/WorkItemMessageAction";
 import { mobileResponseContext } from "../../lib/assistantCitations";
 import { requestThreadMessageJump } from "./threadMessageJump";
 import { useUiTranslation } from "../../lib/useUiTranslation";
@@ -2975,16 +2974,6 @@ function renderFeedEntry(
                   <SymbolView name="pencil" size={14} tintColor={iconSubtleColor} />
                 </Pressable>
               ) : null}
-              {!entry.pendingMessage || entry.acknowledged ? (
-                <WorkItemMessageAction
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  messageId={message.id}
-                  threadTitle={props.threadTitle}
-                  text={presentation.text}
-                  buttonSize={Platform.OS === "android" ? 48 : 28}
-                />
-              ) : null}
               {presentation.text.trim().length > 0 ? (
                 <UserMessageCopyButton
                   text={presentation.text}
@@ -3047,16 +3036,6 @@ function renderFeedEntry(
         />
         {showAssistantMeta ? (
           <View className="mt-1 flex-row flex-wrap items-center gap-1">
-            <WorkItemMessageAction
-              environmentId={props.environmentId}
-              threadId={props.threadId}
-              messageId={message.id}
-              threadTitle={props.threadTitle}
-              text={renderedText}
-              buttonSize={props.replyActionSize.button}
-              iconSize={props.replyActionSize.icon}
-              tintColor={iconSubtleColor}
-            />
             <CopyTextButton
               accessibilityLabel={t("Copy message")}
               text={renderedText}

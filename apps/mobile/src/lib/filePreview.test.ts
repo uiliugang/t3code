@@ -660,6 +660,3 @@ vi.mock("./useUiTranslation", async () => {
   const { translateUi } = await import("@t3tools/shared/uiLocale");
   return { useUiTranslation: () => translateUi.bind(null, "en") };
 });
-vi.mock("../features/work-items/WorkItemMessageAction", () => ({
-  WorkItemMessageAction: () => null,
-}));
