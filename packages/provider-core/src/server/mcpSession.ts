@@ -56,6 +56,8 @@ export interface McpProviderManagedSkillsPlan {
   readonly claudeExportDedupeNames?: ReadonlyArray<string> | undefined;
   /** Active managed immutable version roots to mount on the shared Codex app-server. */
   readonly codexExtraRoots?: ReadonlyArray<string> | undefined;
+  /** Skill names to disable across all roots via Codex per-thread `skills.config`. */
+  readonly codexDisabledNames?: ReadonlyArray<string> | undefined;
   /** Exact `SKILL.md` paths to disable via Codex per-thread `skills.config`. */
   readonly codexDisabledPaths?: ReadonlyArray<string> | undefined;
   /** Leased Pi `--skill` projection directory. */

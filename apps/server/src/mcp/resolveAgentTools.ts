@@ -84,36 +84,47 @@ export function resolveAgentTools(
 
 const MANAGED_VERSION_SKILL_MD_PATTERN = /\/skills\/versions\/([^/]+)\/[^/]+\/SKILL\.md$/i;
 
-function normalizeCodexDisabledPathForWarmFingerprint(filePath: string): string {
+function isEnabledManagedSkillVersionPath(
+  filePath: string,
+  enabledManagedSkillIds: ReadonlySet<string>,
+): boolean {
+  if (enabledManagedSkillIds.size === 0) return false;
   const normalized = filePath.replaceAll("\\", "/");
   const match = MANAGED_VERSION_SKILL_MD_PATTERN.exec(normalized);
-  return match !== null ? `version:${match[1]}` : normalized;
+  return match !== null && enabledManagedSkillIds.has(match[1]!);
 }
 
 /**
- * Stable fingerprint component for warm-session invalidation: tracks enabled skill set changes,
- * Claude external export dedupe names, and Codex path isolation keys without including content
- * digests so pure version upgrades do not detach idle warm sessions.
+ * Warm-session fingerprint: excludes version paths of already-enabled managed skills so digest
+ * upgrades keep warm sessions alive, while retaining conflict exact paths with real digests.
  */
 export function managedSkillsWarmFingerprint(
   plan: McpProviderManagedSkillsPlan | undefined,
 ): string | undefined {
   if (plan === undefined) return undefined;
+  const enabledManagedSkillIds = new Set(plan.enabledManaged.map((skill) => skill.skillId));
   const claudeExportDedupeNames = [...new Set(plan.claudeExportDedupeNames ?? [])].toSorted();
-  const codexDisabledKeys = [
-    ...new Set((plan.codexDisabledPaths ?? []).map(normalizeCodexDisabledPathForWarmFingerprint)),
+  const codexDisabledNames = [...new Set(plan.codexDisabledNames ?? [])].toSorted();
+  const codexDisabledPaths = [
+    ...new Set(
+      (plan.codexDisabledPaths ?? [])
+        .filter((filePath) => !isEnabledManagedSkillVersionPath(filePath, enabledManagedSkillIds))
+        .map((filePath) => filePath.replaceAll("\\", "/")),
+    ),
   ].toSorted();
   if (
     plan.setFingerprint.length === 0 &&
     claudeExportDedupeNames.length === 0 &&
-    codexDisabledKeys.length === 0
+    codexDisabledNames.length === 0 &&
+    codexDisabledPaths.length === 0
   ) {
     return undefined;
   }
   return JSON.stringify({
     setFingerprint: plan.setFingerprint,
     ...(claudeExportDedupeNames.length === 0 ? {} : { claudeExportDedupeNames }),
-    ...(codexDisabledKeys.length === 0 ? {} : { codexDisabledKeys }),
+    ...(codexDisabledNames.length === 0 ? {} : { codexDisabledNames }),
+    ...(codexDisabledPaths.length === 0 ? {} : { codexDisabledPaths }),
   });
 }
 

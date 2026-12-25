@@ -18,6 +18,7 @@ import {
   type OrchestratorMcpCapabilitiesResult,
   type Project,
   OrchestratorMcpTarget,
+  type OrchestrationV2Command,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
@@ -7263,6 +7264,95 @@ describe("OrchestratorMcpService thread stop", () => {
         assert.equal(remoteDelegateCalls.length, 1);
         assert.isUndefined(remoteDelegateCalls[0]?.inheritedTagIds);
         assert.isUndefined(remoteDelegateCalls[0]?.scratchTags);
+      }),
+  );
+
+  it.effect(
+    "strips scratchTags from client thread.create commands and ignores scratchTags on repository-bound projects in Orchestrator",
+    () =>
+      Effect.gen(function* () {
+        const provider: ServerProvider = {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: "test",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-09-13T00:00:00.000Z",
+          models: [{ slug: "gpt-5.4", name: "gpt-5.4", isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        };
+        const baseAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+          openSession: () => Effect.die("unused"),
+        };
+        const layerEnv = layerIsolatedMcpEnvironment({
+          name: "thread-create-scratch-tags-guard",
+          providers: [provider],
+          adapters: [baseAdapter],
+        });
+
+        const clientCommand: OrchestrationV2Command = {
+          type: "thread.create",
+          commandId: CommandId.make("cmd:client-forged-scratch-tags"),
+          threadId: ThreadId.make("thread:client-forged-scratch-tags"),
+          projectId: ProjectId.make("project:repo-guarded"),
+          title: "Client forged scratch tags",
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          scratchTags: {
+            tagIds: [TagId.make("tag-dcim")],
+            source: "manual",
+            updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+          },
+          createdBy: "user",
+          creationSource: "web",
+        };
+        const sanitized = ThreadManagementService.withCreationProvenance(clientCommand, {
+          createdBy: "user",
+          creationSource: "web",
+        });
+        assert.isUndefined(
+          (sanitized as { readonly scratchTags?: unknown }).scratchTags,
+          "withCreationProvenance must strip scratchTags from client thread.create",
+        );
+
+        // Even a direct Orchestrator dispatch against a non-scratch repository project ignores scratchTags.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const repoDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-guarded-repo-" });
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const projects = yield* ProjectService.ProjectService;
+            const guardedProjectId = ProjectId.make("project:repo-guarded-direct");
+            const created = yield* projects.create({
+              commandId: CommandId.make("cmd:project-guarded-repo"),
+              projectId: guardedProjectId,
+              title: "Guarded Repo Project",
+              workspaceRoot: repoDir,
+            });
+            const threadId = ThreadId.make("thread:repo-direct-create");
+            yield* orchestrator.dispatch({
+              ...clientCommand,
+              commandId: CommandId.make("cmd:repo-direct-create"),
+              threadId,
+              projectId: created.id,
+            });
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            assert.isUndefined(projection.thread.scratchTags);
+          }).pipe(Effect.provide(layerEnv)),
+        );
       }),
   );
 });

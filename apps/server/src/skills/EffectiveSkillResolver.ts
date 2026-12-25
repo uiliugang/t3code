@@ -223,8 +223,8 @@ const canonicalDirectoryPath = (
 function extractProviderSnapshotSkills(input: {
   readonly providers: ReadonlyArray<ServerProvider> | undefined;
   readonly providerInstanceId: ProviderInstanceId;
-  readonly threadCwd: string | null;
-  readonly skillsRoot: string;
+  readonly threadCwds: ReadonlyArray<string>;
+  readonly skillsRoots: ReadonlyArray<string>;
 }): {
   readonly projectSkills: ReadonlyArray<ExternalEffectiveSkillInput>;
   readonly providerNativeSkills: ReadonlyArray<ExternalEffectiveSkillInput>;
@@ -233,20 +233,24 @@ function extractProviderSnapshotSkills(input: {
   if (provider === undefined) {
     return { projectSkills: [], providerNativeSkills: [] };
   }
+  const normalizedThreadCwds = new Set(input.threadCwds.map(normalizePathForComparison));
   const workspaceSnapshot =
-    input.threadCwd === null
+    normalizedThreadCwds.size === 0
       ? undefined
-      : provider.workspaceSnapshots?.find((snapshot) => snapshot.cwd === input.threadCwd);
+      : provider.workspaceSnapshots?.find((snapshot) =>
+          normalizedThreadCwds.has(normalizePathForComparison(snapshot.cwd)),
+        );
   const rawSkills = workspaceSnapshot?.skills ?? provider.skills;
   const projectSkills: Array<ExternalEffectiveSkillInput> = [];
   const providerNativeSkills: Array<ExternalEffectiveSkillInput> = [];
 
   for (const skill of rawSkills) {
     if (!skill.enabled) continue;
-    if (isPathInside(input.skillsRoot, skill.path)) continue;
+    if (input.skillsRoots.some((root) => isPathInside(root, skill.path))) continue;
     const isProjectSkill =
-      (skill.scope !== undefined && PROJECT_SKILL_SCOPES.has(skill.scope)) ||
-      (input.threadCwd !== null && isPathInside(input.threadCwd, skill.path));
+      skill.scope !== undefined
+        ? PROJECT_SKILL_SCOPES.has(skill.scope.toLowerCase())
+        : input.threadCwds.some((cwd) => isPathInside(cwd, skill.path));
     const entry: ExternalEffectiveSkillInput = {
       name: skill.name,
       ...(skill.description === undefined ? {} : { description: skill.description }),
@@ -269,6 +273,8 @@ export const evaluateManagedSkillsForSession = Effect.fn(
 )(function* (input: EvaluateManagedSkillsInput): Effect.fn.Return<EvaluatedManagedSkills> {
   const pathApi = input.path;
   const skillsRoot = pathApi.join(input.stateDir, "skills");
+  const canonicalSkillsRoot = yield* canonicalDirectoryPath(input.fileSystem, pathApi, skillsRoot);
+  const skillsRoots = Array.from(new Set([skillsRoot, canonicalSkillsRoot]));
   const versionsRoot = pathApi.join(skillsRoot, "versions");
 
   const resolvedTags = yield* resolveThreadEffectiveTags({
@@ -285,15 +291,23 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     input.project?.workspaceRoot ??
     input.thread.projectWorkspaceRoot ??
     null;
+  const threadCwds =
+    threadCwd === null
+      ? []
+      : Array.from(
+          new Set([threadCwd, yield* canonicalDirectoryPath(input.fileSystem, pathApi, threadCwd)]),
+        );
   const { projectSkills, providerNativeSkills } = extractProviderSnapshotSkills({
     providers: input.providers,
     providerInstanceId: input.providerInstanceId,
-    threadCwd,
-    skillsRoot,
+    threadCwds,
+    skillsRoots,
   });
 
   const installationsBySkillId = new Map(
-    input.syncedState.installations.map((installation) => [installation.skillId, installation]),
+    input.syncedState.installations
+      .filter((installation) => installation.environmentId === input.environmentId)
+      .map((installation) => [installation.skillId, installation]),
   );
   const localPackages: ReadonlyArray<LocalSkillPackage> = input.syncedState.releases.map(
     (release) => ({
@@ -343,6 +357,7 @@ export const evaluateManagedSkillsForSession = Effect.fn(
 
   let claudeExportDedupeNames: ReadonlyArray<string> | undefined;
   let codexExtraRoots: ReadonlyArray<string> | undefined;
+  let codexDisabledNames: ReadonlyArray<string> | undefined;
   let codexDisabledPaths: ReadonlyArray<string> | undefined;
 
   if (providerKind === "claudeAgent") {
@@ -366,7 +381,7 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     }
   } else if (providerKind === "codex") {
     const enabledRootSet = new Set<string>();
-    const allRootSet = new Set<string>();
+    const ownAndInstalledRootSet = new Set<string>();
 
     const fileExists = (filePath: string) =>
       input.fileSystem.exists(filePath).pipe(Effect.orElseSucceed(() => false));
@@ -379,59 +394,136 @@ export const evaluateManagedSkillsForSession = Effect.fn(
           entry.packageDir,
         );
         enabledRootSet.add(canonical);
-        allRootSet.add(canonical);
+        ownAndInstalledRootSet.add(canonical);
       }
     }
 
+    const installedRootBySkillId = new Map<SkillId, string>();
     for (const definition of input.syncedState.definitions) {
       if (definition.deleted.value !== null) continue;
       const installation = installationsBySkillId.get(definition.id);
-      if (
-        installation === undefined ||
-        installation.environmentId !== input.environmentId ||
-        installation.installedDigest === null
-      ) {
+      if (installation === undefined || installation.installedDigest === null) {
         continue;
       }
       const dir = pathApi.join(versionsRoot, definition.id, installation.installedDigest);
       if (yield* fileExists(pathApi.join(dir, "SKILL.md"))) {
-        allRootSet.add(yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir));
+        const canonical = yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir);
+        installedRootBySkillId.set(definition.id, canonical);
+        ownAndInstalledRootSet.add(canonical);
       }
     }
 
+    const sortedRoots = Array.from(ownAndInstalledRootSet).sort(compareStrings);
+    if (sortedRoots.length > 0) {
+      codexExtraRoots = sortedRoots;
+    }
+
+    const managedCodexExportDirs = new Set<string>();
+    for (const installation of installationsBySkillId.values()) {
+      for (const cliExport of installation.cliExports) {
+        if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
+        const exportDir = pathApi.join(cliExport.directory, cliExport.entryName);
+        managedCodexExportDirs.add(normalizePathForComparison(exportDir));
+        managedCodexExportDirs.add(
+          normalizePathForComparison(
+            yield* canonicalDirectoryPath(input.fileSystem, pathApi, exportDir),
+          ),
+        );
+      }
+    }
+
+    const activeEnabledNames = new Set<string>();
+    for (const skill of effective.skills) {
+      if (!skill.enabled) continue;
+      if (skill.origin === "provider-native" && skill.packageDir !== null) {
+        const normalizedRaw = normalizePathForComparison(skill.packageDir);
+        const normalizedCanonical = normalizePathForComparison(
+          yield* canonicalFilePath(input.fileSystem, pathApi, skill.packageDir),
+        );
+        const isManagedExportCopy = [...managedCodexExportDirs].some(
+          (exportDir) =>
+            isPathInside(exportDir, normalizedRaw) || isPathInside(exportDir, normalizedCanonical),
+        );
+        if (isManagedExportCopy) continue;
+      }
+      activeEnabledNames.add(skill.declaredName.toLowerCase());
+      activeEnabledNames.add(skill.invocationName.toLowerCase());
+      for (const alias of skill.aliases) activeEnabledNames.add(alias.toLowerCase());
+    }
+
+    const disabledNameSet = new Set<string>();
+    const disabledPathSet = new Set<string>();
+    const disabledByNameSkillIds = new Set<string>();
+
+    const addCodexExportDisabledPaths = Effect.fnUntraced(function* (skillId: SkillId) {
+      const installation = installationsBySkillId.get(skillId);
+      if (installation === undefined) return;
+      for (const cliExport of installation.cliExports) {
+        if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
+        const exportSkillFile = pathApi.join(cliExport.directory, cliExport.entryName, "SKILL.md");
+        disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, exportSkillFile));
+      }
+    });
+
+    for (const skill of effective.skills) {
+      if (skill.origin !== "managed") continue;
+      if (skill.enabled) {
+        yield* addCodexExportDisabledPaths(skill.skillId);
+        continue;
+      }
+      const hasEnabledNameConflict =
+        activeEnabledNames.has(skill.declaredName.toLowerCase()) ||
+        activeEnabledNames.has(skill.invocationName.toLowerCase());
+      if (!hasEnabledNameConflict) {
+        disabledNameSet.add(skill.declaredName);
+        disabledByNameSkillIds.add(skill.skillId);
+      } else {
+        const installedRoot = installedRootBySkillId.get(skill.skillId);
+        if (installedRoot !== undefined && !enabledRootSet.has(installedRoot)) {
+          disabledPathSet.add(
+            yield* canonicalFilePath(
+              input.fileSystem,
+              pathApi,
+              pathApi.join(installedRoot, "SKILL.md"),
+            ),
+          );
+        }
+        yield* addCodexExportDisabledPaths(skill.skillId);
+      }
+    }
+
+    const releasesByKey = new Map(
+      input.syncedState.releases.map((release) => [
+        `${release.skillId}/${release.digest}`,
+        release,
+      ]),
+    );
     for (const versionKey of input.activeLeasedVersions ?? []) {
       const slashIndex = versionKey.indexOf("/");
       if (slashIndex <= 0 || slashIndex === versionKey.length - 1) continue;
       const skillId = versionKey.slice(0, slashIndex);
       const digest = versionKey.slice(slashIndex + 1);
       const dir = pathApi.join(versionsRoot, skillId, digest);
-      if (yield* fileExists(pathApi.join(dir, "SKILL.md"))) {
-        allRootSet.add(yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir));
+      const skillFile = pathApi.join(dir, "SKILL.md");
+      if (!(yield* fileExists(skillFile))) continue;
+      const canonicalDir = yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir);
+      if (enabledRootSet.has(canonicalDir)) continue;
+      if (disabledByNameSkillIds.has(skillId)) {
+        const leasedRelease = releasesByKey.get(versionKey);
+        if (leasedRelease !== undefined && !disabledNameSet.has(leasedRelease.declaredName)) {
+          if (!activeEnabledNames.has(leasedRelease.declaredName.toLowerCase())) {
+            disabledNameSet.add(leasedRelease.declaredName);
+          } else {
+            disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, skillFile));
+          }
+        }
+        continue;
       }
+      disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, skillFile));
     }
 
-    const sortedRoots = Array.from(allRootSet).sort(compareStrings);
-    if (sortedRoots.length > 0) {
-      codexExtraRoots = sortedRoots;
-    }
-
-    const disabledPathSet = new Set<string>();
-    for (const root of sortedRoots) {
-      if (!enabledRootSet.has(root)) {
-        disabledPathSet.add(
-          yield* canonicalFilePath(input.fileSystem, pathApi, pathApi.join(root, "SKILL.md")),
-        );
-      }
-    }
-    for (const skill of effective.skills) {
-      if (skill.origin !== "managed") continue;
-      const installation = installationsBySkillId.get(skill.skillId);
-      if (installation === undefined) continue;
-      for (const cliExport of installation.cliExports) {
-        if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
-        const exportSkillFile = pathApi.join(cliExport.directory, cliExport.entryName, "SKILL.md");
-        disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, exportSkillFile));
-      }
+    if (disabledNameSet.size > 0) {
+      codexDisabledNames = Array.from(disabledNameSet).sort(compareStrings);
     }
     if (disabledPathSet.size > 0) {
       codexDisabledPaths = Array.from(disabledPathSet).sort(compareStrings);
@@ -447,6 +539,7 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     mcpFallbackSkills,
     ...(claudeExportDedupeNames === undefined ? {} : { claudeExportDedupeNames }),
     ...(codexExtraRoots === undefined ? {} : { codexExtraRoots }),
+    ...(codexDisabledNames === undefined ? {} : { codexDisabledNames }),
     ...(codexDisabledPaths === undefined ? {} : { codexDisabledPaths }),
   };
 

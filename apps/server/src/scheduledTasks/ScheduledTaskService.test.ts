@@ -1,5 +1,6 @@
 import * as NodeUtil from "node:util";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
@@ -18,6 +19,7 @@ import {
   SecretRef,
   SkillId,
   TagId,
+  TagName,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -42,11 +44,14 @@ import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
 } from "../../testkit/ScheduledTaskHarness.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { evaluateManagedSkillsForSession } from "../skills/EffectiveSkillResolver.ts";
+import * as TagService from "../tags/TagService.ts";
+import * as TagStore from "../tags/TagStore.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
@@ -1466,5 +1471,183 @@ it.effect(
         });
         assert.isUndefined(cleared.task.tagIds);
       }).pipe(Effect.provide(Layer.merge(makeLayer(), NodeServices.layer)));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "filters deleted tags, clears bound scratch thread tags when tagIds is emptied, and keeps non-git non-scratch folders untagged",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const envId = EnvironmentId.make("env-sched-tags-lifecycle");
+      const tagService = yield* TagService.TagService.pipe(
+        Effect.provide(
+          TagService.layer.pipe(
+            Layer.provide(TagStore.layer),
+            Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+            Layer.provide(
+              Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                getEnvironmentId: Effect.succeed(envId),
+                getDescriptor: Effect.succeed({
+                  environmentId: envId,
+                  label: "Scheduled Task Test",
+                  platform: { os: "darwin" as const, arch: "arm64" as const },
+                  serverVersion: "0.0.0-test",
+                  capabilities: {
+                    repositoryIdentity: true,
+                    threadTerminalCleanup: true,
+                  },
+                }),
+              }),
+            ),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      );
+
+      const validTagId = TagId.make("tag-valid");
+      const deletedBeforeUpsertId = TagId.make("tag-deleted-before");
+      const deletedAfterUpsertId = TagId.make("tag-deleted-after");
+      yield* tagService.create({ id: validTagId, name: TagName.make("valid"), color: "blue" });
+      yield* tagService.create({
+        id: deletedBeforeUpsertId,
+        name: TagName.make("deleted-before"),
+        color: "amber",
+      });
+      yield* tagService.create({
+        id: deletedAfterUpsertId,
+        name: TagName.make("deleted-after"),
+        color: "rose",
+      });
+      yield* tagService.delete({ id: deletedBeforeUpsertId });
+
+      const scratchProjectId = ProjectId.make("project:scratch-bound-tags");
+      const nonGitFolderProjectId = ProjectId.make("project:plain-folder-non-scratch");
+      const boundThreadId = ThreadId.make("thread:bound-scratch-task");
+      const dispatchedScratchTagCommands: Array<{
+        readonly threadId: ThreadId;
+        readonly tagIds: ReadonlyArray<TagId>;
+        readonly source: "auto" | "manual";
+      }> = [];
+      const launchedNonGitScratchTags: Array<unknown> = [];
+
+      const layer = makeScheduledTaskServiceLayer({
+        sql,
+        tagService,
+        decorateManagedFolders: (real) => ({
+          ...real,
+          isScratchProject: (id) => Effect.succeed(id === scratchProjectId),
+        }),
+        decorateLaunch: (real) => ({
+          ...real,
+          isNonGitProject: (id) =>
+            Effect.succeed(id === scratchProjectId || id === nonGitFolderProjectId),
+          launch: (input) =>
+            Effect.sync(() => {
+              if (input.projectId === nonGitFolderProjectId) {
+                launchedNonGitScratchTags.push(input.scratchTags);
+              }
+              return makeStubLaunchResult(
+                input.projectId === scratchProjectId
+                  ? boundThreadId
+                  : ThreadId.make("thread:plain-folder"),
+                input,
+              );
+            }),
+        }),
+        decorateThreadManagement: (real) => ({
+          ...real,
+          dispatch: (command) => {
+            if (command.type === "thread.setScratchTags") {
+              dispatchedScratchTagCommands.push({
+                threadId: command.threadId,
+                tagIds: command.tagIds,
+                source: command.source,
+              });
+              return Effect.succeed({ sequence: 1, storedEvents: [] });
+            }
+            return real.dispatch(command);
+          },
+        }),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* seedThread(boundThreadId, scratchProjectId);
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const boundTaskId = ScheduledTaskId.make("task:bound-scratch-tags");
+        const plainFolderTaskId = ScheduledTaskId.make("task:plain-folder-tags");
+
+        // 1. Upsert filters out already-deleted tags while keeping active ones.
+        const created = yield* service.upsert({
+          id: boundTaskId,
+          title: "Bound scratch task",
+          prompt: "Check alerts",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: scratchProjectId,
+          threadId: boundThreadId,
+          tagIds: [validTagId, deletedBeforeUpsertId, deletedAfterUpsertId],
+          threadMode: "continue",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        assert.deepEqual(created.task.tagIds, [deletedAfterUpsertId, validTagId].toSorted());
+
+        // 2. Delete one tag AFTER upsert, before firing -> runNow filters it out so validTagId is still applied!
+        yield* tagService.delete({ id: deletedAfterUpsertId });
+        yield* service.runNow({ id: boundTaskId });
+        assert.equal(dispatchedScratchTagCommands.length, 1);
+        assert.deepEqual(dispatchedScratchTagCommands[0], {
+          threadId: boundThreadId,
+          tagIds: [validTagId],
+          source: "manual",
+        });
+
+        // 3. Clear tagIds to [] on the bound scratch task -> runNow MUST dispatch thread.setScratchTags([]).
+        const cleared = yield* service.upsert({
+          id: boundTaskId,
+          title: "Bound scratch task cleared",
+          prompt: "Check alerts",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: scratchProjectId,
+          threadId: boundThreadId,
+          tagIds: [],
+          threadMode: "continue",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        assert.isUndefined(cleared.task.tagIds);
+
+        yield* service.runNow({ id: boundTaskId });
+        assert.equal(dispatchedScratchTagCommands.length, 2);
+        assert.deepEqual(dispatchedScratchTagCommands[1], {
+          threadId: boundThreadId,
+          tagIds: [],
+          source: "manual",
+        });
+
+        // 4. Non-git non-scratch plain folder gets NO scratchTags (aligned with Orchestrator).
+        yield* service.upsert({
+          id: plainFolderTaskId,
+          title: "Plain folder task",
+          prompt: "Inspect notes",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId: nonGitFolderProjectId,
+          tagIds: [validTagId],
+          threadMode: "new_thread",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        yield* service.runNow({ id: plainFolderTaskId });
+        assert.deepEqual(launchedNonGitScratchTags, [undefined]);
+      }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

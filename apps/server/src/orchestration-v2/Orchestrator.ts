@@ -4831,7 +4831,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const project = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
-    let resolvedInitialScratchTags = command.scratchTags;
+    const isScratchProject =
+      Option.isSome(project) &&
+      (project.value.workspaceConfig === undefined ||
+        project.value.workspaceConfig.roots.length === 0) &&
+      Option.isSome(serverConfig) &&
+      (yield* isScratchWorkspaceRoot(
+        project.value.workspaceRoot,
+        serverConfig.value.baseDir,
+        path,
+        fileSystem,
+      ));
+    let resolvedInitialScratchTags = isScratchProject ? command.scratchTags : undefined;
     if (resolvedInitialScratchTags !== undefined && resolvedInitialScratchTags.tagIds.length > 0) {
       if (Option.isSome(tagService)) {
         const tagSnap = yield* tagService.value.snapshot.pipe(mapDispatchError(command));

@@ -4,6 +4,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  IsoDateTime,
   MessageId,
   type OrchestrationV2Command,
   ProjectId,
@@ -11,6 +12,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
+  TagId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -124,6 +126,11 @@ it("stamps authoritative provenance on commands that create threads or messages"
       workflow: "fix",
       step: "write",
     },
+    scratchTags: {
+      tagIds: [TagId.make("tag-forged")],
+      source: "manual",
+      updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+    },
   };
 
   const stamped = ThreadManagementService.withCreationProvenance(command, {
@@ -135,6 +142,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+  expect(stamped).not.toHaveProperty("scratchTags");
 });
 
 it.effect(

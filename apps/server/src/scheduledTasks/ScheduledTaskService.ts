@@ -44,6 +44,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { resolveThreadEffectiveTagIds } from "@t3tools/shared/effectiveSkills";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
@@ -72,6 +73,7 @@ import {
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as TagService from "../tags/TagService.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -559,7 +561,29 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const tagService = yield* Effect.serviceOption(TagService.TagService);
     const processRunner = yield* Effect.serviceOption(ProcessRunner.ProcessRunner);
+    const normalizeActiveTagIds = Effect.fn("ScheduledTaskService.normalizeActiveTagIds")(
+      function* (rawTagIds: ReadonlyArray<TagId>): Effect.fn.Return<ReadonlyArray<TagId>> {
+        if (rawTagIds.length === 0) return [];
+        if (Option.isNone(tagService)) {
+          return Array.from(new Set(rawTagIds));
+        }
+        const snapshot = yield* tagService.value.snapshot.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (snapshot === undefined) {
+          return Array.from(new Set(rawTagIds));
+        }
+        const tagsById = new Map(snapshot.tags.map((tag) => [tag.id, tag]));
+        const resolved = resolveThreadEffectiveTagIds({
+          repositoryTagIds: [],
+          scratchTagIds: rawTagIds,
+          tagsById,
+        });
+        return Array.from(resolved.activeTagIds).sort();
+      },
+    );
     // Scratch, and a plain folder holding no repository, cannot hold a worktree; a plain
     // folder that holds repositories gets a task folder, as a hand-started thread does.
     // Checked at fire time too: rows saved before this fallback, or whose folder has
@@ -1577,24 +1601,24 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const isRepoLessTask =
-          active.tagIds !== undefined &&
-          active.tagIds.length > 0 &&
-          ((yield* managedFolders.isScratchProject(active.projectId)) ||
-            (!(
-              active.workspaceStrategy.type === "worktree" &&
-              (active.workspaceStrategy.repositories?.length ?? 0) > 0
-            ) &&
-              (yield* threadLaunch
-                .isNonGitProject(active.projectId)
-                .pipe(Effect.orElseSucceed(() => false)))));
-        const scheduledScratchTags = isRepoLessTask
-          ? {
-              tagIds: active.tagIds!,
-              source: "manual" as const,
-              updatedAt: IsoDateTime.make(startedAtIso),
-            }
-          : undefined;
+        // Align with Orchestrator's thread.setScratchTags: only Scratch projects carry scratchTags.
+        const needsScratchTagSync =
+          boundThreadId !== null || (active.tagIds !== undefined && active.tagIds.length > 0);
+        const isScratchTask = needsScratchTagSync
+          ? yield* managedFolders.isScratchProject(active.projectId)
+          : false;
+        const normalizedTagIds =
+          isScratchTask && active.tagIds !== undefined && active.tagIds.length > 0
+            ? yield* normalizeActiveTagIds(active.tagIds)
+            : [];
+        const scheduledScratchTags =
+          isScratchTask && normalizedTagIds.length > 0
+            ? {
+                tagIds: normalizedTagIds,
+                source: "manual" as const,
+                updatedAt: IsoDateTime.make(startedAtIso),
+              }
+            : undefined;
         const result =
           boundThreadId === null
             ? yield* Effect.exit(
@@ -1632,17 +1656,17 @@ export const layer = Layer.effect(
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                (scheduledScratchTags === undefined
-                  ? Effect.void
-                  : threadManagement
+                (isScratchTask
+                  ? threadManagement
                       .dispatch({
                         type: "thread.setScratchTags",
                         commandId: CommandId.make(`${commandId}:scratch-tags`),
                         threadId: boundThreadId,
-                        tagIds: scheduledScratchTags.tagIds,
+                        tagIds: normalizedTagIds,
                         source: "manual",
                       })
                       .pipe(Effect.ignore)
+                  : Effect.void
                 ).pipe(
                   Effect.andThen(sendBound(boundThreadId, active.projectId, 2)),
                   Effect.map((sent) => ({
@@ -2207,9 +2231,9 @@ export const layer = Layer.effect(
       const tagIds =
         input.tagIds === undefined
           ? existingTask?.tagIds
-          : input.tagIds.length === 0
-            ? undefined
-            : Array.from(new Set(input.tagIds));
+          : yield* normalizeActiveTagIds(input.tagIds).pipe(
+              Effect.map((normalized) => (normalized.length === 0 ? undefined : normalized)),
+            );
       const { createdFrom } = existingTask ?? input;
       const task: ScheduledTask = {
         id,

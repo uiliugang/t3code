@@ -8164,33 +8164,42 @@ describe("CodexAdapter managed skills projection and thread isolation", () => {
           runtimePolicy: { cwd: sharedCwd },
           workspaceSkillNamesByCwd,
           client: {
-            onRequest: (method, _params, _ctrl, fallback) =>
-              method === "skills/list"
-                ? Effect.succeed({
-                    data: [
-                      {
-                        cwd: sharedCwd,
-                        skills: [
-                          {
-                            name: "common-tool",
-                            description: "Common helper",
-                            path: path.join(realCommonDir, "SKILL.md"),
-                            scope: "user",
-                            enabled: true,
-                          },
-                          {
-                            name: "dcim-ops",
-                            description: "DCIM operations",
-                            path: realDcimSkillFile,
-                            scope: "user",
-                            enabled: true,
-                          },
-                        ],
-                        errors: [],
-                      },
-                    ],
-                  })
-                : fallback(),
+            onRequest: (method, params, ctrl, fallback) => {
+              if (method === "thread/unsubscribe") {
+                const threadId = (params as { readonly threadId: string }).threadId;
+                // Match real codex app-server behavior: thread/unsubscribe emits thread/closed.
+                return ctrl
+                  .emitNotification("thread/closed", { threadId })
+                  .pipe(Effect.as({ status: "unsubscribed" }));
+              }
+              if (method === "skills/list") {
+                return Effect.succeed({
+                  data: [
+                    {
+                      cwd: sharedCwd,
+                      skills: [
+                        {
+                          name: "common-tool",
+                          description: "Common helper",
+                          path: path.join(realCommonDir, "SKILL.md"),
+                          scope: "user",
+                          enabled: true,
+                        },
+                        {
+                          name: "dcim-ops",
+                          description: "DCIM operations",
+                          path: realDcimSkillFile,
+                          scope: "user",
+                          enabled: true,
+                        },
+                      ],
+                      errors: [],
+                    },
+                  ],
+                });
+              }
+              return fallback();
+            },
           },
         });
 
@@ -8232,11 +8241,13 @@ describe("CodexAdapter managed skills projection and thread isolation", () => {
         assert.deepEqual(config1?.skills, {
           config: [{ path: realExportCommonFile, enabled: false }],
         });
-        // Thread 2 (untagged): disables both the non-matching dcim-ops version path and the external export copy.
+        // Thread 2 (untagged): disables unenabled dcim-ops by name (blocking all versions)
+        // and disables the external CLI export copy of enabled common-tool by exact path.
         assert.deepEqual(config2?.skills, {
-          config: [realDcimSkillFile, realExportCommonFile]
-            .toSorted()
-            .map((entryPath) => ({ path: entryPath, enabled: false })),
+          config: [
+            { name: "dcim-ops", enabled: false },
+            { path: realExportCommonFile, enabled: false },
+          ],
         });
 
         // Per-thread needsOwnTurn isolation on the exact same cwd.
@@ -8317,6 +8328,9 @@ describe("CodexAdapter managed skills projection and thread isolation", () => {
         yield* harness.awaitTerminal(turn2);
 
         // Scope/tag change (setFingerprint changed -> now matches #dcim): triggers thread/resume with updated skills.config.
+        const extraRootsCallsBeforeReload = controller
+          .requests()
+          .filter((request) => request.method === "skills/extraRoots/set").length;
         yield* mcpSessions.set({
           environmentId: envId,
           threadId: thread2Id,
@@ -8328,6 +8342,8 @@ describe("CodexAdapter managed skills projection and thread isolation", () => {
           tools: agentTools([], [], [], plan1),
         });
         yield* pThread2.startTurn("Turn 3 after adding #dcim tag");
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
         const resumeRequests = controller
           .requests()
           .filter((request) => request.method === "thread/resume");
@@ -8338,6 +8354,18 @@ describe("CodexAdapter managed skills projection and thread isolation", () => {
         assert.deepEqual(resumedConfig?.skills, {
           config: [{ path: realExportCommonFile, enabled: false }],
         });
+        // Even though fake thread/unsubscribe pushed thread/closed, reload must NOT unmount extraRoots
+        // or wipe threadSkillCache.
+        const extraRootsAfterReload = controller
+          .requests()
+          .filter((request) => request.method === "skills/extraRoots/set");
+        assert.equal(extraRootsAfterReload.length, extraRootsCallsBeforeReload);
+        assert.isTrue(
+          yield* adapter.needsOwnTurn!({
+            text: "Please run $dcim-ops now",
+            providerThreadId: pThread2.currentProviderThread().id,
+          }),
+        );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -8448,6 +8476,306 @@ describe("CodexAdapter managed skills projection and thread isolation", () => {
           | { readonly extraRoots: ReadonlyArray<string> }
           | undefined;
         assert.deepEqual(secondExtraRootsParams?.extraRoots, [rootCommon, rootDcim].toSorted());
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "preserves extraRoots and updates threadSkillCache across single-thread reload when thread/unsubscribe emits thread/closed, and cleans cache/roots on unload and session close",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-codex-reload-guard");
+        const thread1Id = ThreadId.make("thread:codex-single-reload");
+        const threadEnsureOnlyId = ThreadId.make("thread:codex-ensure-only");
+        const rootCommon = "/state/skills/versions/common-tool/digest-v1";
+        const rootDcim = "/state/skills/versions/dcim-ops/digest-v1";
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+
+        const planWithoutDcim = {
+          setFingerprint: "set-common",
+          contentFingerprint: "content-common",
+          activeTagIds: [],
+          skills: [
+            {
+              skillId: SkillId.make("common-tool"),
+              origin: "managed" as const,
+              declaredName: "common-tool",
+              invocationName: "common-tool",
+              aliases: [],
+              description: "Common",
+              digest: "digest-v1",
+              packageDir: rootCommon,
+              deliveryMode: "native-projection" as const,
+              eligible: true,
+              enabled: true,
+              disableModelInvocation: false,
+              userInvocable: true,
+            },
+            {
+              skillId: SkillId.make("dcim-ops"),
+              origin: "managed" as const,
+              declaredName: "dcim-ops",
+              invocationName: "dcim-ops",
+              aliases: [],
+              description: "DCIM",
+              digest: "digest-v1",
+              packageDir: rootDcim,
+              deliveryMode: "native-projection" as const,
+              eligible: false,
+              enabled: false,
+              disabledReason: "tag-out-of-scope" as const,
+              disableModelInvocation: false,
+              userInvocable: true,
+            },
+          ],
+          enabledManaged: [
+            {
+              skillId: SkillId.make("common-tool"),
+              origin: "managed" as const,
+              declaredName: "common-tool",
+              invocationName: "common-tool",
+              aliases: [],
+              description: "Common",
+              digest: "digest-v1",
+              packageDir: rootCommon,
+              deliveryMode: "native-projection" as const,
+              eligible: true,
+              enabled: true,
+              disableModelInvocation: false,
+              userInvocable: true,
+            },
+          ],
+          mcpFallbackSkills: [],
+          codexExtraRoots: [rootCommon, rootDcim],
+          codexDisabledNames: ["dcim-ops"],
+        };
+        const planWithDcim = {
+          ...planWithoutDcim,
+          setFingerprint: "set-common-dcim",
+          contentFingerprint: "content-common-dcim",
+          skills: planWithoutDcim.skills.map((skill) => ({
+            ...skill,
+            eligible: true,
+            enabled: true,
+          })),
+          enabledManaged: planWithoutDcim.skills.map((skill) => ({
+            ...skill,
+            eligible: true,
+            enabled: true,
+          })),
+          codexDisabledNames: undefined,
+        };
+
+        yield* mcpSessions.set({
+          environmentId: envId,
+          threadId: thread1Id,
+          providerSessionId: "provider-session-codex-reload-guard",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-reload-1",
+          browserToolsAvailable: true,
+          tools: agentTools([], [], [], planWithoutDcim),
+        });
+        yield* mcpSessions.set({
+          environmentId: envId,
+          threadId: threadEnsureOnlyId,
+          providerSessionId: "provider-session-codex-reload-guard",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-ensure-only",
+          browserToolsAvailable: true,
+          tools: agentTools([], [], [], planWithDcim),
+        });
+
+        let adapterRef: ProviderAdapter.ProviderAdapter["Service"] | undefined;
+        let ensureOnlyProviderThreadId: ProviderThreadId | undefined;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { adapter, controller, harness } = yield* openCodexHarness({
+              scenario: "codex-reload-guard",
+              ensureThread: false,
+              client: {
+                onRequest: (method, params, ctrl, fallback) => {
+                  if (method === "thread/unsubscribe") {
+                    const threadId = (params as { readonly threadId: string }).threadId;
+                    return ctrl
+                      .emitNotification("thread/closed", { threadId })
+                      .pipe(Effect.as({ status: "unsubscribed" }));
+                  }
+                  return fallback();
+                },
+              },
+            });
+            adapterRef = adapter;
+
+            // Only one loaded thread on the shared app-server so an unguarded thread/closed
+            // would have cleared desiredExtraRootsByThread to [] and flushed an empty extraRoots!
+            const pThread1 = yield* harness.ensureThread({
+              threadId: thread1Id,
+              modelSelection: CODEX_TEST_MODEL_SELECTION,
+              runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            });
+            const turn1 = yield* pThread1.startTurn("Turn 1 before tag change");
+            const turn1Params = controller.requests().findLast((r) => r.method === "turn/start")
+              ?.params as { readonly threadId: string } | undefined;
+            assert.isDefined(turn1Params);
+            const turn1NativeId = turn1Params!.threadId;
+            yield* controller.emitNotification("turn/completed", {
+              threadId: turn1NativeId,
+              turn: { id: "fake-codex-turn-1", items: [], status: "completed", error: null },
+            });
+            yield* harness.awaitTerminal(turn1);
+
+            assert.isFalse(
+              yield* adapter.needsOwnTurn!({
+                text: "Use $dcim-ops",
+                providerThreadId: pThread1.currentProviderThread().id,
+              }),
+            );
+
+            // Enable #dcim and start Turn 2 -> prepareNativeTurn reloads via unsubscribe (emitting thread/closed) + resume.
+            yield* mcpSessions.set({
+              environmentId: envId,
+              threadId: thread1Id,
+              providerSessionId: "provider-session-codex-reload-guard",
+              providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: "Bearer codex-reload-1",
+              browserToolsAvailable: true,
+              tools: agentTools([], [], [], planWithDcim),
+            });
+            const turn2 = yield* pThread1.startTurn("Turn 2 after reload");
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+
+            const extraRootsPayloads = controller
+              .requests()
+              .filter((r) => r.method === "skills/extraRoots/set")
+              .map((r) => (r.params as { readonly extraRoots: ReadonlyArray<string> }).extraRoots);
+            assert.isTrue(
+              extraRootsPayloads.every((roots) => roots.length === 2),
+              `extraRoots must never be unmounted during reload, got: ${JSON.stringify(extraRootsPayloads)}`,
+            );
+            assert.isTrue(
+              yield* adapter.needsOwnTurn!({
+                text: "Use $dcim-ops",
+                providerThreadId: pThread1.currentProviderThread().id,
+              }),
+            );
+
+            yield* controller.emitNotification("turn/completed", {
+              threadId: turn1NativeId,
+              turn: { id: "fake-codex-turn-2", items: [], status: "completed", error: null },
+            });
+            yield* harness.awaitTerminal(turn2);
+
+            // Unloading thread1 (now the only active thread) removes its entry from activeLoadedNativeThreads
+            // and flushes extraRoots to [].
+            yield* harness.session.unloadThread!({
+              providerThread: pThread1.currentProviderThread(),
+              awaitClosed: true,
+            });
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            const afterUnloadRoots = (
+              controller.requests().findLast((r) => r.method === "skills/extraRoots/set")
+                ?.params as { readonly extraRoots: ReadonlyArray<string> }
+            )?.extraRoots;
+            assert.deepEqual(afterUnloadRoots, []);
+
+            // Ensure a second thread without ever starting a turn; closing the session must still
+            // evict its entry from threadSkillCache.
+            const pEnsureOnly = yield* harness.ensureThread({
+              threadId: threadEnsureOnlyId,
+              modelSelection: CODEX_TEST_MODEL_SELECTION,
+              runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+            });
+            ensureOnlyProviderThreadId = pEnsureOnly.currentProviderThread().id;
+            assert.isTrue(
+              yield* adapter.needsOwnTurn!({
+                text: "Use $dcim-ops",
+                providerThreadId: ensureOnlyProviderThreadId,
+              }),
+            );
+          }),
+        );
+
+        // Session scope closed: ensureThread-only entry must be evicted from threadSkillCache.
+        assert.isDefined(adapterRef);
+        assert.isDefined(ensureOnlyProviderThreadId);
+        assert.isFalse(
+          yield* adapterRef!.needsOwnTurn!({
+            text: "Use $dcim-ops",
+            providerThreadId: ensureOnlyProviderThreadId!,
+          }),
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "marks skills/extraRoots/set unsupported on -32600 unknown variant and skips further RPC retries in the session",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-codex-extra-roots-unsupported");
+        const thread1Id = ThreadId.make("thread:codex-old-1");
+        const thread2Id = ThreadId.make("thread:codex-old-2");
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        for (const [threadId, root] of [
+          [thread1Id, "/state/skills/versions/a/v1"],
+          [thread2Id, "/state/skills/versions/b/v1"],
+        ] as const) {
+          yield* mcpSessions.set({
+            environmentId: envId,
+            threadId,
+            providerSessionId: "provider-session-codex-old",
+            providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: `Bearer ${threadId}`,
+            browserToolsAvailable: true,
+            tools: agentTools([], [], [], {
+              setFingerprint: `set-${threadId}`,
+              contentFingerprint: `content-${threadId}`,
+              activeTagIds: [],
+              skills: [],
+              enabledManaged: [],
+              mcpFallbackSkills: [],
+              codexExtraRoots: [root],
+            }),
+          });
+        }
+
+        const { controller, harness } = yield* openCodexHarness({
+          scenario: "codex-old-extra-roots",
+          ensureThread: false,
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "skills/extraRoots/set"
+                ? Effect.fail(
+                    codexRpcError(
+                      method,
+                      -32600,
+                      "Invalid request: unknown variant `skills/extraRoots/set`",
+                    ),
+                  )
+                : fallback(),
+          },
+        });
+
+        yield* harness.ensureThread({
+          threadId: thread1Id,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+        yield* harness.ensureThread({
+          threadId: thread2Id,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+
+        const calls = controller
+          .requests()
+          .filter((request) => request.method === "skills/extraRoots/set");
+        assert.equal(calls.length, 1);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });

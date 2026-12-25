@@ -52,6 +52,7 @@ import * as SecretRequests from "../src/secrets/SecretRequests.ts";
 import * as ServerSettings from "../src/serverSettings.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "../src/sourceControl/SourceControlRepositoryService.ts";
+import * as TagService from "../src/tags/TagService.ts";
 import * as TerminalManager from "../src/terminal/Manager.ts";
 import * as TextGeneration from "../src/textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
@@ -78,6 +79,7 @@ export interface ScheduledTaskDepsOptions {
   readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
   readonly scheduler?: Scheduler.Scheduler["Service"];
   readonly processRunner?: ProcessRunner.ProcessRunner["Service"];
+  readonly tagService?: TagService.TagService["Service"];
   readonly decorateLaunch?: (
     real: ThreadLaunchService.ThreadLaunchService["Service"],
   ) => ThreadLaunchService.ThreadLaunchService["Service"];
@@ -397,15 +399,20 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
     Layer.provideMerge(NodeCrypto.layer),
   );
 
-  return options.processRunner === undefined
-    ? base
-    : Layer.merge(
-        base,
-        Layer.succeed(
-          ProcessRunner.ProcessRunner,
-          ProcessRunner.ProcessRunner.of(options.processRunner),
-        ),
-      );
+  const withProcessRunner =
+    options.processRunner === undefined
+      ? base
+      : Layer.merge(
+          base,
+          Layer.succeed(
+            ProcessRunner.ProcessRunner,
+            ProcessRunner.ProcessRunner.of(options.processRunner),
+          ),
+        );
+
+  return options.tagService === undefined
+    ? withProcessRunner
+    : Layer.merge(withProcessRunner, Layer.succeed(TagService.TagService, options.tagService));
 }
 
 export function makeStubLaunchResult(

@@ -4,6 +4,7 @@ import {
   ProviderInstanceId,
   type ServerProvider,
   type ServerSettings,
+  SkillId,
 } from "@t3tools/contracts";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import { describe, expect, it } from "vite-plus/test";
@@ -256,38 +257,82 @@ describe("built-in mt-sso-mcp gate", () => {
 });
 
 describe("managedSkills warm-session fingerprint", () => {
+  const enabledCommon = {
+    skillId: SkillId.make("common-tool"),
+    origin: "managed",
+    declaredName: "common-tool",
+    invocationName: "common-tool",
+    aliases: [],
+    description: "Common helper",
+    digest: "digest-v1",
+    packageDir: "/state/skills/versions/common-tool/digest-v1",
+    deliveryMode: "native-projection",
+    eligible: true,
+    enabled: true,
+    disableModelInvocation: false,
+    userInvocable: true,
+  } as const;
+
   const basePlan = {
     setFingerprint: "set-fp-1",
     contentFingerprint: "content-fp-v1",
     activeTagIds: [],
-    skills: [],
-    enabledManaged: [],
+    skills: [enabledCommon],
+    enabledManaged: [enabledCommon],
     mcpFallbackSkills: [],
     claudePluginDir: "/state/skills/projections/claude-v1",
     claudeExportDedupeNames: ["common-tool"],
     codexExtraRoots: ["/state/skills/versions/common-tool/digest-v1"],
+    codexDisabledNames: ["dcim-ops"],
     codexDisabledPaths: [
-      "/state/skills/versions/dcim-ops/digest-old/SKILL.md",
       "/Users/dev/.agents/skills/common-tool/SKILL.md",
+      "/state/skills/versions/shadowed-skill/digest-v1/SKILL.md",
     ],
   } as const;
 
-  it("ignores pure digest upgrades while invalidating on set, dedupe, or external export changes", () => {
+  it("keeps warm fingerprint stable for enabled-skill digest upgrades while invalidating on conflict version paths, disabled names, or exports", () => {
     const v1 = agentTools([], [], [], basePlan);
-    const v2DigestOnly = agentTools([], [], [], {
+    // Pure digest upgrade on an already-enabled skill (`common-tool` v1 -> v2) puts the old v1 path
+    // in `codexDisabledPaths`, which must be ignored in warmKey so warm sessions stay alive.
+    const v2EnabledDigestOnly = agentTools([], [], [], {
       ...basePlan,
       contentFingerprint: "content-fp-v2",
+      enabledManaged: [
+        {
+          ...enabledCommon,
+          digest: "digest-v2",
+          packageDir: "/state/skills/versions/common-tool/digest-v2",
+        },
+      ],
       claudePluginDir: "/state/skills/projections/claude-v2",
       codexExtraRoots: ["/state/skills/versions/common-tool/digest-v2"],
       codexDisabledPaths: [
-        "/state/skills/versions/dcim-ops/digest-new/SKILL.md",
+        "/state/skills/versions/common-tool/digest-v1/SKILL.md",
         "/Users/dev/.agents/skills/common-tool/SKILL.md",
+        "/state/skills/versions/shadowed-skill/digest-v1/SKILL.md",
       ],
     });
-    expect(v2DigestOnly.fingerprint).toBe(v1.fingerprint);
-    expect(managedSkillsWarmFingerprint(v2DigestOnly.managedSkills)).toBe(
+    expect(v2EnabledDigestOnly.fingerprint).toBe(v1.fingerprint);
+    expect(managedSkillsWarmFingerprint(v2EnabledDigestOnly.managedSkills)).toBe(
       managedSkillsWarmFingerprint(v1.managedSkills),
     );
+
+    // An unenabled conflict skill isolated by exact path MUST NOT fold its digest: a new mounted
+    // version path invalidates warmKey so the thread refreshes skills.config instead of leaking it.
+    const conflictDigestChanged = agentTools([], [], [], {
+      ...basePlan,
+      codexDisabledPaths: [
+        "/Users/dev/.agents/skills/common-tool/SKILL.md",
+        "/state/skills/versions/shadowed-skill/digest-v2/SKILL.md",
+      ],
+    });
+    expect(conflictDigestChanged.fingerprint).not.toBe(v1.fingerprint);
+
+    const disabledNamesChanged = agentTools([], [], [], {
+      ...basePlan,
+      codexDisabledNames: ["dcim-ops", "extra-blocked"],
+    });
+    expect(disabledNamesChanged.fingerprint).not.toBe(v1.fingerprint);
 
     const setChanged = agentTools([], [], [], { ...basePlan, setFingerprint: "set-fp-2" });
     expect(setChanged.fingerprint).not.toBe(v1.fingerprint);
@@ -301,8 +346,8 @@ describe("managedSkills warm-session fingerprint", () => {
     const externalPathChanged = agentTools([], [], [], {
       ...basePlan,
       codexDisabledPaths: [
-        "/state/skills/versions/dcim-ops/digest-old/SKILL.md",
         "/Users/dev/.codex/skills/common-tool/SKILL.md",
+        "/state/skills/versions/shadowed-skill/digest-v1/SKILL.md",
       ],
     });
     expect(externalPathChanged.fingerprint).not.toBe(v1.fingerprint);
