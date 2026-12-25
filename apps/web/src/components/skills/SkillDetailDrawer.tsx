@@ -1012,10 +1012,13 @@ function SkillContentVersionsSection({
         : NO_PERMISSION_ATOM,
   );
 
-  const activeDigest =
-    previewInstallation?.installedDigest ?? item.definition.desiredRelease.value.digest;
-  const capabilities = item.latestRelease?.capabilities;
+  const desiredDigest = item.definition.desiredRelease.value.digest;
   const localVersions = previewInstallation?.localVersions ?? [];
+  const activeDigest =
+    previewInstallation?.installedDigest ??
+    (localVersions.includes(desiredDigest) ? desiredDigest : localVersions.at(-1)) ??
+    desiredDigest;
+  const capabilities = item.latestRelease?.capabilities;
   const files = loadedPreview?.files ?? [];
   const text = loadedPreview?.text ?? null;
   const truncated = loadedPreview?.truncated ?? false;
@@ -1057,6 +1060,7 @@ function SkillContentVersionsSection({
       });
       return;
     }
+    setSelectedFile(loadedPreview?.file ?? "SKILL.md");
     setLoadError(
       thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
         gt`Unable to read package file from this environment.`,
@@ -1377,6 +1381,14 @@ export function SkillDetailDrawer({
     connectedEnvironments.find((env) => env.environmentId === previewEnvId) ?? null;
   const previewInstallation =
     previewEnvId !== null ? item.installations.get(previewEnvId) : undefined;
+  const previewDesiredDigest = item.definition.desiredRelease.value.digest;
+  const previewLocalVersions = previewInstallation?.localVersions ?? [];
+  const previewActiveDigest =
+    previewInstallation?.installedDigest ??
+    (previewLocalVersions.includes(previewDesiredDigest)
+      ? previewDesiredDigest
+      : previewLocalVersions.at(-1)) ??
+    previewDesiredDigest;
   const tagScoped = isCliExportBlockedByTagScope(item.definition);
 
   const visibleSyncEnvironments =
@@ -1520,7 +1532,7 @@ export function SkillDetailDrawer({
           className="min-w-0"
         >
           <SkillContentVersionsSection
-            key={`${item.key}:${previewEnvId ?? ""}:${previewInstallation?.installedDigest ?? ""}`}
+            key={`${item.key}:${previewEnvId ?? ""}:${previewActiveDigest}`}
             item={item}
             previewEnvId={previewEnvId}
             previewEnvLabel={previewEnv?.label ?? null}
