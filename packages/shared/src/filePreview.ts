@@ -13,7 +13,7 @@ import { GENERIC_MIME_TYPES } from "./image.ts";
 import { createLegacyTextEncodingDetector, type LegacyTextEncoding } from "./legacyTextEncoding.ts";
 export { createLegacyTextEncodingDetector, type LegacyTextEncoding } from "./legacyTextEncoding.ts";
 import { parseUrl } from "./url.ts";
-import { videoMimeType } from "./video.ts";
+import { isAsxPlaylistName, videoMimeType } from "./video.ts";
 
 const EPUB_PREVIEW_PATH = "/epub-preview.html";
 
@@ -90,12 +90,13 @@ export function filePreviewKind(
   )
     return "font";
   if (mime.startsWith("image/")) return "image";
+  // PLS and ASX playlists are text that no browser plays; Chromium still labels them audio/* or video/*.
+  if (mime === "audio/x-scpls" || mime === "audio/x-ms-asx" || isAsxPlaylistName(name))
+    return "text";
   if (mime.startsWith("video/") && !generic) return "video";
   // Linux's MIME database labels go.mod as a tracker-module song or an object file.
   if (basename === "go.mod" && (mime === "audio/x-mod" || mime === "application/x-object"))
     return "text";
-  // PLS and ASX playlists are text that no browser plays; Chromium still labels them audio/*.
-  if (mime === "audio/x-scpls" || mime === "audio/x-ms-asx") return "text";
   if (mime.startsWith("audio/")) return "audio";
   if (generic) {
     if (extension === ".pdf") return "pdf";
