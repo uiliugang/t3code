@@ -768,6 +768,17 @@ it("links each of two absolute paths joined by punctuation without a space", () 
   expect(links("/tmp/notes,a:/x.md")).toEqual(["/tmp/notes,a:/x.md"]);
 });
 
+it.each(["see file:///home/u/a.md", "file:///home/u/a.md"])(
+  "links a bare file URL in prose: %s",
+  (markdown) => {
+    const processor = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS);
+    const root = processor.runSync(processor.parse(markdown), markdown) as Root;
+    const paragraph = root.children[0];
+    if (paragraph?.type !== "paragraph") throw new Error("Expected a paragraph");
+    expect(paragraph.children.at(-1)?.type).toBe("link");
+  },
+);
+
 it("parses long runs of closing brackets without quadratic slowdown", () => {
   const processor = unified().use(remarkParse).use(remarkGfm);
   const markdown = `See [note](${"]".repeat(20_000)})`;

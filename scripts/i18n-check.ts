@@ -1,13 +1,25 @@
 #!/usr/bin/env node
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- A one-shot CI check; synchronous Node APIs keep it small.
+// oxlint-disable effecttsgo/node-builtin-import -- Recursive source scans and synchronous JSON helpers stay small alongside the Effect CLI runner.
 // Fails when a committed GT catalog drifts from the source: `gt generate --check` would write a
 // different en.json, or a locale catalog's keys differ from en.json. Needs no GT credentials or network.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-const TRANSLATED_SOURCES = ["apps/web/src", "apps/mobile/src"];
-const APPS = ["apps/web", "apps/mobile", "apps/desktop"];
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import { Argument, Command, Flag } from "effect/cli";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+const APPS = ["apps/web", "apps/mobile", "apps/desktop"] as const;
+const TRANSLATED_SOURCES_BY_APP: Readonly<Record<string, string>> = {
+  "apps/web": "apps/web/src",
+  "apps/mobile": "apps/mobile/src",
+};
 
 // JSX entries (`<T>`) are arrays and objects, so values compare by their JSON text.
 type Catalog = Record<string, unknown>;
@@ -100,7 +112,6 @@ function treeProblem(value: unknown, inPlural: boolean): string | undefined {
   return hasPlaceholder ? undefined : "expected a string for text without placeholders";
 }
 
-const root = NodePath.resolve(import.meta.dirname, "..");
 // Computed so the scripts project does not need to list the shared sources in its composite.
 const uiLocaleModule = (await import(
   new URL("../packages/shared/src/uiLocale.ts", import.meta.url).href
@@ -109,13 +120,17 @@ const uiLocaleModule = (await import(
   readonly translateUi: (locale: "zh-CN", message: string) => string;
 };
 const { hasUiTranslation, translateUi } = uiLocaleModule;
-const syncForkChinese = process.argv.includes("--sync-fork-zh");
-const problems: string[] = [];
 
 // A catalog entry is a message tree only when en.json says so: JSX `<T>` entries hold `{ i, v }`
 // objects, and `gt generate --check` already validated en.json. Text that en.json keeps as a plain
 // string must stay a plain string in translations, or the placeholder tree was lost.
-const checkMessageTrees = (app: string, file: string, catalog: Catalog, source: Catalog) => {
+const checkMessageTrees = (
+  app: string,
+  file: string,
+  catalog: Catalog,
+  source: Catalog,
+  problems: string[],
+) => {
   for (const [key, value] of Object.entries(catalog)) {
     if (!Object.hasOwn(source, key) || isJsxEntry(source[key])) continue;
     const label = `${app}: ${NodePath.basename(file)} entry ${key}`;
@@ -180,26 +195,35 @@ const contextualMessages = (appDir: string, globs: ReadonlyArray<string>): Set<s
   return messages;
 };
 
-for (const app of APPS) {
-  const appDir = NodePath.join(root, app);
-  const config = readJson(NodePath.join(appDir, "gt.config.json"));
-  const contextual = contextualMessages(appDir, config.src ?? []);
-  const catalogDir = NodePath.join(appDir, NodePath.dirname(config.files.gt.output));
-  const sourcePath = NodePath.join(catalogDir, `${config.defaultLocale}.json`);
-  const source: Catalog = readJson(sourcePath);
-  checkMessageTrees(app, sourcePath, source, source);
-
-  const gt = NodeChildProcess.spawnSync(
-    process.execPath,
-    ["node_modules/gt/bin/main.js", "generate", "--check"],
-    { cwd: appDir, encoding: "utf8" },
-  );
-  if (gt.status !== 0) {
-    problems.push(`${app}: catalogs are out of date\n${gt.stdout}${gt.stderr}`);
-    continue;
+// The shared dictionary backs `useUiTranslation()` / `translateUi()`. A key that is not in it
+// renders English at runtime and never shows up in the GT catalogs, so scan its call sites here.
+const sourceFiles = (root: string, dir: string): string[] => {
+  const absolute = NodePath.join(root, dir);
+  return NodeFS.readdirSync(absolute, { recursive: true, encoding: "utf8" })
+    .filter((file) => /\.(ts|tsx)$/.test(file))
+    .filter((file) => !/\.(test|spec)\.(ts|tsx)$/.test(file) && !/\.browser\.test\./.test(file))
+    .filter((file) => !file.includes(`${NodePath.sep}node_modules${NodePath.sep}`))
+    .map((file) => NodePath.join(absolute, file));
+};
+const lineAt = (text: string, index: number) => text.slice(0, index).split("\n").length;
+const literalKey = (source: string): string | null => {
+  try {
+    return JSON.parse(source);
+  } catch {
+    return null;
   }
+};
 
-  for (const locale of config.locales) {
+const checkLocaleCatalogs = (
+  app: string,
+  catalogDir: string,
+  locales: ReadonlyArray<string>,
+  source: Catalog,
+  contextual: ReadonlySet<string>,
+  syncForkChinese: boolean,
+  problems: string[],
+) => {
+  for (const locale of locales) {
     const catalogPath = NodePath.join(catalogDir, `${locale}.json`);
     const catalog: Catalog = readJson(catalogPath);
     if (locale === "zh") {
@@ -222,7 +246,7 @@ for (const app of APPS) {
         NodeFS.writeFileSync(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
       }
     }
-    checkMessageTrees(app, catalogPath, catalog, source);
+    checkMessageTrees(app, catalogPath, catalog, source, problems);
     for (const key of missingFrom(source, catalog)) {
       problems.push(`${app}: ${locale}.json is missing ${key} ${JSON.stringify(source[key])}`);
     }
@@ -230,55 +254,140 @@ for (const app of APPS) {
       problems.push(`${app}: ${locale}.json has ${key}, which en.json lacks`);
     }
   }
-}
+};
 
-// The shared dictionary backs `useUiTranslation()` / `translateUi()`. A key that is not in it
-// renders English at runtime and never shows up in the GT catalogs, so scan its call sites here.
-const sourceFiles = (dir: string): string[] => {
-  const absolute = NodePath.join(root, dir);
-  return NodeFS.readdirSync(absolute, { recursive: true, encoding: "utf8" })
-    .filter((file) => /\.(ts|tsx)$/.test(file))
-    .filter((file) => !/\.(test|spec)\.(ts|tsx)$/.test(file) && !/\.browser\.test\./.test(file))
-    .filter((file) => !file.includes(`${NodePath.sep}node_modules${NodePath.sep}`))
-    .map((file) => NodePath.join(absolute, file));
-};
-const lineAt = (text: string, index: number) => text.slice(0, index).split("\n").length;
-const literalKey = (source: string): string | null => {
-  try {
-    return JSON.parse(source);
-  } catch {
-    return null;
-  }
-};
-const dictionaryProblems = new Map<string, string>();
-for (const dir of TRANSLATED_SOURCES) {
-  for (const file of sourceFiles(dir)) {
-    const text = NodeFS.readFileSync(file, "utf8");
-    const scans: RegExp[] = [];
-    if (text.includes("const t = useUiTranslation()")) scans.push(/\bt\(\s*("(?:[^"\\]|\\.)*")/g);
-    if (text.includes("translateUi(")) scans.push(/\btranslateUi\([^,\n]+,\s*("(?:[^"\\]|\\.)*")/g);
-    for (const pattern of scans) {
-      for (const match of text.matchAll(pattern)) {
-        const key = literalKey(match[1]!);
-        if (key === null || hasUiTranslation(key)) continue;
-        const line = lineAt(text, match.index ?? 0);
-        const relative = NodePath.relative(root, file);
-        dictionaryProblems.set(
-          `${relative}:${line}:${key}`,
-          `${relative}:${line}: ${JSON.stringify(key)} has no Simplified Chinese entry in packages/shared/src/uiLocale.ts`,
-        );
+const scanDictionaryProblems = (root: string, selectedApps: ReadonlyArray<string>): string[] => {
+  const dictionaryProblems = new Map<string, string>();
+  for (const app of selectedApps) {
+    const dir = TRANSLATED_SOURCES_BY_APP[app];
+    if (!dir) continue;
+    for (const file of sourceFiles(root, dir)) {
+      const text = NodeFS.readFileSync(file, "utf8");
+      const scans: RegExp[] = [];
+      if (text.includes("const t = useUiTranslation()")) scans.push(/\bt\(\s*("(?:[^"\\]|\\.)*")/g);
+      if (text.includes("translateUi("))
+        scans.push(/\btranslateUi\([^,\n]+,\s*("(?:[^"\\]|\\.)*")/g);
+      for (const pattern of scans) {
+        for (const match of text.matchAll(pattern)) {
+          const key = literalKey(match[1]!);
+          if (key === null || hasUiTranslation(key)) continue;
+          const line = lineAt(text, match.index ?? 0);
+          const relative = NodePath.relative(root, file);
+          dictionaryProblems.set(
+            `${relative}:${line}:${key}`,
+            `${relative}:${line}: ${JSON.stringify(key)} has no Simplified Chinese entry in packages/shared/src/uiLocale.ts`,
+          );
+        }
       }
     }
   }
-}
-problems.push(...dictionaryProblems.values());
+  return [...dictionaryProblems.values()];
+};
 
-if (problems.length > 0) {
-  console.error(problems.join("\n"));
-  console.error(
-    "\nRun `vp run i18n:generate` in the app, translate any new keys, and run `vp run i18n:check --sync-fork-zh` to keep existing Simplified Chinese translations.",
+export const checkCatalogs = Effect.fn("i18nCheck")(function* (
+  apps: ReadonlyArray<string>,
+  options?: { readonly syncForkZh?: boolean },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const root = yield* path.fromFileUrl(new URL("..", import.meta.url));
+  const selectedApps = [...new Set(apps)];
+  const syncForkChinese = options?.syncForkZh ?? false;
+  const problems: string[] = [];
+
+  const checkApp = Effect.fnUntraced(function* (app: string) {
+    const appDir = path.join(root, app);
+    if (!(yield* fs.exists(path.join(appDir, "node_modules/gt/bin/main.js")))) {
+      problems.push(
+        `${app}: GT CLI is missing. Install this app's dependencies before checking catalogs.`,
+      );
+      return;
+    }
+
+    const config = readJson(NodePath.join(appDir, "gt.config.json")) as {
+      readonly src?: ReadonlyArray<string>;
+      readonly defaultLocale: string;
+      readonly locales: ReadonlyArray<string>;
+      readonly files: { readonly gt: { readonly output: string } };
+    };
+    const contextual = contextualMessages(appDir, config.src ?? []);
+    const catalogDir = NodePath.join(appDir, NodePath.dirname(config.files.gt.output));
+    const sourcePath = NodePath.join(catalogDir, `${config.defaultLocale}.json`);
+    const source: Catalog = readJson(sourcePath);
+    checkMessageTrees(app, sourcePath, source, source, problems);
+
+    // The gt CLI runs through Node because the `.bin/gt` shim is a shell script Windows cannot spawn.
+    const gt = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const handle = yield* spawner.spawn(
+          ChildProcess.make("node", ["node_modules/gt/bin/main.js", "generate", "--check"], {
+            cwd: appDir,
+          }),
+        );
+        const [output, exitCode] = yield* Effect.all(
+          [Stream.mkString(Stream.decodeText(handle.all)), handle.exitCode],
+          { concurrency: 2 },
+        );
+        return { output, exitCode };
+      }),
+    ).pipe(Effect.result);
+    if (gt._tag === "Failure") {
+      problems.push(`${app}: GT check did not complete: ${gt.failure.message}`);
+      return;
+    }
+    if (gt.success.exitCode !== 0) {
+      problems.push(`${app}: catalogs are out of date\n${gt.success.output}`);
+      return;
+    }
+
+    checkLocaleCatalogs(
+      app,
+      catalogDir,
+      config.locales,
+      source,
+      contextual,
+      syncForkChinese,
+      problems,
+    );
+  });
+
+  yield* Effect.forEach(selectedApps, checkApp, { concurrency: "unbounded", discard: true });
+  problems.push(...scanDictionaryProblems(root, selectedApps));
+
+  if (problems.length > 0) {
+    yield* Console.error(problems.join("\n"));
+    yield* Console.error(
+      "\nRun `vp run i18n:generate` in the app, translate any new keys, and run `vp run i18n:check --sync-fork-zh` to keep existing Simplified Chinese translations.",
+    );
+    yield* Effect.sync(() => {
+      process.exitCode = 1;
+    });
+  } else {
+    yield* Console.log(
+      `i18n catalogs and the shared dictionary match the source in ${selectedApps.join(", ")}.`,
+    );
+  }
+});
+
+const command = Command.make(
+  "i18n-check",
+  {
+    syncForkZh: Flag.Boolean("sync-fork-zh").pipe(
+      Flag.withDescription("Sync existing Simplified Chinese fork translations."),
+      Flag.withDefault(false),
+    ),
+    apps: Argument.Literals("app", APPS).pipe(
+      Argument.withDescription("Apps to check. Defaults to all of them."),
+      Argument.variadic(),
+    ),
+  },
+  ({ apps, syncForkZh }) => checkCatalogs(apps.length > 0 ? apps : APPS, { syncForkZh }),
+).pipe(Command.withDescription("Check that committed GT catalogs match the source."));
+
+if (import.meta.main) {
+  Command.run(command, { version: "0.0.0" }).pipe(
+    Effect.provide(NodeServices.layer),
+    NodeRuntime.runMain,
   );
-  process.exitCode = 1;
-} else {
-  console.log(`i18n catalogs and the shared dictionary match the source in ${APPS.join(", ")}.`);
 }

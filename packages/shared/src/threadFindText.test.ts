@@ -353,3 +353,20 @@ it("keeps inline and prose drive paths as written on a host that cannot open the
     "Open app.ts · C:/work · L42, a.md and app.ts · work/src.",
   ]);
 });
+
+it("still parses directives while keeping Rust paths on the fast plain-text path", () => {
+  expect(
+    searchableMessageSegments({
+      role: "assistant",
+      text: 'Try :codex-followup[Run]{prompt="retry"}',
+      streaming: false,
+    }),
+  ).toEqual(["Try Run"]);
+  expect(
+    searchableMessageSegments({
+      role: "assistant",
+      text: "test crate::module::case ... ok",
+      streaming: false,
+    }),
+  ).toEqual(["test crate::module::case ... ok"]);
+});

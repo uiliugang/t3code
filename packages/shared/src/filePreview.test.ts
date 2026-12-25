@@ -290,6 +290,8 @@ describe("attachment preview classification", () => {
     ["COPYING", "application/octet-stream", "text"],
     ["NOTICE", "", "text"],
     ["radio.asx", "audio/x-ms-asx", "text"],
+    ["radio.asx", "video/x-ms-asf", "text"],
+    ["download.bin", "audio/x-ms-asx", "text"],
     ["AUTHORS", "application/octet-stream", "text"],
     ["CONTRIBUTORS", "", "text"],
     ["CHANGELOG", "", "text"],

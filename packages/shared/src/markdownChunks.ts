@@ -33,6 +33,7 @@ const QUOTED_MATH_FENCE = /^ {0,3}\$\$[ \t]*\r?$/;
 // An unescaped `$$` ending the line closes display math; an escaped `\$$` does not.
 const DISPLAY_MATH_CLOSE = /(?:^|[^\\$]|\\\$)(?:\\\\)*\$\$[ \t]*\r?$/;
 const BRACKET_MATH_OPEN = /^ {0,3}\\\[[ \t]*\r?$/;
+const BRACKET_MATH_CLOSE = /\\\][ \t]*\r?$/;
 // `$$x$$ text` is a paragraph that starts with inline math, not a display math block.
 const INLINE_MATH_LINE = /^ {0,3}(\${2,})[^$\r\n].*?(?<!\$)\1(?!\$)(?=[ \t]*[^ \t\r\n])/;
 // Text after the closing `$$` makes the preview render the lines since `$$` as a paragraph, not display math.
@@ -47,7 +48,7 @@ const SPANNING_BLOCKS: ReadonlyArray<readonly [open: RegExp, close: RegExp]> = [
   [/^ {0,3}<!\[CDATA\[/, /\]\]>/],
   [/^ {0,3}<![A-Za-z]/, />/],
   [DISPLAY_MATH_OPEN, /\$\$/],
-  [BRACKET_MATH_OPEN, /\\\][ \t]*\r?$/],
+  [BRACKET_MATH_OPEN, BRACKET_MATH_CLOSE],
 ];
 // With math off, `$$` and `\[` are plain text.
 const TEXT_SPANNING_BLOCKS = SPANNING_BLOCKS.filter(
@@ -199,6 +200,27 @@ function opensNonParagraph(text: string, math: boolean): boolean {
     HTML_BLOCK_TAG.test(text) ||
     spanningBlocks(math).some(([open]) => open.test(text))
   );
+}
+
+function markerAfterIndent(text: string): string {
+  let i = 0;
+  while (i < 3 && text.charCodeAt(i) === 32) i++;
+  return text.charAt(i);
+}
+
+/** Whether the first unescaped run of at least `size` dollars ends the line, or undefined without one. */
+function dollarRunEndsLine(text: string, size: number): boolean | undefined {
+  if (!text.includes("$$")) return undefined;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\\") {
+      i++;
+    } else if (text[i] === "$") {
+      const start = i;
+      while (text[i + 1] === "$") i++;
+      if (i + 1 - start >= size) return BLANK_LINE.test(text.slice(i + 1));
+    }
+  }
+  return undefined;
 }
 
 /** Null means the block ends on this line. Undefined means no block opens. */
@@ -1212,6 +1234,33 @@ function splitMarkdownBlocks(
   // 0 not prose, 1 paragraph text, 2 heading or break, 3 list item or quote opener, 4 table row.
   const isBodyLine = mayHaveFootnotes ? new Uint8Array(sourceLines.length) : null;
 
+  // A failed search for a math closer covers the lines before this one, so none is searched twice.
+  let mathSearchedBefore = 0;
+  /** Finds the closer of multi-line web math in the list item at `column`, or undefined without one. */
+  const closedMath = (opener: string, from: number, column: number) => {
+    const dollars = /^ {0,3}(\${2,})(.*)/.exec(opener);
+    const size = dollars?.[1]!.length ?? 0;
+    if (dollars && dollarRunEndsLine(dollars[2]!, size) !== undefined) return undefined;
+    const closesMath = (line: string) =>
+      dollars ? dollarRunEndsLine(line, size) : BRACKET_MATH_CLOSE.test(line) || undefined;
+    let index = from + 1;
+    for (; index < sourceLines.length; index++) {
+      const next = sourceLines[index]!;
+      if (
+        column > 0 &&
+        !BLANK_LINE.test(next) &&
+        indentationColumn(/^[ \t]*/.exec(next)![0]) < column
+      ) {
+        break;
+      }
+      const endsLine = closesMath(next);
+      if (endsLine) return (line: string) => closesMath(line) === true;
+      if (endsLine === false) break;
+    }
+    mathSearchedBefore = index;
+    return undefined;
+  };
+
   let flowStart = 0;
   let parsedThrough = 0;
   let htmlStarts: Set<number> | undefined;
@@ -1669,12 +1718,28 @@ function splitMarkdownBlocks(
             : indent >= fenceIndent
               ? continued.slice(fenceIndent)
               : "";
-          const listCloser =
-            fenceIndent &&
-            (FENCE_OPEN.test(fenceContent) ||
-              TEXT_SPANNING_BLOCKS.some(([open]) => open.test(fenceContent)))
-              ? blockCloser(fenceContent, math)
-              : null;
+          const fenceMarker = markerAfterIndent(fenceIndent ? fenceContent : line);
+          const mathContent = fenceIndent ? fenceContent : line;
+          // The line scan below pairs plain top-level `$$` and `\[`; list items and longer fences need a search.
+          const mathCloser =
+            (fenceMarker === "$" || (fenceMarker === "\\" && fenceIndent > 0)) &&
+            math &&
+            mathHtmlBlocks &&
+            !mathOutOfSync &&
+            canStartBlock &&
+            lineIndex >= mathSearchedBefore &&
+            (fenceIndent
+              ? DISPLAY_MATH_OPEN.test(mathContent) || BRACKET_MATH_OPEN.test(mathContent)
+              : LONG_MATH_OPEN.test(mathContent))
+              ? closedMath(mathContent, lineIndex, fenceIndent)
+              : undefined;
+          const listCloser = !fenceIndent
+            ? null
+            : (mathCloser ??
+              (FENCE_OPEN.test(fenceContent) ||
+              TEXT_SPANNING_BLOCKS.some(([open]) => open.test(fenceContent))
+                ? blockCloser(fenceContent, math)
+                : null));
           const indentedCode: boolean =
             !canStartBlock &&
             !blank &&
@@ -1701,22 +1766,26 @@ function splitMarkdownBlocks(
               ? (next: string) => listCloser(next.slice(fenceIndent))
               : htmlOnMarkerLine
                 ? closesAtBlankLine
-                : blockCloser(line, math);
+                : (mathCloser ?? blockCloser(line, math));
           // Mobile's renderer reads `$$` lines as paragraph text, and a one-line `$$x$$` is inline math.
           const opensDisplayMath: boolean =
             Boolean(closer) &&
             math &&
             mathHtmlBlocks &&
             (DISPLAY_MATH_OPEN.test(line) || BRACKET_MATH_OPEN.test(line));
-          openedDollarMath = opensDisplayMath && DISPLAY_MATH_OPEN.test(line);
+          openedDollarMath = !mathCloser && opensDisplayMath && DISPLAY_MATH_OPEN.test(line);
           if (
-            LONG_MATH_OPEN.test(line) ||
-            // Indented math can belong to a list item and end with it, which this scan does not see.
-            (opensDisplayMath && line.startsWith(" ")) ||
-            (closer === null &&
-              DISPLAY_MATH_OPEN.test(line) &&
-              !DISPLAY_MATH_CLOSE.test(line) &&
-              !INLINE_MATH_LINE.test(line))
+            !mathCloser &&
+            (LONG_MATH_OPEN.test(line) ||
+              // Math in a list item can end with it, which this scan does not see. After a failed
+              // search it cannot tell whether indented math is still in the item.
+              (opensDisplayMath &&
+                line.startsWith(" ") &&
+                (contentColumn > 0 || mathSearchedBefore > 0)) ||
+              (closer === null &&
+                DISPLAY_MATH_OPEN.test(line) &&
+                !DISPLAY_MATH_CLOSE.test(line) &&
+                !INLINE_MATH_LINE.test(line)))
           ) {
             mathOutOfSync = true;
           }
