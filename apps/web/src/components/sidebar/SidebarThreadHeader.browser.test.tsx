@@ -63,7 +63,7 @@ it("shows the active project filter while inline thread search is open and resto
   await expect.element(screen.getByRole("combobox", { name: "Search threads" })).toHaveFocus();
 });
 
-it("reserves room in SidebarBrandWidthProbe for the environment trigger and optional stage pill", async () => {
+it("reserves room in SidebarBrandWidthProbe for navigation controls and optional stage pill", async () => {
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     uiLanguage: "en",
@@ -79,8 +79,8 @@ it("reserves room in SidebarBrandWidthProbe for the environment trigger and opti
       />
     </div>,
   );
-  // Must exceed left inset (44px) + trigger chrome (56px) + right padding (8px).
-  await vi.waitFor(() => expect(widthWithoutPill).toBeGreaterThanOrEqual(140));
+  // Must exceed left inset (44px) + right padding (8px).
+  await vi.waitFor(() => expect(widthWithoutPill).toBeGreaterThanOrEqual(52));
   const baselineWidth = widthWithoutPill;
 
   let widthWithPill = 0;

@@ -16245,7 +16245,10 @@
       }
     ]
   ],
+  "f453877f8d8b38e0": [["online"], "/", ["total"], " 在线"],
   "2a75a0477e58f02c": ["项目：", ["projects"]],
+  "c0eff1a4ad9abbae": "未选择环境",
+  "ea2a5319a98234dd": ["已选 ", ["selected"], "/", ["total"], " 个环境 · 全部在线"],
   "055d31a92a3431ab": [["projects"], " · ", ["environments"]],
   "a39800db88f2d5c6": [["project"], " 的项目设置"],
   "e2d530b6975f1016": "忽略提供商更新提示",

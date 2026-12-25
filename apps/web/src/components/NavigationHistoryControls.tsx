@@ -16,7 +16,7 @@ export function NavigationHistoryControls({ onBackdrop = false }: { onBackdrop?:
   if (typeof window === "undefined" || !window.navigation) return null;
 
   return (
-    <div className="relative z-10 hidden shrink-0 items-center md:flex">
+    <div className="relative z-10 hidden shrink-0 items-center gap-1 md:flex">
       <HistoryNavigationButton direction="back" onBackdrop={onBackdrop} />
       <HistoryNavigationButton direction="forward" onBackdrop={onBackdrop} />
     </div>
@@ -53,7 +53,7 @@ function HistoryNavigationButton({
           />
         }
       >
-        <Icon className="size-3.5" />
+        <Icon className="size-4" />
       </TooltipTrigger>
       <TooltipPopup side="bottom">
         {label}

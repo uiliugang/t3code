@@ -293,11 +293,7 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
-import {
-  SidebarChromeFooter,
-  SidebarChromeHeader,
-  SidebarEnvironmentPicker,
-} from "./sidebar/SidebarChrome";
+import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -4056,35 +4052,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
   return (
     <SidebarFolderDrop>
-      <SidebarChromeHeader
-        isElectron={isElectron}
-        environmentFilter={
-          <SidebarEnvironmentPicker
-            environments={environments}
-            selectedId={environmentFilterId}
-            excludedEnvironmentIds={excludedEnvironmentIds}
-            onSelect={(environmentId) => {
-              if (
-                environmentId === environmentFilterId &&
-                excludedEnvironmentIds.size === 0 &&
-                excludedIds.length === 0
-              )
-                return;
-              suppressSidebarRouteScopeWiden(routeReveal);
-              clearSelection();
-              setSidebarPreferences(({ environmentId: _old, ...preferences }) => ({
-                ...preferences,
-                ...(environmentId === null ? {} : { environmentId }),
-              }));
-              if (excludedIds.length > 0) {
-                useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [] });
-              }
-              scrollSidebarToTop(sidebarContentRef.current);
-              setSearchHighlightKey(null);
-            }}
-          />
-        }
-      />
+      <SidebarChromeHeader isElectron={isElectron} />
       <SidebarContent
         ref={sidebarContentRef}
         className={cn(
@@ -4107,9 +4075,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   <SidebarProjectScopeMenu
                     environments={environments}
                     excludedEnvironmentIds={menuExcludedEnvironmentIds}
-                    showEnvironmentFilterIndicator={
-                      environmentFilterId === null && excludedEnvironmentIds.size > 0
-                    }
                     onChangeEnvironmentFilter={changeEnvironmentFilter}
                     scopeGroups={visibleScopeGroups}
                     scopedProjectGroups={scopedProjectGroups}

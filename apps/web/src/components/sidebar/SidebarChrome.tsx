@@ -1,10 +1,5 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import {
-  DEFAULT_BOT_ICON,
-  effectiveBotName,
-  isMeituanServiceEnabled,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { DEFAULT_BOT_ICON, effectiveBotName, isMeituanServiceEnabled } from "@t3tools/contracts";
 import {
   DndContext,
   PointerSensor,
@@ -28,7 +23,6 @@ import {
   EllipsisIcon,
   ChevronDownIcon,
   EyeOffIcon,
-  MonitorIcon,
 } from "lucide-react";
 import { useGT } from "gt-react";
 import type { ComponentProps, ReactNode } from "react";
@@ -58,7 +52,7 @@ import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarShortcut, type SidebarShortcutIndicator } from "./SidebarShortcut";
 import { computeVisibleSidebarShortcutCount, useSidebarPreferences } from "./sidebarPreferences";
 import { useNavigateToMainApp } from "./mainAppLocation";
-import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuRadioGroup, MenuRadioItem } from "../ui/menu";
+import { Menu, MenuTrigger, MenuPopup, MenuItem } from "../ui/menu";
 import { NavigationHistoryControls } from "../NavigationHistoryControls";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -76,7 +70,6 @@ import {
   useSidebarMobile,
 } from "../ui/sidebar";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
-import { useEnvironmentFilterLabel } from "./SidebarEnvironmentFilter";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
@@ -84,7 +77,6 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { ConnectionStatusDot } from "../ConnectionStatusDot";
 
 const T3ConnectMainSidebarNotice = lazy(() =>
   import("../clerk/T3ConnectSidebarSignIn").then((module) => ({
@@ -94,10 +86,8 @@ const T3ConnectMainSidebarNotice = lazy(() =>
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
-  environmentFilter,
 }: {
   isElectron: boolean;
-  environmentFilter: ReactNode;
 }) {
   const t = useUiTranslation();
   const stageLabel = useEnvironmentStageLabel();
@@ -112,131 +102,46 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       : null;
 
   return (
-    <>
-      <div
-        className={cn(
-          "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-2",
-          isElectron && "drag-region",
-        )}
-      >
-        {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
-        <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
-          <SidebarTrigger
-            variant={backdropVariant ? "media-navigation" : "ghost"}
-            className="relative top-auto translate-y-0"
-            aria-label={t("Toggle main sidebar")}
-          />
-        </div>
-        <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2 md:ml-[var(--workspace-titlebar-content-left)]">
-          <NavigationHistoryControls onBackdrop={backdropVariant !== null} />
-          <div className="flex min-w-0 flex-1 items-center justify-end gap-1">
-            <div className="[-webkit-app-region:no-drag] flex min-w-0 items-center">
-              {environmentFilter}
-            </div>
-            {pillLabel ? (
-              <div className="ml-1 flex h-7 shrink-0 items-center">
-                <Badge data-environment-identification="pill" size="sm" variant="secondary">
-                  {pillLabel}
-                </Badge>
-              </div>
-            ) : null}
-          </div>
-        </div>
+    <div
+      className={cn(
+        "relative flex h-[var(--workspace-topbar-height)] shrink-0 flex-row items-center gap-2 pr-2",
+        isElectron && "drag-region",
+      )}
+    >
+      {backdropVariant ? <SidebarStageBackdrop variant={backdropVariant} /> : null}
+      <div className="relative top-[calc(var(--workspace-controls-top)-env(safe-area-inset-top))] z-10 ml-[calc(var(--workspace-controls-left)+1px-env(safe-area-inset-left))] flex shrink-0 items-center md:hidden">
+        <SidebarTrigger
+          variant={backdropVariant ? "media-navigation" : "ghost"}
+          className="relative top-auto translate-y-0"
+          aria-label={t("Toggle main sidebar")}
+        />
       </div>
-    </>
+      <div className="relative z-10 flex min-w-0 flex-1 items-center justify-end gap-2 md:ml-[var(--workspace-titlebar-content-left)]">
+        {pillLabel ? (
+          <div className="flex h-7 shrink-0 items-center">
+            <Badge data-environment-identification="pill" size="sm" variant="secondary">
+              {pillLabel}
+            </Badge>
+          </div>
+        ) : null}
+        <NavigationHistoryControls onBackdrop={backdropVariant !== null} />
+      </div>
+    </div>
   );
 });
 
-const EMPTY_EXCLUDED_ENVIRONMENT_IDS: ReadonlySet<EnvironmentId> = new Set();
-
-export function SidebarEnvironmentPicker({
-  environments,
-  selectedId,
-  excludedEnvironmentIds,
-  onSelect,
-  onBackdrop,
-}: {
-  environments: readonly { environmentId: EnvironmentId; label: string }[];
-  selectedId: EnvironmentId | null;
-  excludedEnvironmentIds?: ReadonlySet<EnvironmentId>;
-  onSelect: (id: EnvironmentId | null) => void;
-  onBackdrop?: boolean;
-}) {
-  const t = useUiTranslation();
-  const stageLabel = useEnvironmentStageLabel();
-  const environmentIdentificationMode = useEnvironmentIdentificationMode();
-  const effectiveOnBackdrop =
-    onBackdrop ??
-    resolveSidebarStageBackdropVariant(stageLabel, environmentIdentificationMode) !== null;
-  const connectedEnvironmentIds = new Set(useConnectedEnvironmentIds());
-  const all = t("All environments");
-  const selectedEnvironment = environments.find(
-    (environment) => environment.environmentId === selectedId,
-  );
-  const multiFilter = useEnvironmentFilterLabel(
-    environments,
-    excludedEnvironmentIds ?? EMPTY_EXCLUDED_ENVIRONMENT_IDS,
-  );
-  const hasMultiFilter = selectedId === null && multiFilter.filtered;
-  const label = selectedEnvironment?.label ?? (hasMultiFilter ? multiFilter.label : all);
-  const privacyScoped =
-    selectedEnvironment !== undefined || (hasMultiFilter && multiFilter.selected.length === 1);
-  return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <SidebarScopeTrigger
-            aria-label={t("Filter by environment: {environment}", { environment: label })}
-            icon={<MonitorIcon />}
-            onBackdrop={effectiveOnBackdrop}
-          >
-            {privacyScoped ? <span data-privacy="project">{label}</span> : label}
-          </SidebarScopeTrigger>
-        }
-      />
-      <MenuPopup align="end">
-        <MenuRadioGroup value={selectedId ?? (hasMultiFilter ? null : "")}>
-          <MenuRadioItem value="" closeOnClick onClick={() => onSelect(null)}>
-            {all}
-          </MenuRadioItem>
-          {environments.map(({ environmentId, label }) => {
-            const connected = connectedEnvironmentIds.has(environmentId);
-            const status = t(connected ? "Connected" : "Offline");
-            return (
-              <MenuRadioItem
-                key={environmentId}
-                value={environmentId}
-                closeOnClick
-                onClick={() => onSelect(environmentId)}
-              >
-                <span className="flex min-w-0 items-center gap-3">
-                  <span data-privacy="project" className="min-w-0 max-w-40 flex-1 truncate">
-                    {label}
-                  </span>
-                  <SharedTooltipTrigger
-                    render={<span role="img" aria-label={status} />}
-                    label={status}
-                  >
-                    <ConnectionStatusDot
-                      dotClassName={connected ? "bg-success" : "bg-destructive"}
-                    />
-                  </SharedTooltipTrigger>
-                </span>
-              </MenuRadioItem>
-            );
-          })}
-        </MenuRadioGroup>
-      </MenuPopup>
-    </Menu>
-  );
-}
-
 export function SidebarScopeTrigger({
   icon,
+  trailing,
   children,
+  className,
   onBackdrop = false,
   ...props
-}: ComponentProps<typeof Button> & { icon: ReactNode; onBackdrop?: boolean }) {
+}: ComponentProps<typeof Button> & {
+  icon: ReactNode;
+  trailing?: ReactNode;
+  onBackdrop?: boolean;
+}) {
   return (
     <Button
       {...props}
@@ -245,10 +150,12 @@ export function SidebarScopeTrigger({
       className={cn(
         "min-w-0 max-w-full justify-start",
         onBackdrop && "relative top-auto translate-y-0",
+        className,
       )}
     >
       {icon}
       <span className="min-w-0 truncate">{children}</span>
+      {trailing}
       <ChevronDownIcon className={onBackdrop ? "text-white/75" : "text-muted-foreground"} />
     </Button>
   );
@@ -278,18 +185,15 @@ export function SidebarBrandWidthProbe({
       className="pointer-events-none invisible fixed top-0 left-0 flex w-max border-r border-transparent pr-2"
       ref={observeWidth}
     >
-      <div className="ml-[var(--workspace-titlebar-content-left)] flex items-center gap-2">
+      <div className="ml-[var(--workspace-titlebar-content-left)] flex items-center justify-end gap-2">
+        {pillLabel ? (
+          <div className="flex h-7 shrink-0 items-center">
+            <Badge size="sm" variant="secondary">
+              {pillLabel}
+            </Badge>
+          </div>
+        ) : null}
         <NavigationHistoryControls />
-        <div className="flex items-center gap-1">
-          <span className="w-24 shrink-0" />
-          {pillLabel ? (
-            <div className="ml-1 flex h-7 shrink-0 items-center">
-              <Badge size="sm" variant="secondary">
-                {pillLabel}
-              </Badge>
-            </div>
-          ) : null}
-        </div>
       </div>
     </div>
   );

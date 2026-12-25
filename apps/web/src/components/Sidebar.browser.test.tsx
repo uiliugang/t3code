@@ -111,7 +111,6 @@ vi.mock("./sidebar/SidebarChrome", async (original) => {
   const actual = await original<typeof import("./sidebar/SidebarChrome")>();
   const Footer = actual.SidebarChromeFooter;
   const Header = actual.SidebarChromeHeader;
-  const EnvironmentPicker = actual.SidebarEnvironmentPicker;
   return {
     ...actual,
     SidebarChromeHeader: (props: Parameters<typeof Header>[0]) =>
@@ -120,8 +119,6 @@ vi.mock("./sidebar/SidebarChrome", async (original) => {
       archivedActive?: boolean;
       onToggleArchived?: (() => void) | undefined;
     }) => (chromeMock.renderFooter ? <Footer {...props} /> : null),
-    SidebarEnvironmentPicker: (props: Parameters<typeof EnvironmentPicker>[0]) =>
-      chromeMock.renderHeader ? <EnvironmentPicker {...props} /> : null,
   };
 });
 vi.mock("../lib/archivedThreadsState", { spy: true });
@@ -526,6 +523,10 @@ describe("sidebar environment filter", () => {
 
   it("keeps the chosen project filter across initial mount, pending reveals, and environment switches", async () => {
     using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
     chromeMock.renderHeader = true;
     stack.defer(() => {
       chromeMock.renderHeader = false;
@@ -595,31 +596,34 @@ describe("sidebar environment filter", () => {
     // Initial mount must not wipe the persisted project filter even though the open Remote thread
     // is in other-remote and hidden solely by the project scope.
     await expect
-      .element(screen.getByRole("combobox", { name: "Projects: shared-remote" }))
+      .element(screen.getByRole("combobox", { name: "Projects: shared-remote · Remote" }))
       .toBeVisible();
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       repositoryIdentity.canonicalKey,
     ]);
 
-    // Switching to an environment with no loaded projects reads as All projects without wiping
-    // the persisted scope, so returning to All environments restores it.
+    // Switching to an environment with no loaded projects (via empty selection) reads as All
+    // projects without wiping the persisted scope, so returning to All environments restores it.
     await userEvent.click(
-      screen.getByRole("button", { name: "Filter by environment: Remote", exact: true }),
+      screen.getByRole("combobox", { name: "Projects: shared-remote · Remote" }),
     );
-    await userEvent.click(page.getByRole("menuitemradio", { name: /OfflineBox/ }));
+    await userEvent.click(page.getByRole("checkbox", { name: "Remote" }));
+    await userEvent.click(page.getByRole("checkbox", { name: "OfflineBox" }));
+    await userEvent.keyboard("{Escape}");
     await expect
-      .element(screen.getByRole("combobox", { name: "All projects", exact: true }))
+      .element(screen.getByRole("combobox", { name: "All projects · OfflineBox", exact: true }))
       .toBeVisible();
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       repositoryIdentity.canonicalKey,
     ]);
 
     await userEvent.click(
-      screen.getByRole("button", { name: "Filter by environment: OfflineBox", exact: true }),
+      screen.getByRole("combobox", { name: "All projects · OfflineBox", exact: true }),
     );
-    await userEvent.click(page.getByRole("menuitemradio", { name: "All environments" }));
+    await userEvent.click(page.getByRole("checkbox", { name: "All environments" }));
+    await userEvent.keyboard("{Escape}");
     await expect
-      .element(screen.getByRole("combobox", { name: "Projects: acme/shared-repo" }))
+      .element(screen.getByRole("combobox", { name: "Projects: acme/shared-repo", exact: true }))
       .toBeVisible();
     expect(useUiStateStore.getState().sidebarProjectScopeKeys).toEqual([
       repositoryIdentity.canonicalKey,

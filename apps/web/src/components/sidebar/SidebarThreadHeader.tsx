@@ -91,7 +91,7 @@ export function SidebarThreadHeader({
   return (
     <div className="flex flex-col gap-1">
       <div className="isolate flex min-w-0 items-center gap-1">
-        {!expanded ? <div className="min-w-0 flex-1">{projectScope}</div> : null}
+        {!expanded ? <div className="relative z-10 min-w-0 flex-1">{projectScope}</div> : null}
         {!expanded && viewOptions ? viewOptions : null}
         {!expanded ? (
           <SidebarHeaderIconButton

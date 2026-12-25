@@ -17274,7 +17274,10 @@
       }
     ]
   ],
+  "f453877f8d8b38e0": [["online"], "/", ["total"], " online"],
   "2a75a0477e58f02c": ["Projects: ", ["projects"]],
+  "c0eff1a4ad9abbae": "No environments selected",
+  "ea2a5319a98234dd": [["selected"], "/", ["total"], " environments · all online"],
   "055d31a92a3431ab": [["projects"], " · ", ["environments"]],
   "a39800db88f2d5c6": ["Project settings for ", ["project"]],
   "e2d530b6975f1016": "Dismiss provider update notice",
