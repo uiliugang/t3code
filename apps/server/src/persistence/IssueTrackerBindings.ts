@@ -10,6 +10,7 @@ import {
   IssueTrackerProjectBinding,
   ProjectId,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
 import {
   PersistenceDecodeError,
@@ -113,6 +114,7 @@ const make = Effect.gen(function* () {
   return IssueTrackerBindingsRepository.of({
     list: Effect.fn("IssueTrackerBindingsRepository.list")((projectId?: ProjectId) =>
       listRows(projectId).pipe(
+        NodeSqliteClient.readOnly,
         Effect.map(
           (rows) =>
             new Map(
@@ -171,6 +173,7 @@ const make = Effect.gen(function* () {
       ),
     ),
     listAccounts: listAccountRows(undefined).pipe(
+      NodeSqliteClient.readOnly,
       Effect.mapError(toSqlOrDecodeError("listIssueTrackerAccounts", "IssueTrackerAccount")),
     ),
     addAccount: Effect.fn("IssueTrackerBindingsRepository.addAccount")(
