@@ -28,8 +28,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";
 import { routineSpan } from "@t3tools/shared/observability";
+import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
@@ -53,6 +55,8 @@ import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionMana
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { branchNameFromHeadRef } from "../vcs/gitRefs.ts";
+import { readPackedHeadRefs, resolveWorktreeHeadFastPath } from "../vcs/linkedWorktreeFastPath.ts";
 import { makeTreeWritable } from "../vcs/worktreeContentsWorker.ts";
 import { makeWorktreeFileInspection } from "../vcs/worktreeFileInspection.ts";
 import { removeLinkedWorktree } from "../vcs/worktreeRemoval.ts";
@@ -1134,6 +1138,16 @@ const make = Effect.gen(function* () {
           Effect.flatten,
         );
       });
+    const packedHeadRefsCache = yield* Cache.make({
+      capacity: 128,
+      timeToLive: Duration.infinity,
+      lookup: (commonDir: string) =>
+        readPackedHeadRefs(commonDir).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        ),
+    });
+    const loadPackedHeadRefs = (commonDir: string) => Cache.get(packedHeadRefsCache, commonDir);
     return {
       registeredPaths,
       registrationsComplete,
@@ -1145,6 +1159,7 @@ const make = Effect.gen(function* () {
       existsCached,
       verifyRepositoryCached,
       verifyPathsCached,
+      loadPackedHeadRefs,
       idleSnapshot: yield* loadIdleSnapshot(resolveCanonical, threads, options?.targetThreadIds),
       managedRoots,
     };
@@ -1385,32 +1400,51 @@ const make = Effect.gen(function* () {
               reason ??= "This worktree has local changes or untracked files.";
           }
           if (skipBlockedInspection && reason !== null) return;
-          const [ref, hasSubmodules] = yield* Effect.all(
+          const [resolvedHead, hasSubmodules] = yield* Effect.all(
             [
-              git.execute({
-                operation: "ManagedWorktrees.branch",
-                cwd: checkout,
-                args: ["rev-parse", "HEAD", "--abbrev-ref", "HEAD"],
-              }),
+              resolveWorktreeHeadFastPath(identity, {
+                loadPackedHeadRefs: context.loadPackedHeadRefs,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fs),
+                Effect.provideService(Path.Path, path),
+                Effect.filterOrElse(
+                  (fast) => fast !== null,
+                  () =>
+                    git
+                      .execute({
+                        operation: "ManagedWorktrees.branch",
+                        cwd: checkout,
+                        args: ["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"],
+                      })
+                      .pipe(
+                        Effect.flatMap((ref) => {
+                          const refLines = ref.stdout
+                            .trim()
+                            .split(/\r?\n/)
+                            .map((line) => line.trim())
+                            .filter(Boolean);
+                          if (refLines.length >= 2) {
+                            return Effect.succeed({
+                              commitSha: refLines[0]!,
+                              branch: branchNameFromHeadRef(refLines[1]!),
+                            });
+                          }
+                          const rawRef = refLines[0] ?? "HEAD";
+                          return git.resolveCommit({ cwd: checkout, revision: "HEAD" }).pipe(
+                            Effect.map(({ commitSha }) => ({
+                              commitSha,
+                              branch: branchNameFromHeadRef(rawRef),
+                            })),
+                          );
+                        }),
+                      ),
+                ),
+              ),
               reason === null ? hasSubmoduleFiles(identity) : Effect.succeed(false),
             ],
             { concurrency: 2 },
           );
-          const refLines = ref.stdout
-            .trim()
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter(Boolean);
-          let commitSha: string;
-          let rawBranch: string;
-          if (refLines.length >= 2) {
-            commitSha = refLines[0]!;
-            rawBranch = refLines[1]!;
-          } else {
-            rawBranch = refLines[0] ?? "HEAD";
-            commitSha = (yield* git.resolveCommit({ cwd: checkout, revision: "HEAD" })).commitSha;
-          }
-          const branch = rawBranch === "HEAD" ? null : rawBranch;
+          const { commitSha, branch } = resolvedHead;
           resource.branch = branch;
           resource.branchSource = "git";
           inspectedHeads.set(identity.checkoutRoot, commitSha);
@@ -1778,14 +1812,15 @@ const make = Effect.gen(function* () {
                       const branch = yield* git.execute({
                         operation: "ManagedWorktrees.recheckBranch",
                         cwd: resource.identity.checkoutRoot,
-                        args: ["rev-parse", "HEAD^{commit}", "--abbrev-ref", "HEAD"],
+                        args: ["rev-parse", "HEAD^{commit}", "--symbolic-full-name", "HEAD"],
                       });
                       const head = branch.stdout.trim().split(/\r?\n/);
                       if (
                         branch.stdoutTruncated ||
                         head.length !== 2 ||
                         head[0] !== resource.commit ||
-                        head[1] !== (resource.branch ?? "HEAD")
+                        head[1] !==
+                          (resource.branch === null ? "HEAD" : `refs/heads/${resource.branch}`)
                       )
                         return yield* new ManagedWorktreeError({
                           detail: "The branch or commit changed during cleanup.",
