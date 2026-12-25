@@ -241,7 +241,7 @@ const make = Effect.gen(function* () {
       const peers = yield* peerLinks.names.pipe(Effect.orElseSucceed(() => []));
       for (const peer of peers) {
         if (peer.environmentId === excludeEnvironmentId) continue;
-        yield* schedulePeerSync(peer.environmentId, true);
+        yield* schedulePeerSync(peer.environmentId, false);
       }
     });
 
