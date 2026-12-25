@@ -105,4 +105,47 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PR filesystem ca
       assert.strictEqual(yield* cache.get("summary", Effect.succeed("fresh"), ["pr"]), "fresh");
     }).pipe(Effect.provide(KeyValueStore.layerMemory)),
   );
+
+  it.effect(
+    "invalidates multiple scopes in one backing write while preserving unrelated scopes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pr-cache-batch-" });
+        const baseLayer = KeyValueStore.layerFileSystem(directory);
+        let revisionWrites = 0;
+        const countingStore = Layer.effect(
+          KeyValueStore.KeyValueStore,
+          Effect.gen(function* () {
+            const store = yield* KeyValueStore.KeyValueStore;
+            return KeyValueStore.make({
+              ...store,
+              set: (key, value) =>
+                Effect.suspend(() => {
+                  if (key === "revisions") revisionWrites += 1;
+                  return store.set(key, value);
+                }),
+            });
+          }),
+        ).pipe(Layer.provide(baseLayer));
+
+        const cache = yield* PullRequestReadCache.make.pipe(Effect.provide(countingStore));
+        let reads = 0;
+        const lookup = Effect.sync(() => String(++reads));
+        yield* cache.get("first", lookup, ["project", "pr-1"]);
+        yield* cache.get("second", lookup, ["repo", "pr-2"]);
+        yield* cache.get("third", lookup, ["other-project", "pr-3"]);
+
+        yield* cache.invalidateMany(["pr-1", "repo", "pr-1"]);
+        assert.strictEqual(revisionWrites, 1);
+
+        yield* cache.invalidateMany([]);
+        assert.strictEqual(revisionWrites, 1);
+
+        const restarted = yield* cacheLayer(directory);
+        assert.strictEqual(yield* restarted.get("first", lookup, ["project", "pr-1"]), "4");
+        assert.strictEqual(yield* restarted.get("second", lookup, ["repo", "pr-2"]), "5");
+        assert.strictEqual(yield* restarted.get("third", lookup, ["other-project", "pr-3"]), "3");
+      }),
+  );
 });

@@ -5536,9 +5536,9 @@ const make = Effect.gen(function* () {
 
   const invalidateRefCache = (ref: PullRequestRef) => {
     const repoScope = repoRefScope(ref);
-    return repoScope === null
-      ? readCache.invalidate(refScope(ref))
-      : readCache.invalidate(refScope(ref)).pipe(Effect.andThen(readCache.invalidate(repoScope)));
+    return readCache.invalidateMany(
+      repoScope === null ? [refScope(ref)] : [refScope(ref), repoScope],
+    );
   };
 
   const matchingProjectsForRepo = (
@@ -5658,29 +5658,28 @@ const make = Effect.gen(function* () {
     } else if (ref.host !== undefined) {
       addRepository(ref.host, ref.repository);
     }
-    yield* invalidateRefCache(ref);
-    if (
-      Option.isSome(meituanCache) &&
-      (project?.kind === "meituan" || isMeituanPullRequestRef(ref))
-    ) {
-      yield* meituanCache.value.invalidate([
-        { kind: "pr", canonicalKey: meituanSummaryCacheKey(ref) },
-      ]);
-    }
-    const epoch = bumpRefEpoch(ref);
-    const invalidatedRepoRefScopes = new Set<string>();
     const primaryRepoRefScope = repoRefScope(ref);
-    if (primaryRepoRefScope !== null) {
-      invalidatedRepoRefScopes.add(primaryRepoRefScope);
-    }
+    const readCacheScopes: Array<string> = [
+      refScope(ref),
+      ...(primaryRepoRefScope === null ? [] : [primaryRepoRefScope]),
+    ];
+    const invalidatedRepoRefScopes = new Set<string>(
+      primaryRepoRefScope === null ? [] : [primaryRepoRefScope],
+    );
+    const aliasRefs: Array<{
+      readonly host: string;
+      readonly repository: string;
+      readonly number: number;
+    }> = [];
     for (const repo of repositories) {
       const aliasRef = { host: repo.host, repository: repo.repository, number: ref.number };
       const aliasScope = repoRefScope(aliasRef);
       if (aliasScope === null || invalidatedRepoRefScopes.has(aliasScope)) continue;
       invalidatedRepoRefScopes.add(aliasScope);
-      yield* readCache.invalidate(aliasScope);
-      bumpRepoRefEpoch(aliasRef, epoch);
+      readCacheScopes.push(aliasScope);
+      aliasRefs.push(aliasRef);
     }
+    const siblingRefs: Array<PullRequestRef> = [];
     if (siblingMatch !== undefined) {
       for (const entry of siblingMatch.entries) {
         if (entry.projectId === ref.projectId) continue;
@@ -5690,9 +5689,25 @@ const make = Effect.gen(function* () {
           host: entry.repo.host,
           repository: entry.repo.repository,
         };
-        yield* readCache.invalidate(refScope(affectedRef));
-        bumpSingleRefEpoch(affectedRef);
+        readCacheScopes.push(refScope(affectedRef));
+        siblingRefs.push(affectedRef);
       }
+    }
+    yield* readCache.invalidateMany(readCacheScopes);
+    if (
+      Option.isSome(meituanCache) &&
+      (project?.kind === "meituan" || isMeituanPullRequestRef(ref))
+    ) {
+      yield* meituanCache.value.invalidate([
+        { kind: "pr", canonicalKey: meituanSummaryCacheKey(ref) },
+      ]);
+    }
+    const epoch = bumpRefEpoch(ref);
+    for (const aliasRef of aliasRefs) {
+      bumpRepoRefEpoch(aliasRef, epoch);
+    }
+    for (const affectedRef of siblingRefs) {
+      bumpSingleRefEpoch(affectedRef);
     }
     if (options?.bumpListings === true) {
       listingsEpoch = ++epochCounter;
@@ -5877,17 +5892,19 @@ const make = Effect.gen(function* () {
     const epoch = ++epochCounter;
     // A push can open or move a PR; a plain turn waits for the listing TTL to spare the API quota.
     if (options?.pushed === true) listingsEpoch = Math.max(listingsEpoch, epoch);
+    const readCacheScopes: Array<string> = [];
     for (const affectedProjectId of affectedProjectIds) {
       bumpProjectEpoch(affectedProjectId, epoch);
-      yield* readCache.invalidate(`project:${affectedProjectId}`);
+      readCacheScopes.push(`project:${affectedProjectId}`);
     }
     for (const repo of repositories) {
       bumpRepoEpoch(repo, epoch);
       const repoScope = repoScopeKey(repo);
       if (repoScope !== null) {
-        yield* readCache.invalidate(repoScope);
+        readCacheScopes.push(repoScope);
       }
     }
+    yield* readCache.invalidateMany(readCacheScopes);
     // Without confirmed workspace membership, or after a push that can touch any repository, emit
     // an unscoped refresh so every affected reader sees the new epoch without workspace discovery.
     const scope: PullRequestRefreshScope | undefined =

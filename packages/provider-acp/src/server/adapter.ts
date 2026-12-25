@@ -12290,6 +12290,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         scheduleUnsettledReplyVerification = Effect.fn(
           "AcpAdapter.scheduleUnsettledReplyVerification",
+          { attributes: routineSpan },
         )(function* (context: ActiveAcpTurn) {
           if (unsettledReplyVerifyGraceMillis === undefined) return;
           yield* cancelUnsettledReplyVerification(context);
@@ -12387,10 +12388,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           },
         );
 
-        const promptInactivityPaused = Effect.fn("AcpAdapter.promptInactivityPaused")(function* (
-          context: ActiveAcpTurn,
-          ignoreTool?: (tool: AcpToolCallState) => boolean,
-        ) {
+        const promptInactivityPaused = Effect.fn("AcpAdapter.promptInactivityPaused", {
+          attributes: routineSpan,
+        })(function* (context: ActiveAcpTurn, ignoreTool?: (tool: AcpToolCallState) => boolean) {
           if (openAgentRequests.size > 0) return true;
           if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return true;
           for (const tool of context.tools.values()) {

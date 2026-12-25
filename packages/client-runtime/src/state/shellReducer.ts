@@ -50,6 +50,15 @@ function upsertById<T extends { readonly id: unknown }>(
   return items.map((candidate, candidateIndex) => (candidateIndex === index ? item : candidate));
 }
 
+function removeById<T extends { readonly id: unknown }>(
+  items: ReadonlyArray<T>,
+  id: T["id"],
+): ReadonlyArray<T> {
+  return items.some((candidate) => candidate.id === id)
+    ? items.filter((candidate) => candidate.id !== id)
+    : items;
+}
+
 function retainRepositoryIdentity(
   previous: OrchestrationProjectShell | undefined,
   next: OrchestrationProjectShell,
@@ -154,6 +163,9 @@ export function applyShellStreamEvent(
       // grouping does not split until a full snapshot refresh arrives.
       const previous = snapshot.projects.find((project) => project.id === event.project.id);
       const project = retainRepositoryIdentity(previous, event.project);
+      if (previous !== undefined && sameData(previous, project)) {
+        return { ...snapshot, snapshotSequence: event.sequence };
+      }
       return {
         ...snapshot,
         projects: upsertById(snapshot.projects, project),
@@ -163,7 +175,7 @@ export function applyShellStreamEvent(
     case "project.removed":
       return {
         ...snapshot,
-        projects: snapshot.projects.filter((project) => project.id !== event.projectId),
+        projects: removeById(snapshot.projects, event.projectId),
         snapshotSequence: event.sequence,
       };
     case "thread.updated": {
@@ -174,29 +186,25 @@ export function applyShellStreamEvent(
       if (existing !== undefined && sameData(existing, event.thread)) {
         return { ...snapshot, snapshotSequence: event.sequence };
       }
-      const withoutThread = (threads: OrchestrationV2ShellSnapshot["threads"]) =>
-        threads.filter((thread) => thread.id !== event.thread.id);
       return {
         ...snapshot,
         threads:
           event.location === "active"
             ? upsertById(snapshot.threads, event.thread)
-            : withoutThread(snapshot.threads),
+            : removeById(snapshot.threads, event.thread.id),
         // The archive has its own bounded query/subscription. Older servers may
         // still send archive-located deltas here; remove them from the normal
         // shell instead of growing its persisted cache again.
-        archivedThreads: withoutThread(snapshot.archivedThreads),
+        archivedThreads: removeById(snapshot.archivedThreads, event.thread.id),
         snapshotSequence: event.sequence,
       };
     }
     case "thread.patched": {
       if (event.location !== "active") {
-        const withoutThread = (threads: OrchestrationV2ShellSnapshot["threads"]) =>
-          threads.filter((thread) => thread.id !== event.threadId);
         return {
           ...snapshot,
-          threads: withoutThread(snapshot.threads),
-          archivedThreads: withoutThread(snapshot.archivedThreads),
+          threads: removeById(snapshot.threads, event.threadId),
+          archivedThreads: removeById(snapshot.archivedThreads, event.threadId),
           snapshotSequence: event.sequence,
         };
       }
@@ -209,15 +217,15 @@ export function applyShellStreamEvent(
       return {
         ...snapshot,
         threads: upsertById(snapshot.threads, patched),
-        archivedThreads: snapshot.archivedThreads.filter((thread) => thread.id !== event.threadId),
+        archivedThreads: removeById(snapshot.archivedThreads, event.threadId),
         snapshotSequence: event.sequence,
       };
     }
     case "thread.removed":
       return {
         ...snapshot,
-        threads: snapshot.threads.filter((thread) => thread.id !== event.threadId),
-        archivedThreads: snapshot.archivedThreads.filter((thread) => thread.id !== event.threadId),
+        threads: removeById(snapshot.threads, event.threadId),
+        archivedThreads: removeById(snapshot.archivedThreads, event.threadId),
         snapshotSequence: event.sequence,
       };
     default:
@@ -284,9 +292,14 @@ export function applyShellStreamEventsWithStatus(
     switch (event.kind) {
       case "cursor":
         break;
-      case "project.updated":
-        projects.set(retainRepositoryIdentity(projects.get(event.project.id), event.project));
+      case "project.updated": {
+        const previous = projects.get(event.project.id);
+        const project = retainRepositoryIdentity(previous, event.project);
+        if (previous === undefined || !sameData(previous, project)) {
+          projects.set(project);
+        }
         break;
+      }
       case "project.removed":
         projects.remove(event.projectId);
         break;

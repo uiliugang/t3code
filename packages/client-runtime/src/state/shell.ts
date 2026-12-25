@@ -152,6 +152,7 @@ const CACHE_RESUME_MAX_AGE_MILLIS = 12 * 60 * 60 * 1000;
  * reloading. Bounds stalls where the socket's ping/pong stays alive while `subscribeShell` hangs.
  */
 const SHELL_SYNC_COMPLETION_TIMEOUT = "30 seconds";
+const SHELL_CACHE_PERSIST_INTERVAL = "30 seconds";
 
 type ShellOriginIdentity = Omit<Persistence.ShellCacheOrigin, "snapshotAt">;
 
@@ -364,7 +365,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     // those fibers first and this flush sees a stable latestLiveSnapshot.
     yield* Effect.addFinalizer(() => flushLiveShellSnapshot);
 
-    yield* runCachePersistence(persistence, persist).pipe(Effect.forkScoped);
+    yield* runCachePersistence(persistence, persist, SHELL_CACHE_PERSIST_INTERVAL).pipe(
+      Effect.forkScoped,
+    );
 
     // Server items and deferred link fills both read the snapshot and write it back; one at a
     // time, so neither can overwrite what the other wrote in between.

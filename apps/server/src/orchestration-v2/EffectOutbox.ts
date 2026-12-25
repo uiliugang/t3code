@@ -549,14 +549,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         Effect.mapError((cause) => new EffectOutboxError({ operation, cause })),
       );
 
-    const service: EffectOutboxV2Shape = {
-      enqueue: Effect.fn("EffectOutbox.enqueue")(
-        function* (effects) {
-          const now = yield* DateTime.now;
-          const nowIso = DateTime.formatIso(now);
-          yield* Effect.forEach(
-            effects,
-            (effect) => sql`
+    const enqueueNonEmpty = Effect.fn("EffectOutbox.enqueue")(
+      function* (effects: Parameters<EffectOutboxV2Shape["enqueue"]>[0]) {
+        const now = yield* DateTime.now;
+        const nowIso = DateTime.formatIso(now);
+        yield* Effect.forEach(
+          effects,
+          (effect) => sql`
               INSERT INTO orchestration_v2_effect_outbox (
                 effect_id,
                 command_id,
@@ -583,12 +582,15 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               )
               ON CONFLICT(effect_id) DO NOTHING
             `,
-            { concurrency: 1, discard: true },
-          );
-          // EventSink owns the corresponding post-commit notification.
-        },
-        Effect.mapError((cause) => new EffectOutboxError({ operation: "enqueue", cause })),
-      ),
+          { concurrency: 1, discard: true },
+        );
+        // EventSink owns the corresponding post-commit notification.
+      },
+      Effect.mapError((cause) => new EffectOutboxError({ operation: "enqueue", cause })),
+    );
+
+    const service: EffectOutboxV2Shape = {
+      enqueue: (effects) => (effects.length === 0 ? Effect.void : enqueueNonEmpty(effects)),
       get: (effectId) =>
         sql<EffectRow>`
           SELECT *
