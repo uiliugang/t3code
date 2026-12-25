@@ -3132,7 +3132,9 @@ export function requiredScopesForServerSettingsPatch(
       key === "secretProviders" ||
       key === "autoUpdateProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.
-      key === "mcpServers"
+      key === "mcpServers" ||
+      // Opting into cross-environment skill sync widens the trust boundary for executable packages.
+      key === "skillSyncBridgeOptIn"
     ) {
       changesProviders = true;
     } else {

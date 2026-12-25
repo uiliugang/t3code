@@ -10,6 +10,7 @@ import {
   maxSkillDefinitionClock,
   mergeSkillDefinitions,
   observeRemoteSkillClock,
+  SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH,
   SKILL_BLOB_CHUNK_BYTES,
   SKILL_BLOB_MAX_BYTES,
   SKILL_BLOB_MAX_FILES,
@@ -19,6 +20,7 @@ import {
   type SkillClock,
   type SkillDefinition,
   SkillDefinition as SkillDefinitionSchema,
+  SkillDigest,
   SkillId,
   SkillInstallation,
   SkillRelease,
@@ -705,5 +707,181 @@ describe("mergeSkillDefinitions", () => {
     expect(idempotent.merged).toEqual(baseline);
     expect(idempotent.changed).toEqual([]);
     expect(idempotent.conflicts).toEqual([]);
+  });
+
+  it("fast-forwards serial manual edits when baseDigest matches loser digest", () => {
+    const localV1 = makeDefinition({
+      desiredRelease: {
+        value: {
+          digest: "digest-v1",
+          changeKind: "manual",
+          updatedByEnvironmentId: envA,
+        },
+        clock: clock(1_000, 0, envA),
+      },
+    });
+    const serialV2 = makeDefinition({
+      desiredRelease: {
+        value: {
+          digest: "digest-v2",
+          baseDigest: "digest-v1",
+          changeKind: "manual",
+          updatedByEnvironmentId: envB,
+        },
+        clock: clock(2_000, 0, envB),
+      },
+    });
+
+    const serialResult = mergeSkillDefinitions([localV1], [serialV2]);
+    expect(serialResult.merged[0]?.desiredRelease.value.digest).toBe("digest-v2");
+    expect(serialResult.conflicts).toEqual([]);
+
+    const concurrentV2a = makeDefinition({
+      desiredRelease: {
+        value: {
+          digest: "digest-v2a",
+          baseDigest: "digest-v1",
+          changeKind: "manual",
+          updatedByEnvironmentId: envA,
+        },
+        clock: clock(2_000, 0, envA),
+      },
+    });
+    const concurrentV2b = makeDefinition({
+      desiredRelease: {
+        value: {
+          digest: "digest-v2b",
+          baseDigest: "digest-v1",
+          changeKind: "manual",
+          updatedByEnvironmentId: envB,
+        },
+        clock: clock(2_500, 0, envB),
+      },
+    });
+    const divergent = mergeSkillDefinitions([concurrentV2a], [concurrentV2b]);
+    expect(divergent.conflicts).toEqual([
+      {
+        skillId: skill1,
+        winnerDigest: "digest-v2b",
+        loserDigest: "digest-v2a",
+      },
+    ]);
+  });
+
+  it("suppresses release conflicts on deleted tombstones and stale duplicate remote entries", () => {
+    const deletedAt = IsoDateTime.make("2026-12-25T03:00:00.000Z");
+    const localEdited = makeDefinition({
+      desiredRelease: {
+        value: {
+          digest: "digest-local-v2",
+          changeKind: "manual",
+          updatedByEnvironmentId: envA,
+        },
+        clock: clock(2_000, 0, envA),
+      },
+    });
+    const remoteDeletedDifferentDigest = makeDefinition({
+      desiredRelease: {
+        value: {
+          digest: "digest-remote-v1",
+          changeKind: "manual",
+          updatedByEnvironmentId: envB,
+        },
+        clock: clock(1_500, 0, envB),
+      },
+      deleted: {
+        value: deletedAt,
+        clock: clock(3_000, 0, envB),
+      },
+    });
+
+    expect(mergeSkillDefinitions([localEdited], [remoteDeletedDifferentDigest]).conflicts).toEqual(
+      [],
+    );
+
+    const intermediateManual = makeDefinition({
+      desiredRelease: {
+        value: {
+          digest: "digest-intermediate",
+          changeKind: "manual",
+          updatedByEnvironmentId: envB,
+        },
+        clock: clock(2_500, 0, envB),
+      },
+    });
+    const batchEndingDeleted = mergeSkillDefinitions(
+      [localEdited],
+      [intermediateManual, remoteDeletedDifferentDigest],
+    );
+    expect(batchEndingDeleted.merged[0]?.deleted.value).toBe(deletedAt);
+    expect(batchEndingDeleted.conflicts).toEqual([]);
+  });
+
+  it("enforces safe path segments, HLC edge branches, same-clock tie-break and chunk bounds", () => {
+    const decodeDigest = Schema.decodeUnknownSync(SkillDigest);
+    expect(() => decodeSkillId("../escape")).toThrow();
+    expect(() => decodeSkillId("a/b")).toThrow();
+    expect(() => decodeSkillId("a\\b")).toThrow();
+    expect(() => decodeDigest("../bad")).toThrow();
+    expect(() => decodeDigest("dir/digest")).toThrow();
+
+    const keepLargerLogical = observeRemoteSkillClock(
+      clock(5_000, 7, envA),
+      clock(5_000, 2, envB),
+      4_000,
+      envA,
+    );
+    expect(keepLargerLogical).toEqual({
+      next: clock(5_000, 7, envA),
+      clockSkewWarning: false,
+    });
+
+    const advanceToNow = observeRemoteSkillClock(
+      clock(2_000, 9, envA),
+      clock(3_000, 4, envB),
+      6_000,
+      envA,
+    );
+    expect(advanceToNow).toEqual({
+      next: clock(6_000, 0, envA),
+      clockSkewWarning: false,
+    });
+
+    const tieLeft = makeDefinition({
+      scope: {
+        value: { environments: { mode: "all" }, tags: { mode: "selected", ids: [tagDcim] } },
+        clock: clock(3_000, 0, envA),
+      },
+    });
+    const tieRight = makeDefinition({
+      scope: {
+        value: { environments: { mode: "all" }, tags: { mode: "selected", ids: [tagWeb] } },
+        clock: clock(3_000, 0, envA),
+      },
+    });
+    expect(mergeSkillDefinitions([tieLeft], [tieRight]).merged).toEqual(
+      mergeSkillDefinitions([tieRight], [tieLeft]).merged,
+    );
+
+    expect(() =>
+      decodeChunk({
+        skillId: skill1,
+        digest: "sha256-ok",
+        chunkIndex: 0,
+        totalChunks: 1,
+        totalBytes: SKILL_BLOB_MAX_BYTES + 1,
+        dataBase64: "AAAA",
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeChunk({
+        skillId: skill1,
+        digest: "sha256-ok",
+        chunkIndex: 0,
+        totalChunks: 1,
+        totalBytes: 4,
+        dataBase64: "A".repeat(SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH + 1),
+      }),
+    ).toThrow();
   });
 });

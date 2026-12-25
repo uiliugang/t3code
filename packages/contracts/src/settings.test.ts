@@ -1027,6 +1027,9 @@ describe("native subagent defaults and profile routing", () => {
     });
     expect(patched.disabledManagedSkillIds).toEqual([skillA]);
     expect(patched.skillSyncBridgeOptIn).toBe(true);
+    expect(requiredScopesForServerSettingsPatch({ skillSyncBridgeOptIn: true })).toEqual([
+      AuthProvidersManageScope,
+    ]);
     expect(patched.projectSettingsOverrides?.[projectId]?.disabledManagedSkillIds).toEqual({
       [skillA]: true,
     });

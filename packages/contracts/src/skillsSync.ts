@@ -17,12 +17,17 @@ export const SKILL_BLOB_MAX_FILES = 1000;
 export const SKILL_BLOB_CHUNK_BYTES = 512 * 1024;
 export const SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH = Math.ceil(SKILL_BLOB_CHUNK_BYTES / 3) * 4;
 
-const SKILL_ID_MAX_LENGTH = 128;
+const SKILL_SAFE_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
-export const SkillId = TrimmedNonEmptyString.check(Schema.isMaxLength(SKILL_ID_MAX_LENGTH)).pipe(
-  Schema.brand("SkillId"),
-);
+export const SkillId = TrimmedNonEmptyString.check(
+  Schema.isPattern(SKILL_SAFE_SEGMENT_PATTERN),
+).pipe(Schema.brand("SkillId"));
 export type SkillId = typeof SkillId.Type;
+
+export const SkillDigest = TrimmedNonEmptyString.check(
+  Schema.isPattern(SKILL_SAFE_SEGMENT_PATTERN),
+);
+export type SkillDigest = typeof SkillDigest.Type;
 
 export const SkillClock = Schema.Struct({
   physicalMs: NonNegativeInt,
@@ -102,7 +107,8 @@ export const SkillDesiredReleaseChangeKind = Schema.Literals(["manual", "upstrea
 export type SkillDesiredReleaseChangeKind = typeof SkillDesiredReleaseChangeKind.Type;
 
 export const SkillDesiredRelease = Schema.Struct({
-  digest: TrimmedNonEmptyString,
+  digest: SkillDigest,
+  baseDigest: Schema.optionalKey(SkillDigest),
   versionLabel: Schema.optionalKey(Schema.String),
   changeKind: SkillDesiredReleaseChangeKind,
   updatedByEnvironmentId: EnvironmentId,
@@ -138,7 +144,7 @@ export type SkillReleaseCapabilities = typeof SkillReleaseCapabilities.Type;
 
 export const SkillRelease = Schema.Struct({
   skillId: SkillId,
-  digest: TrimmedNonEmptyString,
+  digest: SkillDigest,
   createdAt: IsoDateTime,
   label: Schema.optionalKey(Schema.String),
   declaredName: TrimmedNonEmptyString,
@@ -175,7 +181,7 @@ export const SkillCliExport = Schema.Struct({
   targetId: Schema.String,
   directory: Schema.String,
   entryName: Schema.String,
-  exportedDigest: Schema.NullOr(TrimmedNonEmptyString),
+  exportedDigest: Schema.NullOr(SkillDigest),
   status: SkillCliExportStatus,
 });
 export type SkillCliExport = typeof SkillCliExport.Type;
@@ -183,14 +189,14 @@ export type SkillCliExport = typeof SkillCliExport.Type;
 export const SkillInstallation = Schema.Struct({
   skillId: SkillId,
   environmentId: EnvironmentId,
-  installedDigest: Schema.NullOr(TrimmedNonEmptyString),
-  actualDigest: Schema.NullOr(TrimmedNonEmptyString),
-  availableUpstreamDigest: Schema.NullOr(TrimmedNonEmptyString),
+  installedDigest: Schema.NullOr(SkillDigest),
+  actualDigest: Schema.NullOr(SkillDigest),
+  availableUpstreamDigest: Schema.NullOr(SkillDigest),
   status: SkillInstallationStatus,
-  conflictDigests: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  conflictDigests: Schema.optionalKey(Schema.Array(SkillDigest)),
   failureReason: Schema.NullOr(SkillFailureReason),
   failureDetail: Schema.NullOr(Schema.String),
-  localVersions: Schema.Array(TrimmedNonEmptyString),
+  localVersions: Schema.Array(SkillDigest),
   cliExports: Schema.Array(SkillCliExport),
   lastSyncedAt: Schema.NullOr(IsoDateTime),
 });
@@ -228,7 +234,7 @@ export const EffectiveSkill = Schema.Struct({
   invocationName: TrimmedNonEmptyString,
   aliases: Schema.Array(TrimmedNonEmptyString),
   description: Schema.String,
-  digest: Schema.NullOr(TrimmedNonEmptyString),
+  digest: Schema.NullOr(SkillDigest),
   packageDir: Schema.NullOr(Schema.String),
   deliveryMode: EffectiveSkillDeliveryMode,
   eligible: Schema.Boolean,
@@ -243,7 +249,7 @@ export type EffectiveSkill = typeof EffectiveSkill.Type;
 export const SkillSyncSummaryItem = Schema.Struct({
   skillId: SkillId,
   maxClock: SkillClock,
-  desiredDigest: TrimmedNonEmptyString,
+  desiredDigest: SkillDigest,
   deletedAt: Schema.NullOr(IsoDateTime),
 });
 export type SkillSyncSummaryItem = typeof SkillSyncSummaryItem.Type;
@@ -271,7 +277,7 @@ export type SkillBlobManifestFile = typeof SkillBlobManifestFile.Type;
 
 export const SkillBlobManifest = Schema.Struct({
   skillId: SkillId,
-  digest: TrimmedNonEmptyString,
+  digest: SkillDigest,
   totalBytes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SKILL_BLOB_MAX_BYTES })),
   fileCount: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SKILL_BLOB_MAX_FILES })),
   chunkCount: PositiveInt,
@@ -284,7 +290,7 @@ export type SkillBlobManifest = typeof SkillBlobManifest.Type;
 
 export const SkillBlobChunk = Schema.Struct({
   skillId: SkillId,
-  digest: TrimmedNonEmptyString,
+  digest: SkillDigest,
   chunkIndex: NonNegativeInt,
   totalChunks: PositiveInt,
   totalBytes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SKILL_BLOB_MAX_BYTES })),
@@ -443,6 +449,7 @@ const skillDefinitionsEqual = (left: SkillDefinition, right: SkillDefinition): b
   left.meta.value.source.registry === right.meta.value.source.registry &&
   clocksEqual(left.desiredRelease.clock, right.desiredRelease.clock) &&
   left.desiredRelease.value.digest === right.desiredRelease.value.digest &&
+  left.desiredRelease.value.baseDigest === right.desiredRelease.value.baseDigest &&
   left.desiredRelease.value.versionLabel === right.desiredRelease.value.versionLabel &&
   left.desiredRelease.value.changeKind === right.desiredRelease.value.changeKind &&
   left.desiredRelease.value.updatedByEnvironmentId ===
@@ -491,8 +498,12 @@ function mergeDefinitionPair(
 
   const winnerRelease = releasePick.winner.value;
   const loserRelease = releasePick.loser.value;
+  const isCausalFastForward =
+    winnerRelease.baseDigest !== undefined && winnerRelease.baseDigest === loserRelease.digest;
   const conflict: SkillReleaseConflict | null =
+    deleted.value === null &&
     winnerRelease.digest !== loserRelease.digest &&
+    !isCausalFastForward &&
     (winnerRelease.changeKind === "manual" || loserRelease.changeKind === "manual")
       ? {
           skillId: left.id,
@@ -555,12 +566,21 @@ export function mergeSkillDefinitions(
     const previous = localById.get(definition.id);
     return previous === undefined || !skillDefinitionsEqual(previous, definition);
   });
-  const conflicts = Array.from(conflictsByKey.values()).sort((left, right) => {
-    const byId = compareStrings(left.skillId, right.skillId);
-    if (byId !== 0) return byId;
-    const byWinner = compareStrings(left.winnerDigest, right.winnerDigest);
-    return byWinner !== 0 ? byWinner : compareStrings(left.loserDigest, right.loserDigest);
-  });
+  const conflicts = Array.from(conflictsByKey.values())
+    .filter((conflict) => {
+      const finalDefinition = mergedById.get(conflict.skillId);
+      return (
+        finalDefinition !== undefined &&
+        finalDefinition.deleted.value === null &&
+        finalDefinition.desiredRelease.value.digest === conflict.winnerDigest
+      );
+    })
+    .sort((left, right) => {
+      const byId = compareStrings(left.skillId, right.skillId);
+      if (byId !== 0) return byId;
+      const byWinner = compareStrings(left.winnerDigest, right.winnerDigest);
+      return byWinner !== 0 ? byWinner : compareStrings(left.loserDigest, right.loserDigest);
+    });
 
   return { merged, changed, conflicts };
 }
