@@ -20,7 +20,7 @@ const mockGitHubPullRequestApi = Layer.mock(GitHubPullRequestApi.GitHubPullReque
 /** The API with a policy that runs every call as it is: these tests map answers, not accounts. */
 const mockApi = (api: Parameters<typeof mockGitHubPullRequestApi>[0]) =>
   Layer.merge(
-    mockGitHubPullRequestApi(api),
+    mockGitHubPullRequestApi({ getPullRequestChecks: () => Effect.succeed(null), ...api }),
     Layer.mock(GitHubRequestPolicy.GitHubRequestPolicy)({
       withRepositoryAccount: (_input, effect) => effect,
     }),
@@ -441,12 +441,8 @@ const sameRepositoryChecks = [
 it.effect("adds unstarted same-repository workflow runs as pending, not as approvals", () =>
   Effect.gen(function* () {
     const provider = yield* make;
-    const detail = yield* provider.getChangeRequest({
-      cwd: "/w",
-      repository: "acme/web",
-      host: "github.com",
-      number: 7,
-    });
+    const input = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+    const detail = yield* provider.getChangeRequest(input);
 
     expect(detail.workflowApprovalsRequired).toBe(0);
     expect(detail.checks).toEqual([
@@ -458,12 +454,38 @@ it.effect("adds unstarted same-repository workflow runs as pending, not as appro
         url: "https://github.com/acme/web/actions/runs/202",
       },
     ]);
+    // Reading the checks alone keeps the same unfinished runs.
+    const refreshed = yield* provider.getChangeRequestChecks!(input);
+    expect(refreshed.checks).toEqual(detail.checks);
   }).pipe(
     Effect.provide(
       mockApi({
         revalidateChecks: (_input, read) => read,
         getPullRequestDetail: () =>
           Effect.succeed({ ...openDetail, isCrossRepository: false, checks: sameRepositoryChecks }),
+        getPullRequestChecks: () =>
+          Effect.succeed({
+            state: "open",
+            headSha: openDetail.headSha,
+            checks: sameRepositoryChecks,
+            workflowRuns: {
+              awaitingApproval: false,
+              unfinished: [
+                {
+                  pullRequestNumbers: [],
+                  id: 201,
+                  name: "Lint",
+                  url: "https://github.com/acme/web/actions/runs/201",
+                },
+                {
+                  pullRequestNumbers: [],
+                  id: 202,
+                  name: "CI",
+                  url: "https://github.com/acme/web/actions/runs/202",
+                },
+              ],
+            },
+          }),
         // Run 201 is represented by its running job; run 202 is queued before any job exists.
         listHeadWorkflowRuns: () =>
           Effect.succeed({
@@ -635,6 +657,64 @@ it.effect(
         number: 7,
       });
       expect(cachedChecks.detail).toBeUndefined();
+    }),
+);
+
+it.effect(
+  "skips REST workflow run reads when GraphQL checkSuites already supplied workflowRuns",
+  () =>
+    Effect.gen(function* () {
+      let headRunsCalls = 0;
+      let approvalCalls = 0;
+      const provider = yield* make.pipe(
+        Effect.provide(
+          mockApi({
+            revalidateChecks: (_input, read) => read,
+            getPullRequestDetail: () =>
+              Effect.succeed({
+                ...openDetail,
+                workflowRuns: {
+                  awaitingApproval: false,
+                  unfinished: [
+                    {
+                      pullRequestNumbers: [],
+                      id: 501,
+                      name: "Queued GraphQL CI",
+                      url: "https://github.com/acme/web/actions/runs/501",
+                    },
+                  ],
+                },
+              }),
+            listHeadWorkflowRuns: () =>
+              Effect.sync(() => {
+                headRunsCalls += 1;
+                return { unfinished: [], pullRequestRuns: [] };
+              }),
+            listWorkflowRunsRequiringApproval: () =>
+              Effect.sync(() => {
+                approvalCalls += 1;
+                return [];
+              }),
+          }),
+        ),
+      );
+
+      const detail = yield* provider.getChangeRequest({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+
+      expect(headRunsCalls).toBe(0);
+      expect(approvalCalls).toBe(0);
+      expect(detail.workflowApprovalsRequired).toBe(0);
+      expect(detail.checks).toContainEqual({
+        name: "Queued GraphQL CI",
+        status: "pending",
+        description: "This workflow run has not finished.",
+        url: "https://github.com/acme/web/actions/runs/501",
+      });
     }),
 );
 

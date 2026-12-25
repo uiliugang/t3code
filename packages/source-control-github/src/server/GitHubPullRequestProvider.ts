@@ -27,9 +27,10 @@ import {
   type ProviderRepositoryRef,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { KnownWorkflowRuns, type KnownWorkflowRun } from "./gitHubConditionalChecks.ts";
-import { reviewBody, toMergeability } from "./gitHubPullRequestJson.ts";
+import { reviewBody, toMergeability, workflowRunIdOf } from "./gitHubPullRequestJson.ts";
 import * as Arr from "effect/Array";
 import type {
+  GitHubPullRequestCore,
   GitHubPullRequestListItem,
   GitHubViewerAccess,
   GitHubWorkflowRunApproval,
@@ -177,9 +178,6 @@ function withAvatar(
   const avatarUrl = avatarsByLogin.get(actor.login) ?? loginAvatarUrl(actor.login, host);
   return avatarUrl === null ? actor : { ...actor, avatarUrl };
 }
-
-const workflowRunIdOf = (url: string | null) =>
-  url?.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1] ?? null;
 
 function withWorkflowApprovals(
   checks: ReadonlyArray<PullRequestCheck>,
@@ -383,9 +381,13 @@ export const make = Effect.gen(function* () {
       cause: error,
     });
 
+  type NumberedRef = ProviderRepositoryRef & { readonly number: number };
+  const isRateLimited = (error: GitHubPullRequestApi.GitHubPullRequestApiError) =>
+    error._tag === "GitHubApiRateLimitError" || error._tag === "SourceControlRateLimitPausedError";
+
   // Shares the enclosing getChangeRequest / getChangeRequestChecks span.
-  const readChecks = Effect.fnUntraced(function* (
-    input: ProviderRepositoryRef & { readonly number: number },
+  const readDetail = Effect.fn("GitHubPullRequestProvider.readDetail")(function* (
+    input: NumberedRef,
   ) {
     const pullRequest = yield* cli.getPullRequestDetail(input);
     const format = (
@@ -439,8 +441,7 @@ export const make = Effect.gen(function* () {
       ).pipe(
         Effect.matchEffect({
           onFailure: (error) =>
-            error._tag === "GitHubApiRateLimitError" ||
-            error._tag === "SourceControlRateLimitPausedError"
+            isRateLimited(error)
               ? Effect.fail(error)
               : Effect.succeed({
                   runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
@@ -450,11 +451,15 @@ export const make = Effect.gen(function* () {
         }),
       );
     };
+    if (pullRequest.workflowRuns !== undefined) {
+      const workflowApprovals = pullRequest.workflowRuns.awaitingApproval
+        ? yield* readApprovals(null)
+        : { runs: [] as ReadonlyArray<GitHubWorkflowRunApproval>, unavailable: false };
+      return format(workflowApprovals, pullRequest.workflowRuns.unfinished);
+    }
     const readHeadRuns = cli.listHeadWorkflowRuns({ ...input, headSha }).pipe(
       Effect.catchIf(
-        (error) =>
-          error._tag !== "GitHubApiRateLimitError" &&
-          error._tag !== "SourceControlRateLimitPausedError",
+        (error) => !isRateLimited(error),
         () =>
           Effect.succeed({
             unfinished: [] as ReadonlyArray<GitHubWorkflowRunApproval>,
@@ -478,9 +483,22 @@ export const make = Effect.gen(function* () {
     return format(workflowApprovals, headRuns.unfinished);
   });
 
+  const readChecks = Effect.fn("GitHubPullRequestProvider.readChecks")(function* (
+    input: NumberedRef,
+  ) {
+    const read = yield* cli.getPullRequestChecks(input);
+    if (read === null) return yield* readDetail(input);
+    return {
+      state: read.state,
+      headSha: read.headSha,
+      checks: withUnfinishedWorkflowRuns(read.checks, read.workflowRuns.unfinished),
+      workflowApprovalsRequired: 0,
+    };
+  });
+
   const toProviderChangeRequestDetail = (
     input: { readonly host: string },
-    pullRequest: Effect.Success<ReturnType<typeof readChecks>>,
+    pullRequest: Effect.Success<ReturnType<typeof readDetail>>,
   ): ProviderChangeRequestDetail => ({
     ...pullRequest,
     author: withAvatar(pullRequest.author, new Map<string, string>(), input.host),
@@ -670,7 +688,7 @@ export const make = Effect.gen(function* () {
       ),
 
     getChangeRequest: (input) =>
-      readChecks(input).pipe(
+      readDetail(input).pipe(
         Effect.map((pullRequest) => toProviderChangeRequestDetail(input, pullRequest)),
         Effect.mapError(fail("getChangeRequest")),
       ),

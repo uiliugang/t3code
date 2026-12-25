@@ -76,8 +76,10 @@ import {
 import {
   PullRequestActionState,
   PullRequestActionStateEnterprise,
+  PullRequestCheckContexts,
   PullRequestCore,
   PullRequestCoreEnterprise,
+  PullRequestOverview,
   PullRequestReadsGraphQLGroup,
   type PullRequestMergeRules,
   type RepositoryMergeMethods,
@@ -93,7 +95,10 @@ import {
   pullRequestChecksFromContexts,
   decodeWorkflowRunsJson,
   decodeHeadWorkflowRunsJson,
+  toHeadWorkflowRuns,
+  toPullRequestChecksRead,
   type GitHubHeadWorkflowRuns,
+  type GitHubPullRequestChecksRead,
   type GitHubPullRequestCore,
   type GitHubPullRequestFileStat,
   type GitHubPullRequestWatchFingerprint,
@@ -387,50 +392,65 @@ const isGitHubServerError = (error: unknown): boolean =>
 const isMissingPullRef = ({ path, type }: GraphQLClientError.GraphQLError): boolean =>
   type === "NOT_FOUND" && path?.join(".") === "repository.pullRequest.baseRef.compare";
 
+const isRefusedRequestedReviewer = ({ path, type }: GraphQLClientError.GraphQLError): boolean =>
+  type === "FORBIDDEN" &&
+  path?.length === 6 &&
+  path[0] === "repository" &&
+  path[1] === "pullRequest" &&
+  path[2] === "reviewRequests" &&
+  path[3] === "nodes" &&
+  typeof path[4] === "number" &&
+  Number.isInteger(path[4]) &&
+  path[4] >= 0 &&
+  path[5] === "requestedReviewer";
+
 const isRefusedRequestedReviewersOnly = (error: unknown): boolean =>
   isGraphQlClientError(error) &&
   error.reason._tag === "ResponseError" &&
   error.reason.status === 200 &&
   // A missing pull ref can come along; the retried read tolerates it.
-  error.reason.errors.every((graphQlError) => {
-    const { path, type } = graphQlError;
-    return (
-      isMissingPullRef(graphQlError) ||
-      (type === "FORBIDDEN" &&
-        path?.length === 6 &&
-        path[0] === "repository" &&
-        path[1] === "pullRequest" &&
-        path[2] === "reviewRequests" &&
-        path[3] === "nodes" &&
-        typeof path[4] === "number" &&
-        Number.isInteger(path[4]) &&
-        path[4] >= 0 &&
-        path[5] === "requestedReviewer")
-    );
-  });
+  error.reason.errors.every(
+    (graphQlError) => isMissingPullRef(graphQlError) || isRefusedRequestedReviewer(graphQlError),
+  );
 
-const isMissingPullRefOnly = <E>(
-  error: E,
-): error is E &
-  GraphQLClientError.GraphQLClientError & { readonly reason: GraphQLClientError.ResponseError } =>
-  isGraphQlClientError(error) &&
-  error.reason._tag === "ResponseError" &&
-  error.reason.status === 200 &&
-  error.reason.errors.every(isMissingPullRef);
+// Check suites need access to checks, which a pull request with only commit statuses does not.
+const isRefusedCheckSuites = ({ path, type }: GraphQLClientError.GraphQLError) =>
+  type === "FORBIDDEN" &&
+  path?.[0] === "repository" &&
+  path[1] === "pullRequest" &&
+  path[2] === "commits" &&
+  path[6] === "checkSuites";
+
+/** Keeps the rest of an answer in which every error is one `tolerated` accepts. */
+const tolerating =
+  (tolerated: (error: GraphQLClientError.GraphQLError) => boolean) =>
+  <A, R2>(decode: (data: unknown) => Effect.Effect<A, Schema.SchemaError, R2>) =>
+  <E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.catchIf(
+        (
+          error,
+        ): error is E &
+          GraphQLClientError.GraphQLClientError & {
+            readonly reason: GraphQLClientError.ResponseError;
+          } =>
+          isGraphQlClientError(error) &&
+          error.reason._tag === "ResponseError" &&
+          error.reason.status === 200 &&
+          error.reason.errors.every(tolerated),
+        (error) => decode(error.reason.data).pipe(Effect.mapError(() => error)),
+      ),
+    );
 
 /**
  * GitHub can lack `refs/pull/<number>/head` for a pull request it otherwise answers, and then
  * fails only the comparison against it. The rest of that answer stands, its comparison unknown.
  */
-const toleratingMissingPullRef =
-  <A, R2>(decode: (data: unknown) => Effect.Effect<A, Schema.SchemaError, R2>) =>
-  <E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.catchIf(isMissingPullRefOnly, (error) =>
-        decode(error.reason.data).pipe(Effect.mapError(() => error)),
-      ),
-    );
+const toleratingMissingPullRef = tolerating(isMissingPullRef);
+const toleratingRefusedCheckSuites = tolerating(isRefusedCheckSuites);
 const decodePullRequestCore = Schema.decodeUnknownEffect(PullRequestCore.result);
+const decodePullRequestOverview = Schema.decodeUnknownEffect(PullRequestOverview.result);
+const decodePullRequestCheckContexts = Schema.decodeUnknownEffect(PullRequestCheckContexts.result);
 const decodePullRequestCoreEnterprise = Schema.decodeUnknownEffect(
   PullRequestCoreEnterprise.result,
 );
@@ -676,6 +696,14 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly host: string;
       readonly number: number;
     }) => Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApiError>;
+
+    /** The state and checks alone, or null when answering takes the whole detail. */
+    readonly getPullRequestChecks: (input: {
+      readonly cwd: string;
+      readonly repository: string;
+      readonly host: string;
+      readonly number: number;
+    }) => Effect.Effect<GitHubPullRequestChecksRead | null, GitHubPullRequestApiError>;
 
     readonly getPullRequestPreview: (input: {
       readonly cwd: string;
@@ -1778,6 +1806,7 @@ export const make = Effect.gen(function* () {
           number: input.number,
           required: asksRequired(input.host),
           after,
+          workflowRuns: false,
         })
         .pipe(graphql(target));
       const next = toPullRequestCheckContextsPage(result);
@@ -1861,7 +1890,9 @@ export const make = Effect.gen(function* () {
 
   const readPullRequestMergeCapabilities = (
     target: Parameters<typeof readBranchMergeCapabilities>[0],
-    repository: RepositoryMergeMethods,
+    repository: RepositoryMergeMethods & {
+      readonly defaultBranchRef?: (MergeRuleRef & { readonly name: string }) | null;
+    },
     pr: {
       readonly baseRefName: string;
       readonly baseRef: MergeRuleRef | null;
@@ -1869,18 +1900,52 @@ export const make = Effect.gen(function* () {
     },
   ) => {
     const branch = pr.stack?.baseRefName ?? pr.baseRefName;
+    const ref =
+      branch === pr.baseRefName
+        ? pr.baseRef
+        : repository.defaultBranchRef?.name === branch
+          ? repository.defaultBranchRef
+          : undefined;
     return readBranchMergeCapabilities(
       target,
       branch,
-      branch === pr.baseRefName ? { repository, ref: pr.baseRef } : undefined,
+      ref === undefined ? undefined : { repository, ref },
     );
   };
 
-  const getPullRequestDetail: GitHubPullRequestApi["Service"]["getPullRequestDetail"] = (input) => {
+  const readHeadChecks = (subject: {
+    readonly owner: string;
+    readonly name: string;
+    readonly number: number;
+  }) =>
+    client
+      .PullRequestCheckContexts({ ...subject, required: true, after: null, workflowRuns: true })
+      .pipe(toleratingRefusedCheckSuites(decodePullRequestCheckContexts));
+
+  const getPullRequestChecks: GitHubPullRequestApi["Service"]["getPullRequestChecks"] = Effect.fn(
+    "GitHubPullRequestApi.getPullRequestChecks",
+  )(function* (input) {
+    if (input.host.toLowerCase() !== "github.com") return null;
+    const { owner, name } = parseRepositorySelector(input.repository);
+    return yield* readHeadChecks({ owner, name, number: input.number }).pipe(
+      Effect.map(toPullRequestChecksRead),
+      graphql({
+        ...input,
+        operation: "getPullRequestChecks",
+        allowReserve: yield* SourceControlRateLimit.Interactive,
+      }),
+    );
+  });
+
+  const getPullRequestDetail: GitHubPullRequestApi["Service"]["getPullRequestDetail"] = Effect.fn(
+    "GitHubPullRequestApi.getPullRequestDetail",
+  )(function* (input) {
     const { owner, name } = parseRepositorySelector(input.repository);
     const operation = "getPullRequestDetail";
     const githubDotCom = input.host.toLowerCase() === "github.com";
-    const read = (requestedReviewers: number) => {
+    const allowReserve = yield* SourceControlRateLimit.Interactive;
+    const target = { ...input, operation, allowReserve };
+    const readCore = (requestedReviewers: number) => {
       const variables = {
         owner,
         name,
@@ -1898,48 +1963,71 @@ export const make = Effect.gen(function* () {
             .PullRequestCoreEnterprise(variables)
             .pipe(toleratingMissingPullRef(decodePullRequestCoreEnterprise));
     };
-    return SourceControlRateLimit.Interactive.pipe(
-      Effect.flatMap((allowReserve) =>
-        readRequestedReviewers(input, 100, read).pipe(
-          graphql({ ...input, operation, allowReserve }),
-          Effect.flatMap((result: PullRequestCore.Result) =>
-            found({ ...input, operation })(toPullRequestCore(result)).pipe(
-              Effect.filterOrElse(
-                (core) => !core.checksTruncated,
-                (core) =>
-                  readAllCheckContexts(
-                    input,
-                    allowReserve,
-                    toPullRequestCheckContextsPage(result)!,
-                  ).pipe(
-                    Effect.map((all) => ({
-                      ...core,
-                      ...pullRequestChecksFromContexts(all.contexts),
-                      checksTruncated: all.truncated,
-                    })),
-                  ),
-              ),
-              Effect.flatMap((core) => {
-                const repository = result.repository;
-                const pr = repository?.pullRequest;
-                if (!githubDotCom || repository == null || pr == null) return Effect.succeed(core);
-                return readPullRequestMergeCapabilities(
-                  { ...input, operation, allowReserve },
-                  repository,
-                  pr,
-                ).pipe(
-                  Effect.map((mergeCapabilities) => ({
-                    ...core,
-                    viewerAccess: { ...core.viewerAccess, mergeCapabilities },
-                  })),
-                );
-              }),
-            ),
+    // The same answer from three documents read side by side. Null when they saw different heads.
+    const readCoreParts = Effect.fn("GitHubPullRequestApi.readCoreParts")(function* () {
+      const subject = { owner, name, number: input.number };
+      const [overview, mergeState, checks] = yield* Effect.all(
+        [
+          readRequestedReviewers(input, 100, (requestedReviewers) =>
+            client
+              .PullRequestOverview({
+                ...subject,
+                headRef: `refs/pull/${input.number}/head`,
+                requestedReviewers,
+                mergeQueue: true,
+              })
+              .pipe(toleratingMissingPullRef(decodePullRequestOverview)),
           ),
-        ),
-      ),
-    );
-  };
+          client.PullRequestMergeState(subject),
+          readHeadChecks(subject),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const pr = overview.repository?.pullRequest;
+      const state = mergeState.repository?.pullRequest;
+      const head = checks.repository?.pullRequest;
+      if (overview.repository == null || pr == null || state == null || head == null) return null;
+      if (state.headRefOid !== pr.headRefOid || head.headRefOid !== pr.headRefOid) return null;
+      const result: PullRequestCore.Result & {
+        readonly repository: {
+          readonly defaultBranchRef?: typeof overview.repository.defaultBranchRef;
+        };
+      } = {
+        repository: {
+          ...overview.repository,
+          pullRequest: { ...pr, ...state, commits: head.commits },
+        },
+      };
+      return { result, workflowRuns: toHeadWorkflowRuns(checks) };
+    });
+    const parts = githubDotCom ? yield* readCoreParts().pipe(graphql(target)) : null;
+    const result =
+      parts?.result ?? (yield* readRequestedReviewers(input, 100, readCore).pipe(graphql(target)));
+    let core = {
+      ...(yield* found({ ...input, operation })(toPullRequestCore(result))),
+      workflowRuns: parts?.workflowRuns,
+    };
+    if (core.checksTruncated) {
+      const all = yield* readAllCheckContexts(
+        input,
+        allowReserve,
+        toPullRequestCheckContextsPage(result)!,
+      );
+      core = {
+        ...core,
+        ...pullRequestChecksFromContexts(all.contexts),
+        checksTruncated: all.truncated,
+      };
+    }
+    const repository = result.repository;
+    const pr = repository?.pullRequest;
+    if (!githubDotCom || repository == null || pr == null) return core;
+    const mergeCapabilities = yield* readPullRequestMergeCapabilities(target, repository, pr);
+    return {
+      ...core,
+      viewerAccess: { ...core.viewerAccess, mergeCapabilities },
+    };
+  });
 
   const workflowApprovalLimit = 1_000;
   const workflowApprovalReadError = (cwd: string, cause: unknown) =>
@@ -2551,6 +2639,7 @@ export const make = Effect.gen(function* () {
     pullRequestEvents: yield* GitHubPullRequestEvents.make,
 
     getPullRequestDetail,
+    getPullRequestChecks,
     getPullRequestPreview: Effect.fn("GitHubPullRequestApi.getPullRequestPreview")(
       function (input) {
         const { owner, name } = parseRepositorySelector(input.repository);
