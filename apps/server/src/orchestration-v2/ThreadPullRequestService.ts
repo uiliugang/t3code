@@ -169,6 +169,9 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const pendingBackfill = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
+  // Branches whose saved branchPullRequest was already verified terminal share the idle-backoff
+  // schedule until their saved PR changes or a non-terminal PR appears.
+  const terminalBranchPullRequests = new Map<string, ThreadLinkedPullRequest>();
 
   const finishBackfill = (threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) => {
     for (const thread of threads) pendingBackfill.delete(thread.id);
@@ -339,13 +342,16 @@ export const make = Effect.gen(function* () {
     const scheduled = new Map(
       request.threadId !== null
         ? []
-        : [...groups].filter(
-            ([, group]) =>
-              group[0]!.branch !== null &&
-              group.every(
-                (thread) => thread.branchPullRequest == null && !pendingBackfill.has(thread.id),
-              ),
-          ),
+        : [...groups].filter(([key, group]) => {
+            if (group[0]!.branch === null) return false;
+            if (group.some((thread) => pendingBackfill.has(thread.id))) return false;
+            if (group.every((thread) => thread.branchPullRequest == null)) return true;
+            const recordedTerminal = terminalBranchPullRequests.get(key);
+            return (
+              recordedTerminal !== undefined &&
+              group.every((thread) => samePullRequest(thread.branchPullRequest, recordedTerminal))
+            );
+          }),
     );
     const scheduledLookups = noPullRequestRechecks.select(
       nowMs,
@@ -386,7 +392,6 @@ export const make = Effect.gen(function* () {
                   { cwd, branch: first.branch },
                   { refresh: request.refresh, confirmTerminal: false },
                 );
-          if (first.branch !== null) noPullRequestRechecks.record(key, nowMs, detected !== null);
           if (
             detected !== null &&
             !GitManager.branchPullRequestMatchesRepository(
@@ -394,6 +399,10 @@ export const make = Effect.gen(function* () {
               resolvedProject.repositoryIdentity,
             )
           ) {
+            if (first.branch !== null) {
+              terminalBranchPullRequests.delete(key);
+              noPullRequestRechecks.record(key, nowMs, false);
+            }
             return finishBackfill(group);
           }
           const detectedReference =
@@ -417,6 +426,22 @@ export const make = Effect.gen(function* () {
             first.branch !== null &&
             group.some(isHistoricalFor) &&
             !(yield* git.checkedOutPullRequest({ cwd, branch: first.branch, url: detected.url }));
+          if (first.branch !== null) {
+            const alreadyLinkedTerminal =
+              detected !== null &&
+              detected.state !== "open" &&
+              detectedReference !== null &&
+              group.every((thread) => samePullRequest(thread.branchPullRequest, detectedReference));
+            if (alreadyLinkedTerminal) {
+              terminalBranchPullRequests.set(key, detectedReference);
+              noPullRequestRechecks.record(key, nowMs, false);
+            } else {
+              terminalBranchPullRequests.delete(key);
+              const hasUsableDetection =
+                detected !== null && !(dropsHistorical && group.every(isHistoricalFor));
+              noPullRequestRechecks.record(key, nowMs, hasUsableDetection);
+            }
+          }
 
           const plans = yield* Effect.forEach(group, (thread) =>
             Effect.gen(function* () {
@@ -572,7 +597,12 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
-    if (request.threadId === null) noPullRequestRechecks.retain(groups);
+    if (request.threadId === null) {
+      noPullRequestRechecks.retain(groups);
+      for (const key of terminalBranchPullRequests.keys()) {
+        if (!groups.has(key)) terminalBranchPullRequests.delete(key);
+      }
+    }
   });
 
   // At most one queued request per thread, so a turn end's events share one lookup.

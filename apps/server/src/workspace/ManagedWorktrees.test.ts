@@ -1672,12 +1672,23 @@ it.live(
 
         operations.length = 0;
         inspectArgs.length = 0;
+        const reportedHeads = new Map<string, string>();
         const [trackedOnly] = yield* service.list({
           skipBlockedInspection: true,
           resolveKeepWhen: () => "tracked-changes",
+          onResourceHead: (checkoutPath, commitSha) => {
+            reportedHeads.set(checkoutPath, commitSha);
+          },
         });
         assert.equal(trackedOnly?.status, "ready");
         assert.isTrue(trackedOnly?.resources.every((resource) => resource.branchSource === "git"));
+        for (const resource of resources) {
+          const expectedHead = (yield* git.resolveCommit({
+            cwd: resource.checkoutRoot,
+            revision: "HEAD",
+          })).commitSha;
+          assert.equal(reportedHeads.get(resource.checkoutRoot), expectedHead);
+        }
         assert.include(operations, "ManagedWorktrees.inspect");
         assert.isNotEmpty(inspectArgs);
         assert.isTrue(

@@ -2622,8 +2622,12 @@ const make = Effect.gen(function* () {
       notDueReason: string,
       settledOwner: Pick<OrchestrationV2ThreadShell, "id" | "lineage" | "projectId"> | undefined,
       detached = false,
+      knownHeadSha?: string,
     ) {
-      const head = yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
+      const head =
+        knownHeadSha !== undefined
+          ? { commitSha: knownHeadSha }
+          : yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" });
       const remote = yield* primaryRemote(repositoryCwd);
       let branch: string | null | undefined;
       let defaultRef: string;
@@ -2878,6 +2882,7 @@ const make = Effect.gen(function* () {
       };
     });
     const handledWorkspaces = new Set<string>();
+    const workspaceResourceHeads = new Map<string, string>();
     type WorkspaceGroup = Effect.Success<ReturnType<typeof managedWorktrees.list>>[number];
     let workspaceByThread: Map<ThreadId, WorkspaceGroup> | undefined;
     type WorkspaceIntegrationInput = {
@@ -2910,6 +2915,7 @@ const make = Effect.gen(function* () {
           "not settled",
           input.settledOwner,
           input.detached,
+          workspaceResourceHeads.get(pathKey(input.resourcePath)),
         );
       },
       { capacity: 512, timeToLive: () => Duration.infinity },
@@ -3278,6 +3284,9 @@ const make = Effect.gen(function* () {
               skipBlockedInspection: true,
               resolveKeepWhen: (projectId) =>
                 resolveWorktreeCleanup(serverSettings, projectId).worktreeKeepWhen,
+              onResourceHead: (checkoutPath, commitSha) => {
+                workspaceResourceHeads.set(pathKey(checkoutPath), commitSha);
+              },
             });
             workspaceByThread = new Map();
             for (const group of inventory) {

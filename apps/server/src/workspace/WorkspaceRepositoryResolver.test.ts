@@ -313,6 +313,45 @@ it.live("inspects an ordinary checkout with one Git process and preserves newlin
     const identity = yield* resolver.inspect(path.join(cwd, "src"));
     assert.equal(identity.checkoutRoot, yield* fs.realPath(cwd));
     assert.equal(inspections, 1);
+
+    const hasPosixUid = (yield* HostProcess.UserId) !== undefined;
+    const standardWorktree = path.join(temp, "worktree-standard");
+    yield* run(cwd, ["worktree", "add", "--detach", standardWorktree, "HEAD"]);
+    inspections = 0;
+    const fastLinked = yield* resolver.inspect(standardWorktree);
+    assert.equal(fastLinked.checkoutRoot, yield* fs.realPath(standardWorktree));
+    assert.equal(fastLinked.commonDir, identity.commonDir);
+    assert.notEqual(fastLinked.gitDir, identity.gitDir);
+    assert.equal(inspections, hasPosixUid ? 0 : 1);
+
+    inspections = 0;
+    yield* fs.writeFileString(
+      path.join(fastLinked.gitDir, "config.worktree"),
+      "[core]\n\tsparseCheckout = true\n",
+    );
+    assert.deepEqual(yield* resolver.inspect(standardWorktree), fastLinked);
+    assert.equal(inspections, hasPosixUid ? 0 : 1);
+
+    inspections = 0;
+    yield* fs.writeFileString(
+      path.join(fastLinked.gitDir, "config.worktree"),
+      "[user] [core] worktree\n",
+    );
+    const fallbackLinked = yield* resolver.inspect(standardWorktree);
+    assert.deepEqual(fallbackLinked, fastLinked);
+    assert.equal(inspections, 1);
+
+    inspections = 0;
+    yield* fs.remove(path.join(fastLinked.gitDir, "config.worktree"));
+    const originalHead = yield* fs.readFileString(path.join(fastLinked.gitDir, "HEAD"));
+    yield* fs.writeFileString(path.join(fastLinked.gitDir, "HEAD"), "");
+    assert.instanceOf(
+      yield* resolver.inspect(standardWorktree).pipe(Effect.flip),
+      WorkspaceRepositoryResolver.WorkspaceRepositoryError,
+    );
+    assert.equal(inspections, 1);
+    yield* fs.writeFileString(path.join(fastLinked.gitDir, "HEAD"), originalHead);
+
     const worktree = path.join(temp, "worktree\nwith newline");
     yield* run(cwd, ["worktree", "add", "--detach", worktree, "HEAD"]);
     const linked = yield* resolver.inspect(worktree);

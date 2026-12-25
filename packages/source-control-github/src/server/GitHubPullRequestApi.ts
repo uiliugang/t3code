@@ -638,6 +638,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly filters?: PullRequestListFilters | undefined;
       /** Whether search covers the repository, asked only when search finds nothing in it. */
       readonly searchCovers?: Effect.Effect<boolean, GitHubPullRequestApiError> | undefined;
+      readonly skipSearch?: boolean | undefined;
     }) => Effect.Effect<GitHubPullRequestListBatch, GitHubPullRequestApiError>;
 
     readonly searchPullRequests: (input: {
@@ -2464,18 +2465,25 @@ export const make = Effect.gen(function* () {
       // Unindexed repositories silently return no search rows, and search can fail while the
       // listing answers. The listing cannot apply a text query or an `updated:<=` cursor.
       const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0;
-      const listed = read(true).pipe(
-        Effect.matchEffect({
-          onSuccess: (batch) =>
-            batch.items.length > 0 || !listingServes
-              ? Effect.succeed(batch)
-              : (input.searchCovers ?? Effect.succeed(false)).pipe(
-                  Effect.orElseSucceed(() => false),
-                  Effect.flatMap((covered) => (covered ? Effect.succeed(batch) : read(false))),
-                ),
-          onFailure: (error) =>
-            listingServes && isGitHubServerError(error) ? read(false) : Effect.fail(error),
-        }),
+      const listed = (
+        input.skipSearch === true && listingServes
+          ? read(false)
+          : read(true).pipe(
+              Effect.matchEffect({
+                onSuccess: (batch) =>
+                  batch.items.length > 0 || !listingServes
+                    ? Effect.succeed(batch)
+                    : (input.searchCovers ?? Effect.succeed(false)).pipe(
+                        Effect.orElseSucceed(() => false),
+                        Effect.flatMap((covered) =>
+                          covered ? Effect.succeed(batch) : read(false),
+                        ),
+                      ),
+                onFailure: (error) =>
+                  listingServes && isGitHubServerError(error) ? read(false) : Effect.fail(error),
+              }),
+            )
+      ).pipe(
         Effect.filterOrElse(
           (batch) => !stacks || batch.items.length === 0,
           (batch) =>

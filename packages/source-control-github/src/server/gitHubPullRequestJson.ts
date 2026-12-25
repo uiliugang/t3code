@@ -1141,6 +1141,14 @@ export function toPullRequestWatchFingerprint(
   };
 }
 
+export function openWatchFingerprintHeadSha(
+  fingerprint: GitHubPullRequestWatchFingerprint | null,
+): string | null {
+  if (fingerprint === null) return null;
+  const [state, , headSha] = fingerprint.status.split(" ");
+  return state === "OPEN" && headSha !== undefined && headSha.length > 0 ? headSha : null;
+}
+
 export interface GitHubPullRequestCore extends GitHubPullRequestDetail {
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
   readonly maintainerCanModify: boolean;

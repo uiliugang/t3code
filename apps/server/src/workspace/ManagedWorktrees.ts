@@ -157,6 +157,8 @@ export type ManagedWorktreesListOptions = ManagedWorktreesListInput & {
   readonly skipBlockedInspection?: boolean;
   /** Resolves each thread's local-file retention rule during automatic cleanup listing. */
   readonly resolveKeepWhen?: (projectId: ProjectId) => WorktreeKeepWhen;
+  /** Receives each inspected checkout's freshly resolved HEAD commit during listing. */
+  readonly onResourceHead?: (checkoutPath: string, commitSha: string) => void;
 };
 
 const resolveGroupKeepWhen = (
@@ -1247,6 +1249,7 @@ const make = Effect.gen(function* () {
       : null;
     const resources: ManagedWorktreeGroup["resources"][number][] = [];
     const identities: Array<typeof SavedResource.Type> = [];
+    const inspectedHeads = new Map<string, string>();
     let inspectionFailed = false;
     let ordinaryDirectories = 0;
     const idleReason = idleBlockReasonFromSnapshot(group, context.idleSnapshot);
@@ -1410,6 +1413,7 @@ const make = Effect.gen(function* () {
           const branch = rawBranch === "HEAD" ? null : rawBranch;
           resource.branch = branch;
           resource.branchSource = "git";
+          inspectedHeads.set(identity.checkoutRoot, commitSha);
           identities.push({
             identity,
             branch,
@@ -1564,7 +1568,7 @@ const make = Effect.gen(function* () {
           ? "The working directory no longer exists. Thread history is kept."
           : reason,
     };
-    return { report, identities, saved, excluded };
+    return { report, identities, inspectedHeads, saved, excluded };
   });
   const list = Effect.fn("ManagedWorktrees.list")(function* (input: ManagedWorktreesListOptions) {
     const { groups: filteredGroups, threads } = yield* inventoryWithThreads(
@@ -1598,7 +1602,15 @@ const make = Effect.gen(function* () {
           skipBlockedInspection: input.skipBlockedInspection,
           reportIgnoredFiles: !input.skipBlockedInspection,
         }).pipe(
-          Effect.map((result) => (result.excluded ? null : result.report)),
+          Effect.map((result) => {
+            if (result.excluded) return null;
+            if (input.onResourceHead) {
+              for (const [checkoutPath, commitSha] of result.inspectedHeads) {
+                input.onResourceHead(checkoutPath, commitSha);
+              }
+            }
+            return result.report;
+          }),
           Effect.catch((cause) =>
             Effect.succeed({
               id: group.id,

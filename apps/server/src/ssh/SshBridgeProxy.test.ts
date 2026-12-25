@@ -32,6 +32,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import { TestClock } from "effect/testing";
 import {
   FetchHttpClient,
@@ -55,11 +56,13 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ServerSshEnvironmentManager from "./ServerSshEnvironmentManager.ts";
 import * as SshBridgeProxy from "./SshBridgeProxy.ts";
 import * as SshBridgeTickets from "./SshBridgeTickets.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 
 interface UpstreamRequestLog {
   readonly method: string;
   readonly url: string;
   readonly headers: Readonly<Record<string, string | string[] | undefined>>;
+  readonly body: string;
 }
 
 const REMOTE_ENV_ID = EnvironmentId.make("env-remote-b");
@@ -68,6 +71,8 @@ const startMockRemoteServer = Effect.acquireRelease(
   Effect.promise(async () => {
     const requests: Array<UpstreamRequestLog> = [];
     const pairingCalls: Array<Record<string, unknown>> = [];
+    let onMcpData: ((chunk: Buffer) => void) | null = null;
+    let startedMcpRequests = 0;
     let hostTokenVersion = 1;
     let serverVersion = "0.1.14";
     let grantedHostScope = "orchestration:read orchestration:operate access:write";
@@ -81,11 +86,24 @@ const startMockRemoteServer = Effect.acquireRelease(
       | "bad_request_other" = false;
 
     const server = NodeHttp.createServer((req, res) => {
+      if (req.url === "/mcp" && req.method === "POST") {
+        startedMcpRequests += 1;
+      }
       const chunks: Array<Buffer> = [];
-      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+        if (req.url === "/mcp" && req.method === "POST") {
+          onMcpData?.(chunk);
+        }
+      });
       req.on("end", () => {
         const rawBody = Buffer.concat(chunks).toString("utf8");
-        requests.push({ method: req.method ?? "GET", url: req.url ?? "/", headers: req.headers });
+        requests.push({
+          method: req.method ?? "GET",
+          url: req.url ?? "/",
+          headers: req.headers,
+          body: rawBody,
+        });
 
         if (req.url === "/.well-known/t3/environment") {
           res.writeHead(200, { "content-type": "application/json" });
@@ -239,10 +257,11 @@ const startMockRemoteServer = Effect.acquireRelease(
           return;
         }
         if (req.url === "/mcp" && req.method === "POST") {
-          res.writeHead(200, { "content-type": "application/json" });
+          const status = rawBody.includes('"trigger-500"') ? 500 : 200;
+          res.writeHead(status, { "content-type": "application/json" });
           res.end(
             JSON.stringify({
-              ok: true,
+              ok: status === 200,
               host: req.headers.host,
               proto: req.headers["x-forwarded-proto"],
             }),
@@ -309,11 +328,15 @@ const startMockRemoteServer = Effect.acquireRelease(
       wsBaseUrl: `ws://127.0.0.1:${port}`,
       port,
       requests,
+      getStartedMcpRequests: () => startedMcpRequests,
       pairingCalls,
       wsConnections,
       setServerVersion: (value: string, grantedScope?: string) => {
         serverVersion = value;
         if (grantedScope !== undefined) grantedHostScope = grantedScope;
+      },
+      setOnMcpData: (callback: ((chunk: Buffer) => void) | null) => {
+        onMcpData = callback;
       },
       setRejectUnknownScopeWith400: (value: boolean) => {
         rejectUnknownScopeWith400 = value;
@@ -342,7 +365,10 @@ const startMockRemoteServer = Effect.acquireRelease(
 const makeHostALayer = (
   mockRemote: { readonly httpBaseUrl: string; readonly wsBaseUrl: string; readonly port: number },
   ensureCalls: Array<string>,
-  options?: { readonly onEnsure?: () => Effect.Effect<void> },
+  options?: {
+    readonly onEnsure?: () => Effect.Effect<void>;
+    readonly tracer?: Tracer.Tracer;
+  },
 ) => {
   const layerBase = Layer.mergeAll(
     NodeServices.layer,
@@ -420,6 +446,7 @@ const makeHostALayer = (
     Layer.provide(layerManager),
     Layer.provide(layerAuth),
     Layer.provide(layerBase),
+    options?.tracer ? Layer.provide(Layer.succeed(Tracer.Tracer, options.tracer)) : (self) => self,
     Layer.provideMerge(NodeHttpServer.layerTest),
   );
   return Layer.mergeAll(
@@ -1442,6 +1469,568 @@ it.effect(
             ),
           ),
         );
+      }),
+    ),
+);
+
+it.live(
+  "marks SshBridgeProxy.proxyWebSocket and handle as long-lived only after upgrade succeeds",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const allSpansEnded = yield* Deferred.make<void>();
+        const { ended, tracer } = makeSpanCollector(() => {
+          if (
+            ended.filter((item) => item.name === "SshBridgeProxy.handle").length >= 3 &&
+            ended.filter((item) => item.name === "SshBridgeProxy.proxyWebSocket").length >= 2
+          ) {
+            Deferred.doneUnsafe(allSpansEnded, Exit.succeed(undefined));
+          }
+        });
+        const mockRemote = yield* startMockRemoteServer;
+        const ensureCalls: Array<string> = [];
+        const layer = makeHostALayer(mockRemote, ensureCalls, { tracer });
+
+        yield* Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (!("port" in address)) throw new Error("Expected TCP/Inet server address");
+          const http = yield* HttpClient.HttpClient;
+          const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+          const sessions = yield* SessionStore.SessionStore;
+          const tickets = yield* SshBridgeTickets.SshBridgeTickets;
+
+          const added = yield* manager.add({
+            target: { alias: "span-host-b", hostname: "10.0.0.55", username: "dev", port: 22 },
+            label: "Span Host B",
+            bridgeEnabled: true,
+          });
+          const session = yield* sessions.issue({
+            scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+          });
+          const issued = yield* tickets.issue({
+            sessionId: session.sessionId,
+            bridgeId: added.id,
+          });
+          const prefix = buildSshBridgePathPrefix(added.id);
+
+          // 1. Established WebSocket marks both proxyWebSocket and handle as long-lived.
+          const ws = new globalThis.WebSocket(
+            `ws://127.0.0.1:${address.port}${prefix}/ws/voice?wsTicket=voice-b&${SSH_BRIDGE_TICKET_QUERY_PARAM}=${encodeURIComponent(issued.apiTicket)}`,
+          );
+          const opened = yield* Deferred.make<void>();
+          const closed = yield* Deferred.make<void>();
+          ws.addEventListener("open", () => {
+            Deferred.doneUnsafe(opened, Exit.succeed(undefined));
+          });
+          ws.addEventListener("close", () => {
+            Deferred.doneUnsafe(closed, Exit.succeed(undefined));
+          });
+          yield* Deferred.await(opened);
+          ws.close();
+          yield* Deferred.await(closed);
+
+          // 2. Rejected WebSocket upgrade (upstream 404) must NOT mark proxyWebSocket or handle as long-lived.
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                const probeWs = new NodeWS.WebSocket(
+                  `ws://127.0.0.1:${address.port}${prefix}/api/preview/tunnel?wsTicket=b-ticket&port=55726&${SSH_BRIDGE_TICKET_QUERY_PARAM}=${encodeURIComponent(issued.apiTicket)}`,
+                );
+                probeWs.on("unexpected-response", (_req, res) => {
+                  res.resume();
+                  res.once("end", () => {
+                    probeWs.terminate();
+                    resolve();
+                  });
+                });
+                probeWs.on("open", () => {
+                  probeWs.terminate();
+                  reject(new Error("Expected HTTP 404 rejection"));
+                });
+                probeWs.on("error", reject);
+              }),
+          );
+
+          // 3. Ordinary HTTP request must NOT mark handle as long-lived.
+          const httpRes = yield* http.execute(
+            HttpClientRequest.get(
+              `http://127.0.0.1:${address.port}${prefix}/api/auth/session`,
+            ).pipe(
+              HttpClientRequest.setHeader(SSH_BRIDGE_AUTH_HEADER, `Bearer ${issued.apiTicket}`),
+            ),
+          );
+          assert.strictEqual(httpRes.status, 200);
+          yield* httpRes.text.pipe(Effect.ignore);
+
+          yield* Deferred.await(allSpansEnded);
+
+          const proxySpans = ended.filter((span) => span.name === "SshBridgeProxy.proxyWebSocket");
+          const handleSpans = ended.filter((span) => span.name === "SshBridgeProxy.handle");
+          assert.deepStrictEqual(
+            proxySpans.map((span) => span.attributes.get("t3.trace.long_lived")),
+            [true, undefined],
+          );
+          assert.deepStrictEqual(
+            handleSpans.map((span) => span.attributes.get("t3.trace.long_lived")),
+            [true, undefined, undefined],
+          );
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
+it.live(
+  "marks relayed SSH bridge /mcp spans as long polls only for successful t3_thread_wait calls",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const allSpansEnded = yield* Deferred.make<void>();
+        const { ended, tracer } = makeSpanCollector(() => {
+          if (ended.filter((item) => item.name === "SshBridgeProxy.handle").length >= 5) {
+            Deferred.doneUnsafe(allSpansEnded, Exit.succeed(undefined));
+          }
+        });
+        const mockRemote = yield* startMockRemoteServer;
+        const ensureCalls: Array<string> = [];
+        const layer = makeHostALayer(mockRemote, ensureCalls, { tracer });
+
+        yield* Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (!("port" in address)) throw new Error("Expected TCP/Inet server address");
+          const http = yield* HttpClient.HttpClient;
+          const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+
+          const added = yield* manager.add({
+            target: { alias: "mcp-relay-b", hostname: "10.0.0.56", username: "dev", port: 22 },
+            label: "MCP Relay B",
+            bridgeEnabled: true,
+          });
+          const peerToken = yield* manager.createBridgePeerToken({
+            bridgeId: added.id,
+            label: "Server C",
+          });
+          const mcpUrl = `http://127.0.0.1:${address.port}${buildSshBridgePathPrefix(added.id)}/mcp`;
+          const postMcp = (body: unknown) =>
+            http
+              .execute(
+                HttpClientRequest.post(mcpUrl).pipe(
+                  HttpClientRequest.setHeader(SSH_BRIDGE_AUTH_HEADER, `Bearer ${peerToken.secret}`),
+                  HttpClientRequest.bodyText(JSON.stringify(body), "application/json"),
+                ),
+              )
+              .pipe(Effect.tap((res) => res.text.pipe(Effect.ignore)));
+
+          // 1. Successful t3_thread_wait marks handle, proxyHttp, and upstream POST as long_poll.
+          const waitRes = yield* postMcp({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: { name: "t3_thread_wait", arguments: { threadId: "t-1", timeoutMs: 45_000 } },
+          });
+          assert.strictEqual(waitRes.status, 200);
+
+          // 2. Ordinary t3_thread_read must NOT mark long_poll.
+          const readRes = yield* postMcp({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "t3_thread_read", arguments: { threadId: "t-1" } },
+          });
+          assert.strictEqual(readRes.status, 200);
+
+          // 3. Upstream 500 error on t3_thread_wait must NOT mark handle or proxyHttp as long_poll.
+          const errRes = yield* postMcp({
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "t3_thread_wait", arguments: { threadId: "trigger-500" } },
+          });
+          assert.strictEqual(errRes.status, 500);
+
+          // 4. Indirect tool_call with whitespace-padded " t3_thread_wait " matches McpHttpServer
+          // trimming and marks long_poll, while padded " t3_thread_read " stays unmarked.
+          const indirectWaitRes = yield* postMcp({
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: {
+              name: "tool_call",
+              arguments: {
+                name: " t3_thread_wait ",
+                arguments: { threadId: "t-1", timeoutMs: 45_000 },
+              },
+            },
+          });
+          assert.strictEqual(indirectWaitRes.status, 200);
+
+          const indirectReadRes = yield* postMcp({
+            jsonrpc: "2.0",
+            id: 5,
+            method: "tools/call",
+            params: {
+              name: "tool_call",
+              arguments: {
+                name: " t3_thread_read ",
+                arguments: { threadId: "t-1" },
+              },
+            },
+          });
+          assert.strictEqual(indirectReadRes.status, 200);
+
+          yield* Deferred.await(allSpansEnded);
+
+          const handleSpans = ended.filter((span) => span.name === "SshBridgeProxy.handle");
+          const proxyHttpSpans = ended.filter((span) => span.name === "SshBridgeProxy.proxyHttp");
+          const upstreamPostSpans = ended.filter(
+            (span) => span.kind === "client" && span.attributes.get("url.path") === "/mcp",
+          );
+          assert.deepStrictEqual(
+            handleSpans.map((span) => span.attributes.get("t3.trace.long_poll")),
+            [true, undefined, undefined, true, undefined],
+          );
+          assert.deepStrictEqual(
+            proxyHttpSpans.map((span) => span.attributes.get("t3.trace.long_poll")),
+            [true, undefined, undefined, true, undefined],
+          );
+          assert.deepStrictEqual(
+            upstreamPostSpans.map((span) => span.attributes.get("t3.trace.long_poll")),
+            [true, undefined, true, true, undefined],
+          );
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
+it.live(
+  "bounds /mcp long-poll inspection to 64 KiB for fixed-length and chunked bodies and resumes streaming above the limit",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const allSpansEnded = yield* Deferred.make<void>();
+        const { ended, tracer } = makeSpanCollector(() => {
+          if (ended.filter((item) => item.name === "SshBridgeProxy.handle").length >= 7) {
+            Deferred.doneUnsafe(allSpansEnded, Exit.succeed(undefined));
+          }
+        });
+        const mockRemote = yield* startMockRemoteServer;
+        const ensureCalls: Array<string> = [];
+        const layer = makeHostALayer(mockRemote, ensureCalls, { tracer });
+
+        const makePaddedWaitBody = (exactBytes: number): string => {
+          const prefix =
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"t3_thread_wait","arguments":{"threadId":"t-1","pad":"';
+          const suffix = '"}}}';
+          const padBytes = exactBytes - Buffer.byteLength(prefix) - Buffer.byteLength(suffix);
+          if (padBytes < 0) throw new Error(`Payload size ${exactBytes} is too small`);
+          const body = `${prefix}${"a".repeat(padBytes)}${suffix}`;
+          assert.strictEqual(Buffer.byteLength(body), exactBytes);
+          return body;
+        };
+
+        const postRawMcp = (options: {
+          readonly port: number;
+          readonly path: string;
+          readonly token: string;
+          readonly body: string;
+          readonly includeContentLength: boolean;
+        }) =>
+          Effect.promise(
+            () =>
+              new Promise<{ readonly statusCode: number | undefined; readonly body: string }>(
+                (resolve, reject) => {
+                  const payload = Buffer.from(options.body, "utf8");
+                  const req = NodeHttp.request(
+                    {
+                      host: "127.0.0.1",
+                      port: options.port,
+                      path: options.path,
+                      method: "POST",
+                      headers: {
+                        "content-type": "application/json",
+                        [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${options.token}`,
+                        ...(options.includeContentLength
+                          ? { "content-length": String(payload.byteLength) }
+                          : { "transfer-encoding": "chunked" }),
+                      },
+                    },
+                    (res) => {
+                      const chunks: Array<Buffer> = [];
+                      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+                      res.once("end", () => {
+                        resolve({
+                          statusCode: res.statusCode,
+                          body: Buffer.concat(chunks).toString("utf8"),
+                        });
+                      });
+                    },
+                  );
+                  req.on("error", reject);
+                  if (options.includeContentLength) {
+                    req.end(payload);
+                  } else {
+                    const midpoint = Math.floor(payload.byteLength / 2);
+                    req.write(payload.subarray(0, midpoint));
+                    req.end(payload.subarray(midpoint));
+                  }
+                },
+              ),
+          );
+
+        yield* Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (!("port" in address)) throw new Error("Expected TCP/Inet server address");
+          const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+
+          const added = yield* manager.add({
+            target: { alias: "mcp-limit-b", hostname: "10.0.0.57", username: "dev", port: 22 },
+            label: "MCP Limit B",
+            bridgeEnabled: true,
+          });
+          const peerToken = yield* manager.createBridgePeerToken({
+            bridgeId: added.id,
+            label: "Server C",
+          });
+          const mcpPath = `${buildSshBridgePathPrefix(added.id)}/mcp`;
+
+          const cases = [
+            { size: 65_535, includeContentLength: true, expectedLongPoll: true },
+            { size: 65_536, includeContentLength: true, expectedLongPoll: true },
+            { size: 65_537, includeContentLength: true, expectedLongPoll: undefined },
+            { size: 65_535, includeContentLength: false, expectedLongPoll: true },
+            { size: 65_536, includeContentLength: false, expectedLongPoll: true },
+            { size: 65_537, includeContentLength: false, expectedLongPoll: undefined },
+          ] as const;
+
+          for (const testCase of cases) {
+            const payload = makePaddedWaitBody(testCase.size);
+            const res = yield* postRawMcp({
+              port: address.port,
+              path: mcpPath,
+              token: peerToken.secret,
+              body: payload,
+              includeContentLength: testCase.includeContentLength,
+            });
+            assert.strictEqual(res.statusCode, 200);
+            const lastUpstream = mockRemote.requests.at(-1);
+            assert.strictEqual(lastUpstream?.url, "/mcp");
+            assert.strictEqual(lastUpstream?.body, payload);
+          }
+
+          // 7. Chunked upload above 64 KiB resumes streaming to upstream BEFORE EOF arrives.
+          const firstUpstreamChunkSeen = yield* Deferred.make<void>();
+          mockRemote.setOnMcpData(() => {
+            Deferred.doneUnsafe(firstUpstreamChunkSeen, Exit.succeed(undefined));
+          });
+          const streamedHead = makePaddedWaitBody(65_537).slice(0, -3);
+          const streamedTail = '"}}}';
+          const streamingResDeferred = yield* Deferred.make<number | undefined>();
+          const streamReq = NodeHttp.request(
+            {
+              host: "127.0.0.1",
+              port: address.port,
+              path: mcpPath,
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "transfer-encoding": "chunked",
+                [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${peerToken.secret}`,
+              },
+            },
+            (res) => {
+              res.resume();
+              res.once("end", () => {
+                Deferred.doneUnsafe(streamingResDeferred, Exit.succeed(res.statusCode));
+              });
+            },
+          );
+          streamReq.on("error", (err) => {
+            Deferred.doneUnsafe(streamingResDeferred, Exit.die(err));
+          });
+          const streamingStatusCode = yield* Effect.gen(function* () {
+            // Write > 64 KiB without ending the request; only write the tail after upstream
+            // observes the streamed prefix.
+            streamReq.write(`${streamedHead}xxxx`);
+            yield* Deferred.await(firstUpstreamChunkSeen);
+            streamReq.end(streamedTail);
+            return yield* Deferred.await(streamingResDeferred);
+          }).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                mockRemote.setOnMcpData(null);
+                streamReq.destroy();
+              }),
+            ),
+          );
+          assert.strictEqual(streamingStatusCode, 200);
+          assert.strictEqual(
+            mockRemote.requests.at(-1)?.body,
+            `${streamedHead}xxxx${streamedTail}`,
+          );
+
+          yield* Deferred.await(allSpansEnded);
+
+          const expectedMarks = [...cases.map((testCase) => testCase.expectedLongPoll), undefined];
+          const handleSpans = ended.filter((span) => span.name === "SshBridgeProxy.handle");
+          const proxyHttpSpans = ended.filter((span) => span.name === "SshBridgeProxy.proxyHttp");
+          const upstreamPostSpans = ended.filter(
+            (span) => span.kind === "client" && span.attributes.get("url.path") === "/mcp",
+          );
+          assert.deepStrictEqual(
+            handleSpans.map((span) => span.attributes.get("t3.trace.long_poll")),
+            expectedMarks,
+          );
+          assert.deepStrictEqual(
+            proxyHttpSpans.map((span) => span.attributes.get("t3.trace.long_poll")),
+            expectedMarks,
+          );
+          assert.deepStrictEqual(
+            upstreamPostSpans.map((span) => span.attributes.get("t3.trace.long_poll")),
+            expectedMarks,
+          );
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
+it.live(
+  "aborts paused /mcp body inspection immediately with 401 when peer token is revoked without forwarding",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const proxyHttpStarted1 = yield* Deferred.make<void>();
+        const proxyHttpStarted2 = yield* Deferred.make<void>();
+        let proxyHttpStarts = 0;
+        const baseCollector = makeSpanCollector();
+        const tracer = Tracer.make({
+          span: (options) => {
+            if (options.name === "SshBridgeProxy.proxyHttp") {
+              proxyHttpStarts += 1;
+              if (proxyHttpStarts === 1) {
+                Deferred.doneUnsafe(proxyHttpStarted1, Exit.succeed(undefined));
+              } else if (proxyHttpStarts === 2) {
+                Deferred.doneUnsafe(proxyHttpStarted2, Exit.succeed(undefined));
+              }
+            }
+            return baseCollector.tracer.span(options);
+          },
+        });
+        const mockRemote = yield* startMockRemoteServer;
+        const ensureCalls: Array<string> = [];
+        const layer = makeHostALayer(mockRemote, ensureCalls, { tracer });
+
+        yield* Effect.gen(function* () {
+          const server = yield* HttpServer.HttpServer;
+          const address = server.address;
+          if (!("port" in address)) throw new Error("Expected TCP/Inet server address");
+          const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
+
+          const added = yield* manager.add({
+            target: { alias: "mcp-revoke-b", hostname: "10.0.0.58", username: "dev", port: 22 },
+            label: "MCP Revoke B",
+            bridgeEnabled: true,
+          });
+          const peerToken = yield* manager.createBridgePeerToken({
+            bridgeId: added.id,
+            label: "Server C",
+          });
+          // Pre-warm the tunnel so the request enters proxyHttp body inspection immediately.
+          yield* manager.ensureBridgeUpstream(added.id);
+          const startedMcpBefore = mockRemote.getStartedMcpRequests();
+          const mcpRequestsBefore = mockRemote.requests.filter((req) => req.url === "/mcp").length;
+
+          const mcpPath = `${buildSshBridgePathPrefix(added.id)}/mcp`;
+          const responseDeferred = yield* Deferred.make<number | undefined>();
+          const chunkFlushed = yield* Deferred.make<void>();
+          const req = NodeHttp.request(
+            {
+              host: "127.0.0.1",
+              port: address.port,
+              path: mcpPath,
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "transfer-encoding": "chunked",
+                [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${peerToken.secret}`,
+              },
+            },
+            (res) => {
+              res.resume();
+              res.once("end", () => {
+                Deferred.doneUnsafe(responseDeferred, Exit.succeed(res.statusCode));
+              });
+            },
+          );
+          req.on("error", () => {
+            // Expected if the paused upload socket is destroyed after receiving 401.
+          });
+
+          // Start the body upload and hold it paused without calling req.end().
+          yield* Effect.gen(function* () {
+            req.write('{"jsonrpc":"2.0",', () => {
+              Deferred.doneUnsafe(chunkFlushed, Exit.succeed(undefined));
+            });
+            yield* Deferred.await(chunkFlushed);
+            yield* Deferred.await(proxyHttpStarted1);
+            yield* Effect.yieldNow;
+
+            yield* manager.revokeBridgePeerToken(peerToken.token.id);
+            const statusCode = yield* Deferred.await(responseDeferred);
+            assert.strictEqual(statusCode, 401);
+            assert.strictEqual(mockRemote.getStartedMcpRequests(), startedMcpBefore);
+            assert.strictEqual(
+              mockRemote.requests.filter((entry) => entry.url === "/mcp").length,
+              mcpRequestsBefore,
+            );
+          }).pipe(Effect.ensuring(Effect.sync(() => req.destroy())));
+
+          // Disabling bridge sharing during a paused upload also aborts immediately with 404.
+          const peerToken2 = yield* manager.createBridgePeerToken({
+            bridgeId: added.id,
+            label: "Server C2",
+          });
+          const response2Deferred = yield* Deferred.make<number | undefined>();
+          const chunk2Flushed = yield* Deferred.make<void>();
+          const req2 = NodeHttp.request(
+            {
+              host: "127.0.0.1",
+              port: address.port,
+              path: mcpPath,
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "transfer-encoding": "chunked",
+                [SSH_BRIDGE_AUTH_HEADER]: `Bearer ${peerToken2.secret}`,
+              },
+            },
+            (res) => {
+              res.resume();
+              res.once("end", () => {
+                Deferred.doneUnsafe(response2Deferred, Exit.succeed(res.statusCode));
+              });
+            },
+          );
+          req2.on("error", () => {});
+          yield* Effect.gen(function* () {
+            req2.write('{"jsonrpc":"2.0",', () => {
+              Deferred.doneUnsafe(chunk2Flushed, Exit.succeed(undefined));
+            });
+            yield* Deferred.await(chunk2Flushed);
+            yield* Deferred.await(proxyHttpStarted2);
+            yield* Effect.yieldNow;
+
+            yield* manager.setBridgeEnabled(added.id, false);
+            const statusCode = yield* Deferred.await(response2Deferred);
+            assert.strictEqual(statusCode, 404);
+            assert.strictEqual(mockRemote.getStartedMcpRequests(), startedMcpBefore);
+            assert.strictEqual(
+              mockRemote.requests.filter((entry) => entry.url === "/mcp").length,
+              mcpRequestsBefore,
+            );
+          }).pipe(Effect.ensuring(Effect.sync(() => req2.destroy())));
+        }).pipe(Effect.provide(layer));
       }),
     ),
 );

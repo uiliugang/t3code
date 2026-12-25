@@ -72,6 +72,12 @@ export const layer = Layer.effect(
 export const NoisePeerCall = Context.Reference<boolean>("t3/peer/NoisePeerCall", {
   defaultValue: () => false,
 });
+export const NoisePeerLongPoll = Context.Reference<((value?: boolean) => void) | undefined>(
+  "t3/peer/NoisePeerLongPoll",
+  {
+    defaultValue: () => undefined,
+  },
+);
 export interface PeerPrincipal {
   readonly kind: "peer";
   readonly origin: string;

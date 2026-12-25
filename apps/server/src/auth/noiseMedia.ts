@@ -29,6 +29,7 @@ import * as Option from "effect/Option";
 import {
   isPeerRoute,
   NoisePeerCall,
+  NoisePeerLongPoll,
   registerPeerSource,
   peerRequestHeaders,
   type PeerPrincipal,
@@ -134,6 +135,13 @@ export const serveNoiseMedia = Effect.fn("connectNoise.serveMedia")(
     const reader = yield* encrypted.reader;
     const writer = yield* encrypted.writer;
     let accepted = false;
+    let peerLongPoll = false;
+    const setPeerLongPoll =
+      host !== null
+        ? (value = true) => {
+            peerLongPoll = value;
+          }
+        : undefined;
     const dispatch = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const source = NodeHttpServerRequest.toIncomingMessage(request);
@@ -192,6 +200,7 @@ export const serveNoiseMedia = Effect.fn("connectNoise.serveMedia")(
         Effect.provideService(HttpServerRequest.HttpServerRequest, inner),
         Effect.provideService(NoiseGuestCall, guest !== null),
         Effect.provideService(NoisePeerCall, host !== null),
+        Effect.provideService(NoisePeerLongPoll, setPeerLongPoll),
         Effect.catch((error) =>
           HttpServerRespondable.toResponseOrElse(error, HttpServerResponse.empty({ status: 500 })),
         ),
@@ -273,6 +282,7 @@ export const serveNoiseMedia = Effect.fn("connectNoise.serveMedia")(
             { pull, upgrade: reader.upgrade },
             writer,
             host !== null,
+            () => peerLongPoll,
           );
         }
         if (guest || host) return yield* new MediaConnectionClosed();

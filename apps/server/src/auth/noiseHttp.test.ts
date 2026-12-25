@@ -3,15 +3,46 @@ import {
   NOISE_HTTP_CHUNK_BYTES,
   NOISE_HTTP_MAX_REQUEST_BYTES,
   ORCHESTRATION_PROTOCOL_HEADER,
+  SSH_BRIDGE_AUTH_HEADER,
+  SshBridgeId,
+  buildSshBridgePathPrefix,
+  encodeNoiseMediaControl,
+  encodeNoiseMediaData,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Feed in-memory HTTP/WS traffic to serveBrowserNoiseMedia without opening a port.
+import * as NodeHttp from "node:http";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- serveBrowserNoiseMedia binds an in-memory Node duplex stream.
+import * as NodeStream from "node:stream";
+import * as NodeWS from "@effect/platform-node/NodeWS";
+import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as NodeZlib from "node:zlib";
+import { EnvironmentAuth } from "./EnvironmentAuth.ts";
+import { serveBrowserNoiseMedia } from "./browserNoiseMedia.ts";
 import { makeNoiseHttpBridge, noiseHttpSession } from "./noiseHttp.ts";
-import { NOISE_SESSION_SUBJECT } from "./SessionStore.ts";
+import { serveNoiseMedia } from "./noiseMedia.ts";
+import { NOISE_SESSION_SUBJECT, SessionStore } from "./SessionStore.ts";
 import { allowsNoiseIngress } from "./noiseIngress.ts";
+import { GuestShareService } from "../guest/GuestShareService.ts";
+import { makeTraceDiagnosticsAggregator } from "../diagnostics/TraceDiagnostics.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as ServerSshEnvironmentManager from "../ssh/ServerSshEnvironmentManager.ts";
+import * as SshBridgeProxy from "../ssh/SshBridgeProxy.ts";
+import * as SshBridgeTickets from "../ssh/SshBridgeTickets.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 
 it.effect(
   "routes only finite authenticated requests, preserving upload offsets, session scope and diff bytes",
@@ -113,3 +144,643 @@ it("restricts strict host ingress to the pinned transport, control plane and enc
     expect(allowsNoiseIngress("POST", path)).toBe(false);
   }
 });
+
+it.effect(
+  "marks connectNoise.browserMedia as long-lived only after a WebSocket opens, not on HTTP or failed WS",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { ended, tracer } = makeSpanCollector();
+        const server = NodeHttp.createServer((req, res) => {
+          if (req.url === "/api/assets/demo/file.txt") {
+            res.writeHead(200, { "content-type": "text/plain" });
+            res.end("hello");
+            return;
+          }
+          res.writeHead(404);
+          res.end();
+        });
+        const wss = new NodeWS.WebSocketServer({ noServer: true });
+        server.on("upgrade", (req, socket, head) => {
+          if (req.url === "/api/preview-stream/ws") {
+            wss.handleUpgrade(req, socket, head, (ws) => {
+              wss.emit("connection", ws, req);
+            });
+            return;
+          }
+          socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+          socket.destroy();
+        });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            wss.close();
+            server.close();
+          }),
+        );
+
+        const runMedia = (
+          request:
+            | { readonly op: "ws"; readonly path: string }
+            | { readonly op: "http"; readonly method: "GET"; readonly path: string },
+          framesToFeed: ReadonlyArray<Uint8Array>,
+        ) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const [stream, parser] = NodeStream.duplexPair();
+              for (const endpoint of [parser, stream]) {
+                Object.assign(endpoint, {
+                  setTimeout: () => endpoint,
+                  setNoDelay: () => endpoint,
+                  setKeepAlive: () => endpoint,
+                  destroySoon: () => endpoint.end(),
+                });
+              }
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  stream.destroy();
+                  parser.destroy();
+                }),
+              );
+              server.emit("connection", parser);
+              const queue = yield* Queue.unbounded<Uint8Array>();
+              for (const frame of framesToFeed) {
+                yield* Queue.offer(queue, frame);
+              }
+              const reader: Socket.Reader = {
+                pull: Queue.take(queue).pipe(Effect.map((frame) => [frame])),
+                upgrade: () => Effect.die("unused"),
+              };
+              const writer: Socket.Writer = {
+                write: () => Effect.void,
+                writeAll: () => Effect.void,
+              };
+              yield* serveBrowserNoiseMedia(request, stream, reader, writer, false).pipe(
+                Effect.withTracer(tracer),
+                Effect.ignore,
+              );
+            }),
+          );
+
+        // 1. Established WebSocket session gets t3.trace.long_lived = true.
+        yield* runMedia({ op: "ws", path: "/api/preview-stream/ws" }, [
+          encodeNoiseMediaControl({ op: "close" }),
+        ]);
+        // 2. Rejected WebSocket open must NOT get t3.trace.long_lived.
+        yield* runMedia({ op: "ws", path: "/api/preview-stream/rejected" }, []);
+        // 3. Ordinary HTTP request must NOT get t3.trace.long_lived.
+        yield* runMedia({ op: "http", method: "GET", path: "/api/assets/demo/file.txt" }, [
+          encodeNoiseMediaControl({ op: "end" }),
+        ]);
+
+        const mediaSpans = ended.filter((span) => span.name === "connectNoise.browserMedia");
+        expect(mediaSpans.map((span) => span.attributes.get("t3.trace.long_lived"))).toEqual([
+          true,
+          undefined,
+          undefined,
+        ]);
+      }),
+    ),
+);
+
+it.effect(
+  "marks connectNoise.browserMedia as a long poll for Noise peer MCP t3_thread_wait, not t3_thread_read",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { ended, tracer } = makeSpanCollector();
+        const Ok = Schema.Struct({ ok: Schema.Boolean });
+        const toolkit = Toolkit.make(
+          Tool.make("t3_thread_wait", { description: "wait", success: Ok }),
+          Tool.make("t3_thread_read", { description: "read", success: Ok }),
+        );
+        let blockTool: "wait" | "read" | null = null;
+        let toolEntered: Deferred.Deferred<void> | null = null;
+        const router = yield* HttpRouter.make;
+        const mcpLayer = McpServer.layerHttp({
+          name: "T3 Code",
+          version: "0.0.0",
+          path: "/mcp",
+          protocols: [McpProtocol.v2025_06_18],
+          allowSessionTermination: true,
+          registrations: McpHttpServer.toolkitRegistration(
+            toolkit,
+            McpToolAccess.toLayer(toolkit, {
+              t3_thread_wait: McpToolAccess.reads(() =>
+                Effect.gen(function* () {
+                  if (blockTool === "wait" && toolEntered !== null) {
+                    yield* Deferred.succeed(toolEntered, undefined);
+                    return yield* Effect.never;
+                  }
+                  return { ok: true };
+                }),
+              ),
+              t3_thread_read: McpToolAccess.reads(() =>
+                Effect.gen(function* () {
+                  if (blockTool === "read" && toolEntered !== null) {
+                    yield* Deferred.succeed(toolEntered, undefined);
+                    return yield* Effect.never;
+                  }
+                  return { ok: true };
+                }),
+              ),
+            }),
+          ),
+        }).pipe(
+          Layer.provide(
+            Layer.succeed(
+              McpInvocationContext.McpInvocationContext,
+              McpInvocationContext.McpInvocationContext.of({
+                environmentId: "env-host-b" as never,
+                requestNamespace: "peer:test",
+                issuedAt: 0,
+                thread: undefined,
+                capabilities: new Set(["orchestration"]),
+                client: {
+                  sessionId: "peer-session",
+                  label: "Peer A",
+                  access: "full-access",
+                  linked: true,
+                },
+              }),
+            ),
+          ),
+          Layer.provide(Layer.succeed(HttpRouter.HttpRouter, router)),
+        );
+        yield* Layer.build(mcpLayer);
+
+        const peerSessionId = AuthSessionId.make("peer-session");
+        const mockAuth = Layer.succeed(
+          EnvironmentAuth,
+          EnvironmentAuth.of({
+            authenticateMcpClient: () =>
+              Effect.succeed({
+                sessionId: peerSessionId,
+                peerLink: true,
+              } as never),
+          } as never),
+        );
+        const mockSessions = Layer.succeed(
+          SessionStore,
+          SessionStore.of({
+            awaitInvalidation: () => Effect.never,
+          } as never),
+        );
+        const mockGuest = Layer.succeed(
+          GuestShareService,
+          GuestShareService.of({
+            untilRevoked: () => Effect.never,
+          } as never),
+        );
+
+        const outerRequest = HttpServerRequest.fromWeb(
+          new Request("http://localhost/api/connect/e2ee/v1"),
+        );
+        Object.defineProperty(outerRequest, "source", {
+          value: { socket: { localPort: 3773 } },
+          configurable: true,
+        });
+
+        const sendPeerMcp = (
+          body: unknown,
+          extraHeaders: Record<string, string> = {},
+          disconnectOn?: Deferred.Deferred<void>,
+        ) =>
+          Effect.gen(function* () {
+            const payload = new TextEncoder().encode(JSON.stringify(body));
+            const inputQueue = yield* Queue.unbounded<Uint8Array>();
+            const outputFrames: Array<Uint8Array> = [];
+            yield* Queue.offer(
+              inputQueue,
+              encodeNoiseMediaControl({
+                op: "http",
+                method: "POST",
+                path: "/mcp",
+                headers: {
+                  accept: "application/json, text/event-stream",
+                  "content-type": "application/json",
+                  "content-length": String(payload.byteLength),
+                  ...extraHeaders,
+                },
+              }),
+            );
+            yield* Queue.offer(inputQueue, encodeNoiseMediaData(payload));
+            yield* Queue.offer(inputQueue, encodeNoiseMediaControl({ op: "end" }));
+            const encrypted: Socket.Socket = {
+              reader: Effect.succeed({
+                pull: Queue.take(inputQueue).pipe(Effect.map((frame) => [frame])),
+                upgrade: () => Effect.die("unused"),
+              }),
+              writer: Effect.succeed({
+                write: (chunk: string | Uint8Array | Socket.CloseEvent) =>
+                  Effect.sync(() => {
+                    if (chunk instanceof Uint8Array) outputFrames.push(chunk);
+                  }),
+                writeAll: (chunks: Iterable<string | Uint8Array | Socket.CloseEvent>) =>
+                  Effect.sync(() => {
+                    for (const chunk of chunks) {
+                      if (chunk instanceof Uint8Array) outputFrames.push(chunk);
+                    }
+                  }),
+              }),
+            } as unknown as Socket.Socket;
+
+            const runMedia = serveNoiseMedia(
+              outerRequest,
+              { kind: "peer", origin: "https://peer-a.example" },
+              encrypted,
+              router,
+            ).pipe(
+              Effect.scoped,
+              Effect.withTracer(tracer),
+              Effect.provide(Layer.mergeAll(mockAuth, mockSessions, mockGuest)),
+            );
+            if (disconnectOn !== undefined) {
+              yield* Effect.all(
+                [
+                  runMedia,
+                  Deferred.await(disconnectOn).pipe(
+                    Effect.andThen(
+                      Queue.offer(inputQueue, encodeNoiseMediaControl({ op: "close" })),
+                    ),
+                  ),
+                ],
+                { concurrency: "unbounded" },
+              );
+            } else {
+              yield* runMedia;
+            }
+            return outputFrames;
+          });
+
+        const initFrames = yield* sendPeerMcp({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: "peer-a", version: "1" },
+          },
+        });
+        const initResponseFrame = initFrames
+          .map((frame) => {
+            try {
+              return JSON.parse(new TextDecoder().decode(frame.subarray(1))) as {
+                readonly op?: string;
+                readonly headers?: Record<string, string>;
+              };
+            } catch {
+              return null;
+            }
+          })
+          .find((item) => item?.op === "response");
+        const mcpSessionId = initResponseFrame?.headers?.["mcp-session-id"];
+        expect(mcpSessionId).toBeTruthy();
+
+        const sessionHeaders = {
+          "mcp-session-id": mcpSessionId!,
+          "mcp-protocol-version": "2025-06-18",
+        };
+        const waitFrames = yield* sendPeerMcp(
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "t3_thread_wait", arguments: {} },
+          },
+          sessionHeaders,
+        );
+        const readFrames = yield* sendPeerMcp(
+          {
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: { name: "t3_thread_read", arguments: {} },
+          },
+          sessionHeaders,
+        );
+        const bodyText = (frames: ReadonlyArray<Uint8Array>) =>
+          frames.map((frame) => new TextDecoder().decode(frame.subarray(1))).join("");
+        expect(bodyText(waitFrames)).toContain('"ok":true');
+        expect(bodyText(readFrames)).toContain('"ok":true');
+
+        // Peer disconnect after t3_thread_wait starts still marks connectNoise.browserMedia as a
+        // long poll so the failure stays recorded without polluting slow-span diagnostics.
+        toolEntered = yield* Deferred.make<void>();
+        blockTool = "wait";
+        yield* sendPeerMcp(
+          {
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: { name: "t3_thread_wait", arguments: {} },
+          },
+          sessionHeaders,
+          toolEntered,
+        );
+        // Negative control: peer disconnect during t3_thread_read must NOT mark long_poll.
+        toolEntered = yield* Deferred.make<void>();
+        blockTool = "read";
+        yield* sendPeerMcp(
+          {
+            jsonrpc: "2.0",
+            id: 5,
+            method: "tools/call",
+            params: { name: "t3_thread_read", arguments: {} },
+          },
+          sessionHeaders,
+          toolEntered,
+        );
+        blockTool = null;
+
+        const mediaSpans = ended.filter((span) => span.name === "connectNoise.browserMedia");
+        // Order: initialize, t3_thread_wait, t3_thread_read, disconnected wait, disconnected read.
+        expect(mediaSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
+          undefined,
+          true,
+          undefined,
+          true,
+          undefined,
+        ]);
+
+        const disconnectedWaitSpan = mediaSpans[3]!;
+        expect(
+          disconnectedWaitSpan.status._tag === "Ended" &&
+            Exit.isFailure(disconnectedWaitSpan.status.exit),
+        ).toBe(true);
+        const aggregator = makeTraceDiagnosticsAggregator();
+        aggregator.addLine(
+          JSON.stringify({
+            name: disconnectedWaitSpan.name,
+            traceId: disconnectedWaitSpan.traceId,
+            spanId: disconnectedWaitSpan.spanId,
+            startTimeUnixNano: "1000000000",
+            endTimeUnixNano: "2500000000",
+            durationMs: 1_500,
+            attributes: Object.fromEntries(disconnectedWaitSpan.attributes.entries()),
+            exit: { _tag: "Failure", cause: "BrowserMediaClosed" },
+          }),
+        );
+        const diagnostics = aggregator.finish({
+          traceFilePath: "memory",
+          scannedFilePaths: ["memory"],
+          readAt: DateTime.makeUnsafe(10_000),
+        });
+        expect(diagnostics.failureCount).toBe(1);
+        expect(diagnostics.slowSpanCount).toBe(0);
+        expect(diagnostics.slowestSpans).toEqual([]);
+      }),
+    ),
+);
+
+it.live(
+  "marks connectNoise.browserMedia for SSH-relayed t3_thread_wait disconnects while clearing confirmed upstream rejections",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { ended, tracer } = makeSpanCollector();
+        let holdUpstreamRequest = false;
+        let upstreamEntered: Deferred.Deferred<void> | null = null;
+        const upstreamServer = NodeHttp.createServer((req, res) => {
+          const chunks: Array<Buffer> = [];
+          req.on("data", (chunk: Buffer) => chunks.push(chunk));
+          req.on("end", () => {
+            const rawBody = Buffer.concat(chunks).toString("utf8");
+            if (holdUpstreamRequest) {
+              if (upstreamEntered !== null) {
+                Deferred.doneUnsafe(upstreamEntered, Exit.succeed(undefined));
+              }
+              return;
+            }
+            const status = rawBody.includes('"trigger-500"') ? 500 : 200;
+            res.writeHead(status, { "content-type": "application/json" });
+            res.end(JSON.stringify({ ok: status === 200 }));
+          });
+        });
+        yield* Effect.acquireRelease(
+          Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                upstreamServer.listen(0, "127.0.0.1", () => resolve());
+              }),
+          ),
+          () =>
+            Effect.promise(
+              () =>
+                new Promise<void>((resolve) => {
+                  upstreamServer.closeAllConnections?.();
+                  upstreamServer.close(() => resolve());
+                }),
+            ),
+        );
+        const upstreamAddress = upstreamServer.address();
+        if (upstreamAddress === null || typeof upstreamAddress === "string") {
+          return yield* Effect.die("Expected TCP upstream server address");
+        }
+        const upstreamOrigin = `http://127.0.0.1:${upstreamAddress.port}`;
+
+        const bridgeId = SshBridgeId.make("bridge-noise-1");
+        const router = yield* HttpRouter.make;
+        const mockManager = Layer.succeed(
+          ServerSshEnvironmentManager.ServerSshEnvironmentManager,
+          ServerSshEnvironmentManager.ServerSshEnvironmentManager.of({
+            isBridgeEnabled: (id: SshBridgeId) => Effect.succeed(id === bridgeId),
+            verifyBridgePeerToken: (secret: string, id: SshBridgeId) =>
+              Effect.succeed(
+                secret === "t3br_valid_peer_token" && id === bridgeId
+                  ? Option.some({ tokenId: "tok-1" as never, label: "Peer A" })
+                  : Option.none(),
+              ),
+            awaitBridgeInvalidation: () => Effect.never,
+            ensureBridgeUpstream: () =>
+              Effect.succeed({
+                httpBaseUrl: upstreamOrigin,
+                wsBaseUrl: `ws://127.0.0.1:${upstreamAddress.port}`,
+              } as never),
+            trackActiveConnection: () => Effect.void,
+            invalidateTunnel: () => Effect.void,
+          } as never),
+        );
+        const mockSessions = Layer.succeed(
+          SessionStore,
+          SessionStore.of({
+            awaitInvalidation: () => Effect.never,
+          } as never),
+        );
+        const mockTickets = Layer.succeed(
+          SshBridgeTickets.SshBridgeTickets,
+          SshBridgeTickets.SshBridgeTickets.of({
+            verify: () => Effect.succeedNone,
+          } as never),
+        );
+        const mockAuth = Layer.succeed(EnvironmentAuth, EnvironmentAuth.of({} as never));
+        const mockGuest = Layer.succeed(
+          GuestShareService,
+          GuestShareService.of({
+            untilRevoked: () => Effect.never,
+          } as never),
+        );
+
+        yield* Layer.build(
+          SshBridgeProxy.layer.pipe(
+            HttpRouter.provideRequest(Layer.mergeAll(mockManager, mockSessions, mockTickets)),
+            Layer.provide(Layer.succeed(HttpRouter.HttpRouter, router)),
+          ),
+        );
+
+        const outerRequest = HttpServerRequest.fromWeb(
+          new Request("http://localhost/api/connect/e2ee/v1"),
+        );
+        Object.defineProperty(outerRequest, "source", {
+          value: { socket: { localPort: 3773 } },
+          configurable: true,
+        });
+        const bridgeMcpPath = `${buildSshBridgePathPrefix(bridgeId)}/mcp`;
+
+        const sendBridgedPeerMcp = (body: unknown, disconnectOn?: Deferred.Deferred<void>) =>
+          Effect.gen(function* () {
+            const payload = new TextEncoder().encode(JSON.stringify(body));
+            const inputQueue = yield* Queue.unbounded<Uint8Array>();
+            yield* Queue.offer(
+              inputQueue,
+              encodeNoiseMediaControl({
+                op: "http",
+                method: "POST",
+                path: bridgeMcpPath,
+                headers: {
+                  accept: "application/json, text/event-stream",
+                  "content-type": "application/json",
+                  "content-length": String(payload.byteLength),
+                  [SSH_BRIDGE_AUTH_HEADER]: "Bearer t3br_valid_peer_token",
+                },
+              }),
+            );
+            yield* Queue.offer(inputQueue, encodeNoiseMediaData(payload));
+            yield* Queue.offer(inputQueue, encodeNoiseMediaControl({ op: "end" }));
+            const encrypted: Socket.Socket = {
+              reader: Effect.succeed({
+                pull: Queue.take(inputQueue).pipe(Effect.map((frame) => [frame])),
+                upgrade: () => Effect.die("unused"),
+              }),
+              writer: Effect.succeed({
+                write: () => Effect.void,
+                writeAll: () => Effect.void,
+              }),
+            } as unknown as Socket.Socket;
+
+            const runMedia = serveNoiseMedia(
+              outerRequest,
+              { kind: "peer", origin: "https://peer-a.example" },
+              encrypted,
+              router,
+            ).pipe(
+              Effect.scoped,
+              Effect.withTracer(tracer),
+              Effect.provide(
+                Layer.mergeAll(mockAuth, mockSessions, mockGuest, mockManager, mockTickets),
+              ),
+            );
+            if (disconnectOn !== undefined) {
+              yield* Effect.all(
+                [
+                  runMedia,
+                  Deferred.await(disconnectOn).pipe(
+                    Effect.andThen(
+                      Queue.offer(inputQueue, encodeNoiseMediaControl({ op: "close" })),
+                    ),
+                  ),
+                ],
+                { concurrency: "unbounded" },
+              );
+            } else {
+              yield* runMedia;
+            }
+          });
+
+        // 1. Successful SSH-relayed t3_thread_wait marks connectNoise.browserMedia as long_poll.
+        yield* sendBridgedPeerMcp({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "t3_thread_wait", arguments: { threadId: "t-1" } },
+        });
+
+        // 2. Peer disconnect while upstream t3_thread_wait is running before headers return
+        // keeps t3.trace.long_poll = true so the failure is counted without a false slow span.
+        upstreamEntered = yield* Deferred.make<void>();
+        holdUpstreamRequest = true;
+        yield* sendBridgedPeerMcp(
+          {
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: { name: "t3_thread_wait", arguments: { threadId: "t-1" } },
+          },
+          upstreamEntered,
+        );
+
+        // 3. Confirmed upstream 500 rejection clears the pending long_poll marker.
+        holdUpstreamRequest = false;
+        yield* sendBridgedPeerMcp({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "t3_thread_wait", arguments: { threadId: "trigger-500" } },
+        });
+
+        // 4. Negative control: peer disconnect during relayed t3_thread_read stays unmarked.
+        upstreamEntered = yield* Deferred.make<void>();
+        holdUpstreamRequest = true;
+        yield* sendBridgedPeerMcp(
+          {
+            jsonrpc: "2.0",
+            id: 4,
+            method: "tools/call",
+            params: { name: "t3_thread_read", arguments: { threadId: "t-1" } },
+          },
+          upstreamEntered,
+        );
+        holdUpstreamRequest = false;
+
+        const mediaSpans = ended.filter((span) => span.name === "connectNoise.browserMedia");
+        expect(mediaSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
+          true,
+          true,
+          undefined,
+          undefined,
+        ]);
+
+        const disconnectedRelayWaitSpan = mediaSpans[1]!;
+        const disconnectedRelayReadSpan = mediaSpans[3]!;
+        expect(
+          disconnectedRelayWaitSpan.status._tag === "Ended" &&
+            Exit.isFailure(disconnectedRelayWaitSpan.status.exit),
+        ).toBe(true);
+        expect(
+          disconnectedRelayReadSpan.status._tag === "Ended" &&
+            Exit.isFailure(disconnectedRelayReadSpan.status.exit),
+        ).toBe(true);
+        const aggregator = makeTraceDiagnosticsAggregator();
+        aggregator.addLine(
+          JSON.stringify({
+            name: disconnectedRelayWaitSpan.name,
+            traceId: disconnectedRelayWaitSpan.traceId,
+            spanId: disconnectedRelayWaitSpan.spanId,
+            startTimeUnixNano: "1000000000",
+            endTimeUnixNano: "2163000000",
+            durationMs: 1_163,
+            attributes: Object.fromEntries(disconnectedRelayWaitSpan.attributes.entries()),
+            exit: { _tag: "Failure", cause: "BrowserMediaClosed" },
+          }),
+        );
+        const diagnostics = aggregator.finish({
+          traceFilePath: "memory",
+          scannedFilePaths: ["memory"],
+          readAt: DateTime.makeUnsafe(10_000),
+        });
+        expect(diagnostics.failureCount).toBe(1);
+        expect(diagnostics.slowSpanCount).toBe(0);
+        expect(diagnostics.slowestSpans).toEqual([]);
+      }),
+    ),
+);
