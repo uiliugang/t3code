@@ -5872,6 +5872,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         state: "open",
         limit: 20,
       });
+      expect(otherBase.providerCalls).not.toContainEqual({ operation: "getDefaultBranch" });
       expect(otherBaseActions).toEqual([]);
 
       // A draft of a PR the host does not list yet is still an opened PR, with the reason.
@@ -6250,6 +6251,37 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         expect(privateSpans.spanCount("GitVcsDriver.statusDetails.status")).toBe(0);
         expect(privateSpans.spanCount("GitVcsDriver.statusDetails.refreshIndex")).toBe(0);
         expect(privateSpans.spanCount("refreshStatusUpstreamIfStale")).toBe(0);
+
+        const privateExplicitBase = yield* makeManager({
+          providerScenario: {
+            privateRemote: { url: companionDir, repository: "pingdotgg/codething-mvp.private" },
+            prListSequence: [[]],
+            createdChangeRequest: {
+              number: 80,
+              title: "Private explicit base PR",
+              url: "https://example.test/@pingdotgg/codething-mvp/pull/80",
+              baseRefName: "develop",
+              headRefName: "sec/direct",
+            },
+          },
+        });
+        const privateExplicitBaseSpans = makeRoutineSpanRecorder();
+        expect(
+          yield* privateExplicitBase.manager
+            .createPullRequest({
+              cwd: repoDir,
+              projectId: ProjectId.make("project-1"),
+              title: "Private explicit base PR",
+              body: "Body",
+              baseBranch: "develop",
+              private: true,
+            })
+            .pipe(Effect.withTracer(privateExplicitBaseSpans.tracer)),
+        ).toMatchObject({ status: "created", number: 80, baseBranch: "develop" });
+        expect(privateExplicitBase.providerCalls).not.toContainEqual({
+          operation: "getDefaultBranch",
+        });
+        expect(privateExplicitBaseSpans.spanCount("resolvePrBase")).toBe(0);
       }),
   );
 

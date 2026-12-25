@@ -4481,12 +4481,15 @@ export const make = Effect.gen(function* () {
         detail: `The branch has ${details.aheadCount} unpushed commit${details.aheadCount === 1 ? "" : "s"}. Push before opening the PR.`,
       });
     }
-    const resolved = yield* resolvePrBase(cwd, branch, details.upstreamRef, headContext);
-    const baseBranch = requestedBase ?? resolved.baseBranch;
+    const resolved =
+      requestedBase !== undefined
+        ? { baseBranch: requestedBase, baseRef: requestedBase }
+        : yield* resolvePrBase(cwd, branch, details.upstreamRef, headContext);
+    const baseBranch = resolved.baseBranch;
     const generated = yield* content({
       provider,
       baseBranch,
-      baseRef: requestedBase ?? resolved.baseRef,
+      baseRef: resolved.baseRef,
       headBranch: headContext.headBranch,
     });
     const bodyFile = path.join(
@@ -4667,13 +4670,15 @@ export const make = Effect.gen(function* () {
     if (!branch) {
       return yield* fail("detached-head", "Cannot create a pull request from detached HEAD.");
     }
-    const resolved = yield* resolvePrBase(cwd, branch, status.upstreamRef, {
-      isCrossRepository: false,
-      remoteName: publishedRemoteName(
-        yield* readConfigValueNullable(cwd, `branch.${branch}.remote`),
-      ),
-    });
-    const baseBranch = input.baseBranch ?? resolved.baseBranch;
+    const baseBranch =
+      input.baseBranch !== undefined
+        ? input.baseBranch
+        : (yield* resolvePrBase(cwd, branch, status.upstreamRef, {
+            isCrossRepository: false,
+            remoteName: publishedRemoteName(
+              yield* readConfigValueNullable(cwd, `branch.${branch}.remote`),
+            ),
+          })).baseBranch;
     if (baseBranch === branch) {
       return yield* fail(
         "head-is-base",
