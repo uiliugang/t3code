@@ -6,7 +6,9 @@ import {
 import {
   computeCompatibleEnvironmentIds,
   derivePickerRepositories,
+  orderPickerEnvironments,
   type PickerRepositoryEntry,
+  resolveInitialPickerEnvironmentScope,
   resolveNewThreadTagIntent,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
@@ -19,6 +21,7 @@ import {
   AuthOrchestrationOperateScope,
   CommandId,
   type EnvironmentId,
+  type EnvironmentMachineKind,
   ProjectId,
   type TagId,
 } from "@t3tools/contracts";
@@ -27,6 +30,7 @@ import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState } from "react";
 import { Pressable, ScrollView, type TextInputInstance, View } from "react-native";
 
+import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -48,6 +52,8 @@ export interface RepositoryScopePickerEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly connected: boolean;
+  readonly pinned?: boolean;
+  readonly machineKind?: EnvironmentMachineKind;
 }
 
 export interface PickerSubmissionResult {
@@ -112,8 +118,14 @@ export function RepositoryScopePickerSheet(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const [environmentScope, setEnvironmentScope] = useState<EnvironmentId | "all">(
-    props.initialEnvironmentId ?? "all",
+  const preferredEnvironmentId = props.initialEnvironmentId ?? null;
+  const orderedEnvironments = orderPickerEnvironments(props.environments, preferredEnvironmentId);
+  const [environmentScope, setEnvironmentScope] = useState<EnvironmentId | "all">(() =>
+    resolveInitialPickerEnvironmentScope({
+      explicitScope: props.initialEnvironmentId,
+      preferredEnvironmentId,
+      availableEnvironmentIds: orderedEnvironments.map((env) => env.environmentId),
+    }),
   );
   const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(props.initialTagFilter);
   const [showAllRepositories, setShowAllRepositories] = useState(false);
@@ -128,7 +140,10 @@ export function RepositoryScopePickerSheet(props: {
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
 
   const environmentLabelsById = new Map(
-    props.environments.map((env) => [env.environmentId, env.label] as const),
+    orderedEnvironments.map((env) => [env.environmentId, env.label] as const),
+  );
+  const environmentMachineById = new Map(
+    orderedEnvironments.map((env) => [env.environmentId, env.machineKind ?? "server"] as const),
   );
 
   // Compute full catalog entries (ignoring tag/search filters) so selectedKeys always resolve.
@@ -137,6 +152,7 @@ export function RepositoryScopePickerSheet(props: {
     tagRegistry: props.tagRegistry,
     environmentLabelsById,
     environmentScope,
+    preferredEnvironmentId,
     tagFilter: null,
     showAllRepositories: true,
     selectedKeys,
@@ -149,6 +165,7 @@ export function RepositoryScopePickerSheet(props: {
     tagRegistry: props.tagRegistry,
     environmentLabelsById,
     environmentScope,
+    preferredEnvironmentId,
     tagFilter: activeTagFilter,
     showAllRepositories,
     selectedKeys,
@@ -380,13 +397,44 @@ export function RepositoryScopePickerSheet(props: {
           />
         </View>
 
-        {props.environments.length > 1 ? (
+        {orderedEnvironments.length > 1 ? (
           <ScrollView
             horizontal
             className="grow-0 shrink-0"
             showsHorizontalScrollIndicator={false}
             contentContainerClassName="flex-row gap-1.5"
           >
+            {orderedEnvironments.map((env) => {
+              const selected = environmentScope === env.environmentId;
+              return (
+                <Pressable
+                  key={env.environmentId}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected }}
+                  onPress={() => handleEnvironmentScopeChange(env.environmentId)}
+                  className={cn(
+                    "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
+                    selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
+                  )}
+                >
+                  <EnvironmentMachineSymbol
+                    kind={env.machineKind ?? "server"}
+                    size={12}
+                    tintColorClassName={
+                      selected ? "accent-primary-foreground" : "accent-icon-muted"
+                    }
+                  />
+                  <Text
+                    className={cn(
+                      "text-xs font-t3-medium",
+                      selected ? "text-primary-foreground" : "text-foreground",
+                    )}
+                  >
+                    {env.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
             <Pressable
               accessibilityRole="button"
               accessibilityState={{ selected: environmentScope === "all" }}
@@ -407,30 +455,6 @@ export function RepositoryScopePickerSheet(props: {
                 {gt`All environments`}
               </Text>
             </Pressable>
-            {props.environments.map((env) => {
-              const selected = environmentScope === env.environmentId;
-              return (
-                <Pressable
-                  key={env.environmentId}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                  onPress={() => handleEnvironmentScopeChange(env.environmentId)}
-                  className={cn(
-                    "rounded-full border px-3 py-1.5",
-                    selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
-                  )}
-                >
-                  <Text
-                    className={cn(
-                      "text-xs font-t3-medium",
-                      selected ? "text-primary-foreground" : "text-foreground",
-                    )}
-                  >
-                    {env.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
           </ScrollView>
         ) : null}
 
@@ -517,19 +541,25 @@ export function RepositoryScopePickerSheet(props: {
               <Text className="text-center text-sm text-foreground-muted">
                 {gt`No matching single repositories.`}
               </Text>
-              {props.initialTagFilter !== null && !showAllRepositories ? (
-                <Button
-                  label={gt`Show all repositories`}
-                  size="compact"
-                  onPress={() => setShowAllRepositories(true)}
-                />
-              ) : null}
+              <View className="flex-row flex-wrap items-center justify-center gap-2">
+                {environmentScope !== "all" && orderedEnvironments.length > 1 ? (
+                  <Button
+                    label={gt`Show all environments`}
+                    size="compact"
+                    onPress={() => handleEnvironmentScopeChange("all")}
+                  />
+                ) : null}
+                {props.initialTagFilter !== null && !showAllRepositories ? (
+                  <Button
+                    label={gt`Show all repositories`}
+                    size="compact"
+                    onPress={() => setShowAllRepositories(true)}
+                  />
+                ) : null}
+              </View>
             </View>
           ) : (
             visibleEntries.map((entry) => {
-              const envLabels = entry.availableEnvironmentIds
-                .map((envId) => environmentLabelsById.get(envId) ?? envId)
-                .join(", ");
               return (
                 <Pressable
                   key={entry.key}
@@ -551,7 +581,7 @@ export function RepositoryScopePickerSheet(props: {
                     entry.disabledByEnvironmentIntersection && "opacity-45",
                   )}
                 >
-                  <View className="min-w-0 flex-1 gap-0.5">
+                  <View className="min-w-0 flex-1 gap-1.5">
                     <View className="flex-row items-center gap-1.5">
                       <Text
                         className="min-w-0 flex-1 text-base font-t3-medium text-foreground"
@@ -565,9 +595,46 @@ export function RepositoryScopePickerSheet(props: {
                         </Text>
                       ) : null}
                     </View>
-                    <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                      {envLabels}
-                    </Text>
+                    <View className="flex-row flex-wrap items-center gap-1.5">
+                      {entry.availableEnvironmentIds.map((envId) => {
+                        const envLabel = environmentLabelsById.get(envId) ?? envId;
+                        return (
+                          <View
+                            key={envId}
+                            className="flex-row items-center gap-1 rounded-md border border-border bg-grouped-card px-2 py-0.5"
+                          >
+                            <EnvironmentMachineSymbol
+                              kind={environmentMachineById.get(envId) ?? "server"}
+                              size={11}
+                              tintColorClassName="accent-foreground"
+                            />
+                            <Text
+                              className="text-xs font-t3-medium text-foreground"
+                              numberOfLines={1}
+                            >
+                              {envLabel}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                      {entry.tagIds.map((tagId) => {
+                        const tag = props.tagRegistry.activeTagsById.get(tagId);
+                        if (!tag) return null;
+                        return (
+                          <View
+                            key={tagId}
+                            className="flex-row items-center gap-1 rounded-md bg-subtle px-1.5 py-0.5"
+                          >
+                            <View
+                              className={cn("size-1.5 rounded-full", tagDotClassName(tag.color))}
+                            />
+                            <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                              #{tag.name}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
                     {entry.disabledByEnvironmentIntersection && entry.disabledReason ? (
                       <Text className="text-xs text-warning-foreground" numberOfLines={2}>
                         {entry.disabledReason}

@@ -39,6 +39,7 @@ export interface PickerRepositoriesInput<TProject extends PickerProject = Picker
   >;
   readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string>;
   readonly environmentScope?: EnvironmentId | "all";
+  readonly preferredEnvironmentId?: EnvironmentId | null;
   readonly tagFilter?: TagId | null;
   readonly showAllRepositories?: boolean;
   readonly selectedKeys?: ReadonlyArray<string>;
@@ -48,6 +49,48 @@ export interface PickerRepositoriesInput<TProject extends PickerProject = Picker
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
+
+export function orderPickerEnvironments<
+  T extends { readonly environmentId: EnvironmentId; readonly pinned?: boolean },
+>(
+  environments: ReadonlyArray<T>,
+  preferredEnvironmentId: EnvironmentId | null | undefined,
+): ReadonlyArray<T> {
+  if (environments.length <= 1) return environments;
+  return [...environments].sort((left, right) => {
+    const leftPreferred =
+      preferredEnvironmentId != null && left.environmentId === preferredEnvironmentId;
+    const rightPreferred =
+      preferredEnvironmentId != null && right.environmentId === preferredEnvironmentId;
+    if (leftPreferred !== rightPreferred) return leftPreferred ? -1 : 1;
+    const leftPinned = left.pinned === true;
+    const rightPinned = right.pinned === true;
+    if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
+    return 0;
+  });
+}
+
+export function resolveInitialPickerEnvironmentScope(input: {
+  readonly explicitScope?: EnvironmentId | "all" | null | undefined;
+  readonly preferredEnvironmentId: EnvironmentId | null;
+  readonly availableEnvironmentIds: ReadonlyArray<EnvironmentId>;
+}): EnvironmentId | "all" {
+  if (input.explicitScope === "all") return "all";
+  if (
+    input.explicitScope != null &&
+    (input.availableEnvironmentIds.length === 0 ||
+      input.availableEnvironmentIds.includes(input.explicitScope))
+  ) {
+    return input.explicitScope;
+  }
+  if (
+    input.preferredEnvironmentId !== null &&
+    input.availableEnvironmentIds.includes(input.preferredEnvironmentId)
+  ) {
+    return input.preferredEnvironmentId;
+  }
+  return "all";
+}
 
 /** Returns true for any multi-root project, including manually named combinations. */
 export function isMultiRootProject(project: Pick<PickerProject, "workspaceConfig">): boolean {
@@ -147,11 +190,24 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
   input: PickerRepositoriesInput<TProject>,
 ): PickerRepositoryEntry<TProject>[] {
   const environmentScope = input.environmentScope ?? "all";
+  const preferredEnvironmentId = input.preferredEnvironmentId ?? null;
   const showAllRepositories = input.showAllRepositories ?? false;
   const selectedKeySet = new Set(input.selectedKeys ?? []);
   const environmentLabelsById = input.environmentLabelsById;
   const resolveMessage = input.resolveMessage ?? mSource;
   const query = input.searchQuery?.trim().toLowerCase() ?? "";
+
+  const compareEnvironmentIds = (left: EnvironmentId, right: EnvironmentId): number => {
+    if (preferredEnvironmentId !== null) {
+      const leftPreferred = left === preferredEnvironmentId;
+      const rightPreferred = right === preferredEnvironmentId;
+      if (leftPreferred !== rightPreferred) return leftPreferred ? -1 : 1;
+    }
+    const leftLabel = (environmentLabelsById?.get(left) ?? left).toLowerCase();
+    const rightLabel = (environmentLabelsById?.get(right) ?? right).toLowerCase();
+    const byLabel = compareStrings(leftLabel, rightLabel);
+    return byLabel !== 0 ? byLabel : compareStrings(left, right);
+  };
 
   const canonicalTagFilter =
     input.tagFilter == null
@@ -228,7 +284,7 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
     if (sharedProjects.length > 0) {
       const availableEnvironmentIds = Array.from(
         new Set(sharedProjects.map((project) => project.environmentId)),
-      ).sort(compareStrings);
+      ).sort(compareEnvironmentIds);
       rawEntries.push({
         key: repositoryKey,
         repositoryKey,
@@ -333,6 +389,11 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
   }
 
   result.sort((left, right) => {
+    if (preferredEnvironmentId !== null && environmentScope === "all") {
+      const leftHasPreferred = left.availableEnvironmentIds.includes(preferredEnvironmentId);
+      const rightHasPreferred = right.availableEnvironmentIds.includes(preferredEnvironmentId);
+      if (leftHasPreferred !== rightHasPreferred) return leftHasPreferred ? -1 : 1;
+    }
     const byName = compareStrings(left.displayName.toLowerCase(), right.displayName.toLowerCase());
     if (byName !== 0) return byName;
     const byDisambiguator = compareStrings(left.disambiguator ?? "", right.disambiguator ?? "");

@@ -271,4 +271,59 @@ describe("RepositoryScopePicker", () => {
     expect(onConfirm).not.toHaveBeenCalled();
     void screen;
   });
+
+  it("defaults to currentEnvironmentId, sorts current environment first, and switches to remote or all environments", async () => {
+    const onConfirm = vi.fn();
+    const reversedLabels = new Map<EnvironmentId, string>([
+      [ENV_B, "GM3Pro"],
+      [ENV_A, "GM5pro"],
+    ]);
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_ONLY_B, REPO_BEIDOU]}
+        environmentLabelsById={reversedLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const envOptions = page.getByTestId("repository-picker-env-option").elements();
+    expect(envOptions.map((el) => el.getAttribute("data-environment-id"))).toEqual([
+      ENV_A,
+      ENV_B,
+      "all",
+    ]);
+    await expect
+      .element(page.getByRole("radio", { name: /GM5pro/ }))
+      .toHaveAttribute("aria-checked", "true");
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+    await expect.element(page.getByText("only-b")).not.toBeInTheDocument();
+
+    // Switching to "All environments" puts current-environment repositories above remote-only ones.
+    await userEvent.click(page.getByRole("radio", { name: "All environments" }));
+    const rowsInAll = page.getByTestId("repository-picker-row").elements();
+    expect(rowsInAll.map((el) => el.getAttribute("data-repository-key"))).toEqual([
+      "repo:beidou-fe",
+      "repo:only-b",
+    ]);
+
+    // Switching to the remote environment shows the remote indicator and only remote repositories.
+    await userEvent.click(page.getByRole("radio", { name: /GM3Pro/ }));
+    await expect.element(page.getByTestId("repository-picker-remote-indicator")).toBeVisible();
+    await expect.element(page.getByText("only-b")).toBeVisible();
+    await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
+
+    await userEvent.click(page.getByRole("option", { name: /only-b/ }));
+    await userEvent.click(page.getByRole("button", { name: "Start in only-b" }));
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith({
+      projectRef: { environmentId: ENV_B, projectId: REPO_ONLY_B.id },
+      selectedProjectIds: null,
+      initialScratchTagIds: null,
+    });
+    void screen;
+  });
 });
