@@ -411,7 +411,10 @@ export const make = Effect.gen(function* () {
     }
     if (knownOpenHeadSha.size >= KNOWN_OPEN_HEAD_SHA_CAPACITY) {
       const oldest = knownOpenHeadSha.keys().next().value;
-      if (oldest !== undefined) knownOpenHeadSha.delete(oldest);
+      if (oldest !== undefined) {
+        knownOpenHeadSha.delete(oldest);
+        restWorkflowRunsKeys.delete(oldest);
+      }
     }
     knownOpenHeadSha.set(key, headSha);
   };
@@ -462,7 +465,10 @@ export const make = Effect.gen(function* () {
         rememberOpenHeadSha(input, pullRequest.state === "open" ? pullRequest.headSha : null);
         rememberRestWorkflowRuns(
           input,
-          pullRequest.state === "open" && pullRequest.workflowRuns === undefined,
+          pullRequest.state === "open" &&
+            pullRequest.headSha != null &&
+            pullRequest.headSha.length > 0 &&
+            pullRequest.workflowRuns === undefined,
         );
         const format = (
           workflowApprovals: {
@@ -565,6 +571,7 @@ export const make = Effect.gen(function* () {
     const read = yield* cli.getPullRequestChecks(input);
     if (read === null) return yield* readDetail(input);
     rememberOpenHeadSha(input, read.state === "open" ? read.headSha : null);
+    rememberRestWorkflowRuns(input, false);
     return {
       state: read.state,
       headSha: read.headSha,
@@ -655,7 +662,9 @@ export const make = Effect.gen(function* () {
             query: input.query,
             cursor: input.cursor,
             filters: input.filters,
-            ...(Option.isSome(coverage) && coverage.value === false ? { skipSearch: true } : {}),
+            ...(Option.isSome(coverage) && coverage.value === false
+              ? { skipSearch: true }
+              : { searchCovers: Cache.get(searchCoverage, coverageOf(input, input.repository)) }),
           }),
         ),
         Effect.mapError(fail("listChangeRequests")),

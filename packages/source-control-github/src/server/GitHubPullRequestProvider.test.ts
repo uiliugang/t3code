@@ -831,6 +831,68 @@ it.effect(
     }),
 );
 
+it.effect(
+  "speculates REST workflow runs on github.com only after a fallback and stops once GraphQL checkSuites recovers",
+  () =>
+    Effect.gen(function* () {
+      const ref = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+      const headRunsStarted = yield* Deferred.make<void>();
+      let inlineWorkflowRuns = false;
+      let waitForSpeculation = false;
+      let headRunsCalls = 0;
+
+      const provider = yield* make.pipe(
+        Effect.provide(
+          mockApi({
+            revalidateChecks: (_input, read) => read,
+            getPullRequestDetail: () =>
+              Effect.gen(function* () {
+                if (waitForSpeculation) {
+                  yield* Deferred.await(headRunsStarted);
+                }
+                return {
+                  ...openDetail,
+                  ...(inlineWorkflowRuns
+                    ? { workflowRuns: { awaitingApproval: false, unfinished: [] } }
+                    : {}),
+                };
+              }),
+            getPullRequestChecks: () =>
+              Effect.succeed({
+                state: "open" as const,
+                headSha: "abc123",
+                checks: [],
+                workflowRuns: { awaitingApproval: false, unfinished: [] },
+              }),
+            listHeadWorkflowRuns: () =>
+              Effect.gen(function* () {
+                headRunsCalls += 1;
+                yield* Deferred.succeed(headRunsStarted, undefined);
+                return { unfinished: [], pullRequestRuns: [] };
+              }),
+            listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+          }),
+        ),
+      );
+
+      // First detail read has workflowRuns === undefined, recording the REST fallback for this PR.
+      yield* provider.getChangeRequest(ref);
+      expect(headRunsCalls).toBe(1);
+
+      // Next detail read overlaps listHeadWorkflowRuns with getPullRequestDetail.
+      waitForSpeculation = true;
+      yield* provider.getChangeRequest(ref);
+      expect(headRunsCalls).toBe(2);
+
+      // Once getPullRequestChecks succeeds via GraphQL checkSuites, clear the REST fallback hint.
+      waitForSpeculation = false;
+      inlineWorkflowRuns = true;
+      yield* provider.getChangeRequestChecks!(ref);
+      yield* provider.getChangeRequest(ref);
+      expect(headRunsCalls).toBe(2);
+    }),
+);
+
 describe("getViewerPermissions", () => {
   const layerWithDetail = (
     detail: Effect.Effect<GitHubPullRequestCore, GitHubPullRequestApi.GitHubPullRequestApiError>,
@@ -1238,7 +1300,15 @@ describe("listChangeRequestsAcross", () => {
     "leaves a repository search does not cover to be read on its own and skips search on fallback",
     () =>
       Effect.gen(function* () {
-        const listCalls: Array<{ readonly repository: string; readonly skipSearch?: boolean }> = [];
+        const listCalls: Array<{
+          readonly repository: string;
+          readonly skipSearch?: boolean;
+          readonly hasSearchCovers: boolean;
+        }> = [];
+        let webSearchCovers:
+          | Effect.Effect<boolean, GitHubPullRequestApi.GitHubPullRequestApiError>
+          | undefined;
+        let probeCalls = 0;
         const provider = yield* make.pipe(
           Effect.provide(
             mockApi({
@@ -1246,13 +1316,16 @@ describe("listChangeRequestsAcross", () => {
                 listCalls.push({
                   repository: input.repository,
                   ...(input.skipSearch === undefined ? {} : { skipSearch: input.skipSearch }),
+                  hasSearchCovers: input.searchCovers !== undefined,
                 });
+                if (input.repository === "acme/web") webSearchCovers = input.searchCovers;
                 return Effect.succeed({ items: [], truncated: false, continues: false });
               },
               searchPullRequests: (search: Search) => {
                 if (search.state !== "all") {
                   return Effect.succeed({ items: [searched("acme/web")], truncated: false });
                 }
+                probeCalls += 1;
                 const repository = search.repositories[0]!;
                 return Effect.succeed({
                   items: repository !== "acme/docs" ? [searched(repository)] : [],
@@ -1268,9 +1341,11 @@ describe("listChangeRequestsAcross", () => {
         yield* provider.listChangeRequests({ ...across, repository: "acme/docs" });
         yield* provider.listChangeRequests({ ...across, repository: "acme/web" });
         expect(listCalls).toEqual([
-          { repository: "acme/docs", skipSearch: true },
-          { repository: "acme/web" },
+          { repository: "acme/docs", skipSearch: true, hasSearchCovers: false },
+          { repository: "acme/web", hasSearchCovers: true },
         ]);
+        expect(yield* webSearchCovers!).toBe(true);
+        expect(probeCalls).toBe(1);
       }),
   );
 
