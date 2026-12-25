@@ -4440,4 +4440,138 @@ if (selected === "*" || !selected) {
         if (blockedExport._tag === "Failure") expect(blockedExport.failure.reason).toBe("conflict");
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "preserves version-conflict across remote scope round-trip, keeps unmanaged trusted-all opted out, and clears historical-digest local edits",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, source, target, manager } = yield* harness;
+        const v1Script = "first";
+        const v2Script = "second";
+
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+          policy: "manual",
+        });
+        yield* manager.drain;
+
+        const baseDef = (yield* manager.listSyncedState).definitions[0]!;
+        const peerEnv = EnvironmentId.make("env-peer");
+        const v1Digest = baseDef.desiredRelease.value.digest;
+
+        yield* manager.updateSkillPolicyOrScope({
+          skillId: baseDef.id,
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+        });
+
+        // Upgrade to v2 so v1 remains in localVersions, then test Minor M7 (external edit == v1 -> revert to v2).
+        yield* fs.writeFileString(`${source}/script.sh`, v2Script);
+        yield* manager.mutate({ type: "update", id: baseDef.id });
+        yield* manager.drain;
+        const v2Def = (yield* manager.listSyncedState).definitions[0]!;
+        const v2Digest = v2Def.desiredRelease.value.digest;
+        expect(v2Digest).not.toBe(v1Digest);
+
+        yield* manager.setCliExport({ skillId: baseDef.id, targetId: "fixture", enabled: true });
+        yield* fs.writeFileString(`${target}/review/script.sh`, v1Script);
+        const modifiedState = (yield* manager.listSyncedState).installations[0]!;
+        expect(modifiedState.status).toBe("local-modified");
+        expect(modifiedState.actualDigest).toBe(v1Digest);
+
+        yield* fs.writeFileString(`${target}/review/script.sh`, v2Script);
+        const revertedState = (yield* manager.listSyncedState).installations[0]!;
+        expect(revertedState.status).toBe("installed");
+        expect(revertedState.actualDigest).toBe(v2Digest);
+
+        // Major #2: create version-conflict, temporarily move out of scope remotely, then move back in scope.
+        const conflictingRemote: SkillDefinition = {
+          ...v2Def,
+          desiredRelease: {
+            value: {
+              digest: "digest-peer-divergent",
+              baseDigest: v1Digest,
+              changeKind: "manual",
+              updatedByEnvironmentId: peerEnv,
+            },
+            clock: {
+              physicalMs: v2Def.desiredRelease.clock.physicalMs + 1000,
+              logical: 0,
+              environmentId: peerEnv,
+            },
+          },
+        };
+        yield* manager.applyRemoteDefinitions({ definitions: [conflictingRemote] });
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("version-conflict");
+
+        const latestDef = (yield* manager.listSyncedState).definitions[0]!;
+        const outOfScopeRemote: SkillDefinition = {
+          ...latestDef,
+          scope: {
+            value: {
+              environments: { mode: "selected", ids: [peerEnv] },
+              tags: { mode: "all" },
+            },
+            clock: {
+              physicalMs: latestDef.scope.clock.physicalMs + 2000,
+              logical: 0,
+              environmentId: peerEnv,
+            },
+          },
+        };
+        yield* manager.applyRemoteDefinitions({ definitions: [outOfScopeRemote] });
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("not-in-scope");
+
+        const backInScopeRemote: SkillDefinition = {
+          ...outOfScopeRemote,
+          scope: {
+            value: {
+              environments: { mode: "all" },
+              tags: { mode: "all" },
+            },
+            clock: {
+              physicalMs: outOfScopeRemote.scope.clock.physicalMs + 1000,
+              logical: 0,
+              environmentId: peerEnv,
+            },
+          },
+        };
+        yield* manager.applyRemoteDefinitions({ definitions: [backInScopeRemote] });
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("version-conflict");
+
+        // Major #3: unmanage trusted-all + all skill stays metadata-only across remote metadata updates.
+        yield* manager.resolveConflict({
+          skillId: baseDef.id,
+          resolution: { mode: "rollback", digest: v2Digest },
+        });
+        yield* manager.mutate({ type: "unmanage", id: baseDef.id, restore: false });
+        yield* manager.drain;
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("metadata-only");
+
+        const afterUnmanageDef = (yield* manager.listSyncedState).definitions[0]!;
+        const remoteMetaBump: SkillDefinition = {
+          ...afterUnmanageDef,
+          meta: {
+            value: {
+              ...afterUnmanageDef.meta.value,
+              description: "updated remotely after local unmanage",
+            },
+            clock: {
+              physicalMs: afterUnmanageDef.meta.clock.physicalMs + 5000,
+              logical: 0,
+              environmentId: peerEnv,
+            },
+          },
+        };
+        yield* manager.applyRemoteDefinitions({ definitions: [remoteMetaBump] });
+        const afterRemoteSync = (yield* manager.listSyncedState).installations[0]!;
+        expect(afterRemoteSync.status).toBe("metadata-only");
+        expect(afterRemoteSync.installedDigest).toBeNull();
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });
