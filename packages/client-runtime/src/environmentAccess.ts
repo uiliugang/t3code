@@ -126,6 +126,8 @@ export interface AccessClientSession {
   readonly lastConnectedAt: string | null;
   readonly connected: boolean;
   readonly current: boolean;
+  /** See `AuthClientSession`. */
+  readonly proofKeyThumbprint?: string;
 }
 
 /** Newest first. */
@@ -308,7 +310,7 @@ export function clientSessionDetails(
   ].filter((value): value is string => typeof value === "string");
 }
 
-const isClientSessionLive = (
+export const isClientSessionLive = (
   session: Pick<AccessClientSession, "current" | "connected">,
 ): boolean => session.current || session.connected;
 
@@ -338,14 +340,14 @@ export function canRevokeOtherClients(
   return lists.connectDevices?.some((device) => device.proofKeyThumbprint !== keptKey) ?? false;
 }
 
-const isConnectClientSession = (session: Pick<AccessClientSession, "subject">): boolean =>
+export const isConnectClientSession = (session: Pick<AccessClientSession, "subject">): boolean =>
   session.subject === CLOUD_CONNECT_SESSION_SUBJECT;
 
 /**
  * Whether "revoke all others" cuts off T3 Connect devices, which may sign straight back in. While
  * the lists are unknown, it may.
  */
-function revokesConnectDevices(
+export function revokesConnectDevices(
   lists: Pick<EnvironmentAccessLists, "clientSessions" | "connectDevices"> | null,
 ): boolean {
   return (
@@ -355,24 +357,66 @@ function revokesConnectDevices(
   );
 }
 
-/** Shown before a revoke. `approvalRequired` is the host's setting, undefined on older servers. */
+/**
+ * Shown before a revoke, which ends every session of the client's device key when it has one.
+ * Supports both the legacy 3-arg signature `(session, approvalRequired, resolve)` and the 4-arg
+ * `(session, deviceKey, approvalRequired, resolve)` signature.
+ */
 export function revokeClientConsequence(
   session: Pick<AccessClientSession, "subject">,
   approvalRequired: boolean | undefined,
-  resolve: M = mSource,
+  resolve?: M,
+): string;
+export function revokeClientConsequence(
+  session: Pick<AccessClientSession, "subject" | "method" | "proofKeyThumbprint">,
+  deviceKey: string | null,
+  approvalRequired: boolean | undefined,
+  resolve?: M,
+): string;
+export function revokeClientConsequence(
+  session: Pick<AccessClientSession, "subject"> &
+    Partial<Pick<AccessClientSession, "method" | "proofKeyThumbprint">>,
+  deviceKeyOrApproval: string | null | boolean | undefined,
+  approvalOrResolve?: boolean | undefined | M,
+  maybeResolve?: M,
 ): string {
-  if (!isConnectClientSession(session)) {
-    return resolve(msg("It disconnects now and needs a new pairing link to connect again."));
+  const isFourArg = typeof deviceKeyOrApproval === "string" || deviceKeyOrApproval === null;
+  if (!isFourArg) {
+    const approvalRequired = deviceKeyOrApproval;
+    const resolve = typeof approvalOrResolve === "function" ? approvalOrResolve : mSource;
+    if (!isConnectClientSession(session)) {
+      return resolve(msg("It disconnects now and needs a new pairing link to connect again."));
+    }
+    return approvalRequired === true
+      ? resolve(
+          msg(
+            "It disconnects now. If it is another device, it has to be approved here before it can connect again.",
+          ),
+        )
+      : connectDeviceReturnsWarning(resolve);
   }
-  // The host keeps this device's own approval when it revokes another of its sessions, and the
-  // list does not say which sessions share a device.
-  return approvalRequired === true
-    ? resolve(
-        msg(
-          "It disconnects now. If it is another device, it has to be approved here before it can connect again.",
-        ),
-      )
-    : connectDeviceReturnsWarning(resolve);
+  const deviceKey = deviceKeyOrApproval;
+  const approvalRequired = typeof approvalOrResolve === "boolean" ? approvalOrResolve : undefined;
+  const resolve = maybeResolve ?? mSource;
+  const { proofKeyThumbprint } = session;
+  // The host never ends the asking session. It keeps this device's others too, but only when the
+  // asking one is signed with the same key.
+  if (proofKeyThumbprint !== undefined && proofKeyThumbprint === deviceKey) {
+    return resolve(msg("The session you're using now stays."));
+  }
+  const scope =
+    proofKeyThumbprint !== undefined && deviceKey !== null
+      ? [resolve(msg("Its other sessions here end too."))]
+      : session.method === "dpop-access-token"
+        ? // An older host doesn't say which sessions share a device.
+          [resolve(msg("Its other sessions here can end too."))]
+        : [];
+  const returns = !isConnectClientSession(session)
+    ? msg("It needs a new pairing link to connect again.")
+    : approvalRequired === true
+      ? msg("It needs approval to connect again.")
+      : msg("It can sign back in through T3 Connect, because approval is off.");
+  return [...scope, resolve(returns)].join(" ");
 }
 
 export function revokeOtherClientsConsequence(
@@ -522,6 +566,19 @@ export function togglePairingScopeSelection(
     : next;
 }
 
+/** `pairingScopeWarning` in one line, for a row on a phone. */
+export function pairingScopeHint(scope: AuthGrantScope, resolve: M = mSource): string | undefined {
+  switch (scope) {
+    case AuthTerminalOperateScope:
+      return resolve(msg("Can read and change files"));
+    case AuthRelayConfigureScope:
+    case AuthAccessWriteScope:
+      return resolve(msg("Can let other devices in"));
+    default:
+      return undefined;
+  }
+}
+
 /** What handing out `scope` means beyond its description, for the scopes where that matters. */
 export function pairingScopeWarning(scope: AuthGrantScope, resolve: M = mSource): string | null {
   switch (scope) {
@@ -543,11 +600,11 @@ function isQrShareableEndpoint(endpoint: AdvertisedEndpoint): boolean {
   return endpoint.status !== "unavailable" && endpoint.reachability !== "loopback";
 }
 
-function isTailscaleHttpsEndpoint(endpoint: AdvertisedEndpoint): boolean {
+export function isTailscaleHttpsEndpoint(endpoint: AdvertisedEndpoint): boolean {
   return endpoint.id.startsWith("tailscale-magicdns:");
 }
 
-function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): string {
+export function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): string {
   if (endpoint.id.startsWith("desktop-loopback:")) {
     return "desktop-core:loopback:http";
   }
@@ -572,14 +629,35 @@ function endpointDefaultPreferenceKey(endpoint: AdvertisedEndpoint): string {
   return `${endpoint.provider.id}:${endpoint.reachability}:${scheme}:${endpoint.label}`;
 }
 
-function resolveDirectPairingUrl(endpointUrl: string, credential: string): string {
+export function selectPairingEndpoint(
+  endpoints: ReadonlyArray<AdvertisedEndpoint>,
+  defaultEndpointKey?: string | null,
+): AdvertisedEndpoint | null {
+  const availableEndpoints = endpoints.filter((endpoint) => endpoint.status !== "unavailable");
+  if (defaultEndpointKey) {
+    const selectedEndpoint = availableEndpoints.find(
+      (endpoint) => endpointDefaultPreferenceKey(endpoint) === defaultEndpointKey,
+    );
+    if (selectedEndpoint) {
+      return selectedEndpoint;
+    }
+  }
+  return (
+    availableEndpoints.find((endpoint) => endpoint.isDefault) ??
+    availableEndpoints.find((endpoint) => endpoint.reachability !== "loopback") ??
+    availableEndpoints.find((endpoint) => endpoint.compatibility.hostedHttpsApp === "compatible") ??
+    null
+  );
+}
+
+export function resolveDirectPairingUrl(endpointUrl: string, credential: string): string {
   const url = new URL(endpointUrl);
   url.pathname = "/pair";
   return setPairingTokenOnUrl(url, credential).toString();
 }
 
 /** The hosted app's pairing URL, or null for an address it cannot reach: it is served over HTTPS. */
-function resolveHostedPairingUrl(
+export function resolveHostedPairingUrl(
   endpointUrl: string,
   credential: string,
   hostedAppUrl: string,
@@ -592,7 +670,7 @@ function resolveHostedPairingUrl(
   return setPairingTokenOnUrl(url, credential).toString();
 }
 
-function resolveAdvertisedEndpointPairingUrl(
+export function resolveAdvertisedEndpointPairingUrl(
   endpoint: AdvertisedEndpoint,
   credential: string,
   hostedAppUrl: string,
@@ -630,7 +708,7 @@ export function resolveCurrentOriginPairingUrl(
   return namesThisMachineElsewhere(url) ? setPairingTokenOnUrl(url, credential).toString() : null;
 }
 
-function isHostedAppPairingUrl(value: string): boolean {
+export function isHostedAppPairingUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return url.pathname === "/pair" && url.searchParams.has("host");

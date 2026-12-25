@@ -98,6 +98,11 @@ export function useQueuedRunEdit(threadKey: string | null): QueuedRunEdit | null
   return threadKey === null ? null : (edits[threadKey] ?? null);
 }
 
+export function useQueuedRunEditSaving(threadKey: string | null): boolean {
+  const saving = useAtomValue(queuedRunEdits.savingAtom);
+  return threadKey !== null && saving[threadKey] === true;
+}
+
 /**
  * The run started or was cancelled elsewhere. A changed edit goes back into
  * the thread's composer when that is empty; otherwise it is dropped. Either

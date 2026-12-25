@@ -7,7 +7,8 @@ import { Atom } from "effect/reactivity";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { WorkItemMessageAction } from "../work-items/WorkItemMessageAction";
 import { mobileResponseContext } from "../../lib/assistantCitations";
-import { requestThreadMessageJump } from "./threadMessageJump";
+import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react-native";
 
@@ -367,9 +368,11 @@ import {
 import { environmentProjects, projectEnvironment } from "../../state/projects";
 import {
   agentDelegateWorktrees,
+  agentGitDirectories,
   agentWorkingDirectories,
   findAgentReplyFile,
   needsWorkspaceBasenameLookup,
+  pickCaseInsensitiveLinkMatch,
   pickProjectLinkMatch,
   pickWorkspaceLinkMatch,
   WORKSPACE_BASENAME_LOOKUP_LIMIT,
@@ -564,7 +567,10 @@ export interface ThreadFeedProps {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onQuote?: ((quote: ResponseContextRecord) => void) | undefined;
-  readonly onCiteAssistantText?: ((citation: AssistantCitation) => void) | undefined;
+  readonly canCiteInThread?: boolean;
+  readonly onCiteAssistantText?:
+    | ((citation: AssistantCitation) => boolean | Promise<boolean> | void)
+    | undefined;
   readonly onAttachPreviewFile?: AttachPreviewFile | undefined;
 }
 
@@ -1534,7 +1540,10 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly environmentId: EnvironmentId;
   readonly citationSource?: Pick<AssistantCitation, "threadId" | "messageId">;
   readonly onCopyThought?: (() => void) | undefined;
-  readonly onCiteAssistantText?: ((citation: AssistantCitation) => void) | undefined;
+  readonly canCiteInThread?: boolean;
+  readonly onCiteAssistantText?:
+    | ((citation: AssistantCitation) => boolean | Promise<boolean> | void)
+    | undefined;
   readonly markdownStyles: MarkdownStyleSet;
   readonly linkHandlers: MarkdownLinkHandlers;
   readonly reply?: MarkdownLinkReply | undefined;
@@ -2245,6 +2254,7 @@ function renderFeedEntry(
     | "onOpenAgents"
     | "onUseArtifactTemplate"
     | "onQuote"
+    | "canCiteInThread"
     | "onCiteAssistantText"
     | "skills"
     | "dispatchingMessageId"
@@ -2426,6 +2436,14 @@ function renderFeedEntry(
   if (entry.type === "html-render") {
     return (
       <ThreadHtmlRender
+        citeItemId={props.canCiteInThread ? entry.itemId : undefined}
+        onCite={
+          props.onCiteAssistantText &&
+          (async (text) =>
+            Boolean(
+              await props.onCiteAssistantText?.(htmlRenderCitation(props, entry.itemId, text)),
+            ))
+        }
         environmentId={props.environmentId}
         threadId={props.threadId}
         render={entry.render}
@@ -3927,58 +3945,76 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               ? [project.workspaceRoot]
               : [],
           );
+        let projectSearches: ReadonlyArray<{
+          readonly root: string;
+          readonly entries: ReadonlyArray<
+            Awaited<ReturnType<typeof searchRoot>>["entries"][number]
+          >;
+        }> = [];
         if (otherRoots.length > 0) {
-          const projectSearches = await Promise.all(otherRoots.map(searchRoot));
+          projectSearches = await Promise.all(otherRoots.map(searchRoot));
           match = pickProjectLinkMatch(relativePath, [own, ...projectSearches]);
         }
-      }
-      if (match === null && reply !== undefined && !signal.aborted) {
-        // An unresolved project lookup falls back to the agent's working directories.
-        const original = await metadataOf(originalPath);
-        if (original._tag !== "Success" || original.value !== null) return relativePath;
-        const items =
-          appAtomRegistry.get(
-            environmentThreadDetails.quietThreadAtom(
-              scopeThreadRef(props.environmentId, props.threadId),
-            ),
-          )?.projection.visibleTurnItems ?? [];
-        const visited = agentWorkingDirectories(items, reply, workspaceRoot).filter(
-          (root) => root !== workspaceRoot,
-        );
-        const delegates = async () =>
-          agentDelegateWorktrees(
-            items,
-            reply,
-            [workspaceRoot, ...visited],
-            await threadFamilies.readWithFamily(
-              appAtomRegistry,
-              props.environmentId,
-              reply.sourceThreadId,
-              () =>
-                appAtomRegistry.get(
-                  environmentThreadShells.environmentThreadsAtom(props.environmentId),
-                ),
-              5_000,
-              signal,
-            ),
+        const caseInsensitiveMatch = () =>
+          pickCaseInsensitiveLinkMatch(relativePath, own, projectSearches);
+        if (match === null && reply !== undefined && !signal.aborted) {
+          // An unresolved project lookup falls back to the agent's working directories.
+          const original = await metadataOf(originalPath);
+          if (original._tag !== "Success" || original.value !== null) return relativePath;
+          const items =
+            appAtomRegistry.get(
+              environmentThreadDetails.quietThreadAtom(
+                scopeThreadRef(props.environmentId, props.threadId),
+              ),
+            )?.projection.visibleTurnItems ?? [];
+          const visited = agentWorkingDirectories(items, reply, workspaceRoot).filter(
+            (root) => root !== workspaceRoot,
           );
-        const literalFile = async (roots: ReadonlyArray<string>) => {
-          const paths = roots.map((root) => resolveWorkspaceFilePath(root, relativePath));
-          const found = await Promise.all(paths.map(metadataOf));
-          if (signal.aborted) return null;
-          const index = found.findIndex(
-            (result) => result._tag === "Success" && result.value?.kind === "file",
+          const delegates = async () =>
+            agentDelegateWorktrees(
+              items,
+              reply,
+              [workspaceRoot, ...visited],
+              await threadFamilies.readWithFamily(
+                appAtomRegistry,
+                props.environmentId,
+                reply.sourceThreadId,
+                () =>
+                  appAtomRegistry.get(
+                    environmentThreadShells.environmentThreadsAtom(props.environmentId),
+                  ),
+                5_000,
+                signal,
+              ),
+            );
+          const literalFile = async (roots: ReadonlyArray<string>) => {
+            const paths = roots.map((root) => resolveWorkspaceFilePath(root, relativePath));
+            const found = await Promise.all(paths.map(metadataOf));
+            if (signal.aborted) return null;
+            const index = found.findIndex(
+              (result) => result._tag === "Success" && result.value?.kind === "file",
+            );
+            return paths[index] ?? null;
+          };
+          return (
+            (await findAgentReplyFile(
+              relativePath,
+              [() => visited, delegates],
+              literalFile,
+              searchRoot,
+            )) ??
+            caseInsensitiveMatch() ??
+            // A folder Git only ran in never replaces a file the workspace has under another case.
+            (await findAgentReplyFile(
+              relativePath,
+              [() => agentGitDirectories(items, reply, workspaceRoot, [workspaceRoot, ...visited])],
+              literalFile,
+              searchRoot,
+            )) ??
+            relativePath
           );
-          return paths[index] ?? null;
-        };
-        return (
-          (await findAgentReplyFile(
-            relativePath,
-            [() => visited, delegates],
-            literalFile,
-            searchRoot,
-          )) ?? relativePath
-        );
+        }
+        match ??= caseInsensitiveMatch();
       }
       if (!match || match === relativePath || signal.aborted) return relativePath;
       const metadata = await metadataOf(originalPath);
@@ -4665,6 +4701,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupDetailsOpen,
     disclosureLayout,
     reduceMotion,
+    canCiteInThread: props.canCiteInThread,
     onCiteAssistantText: props.onCiteAssistantText,
     formatMessageTime,
     worktreeSetup: props.worktreeSetup,
@@ -5395,6 +5432,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 onOpenAgents: props.onOpenAgents,
                 onUseArtifactTemplate: props.onUseArtifactTemplate,
                 onQuote: props.onQuote,
+                canCiteInThread: props.canCiteInThread === true,
                 onCiteAssistantText: props.onCiteAssistantText,
                 threadId: props.threadId,
                 copiedRowId,

@@ -264,6 +264,7 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`auth`,
   ],
   SettingsEnvironmentSourceControl: [
+    msg("Source control providers"),
     "main",
     "master",
     "merged branches",

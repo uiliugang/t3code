@@ -77,15 +77,14 @@ export function useSettingsScopeOptions() {
 }
 
 /** The settings scope filter, as an `AppBar` menu. */
-export function useSettingsEnvironmentMenu(): AppBarMenu {
+export function useSettingsEnvironmentMenu(options?: { readonly projects?: boolean }): AppBarMenu {
   const gt = useGT();
+  const includeProjects = options?.projects !== false;
   const { environments, projects, selectedIds, selectedProjectKey } = useSettingsScopeOptions();
+  const filtered = selectedIds !== null || (includeProjects && selectedProjectKey !== null);
   return {
     title: gt`Settings scope`,
-    icon:
-      selectedIds === null && selectedProjectKey === null
-        ? "line.3.horizontal.decrease"
-        : "line.3.horizontal.decrease.circle.fill",
-    items: [environments, projects],
+    icon: filtered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease",
+    items: includeProjects ? [environments, projects] : [environments],
   };
 }

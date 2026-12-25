@@ -32,6 +32,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { ENVIRONMENT_MACHINE_SYMBOLS } from "../../../components/EnvironmentMachineSymbol";
 import type { AppSymbolName } from "../../../components/ui/AppSymbol";
 import { AppText as Text } from "../../../components/ui/AppText";
 import * as Dialog from "../../../components/ui/Dialog";
@@ -43,10 +44,13 @@ import { environmentPresentations } from "../../../state/presentation";
 import { readEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useVisibleSecondClock } from "../../threads/use-visible-second-clock";
+import { useSettingsEnvironmentMenu } from "../components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSelectRow } from "../components/SettingsSelectRow";
 import { SettingsSection } from "../components/SettingsSection";
 import { AccessRow } from "./AccessRow";
+import { AccessSettingsSection } from "./AccessSettings";
+import { accessEnvironmentsAtom, useAccessClients } from "./accessClients";
 import { SessionPermissions } from "./SessionPermissions";
 import { useEnvironmentAccess } from "./useEnvironmentAccess";
 
@@ -67,12 +71,25 @@ export function SettingsAccessRouteScreen({
 }: StaticScreenProps<{ readonly environmentId?: EnvironmentId } | undefined>) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
+  const environmentMenu = useSettingsEnvironmentMenu({ projects: false });
   const requested = route.params?.environmentId ?? null;
   const [picked, setPicked] = useState<EnvironmentId | null>(null);
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
-  const choices = accessEnvironmentChoices(presentations);
+  const allAccessEnvironments = useAtomValue(accessEnvironmentsAtom);
+  const { environments: filteredEnvironments } = useAccessClients();
+  // Opened for one environment, the page stays on it instead of following the shared filter.
+  const scopedEnvironments =
+    requested !== null
+      ? allAccessEnvironments.filter((entry) => entry.environmentId === requested)
+      : filteredEnvironments;
+  const scopedIds = new Set(scopedEnvironments.map((entry) => entry.environmentId));
+  const choices = accessEnvironmentChoices(presentations).filter(
+    (choice) => requested !== null || scopedIds.size === 0 || scopedIds.has(choice.environmentId),
+  );
+  const machineById = new Map(
+    allAccessEnvironments.map((entry) => [entry.environmentId, entry.machine] as const),
+  );
   const picking = requested === null && choices.length > 1;
-  // Opened for one environment, the page stays on it instead of moving to another.
   const environmentId =
     requested ??
     resolveAccessEnvironmentId({
@@ -81,7 +98,10 @@ export function SettingsAccessRouteScreen({
       selected: picked,
     });
   return (
-    <SettingsScreen title={gt`Pairing & access`}>
+    <SettingsScreen
+      title={gt`Pairing & access`}
+      menus={requested === null ? [environmentMenu] : undefined}
+    >
       <ScreenScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -89,17 +109,24 @@ export function SettingsAccessRouteScreen({
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
+        {scopedEnvironments.length > 0 ? (
+          <AccessSettingsSection environments={scopedEnvironments} />
+        ) : null}
         {picking ? (
           <SettingsSection>
             <SettingsSelectRow
               label={gt`Environment`}
               value={choices.find((choice) => choice.environmentId === environmentId)?.label ?? ""}
-              actions={choices.map((choice) => ({
-                id: choice.environmentId,
-                title: choice.label,
-                ...(choice.connected ? {} : { subtitle: gt`Offline` }),
-                state: choice.environmentId === environmentId ? "on" : "off",
-              }))}
+              actions={choices.map((choice) => {
+                const machine = machineById.get(choice.environmentId);
+                return {
+                  id: choice.environmentId,
+                  title: choice.label,
+                  ...(machine === undefined ? {} : { image: ENVIRONMENT_MACHINE_SYMBOLS[machine] }),
+                  ...(choice.connected ? {} : { subtitle: gt`Offline` }),
+                  state: choice.environmentId === environmentId ? "on" : "off",
+                };
+              })}
               onSelect={(id) => {
                 const choice = choices.find((entry) => entry.environmentId === id);
                 if (choice) setPicked(choice.environmentId);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   clearSubmittedReview,
+  decodeReviewDrafts,
   pullRequestReviewKey,
   reviewDraftReplacement,
   type ReviewDraft,
@@ -66,4 +67,19 @@ it("reuses a legacy draft for public GitHub without exposing it to another Web o
       navigationUrl: "https://github.com:8443/acme/app/pull/7",
     }),
   ).not.toBe(oldKey);
+});
+
+it("keys an unsent reply by its discussion, apart from the review and other discussions", () => {
+  const params = { environmentId: "mac", projectId: "app", repository: "acme/app", number: 7 };
+  // Drafts already saved on a device use this key.
+  expect(pullRequestReviewKey(params)).toBe('["mac","app","","acme/app",7]');
+  expect(pullRequestReviewKey(params, "one")).not.toBe(pullRequestReviewKey(params));
+  expect(pullRequestReviewKey(params, "one")).not.toBe(pullRequestReviewKey(params, "two"));
+});
+
+describe("decodeReviewDrafts", () => {
+  it("starts empty only when the file is missing", () => {
+    expect(decodeReviewDrafts(undefined)).toEqual({});
+    expect(() => decodeReviewDrafts("not-json")).toThrow();
+  });
 });

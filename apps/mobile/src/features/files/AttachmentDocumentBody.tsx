@@ -37,6 +37,7 @@ export function AttachmentDocumentBody(props: {
   >;
   readonly name: string;
   readonly environmentId: EnvironmentId | null;
+  readonly onCite?: ((text: string) => boolean | Promise<boolean>) | undefined;
   readonly htmlRender: boolean;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
   readonly nativeError: string | null;
@@ -98,7 +99,13 @@ export function AttachmentDocumentBody(props: {
   }
   if (document.kind === "html") {
     return props.htmlRender ? (
-      <HtmlRenderWebView key={document.uri} uri={document.uri} title={props.name} nested={false} />
+      <HtmlRenderWebView
+        onCite={props.onCite}
+        key={document.uri}
+        uri={document.uri}
+        title={props.name}
+        nested={false}
+      />
     ) : (
       <WorkspaceFileWebPreview uri={document.uri} />
     );
