@@ -4014,7 +4014,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             relativePath
           );
         }
-        match ??= caseInsensitiveMatch();
+        if (match === null) match = caseInsensitiveMatch();
       }
       if (!match || match === relativePath || signal.aborted) return relativePath;
       const metadata = await metadataOf(originalPath);

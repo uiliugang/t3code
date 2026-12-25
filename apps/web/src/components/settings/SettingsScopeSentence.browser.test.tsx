@@ -120,7 +120,6 @@ it("shows environment and project controls on scoped pages, environment-only on 
     "/settings/maintenance",
     "/settings/keybindings",
     "/settings/connections",
-    "/settings/access",
     "/settings/skills",
     "/settings/agents",
   ]) {
@@ -131,6 +130,53 @@ it("shows environment and project controls on scoped pages, environment-only on 
         initialSearch={{ machine: "gmac" }}
       />,
       { router: path },
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Environment scope: Gmac" }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("combobox", { name: /^Project scope:/ }))
+      .not.toBeInTheDocument();
+  }
+
+  {
+    await using screen = await render(
+      <ScopeHarness
+        pathname="/settings/access"
+        environments={sampleEnvironments}
+        initialSearch={{ machine: "gmac" }}
+      />,
+      { router: "/settings/access" },
+    );
+    await expect
+      .element(screen.getByRole("button", { name: /^Environment scope:/ }))
+      .not.toBeInTheDocument();
+  }
+
+  {
+    const twoEnvironments = [
+      ...sampleEnvironments,
+      {
+        environmentId: EnvironmentId.make("linux"),
+        label: "Linux",
+        displayUrl: null,
+        entry: { enabled: true },
+        connection: { phase: "connected" },
+        serverConfig: {
+          environment: {
+            platform: { machine: "server" },
+            capabilities: { peerLinks: true },
+          },
+        },
+      },
+    ] as unknown as EnvironmentPresentation[];
+    await using screen = await render(
+      <ScopeHarness
+        pathname="/settings/access"
+        environments={twoEnvironments}
+        initialSearch={{ machine: "gmac" }}
+      />,
+      { router: "/settings/access" },
     );
     await expect
       .element(screen.getByRole("button", { name: "Environment scope: Gmac" }))

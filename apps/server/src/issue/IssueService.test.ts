@@ -944,10 +944,11 @@ describe("IssueService", () => {
       expect(reads).toEqual(["brief", "whole", "whole", "brief"]);
 
       // Once the whole entry expires, a brief read must not populate the whole cache key.
+      yield* service.detail(ref);
       yield* TestClock.adjust("31 seconds");
       yield* service.detail(brief);
       yield* service.detail(ref);
-      expect(reads).toEqual(["brief", "whole", "whole", "brief", "brief", "whole"]);
+      expect(reads).toEqual(["brief", "whole", "whole", "brief", "whole", "brief", "whole"]);
     }).pipe(Effect.scoped),
   );
 
