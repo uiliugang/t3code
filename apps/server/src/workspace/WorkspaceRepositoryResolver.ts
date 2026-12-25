@@ -20,6 +20,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Hex from "effect/encoding/Hex";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { resolveLinkedWorktreeFastPath } from "../vcs/linkedWorktreeFastPath.ts";
 import { sameDirectoryIdentity } from "./directoryIdentity.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -274,6 +275,19 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("WorkspaceRepositoryResolver.inspect", { attributes: routineSpan })(
     function* (cwd: string) {
       const realCwd = yield* fs.realPath(cwd);
+      const fast = yield* resolveLinkedWorktreeFastPath(realCwd).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+      );
+      if (fast !== null) {
+        return {
+          checkoutRoot: fast.checkoutRoot,
+          gitDir: fast.gitDir,
+          commonDir: fast.commonDir,
+          gitDirIdentity: yield* directoryIdentity(fast.gitDir),
+          commonDirIdentity: yield* directoryIdentity(fast.commonDir),
+        } satisfies WorkspaceCheckoutIdentity;
+      }
       const combined = yield* git.execute({
         operation: "WorkspaceRepositoryResolver.inspect",
         cwd: realCwd,
@@ -294,6 +308,19 @@ const make = Effect.gen(function* () {
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
     );
     if (realCwd === null) return null;
+    const fast = yield* resolveLinkedWorktreeFastPath(realCwd).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
+    if (fast !== null) {
+      return {
+        checkoutRoot: fast.checkoutRoot,
+        gitDir: fast.gitDir,
+        commonDir: fast.commonDir,
+        gitDirIdentity: yield* directoryIdentity(fast.gitDir),
+        commonDirIdentity: yield* directoryIdentity(fast.commonDir),
+      } satisfies WorkspaceCheckoutIdentity;
+    }
     // Pin the C locale so non-repository diagnostics match, and keep a non-repository cwd out of
     // the failure spans that a non-zero exit would otherwise record. Tracing stays off so no
     // inherited GIT_TRACE* setting can prepend a trace line to the diagnostic.

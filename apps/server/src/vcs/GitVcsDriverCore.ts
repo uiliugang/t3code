@@ -67,6 +67,10 @@ import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observabil
 import { collapseBinaryFormatPatches, isBinaryFormat } from "./binaryFormatDiff.ts";
 import { branchNameFromHeadRef } from "./gitRefs.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import {
+  isCommonDirSafeForLinkedWorktreeFastPath,
+  resolveLinkedWorktreeFastPath,
+} from "./linkedWorktreeFastPath.ts";
 import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEmptyDirectory.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import {
@@ -12594,6 +12598,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     if (matchedCandidates.length === 0) return [];
     const commonDir = yield* readGitCommonDir(cwd);
     if (commonDir === null) return [];
+    const commonDirSafeForFastPath = matchedCandidates.some((candidate) => !candidate.main)
+      ? yield* isCommonDirSafeForLinkedWorktreeFastPath(commonDir).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        )
+      : false;
 
     const valid = yield* Effect.filter(
       matchedCandidates,
@@ -12602,6 +12612,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           // Locked registrations can outlive their checkouts, and Git can list a separate metadata
           // directory as the main worktree. Probe the current directory before granting access.
           const physical = resolvedPhysical ?? (yield* fileSystem.realPath(worktree));
+          if (!main && commonDirSafeForFastPath) {
+            const fast = yield* resolveLinkedWorktreeFastPath(physical, {
+              expectedCommonDir: commonDir,
+              expectedCommonDirVerified: true,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            );
+            if (fast !== null) {
+              return true;
+            }
+          }
           const combined = yield* executeGit(
             "GitVcsDriver.validateWorktreePath",
             physical,
