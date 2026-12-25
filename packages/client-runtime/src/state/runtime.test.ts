@@ -56,6 +56,7 @@ import { createTerminalEnvironmentAtoms } from "./terminal.ts";
 import {
   createAtomCommandScheduler,
   createEnvironmentQueryAtomFamily,
+  createEnvironmentRpcCommand,
   selectEnvironmentQueryData,
   createEnvironmentSubscriptionAtomFamily,
   createRuntimeCommand,
@@ -1909,6 +1910,32 @@ describe("environment query lifecycle", () => {
             ),
           ).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
         }
+      }),
+  );
+  it.effect(
+    "fails guarded RPC commands immediately as unavailable when disconnected instead of waiting on session auth timeout",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeEnvironmentQueryHarness(Effect.void);
+        yield* SubscriptionRef.set(harness.supervisorSession, Option.none());
+        const registry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+        let onStartCalls = 0;
+        const refreshProviders = createEnvironmentRpcCommand(harness.runtime, {
+          label: "test:refresh-providers",
+          tag: WS_METHODS.serverRefreshProviders,
+          onStart: () => {
+            onStartCalls += 1;
+          },
+        });
+        const error = yield* Effect.flip(
+          refreshProviders.run(registry, {
+            environmentId: QUERY_ENVIRONMENT.environmentId,
+            input: {},
+          }),
+        );
+        expect(error).toMatchObject({ _tag: "EnvironmentRpcUnavailableError" });
+        expect(onStartCalls).toBe(0);
       }),
   );
   it.effect(
