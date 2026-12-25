@@ -2738,18 +2738,27 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           const envA = EnvironmentId.make("env-bridge-a");
           const envB = EnvironmentId.make("env-bridge-b");
           const envC = EnvironmentId.make("env-bridge-c");
+          const envD = EnvironmentId.make("env-bridge-d");
           const nodeA = yield* makeSkillNode(envA, { skillSyncBridgeOptIn: true });
           const nodeB = yield* makeSkillNode(envB, { skillSyncBridgeOptIn: false });
           const nodeC = yield* makeSkillNode(envC, { skillSyncBridgeOptIn: true });
+          const nodeD = yield* makeSkillNode(envD, { skillSyncBridgeOptIn: false });
 
           const dummyHttp = HttpClient.make(() => Effect.die("unexpected peer HTTP"));
-          // B has only a non-full-access link to A (must not count as peerTrusted) and a full-access link to C.
+          // B has an auto-access link to A, an expired full-access link to D (neither counts as peerTrusted),
+          // and an active full-access link to C.
           const syncA = yield* buildSkillSync(nodeA, makePeerLinksStub([]), dummyHttp);
           const syncB = yield* buildSkillSync(
             nodeB,
             makePeerLinksStub([
               { envId: envA, url: "https://env-a.peer", access: "auto" },
               { envId: envC, url: "https://env-c.peer", access: "full-access" },
+              {
+                envId: envD,
+                url: "https://env-d.peer",
+                access: "full-access",
+                expiresAt: DateTime.makeUnsafe("1969-12-31T23:59:59.000Z"),
+              },
             ]),
             dummyHttp,
           );
@@ -2961,6 +2970,32 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           ]);
           expect(yield* nodeA.syncStore.getDefinition(sharedTrusted.definition.id)).toBeNull();
           expect(yield* nodeA.syncStore.getDefinition(sharedSelected.definition.id)).toBeNull();
+
+          // 3. Expired full-access Peer Link D is NOT peerTrusted (rejected inbound & outbound),
+          //    and un-opted-in callers pushing trusted-all skills NEVER receive destructive revocations.
+          const dTrusted = yield* nodeD.seedSkill({
+            skillId: SkillId.make("bridge-d-trusted"),
+            name: "bridge-d-trusted",
+            propagation: { mode: "trusted-all" },
+          });
+          const expiredPeerApply = yield* syncB.applyClientSync({
+            definitions: [dTrusted.definition],
+            sourceEnvironmentId: envD,
+          });
+          expect(yield* nodeB.syncStore.getDefinition(dTrusted.definition.id)).toBeNull();
+          expect(expiredPeerApply.snapshot.definitions).toEqual([]);
+          expect(expiredPeerApply.snapshot.revocations ?? []).toEqual([]);
+
+          const nonOptedPushToOptedIn = yield* syncA.applyClientSync({
+            definitions: [dTrusted.definition],
+            sourceEnvironmentId: envD,
+            sourceBridgeOptedIn: false,
+          });
+          expect(yield* nodeA.syncStore.getDefinition(dTrusted.definition.id)).not.toBeNull();
+          expect(nonOptedPushToOptedIn.snapshot.definitions.map((def) => def.id)).not.toContain(
+            dTrusted.definition.id,
+          );
+          expect(nonOptedPushToOptedIn.snapshot.revocations ?? []).toEqual([]);
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
   );

@@ -802,13 +802,11 @@ const make = Effect.gen(function* () {
       const offlineRevocations: Array<SkillSyncRevocation> = [];
       for (const incomingDef of input.definitions) {
         const mergedDef = mergedById.get(incomingDef.id);
+        // Only emit destructive revocations when propagation policy itself excludes the caller
+        // (local-only or selected-environments without caller), never merely because trusted-all opt-in is false.
         if (
           mergedDef !== undefined &&
-          !isAllowedForRemoteEnvironment(
-            mergedDef.propagation.value,
-            sourceEnvironmentId,
-            remoteTrust,
-          )
+          !isAllowedForRemotePeer(mergedDef.propagation.value, sourceEnvironmentId)
         ) {
           offlineRevocations.push({
             skillId: mergedDef.id,
@@ -820,10 +818,13 @@ const make = Effect.gen(function* () {
       const pendingForSource = Array.from(
         pendingRevocationsByPeer.get(sourceEnvironmentId)?.values() ?? [],
       );
+      const policyAllowedDefinitions = applied.merged.filter((def) =>
+        isAllowedForRemotePeer(def.propagation.value, sourceEnvironmentId),
+      );
       snapshotRevocations = mergeRevocations(
         offlineRevocations,
         pendingForSource,
-        snapshotDefinitions,
+        policyAllowedDefinitions,
       );
       if (pendingForSource.length > 0) {
         clearDeliveredRevocations(sourceEnvironmentId, pendingForSource);

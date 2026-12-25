@@ -3934,6 +3934,7 @@ const make = Effect.gen(function* () {
                 { markGcDirty: false },
               );
             }
+            let trimmedAnyInstallation = false;
             for (const [skillId, trimmedLocalVersions] of gcResult.trimmedInstallationVersions) {
               const snapshotInst = installationBySkillId.get(skillId);
               if (snapshotInst === undefined) continue;
@@ -3942,10 +3943,17 @@ const make = Effect.gen(function* () {
                 keptAtGc.has(digest),
               );
               if (nextLocalVersions.length !== snapshotInst.localVersions.length) {
-                yield* syncStore
+                const saved = yield* syncStore
                   .saveInstallation({ ...snapshotInst, localVersions: nextLocalVersions })
-                  .pipe(Effect.ignore);
+                  .pipe(
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
+                  );
+                if (saved) trimmedAnyInstallation = true;
               }
+            }
+            if (trimmedAnyInstallation) {
+              yield* bumpSyncedRevision;
             }
             for (const revokedSkillId of gcResult.cleanedRevokedSkillIds) {
               yield* syncStore.clearRevokedCleanup(revokedSkillId).pipe(Effect.ignore);
@@ -5649,8 +5657,8 @@ const make = Effect.gen(function* () {
               yield* Ref.set(gcDirty, true);
               yield* SubscriptionRef.update(revision, (n) => n + 1);
               yield* bumpSyncedRevision;
-            } else if (!hasVersion) {
-              yield* Ref.set(gcDirty, true);
+            } else if (!hasVersion || checkedInst !== rawInst) {
+              if (!hasVersion) yield* Ref.set(gcDirty, true);
               yield* bumpSyncedRevision;
             }
             return { activated: true, touchedDirectories: [] as ReadonlyArray<string> };
