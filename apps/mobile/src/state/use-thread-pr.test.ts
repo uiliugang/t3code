@@ -404,5 +404,46 @@ describe("git menu linked pull requests", () => {
     const truncated = linkedPullRequestMenuSubtitle(longTitle);
     expect(truncated.length).toBeLessThanOrEqual(44);
     expect(truncated.endsWith("…")).toBe(true);
+
+    const failingChecks = linkedPr(48, {
+      snapshot: {
+        ...open.snapshot!,
+        title: "Change 48",
+        checksState: "failing",
+        reviewDecision: "changes-requested",
+      },
+    });
+    expect(linkedPullRequestMenuSubtitle(failingChecks)).toBe("Open · Checks failing · Change 48");
+
+    const changesRequested = linkedPr(49, {
+      snapshot: {
+        ...open.snapshot!,
+        title: "Change 49",
+        checksState: "pending",
+        reviewDecision: "changes-requested",
+      },
+    });
+    expect(linkedPullRequestMenuSubtitle(changesRequested)).toBe(
+      "Open · Changes requested · Change 49",
+    );
+
+    const mergedFailing = linkedPr(50, {
+      snapshot: {
+        ...merged.snapshot!,
+        checksState: "failing",
+      },
+    });
+    expect(linkedPullRequestMenuSubtitle(mergedFailing)).toBe("Merged · Shipped fix");
+
+    const overlaid = reconcileThreadPullRequestSnapshots([open], () => ({
+      state: "open",
+      isDraft: false,
+      title: open.snapshot!.title,
+      updatedAt: "2026-09-09T00:00:00.000Z",
+      checksState: "failing",
+      reviewDecision: "changes-requested",
+    }));
+    expect(overlaid[0]?.snapshot?.checksState).toBe("failing");
+    expect(overlaid[0]?.snapshot?.reviewDecision).toBe("changes-requested");
   });
 });

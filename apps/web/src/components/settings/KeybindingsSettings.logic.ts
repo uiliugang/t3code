@@ -576,6 +576,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "terminal.next": msg("Terminal: Next"),
   "rightPanel.toggle": msg("Right Panel: Toggle"),
   "rightPanel.new": msg("Right Panel: New"),
+  "rightPanel.nextAttention": msg("Right Panel: Next Tab Needing Attention"),
   "threadPanel.toggle": msg("Thread Panel: Toggle"),
   "rightPanel.toggleMaximized": msg("Right Panel: Toggle Maximized"),
   "rightPanel.close": msg("Right Panel: Close"),

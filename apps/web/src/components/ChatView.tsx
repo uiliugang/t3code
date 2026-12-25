@@ -81,6 +81,7 @@ import {
 import {
   filterNonRolledBackSubagentShells,
   hasAnyThreadSubagents,
+  hasFailedFamilySubagents,
   partitionProjectionSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import {
@@ -151,6 +152,7 @@ import {
   type ServerProvider,
   type ServerProviderSkill,
   type ScopedThreadRef,
+  type TerminalSummary,
   type ThreadId,
   ProviderInteractionMode,
   resolveIdleCompaction,
@@ -1508,6 +1510,15 @@ export default function ChatView(props: ChatViewProps) {
     }
     return labels;
   })();
+  const activeTerminalSessionsById = (() => {
+    const sessions = new Map<string, TerminalSummary>();
+    for (const session of activeThreadKnownSessions) {
+      if (session.state.summary !== null) {
+        sessions.set(session.target.terminalId, session.state.summary);
+      }
+    }
+    return sessions;
+  })();
   const activeThreadRef = useActiveThreadRef(activeThread);
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
@@ -2786,13 +2797,20 @@ export default function ChatView(props: ChatViewProps) {
     }
     if (next.size > 0) subagentRequests = next;
   }
+  const hasFailedSubagents = hasFailedFamilySubagents({
+    projectedSubagents,
+    childSubagentShells,
+    reopenedRemoteTaskIds: reopenedRemoteTasks,
+  });
   const subagentsTabStatus = [...(subagentRequests?.values() ?? [])].includes("approval")
     ? ("approval" as const)
     : subagentRequests !== undefined
       ? ("user_input" as const)
-      : hasActiveSubagents
-        ? ("running" as const)
-        : null;
+      : hasFailedSubagents
+        ? ("error" as const)
+        : hasActiveSubagents
+          ? ("running" as const)
+          : null;
   const proactiveSubagents =
     isServerThread && !embedded
       ? deriveProactiveSubagentsKey({
@@ -3647,6 +3665,9 @@ export default function ChatView(props: ChatViewProps) {
     if (rightPanelTabsRef.current?.closeSelectedTabs()) return;
     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
   });
+  const focusNextAttentionTabStable = useStableCallback(
+    () => rightPanelTabsRef.current?.focusNextAttentionTab() === true,
+  );
 
   useChatShortcuts({
     enabled: activeThreadId !== null && !backgroundThread,
@@ -3669,6 +3690,11 @@ export default function ChatView(props: ChatViewProps) {
       "rightPanel.close": ({ event }) => {
         if (!activeRightPanelSurface) return false;
         if (!event.repeat) closeActiveRightPanelSurfaceStable();
+      },
+      "rightPanel.nextAttention": ({ event }) => {
+        if (!rightPanelOpen) return false;
+        if (event.repeat) return true;
+        return focusNextAttentionTabStable();
       },
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
@@ -3747,6 +3773,7 @@ export default function ChatView(props: ChatViewProps) {
       if (action === "rightPanel.toggle") toggleRightPanelStable();
       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
       else if (action === "rightPanel.close") closeActiveRightPanelSurfaceStable();
+      else if (action === "rightPanel.nextAttention") focusNextAttentionTabStable();
       else if (action === "thread.copyReference" && !isCommandPaletteOpen()) {
         copyActiveThreadReferenceStable();
       }
@@ -3758,6 +3785,7 @@ export default function ChatView(props: ChatViewProps) {
     toggleRightPanelStable,
     toggleRightPanelMaximizedStable,
     closeActiveRightPanelSurfaceStable,
+    focusNextAttentionTabStable,
     copyActiveThreadReferenceStable,
   ]);
 
@@ -5623,6 +5651,7 @@ export default function ChatView(props: ChatViewProps) {
           desktopByTabId={activePreviewState.desktopByTabId}
           previewRuntimeTabId={resolvePreviewRuntimeTabId}
           terminalLabelsById={activeTerminalLabelsById}
+          terminalSessionsById={activeTerminalSessionsById}
           onActivate={activateRightPanelSurfaceStable}
           onKeepFile={keepFileSurfaceStable}
           onCloseSurface={closeRightPanelSurfaceStable}

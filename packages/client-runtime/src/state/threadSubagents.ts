@@ -563,6 +563,45 @@ export function hasAnyThreadSubagents(input: {
   );
 }
 
+/** Whether any non-rolled-back direct, nested, or native subagent is currently in a failed state. */
+export function hasFailedFamilySubagents(input: {
+  readonly projectedSubagents: ReadonlyArray<
+    Pick<OrchestrationV2Subagent, "id" | "childThreadId" | "status" | "startedAt" | "updatedAt">
+  >;
+  readonly childSubagentShells: ReadonlyArray<
+    Pick<OrchestrationV2ThreadShell, "id" | "activityRunStatus" | "status">
+  >;
+  readonly reopenedRemoteTaskIds?: ReadonlySet<NodeId> | undefined;
+  readonly childShellsComplete?: boolean | undefined;
+}): boolean {
+  const shellIds = new Set<ThreadId>();
+  for (const shell of input.childSubagentShells) {
+    shellIds.add(shell.id);
+    if (!isSubagentShellActive(shell) && shell.status === "failed") {
+      return true;
+    }
+  }
+  if (input.projectedSubagents.length === 0) return false;
+  const latestByChildThread = selectLatestSubagentsByChildThread(input.projectedSubagents);
+  for (const subagent of input.projectedSubagents) {
+    if (subagent.childThreadId !== null) {
+      // A live child shell is authoritative over older projection records (e.g. after a retry).
+      if (shellIds.has(subagent.childThreadId)) continue;
+      if (input.childShellsComplete === true) continue;
+      if (
+        latestByChildThread.get(subagent.childThreadId) === subagent &&
+        subagent.status === "failed"
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (input.reopenedRemoteTaskIds?.has(subagent.id) === true) continue;
+    if (subagent.status === "failed") return true;
+  }
+  return false;
+}
+
 function resolveFocusSubagentRunId(
   projection: Pick<Projection, "runs" | "subagents"> | null | undefined,
   eligible: ReadonlyArray<Subagent>,

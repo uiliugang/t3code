@@ -32,7 +32,7 @@ export function observePullRequestSummary(
   const link = sourceControlClients.parseChangeRequestUrl(summary.url)?.link;
   if (link === undefined) return;
   const key = observationKey(environmentId, { ...link, url: summary.url });
-  const { state, isDraft, title, updatedAt, observedAt } = summary;
+  const { state, isDraft, title, updatedAt, observedAt, checksState, reviewDecision } = summary;
   registry.update(pullRequestObservationsAtom, (current) => {
     const previous = current.get(key);
     // A late answer read before a merge must not reopen it.
@@ -41,7 +41,7 @@ export function observePullRequestSummary(
       : rememberBounded(
           current,
           key,
-          { state, isDraft, title, updatedAt, observedAt },
+          { state, isDraft, title, updatedAt, observedAt, checksState, reviewDecision },
           MAX_OBSERVATIONS,
         );
   });

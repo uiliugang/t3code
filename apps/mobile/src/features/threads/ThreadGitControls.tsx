@@ -429,6 +429,13 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
         ).changeRequest
       : sourceControlClients.get(props.gitStatus?.sourceControlProvider?.kind).changeRequest,
   );
+  const hasFailingOpenPrChecks = model.linkedPullRequests.some(
+    (link) => link.snapshot?.state === "open" && link.snapshot.checksState === "failing",
+  );
+  const hasChangesRequestedOpenPr = model.linkedPullRequests.some(
+    (link) =>
+      link.snapshot?.state === "open" && link.snapshot.reviewDecision === "changes-requested",
+  );
   const linkedPrItems: AppBarMenuItem[] = [
     ...linkedPrPlan.inline.map((line) => ({
       id: `git-linked-pr-${threadPullRequestKeyOf(line.link)}`,
@@ -452,7 +459,11 @@ export function useThreadGitMenuDefinition(props: ThreadGitMenuProps): AppBarMen
               },
             )}`,
             icon: PullRequestGlyph.stack,
-            subtitle: gt`${{ open: linkedPrPlan.openCount }} open · ${{ linked: linkedPrPlan.totalCount }} linked`,
+            subtitle: hasFailingOpenPrChecks
+              ? gt`${{ open: linkedPrPlan.openCount }} open · Checks failing`
+              : hasChangesRequestedOpenPr
+                ? gt`${{ open: linkedPrPlan.openCount }} open · Changes requested`
+                : gt`${{ open: linkedPrPlan.openCount }} open · ${{ linked: linkedPrPlan.totalCount }} linked`,
             onPress: model.openAllLinkedPullRequests,
           },
         ]

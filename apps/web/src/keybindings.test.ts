@@ -382,6 +382,20 @@ describe("cross-command precedence", () => {
         expected,
       );
     }
+    for (const [context, expected] of [
+      [{ rightPanelOpen: true, terminalFocus: false }, "rightPanel.nextAttention"],
+      [{ rightPanelOpen: false, terminalFocus: false }, null],
+      [{ rightPanelOpen: true, terminalFocus: true }, null],
+    ] as const) {
+      assert.strictEqual(
+        resolveShortcutCommand(
+          event({ key: ".", code: "Period", metaKey: true, altKey: true }),
+          defaults,
+          { platform: "MacIntel", context },
+        ),
+        expected,
+      );
+    }
     const keybindings = compile([
       { shortcut: modShortcut("n"), command: "chat.new" },
       {

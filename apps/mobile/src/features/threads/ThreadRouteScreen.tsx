@@ -113,7 +113,7 @@ import { ThreadScreenBinding, ThreadScreenFallback, ThreadScreenHost } from "./T
 import { draftRouteIdentity } from "./thread-route-state";
 import { NewTaskDraftRouteScreen, type NewTaskDraftRouteParams } from "./NewTaskDraftRouteScreen";
 import { GitOverviewSheet } from "./git/GitOverviewSheet";
-import { ThreadAgentsSheet, useThreadHasSubagents } from "./ThreadAgentsSheet";
+import { ThreadAgentsSheet, useThreadSubagentsMenuState } from "./ThreadAgentsSheet";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
@@ -1683,15 +1683,24 @@ function ThreadRouteContent(
     setActivity((current) =>
       current?.kind === kind ? null : { thread: routeThreadIdentity, kind },
     );
-  const hasSubagents = useThreadHasSubagents(
+  const { hasSubagents, attention: subagentsAttention } = useThreadSubagentsMenuState(
     props.inspectorPresentation ? null : selectedThreadDetailRef,
   );
+  const subagentsSubtitle =
+    subagentsAttention === "approval"
+      ? gt`Needs approval`
+      : subagentsAttention === "user_input"
+        ? gt`Needs input`
+        : subagentsAttention === "error"
+          ? gt({ context: "agent status" })`Failed`
+          : undefined;
   const activityItems: AppBarMenuItem[] = [];
   if (hasSubagents && !props.inspectorPresentation) {
     activityItems.push({
       id: "thread-agents",
       title: gt`Agents`,
       icon: "person.2",
+      ...(subagentsSubtitle !== undefined ? { subtitle: subagentsSubtitle } : {}),
       onPress: handleOpenAgentsInspector,
     });
   }

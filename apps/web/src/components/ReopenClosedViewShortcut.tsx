@@ -80,6 +80,7 @@ const PREVIEW_FORWARDED_COMMANDS = [
   "rightPanel.toggle",
   "rightPanel.toggleMaximized",
   "rightPanel.new",
+  "rightPanel.nextAttention",
   "rightPanel.close",
   "thread.copyReference",
   "preview.focusUrl",

@@ -5,11 +5,16 @@ import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { createRef } from "react";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { act, render } from "../../test/render";
 import { dropThreadContext, threadContextDropTargetProps } from "./chat/threadContextDrag";
-import { RightPanelTabs, type RightPanelTabsProps } from "./RightPanelTabs";
+import {
+  RightPanelTabs,
+  type RightPanelTabsHandle,
+  type RightPanelTabsProps,
+} from "./RightPanelTabs";
 import { subscribePreviewAction } from "./preview/previewActionBus";
 
 const navigateHistory = vi.hoisted(() => vi.fn());
@@ -46,6 +51,12 @@ vi.mock(import("../state/threads"), async (original) => {
     },
     runtime: null,
   }));
+  const approvalSideChatShellAtom = EffectAtom.make(() => ({
+    title: "Side review",
+    lineage: { sideChat: true },
+    hasPendingApprovals: true,
+    runtime: null,
+  }));
   const emptyShellAtom = EffectAtom.make(null);
   return {
     ...(await original()),
@@ -55,6 +66,7 @@ vi.mock(import("../state/threads"), async (original) => {
         readonly threadId: string;
       }) => {
         if (ref.threadId === "side-chat-1") return sideChatShellAtom;
+        if (ref.threadId === "side-chat-approval") return approvalSideChatShellAtom;
         if (ref.environmentId === "environment-remote" && ref.threadId === "peer-1") {
           return remotePeerShellAtom;
         }
@@ -554,5 +566,131 @@ describe("right panel tablist semantics", () => {
     await expect
       .element(screen.getByRole("tab", { name: "Diff" }))
       .toHaveAttribute("aria-selected", "false");
+  });
+});
+
+describe("tab status dots and attention quick jump", () => {
+  const APPROVAL_THREAD_SURFACE: RightPanelSurface = {
+    id: "thread:side-chat-approval",
+    kind: "thread",
+    threadId: ThreadId.make("side-chat-approval"),
+  };
+  const TERMINAL_SURFACE: RightPanelSurface = {
+    id: "terminal:term-1",
+    kind: "terminal",
+    resourceId: "term-1",
+    terminalIds: ["term-1"],
+    activeTerminalId: "term-1",
+  };
+  const SUBAGENTS_SURFACE: RightPanelSurface = {
+    id: "subagents",
+    kind: "subagents",
+  };
+
+  it("renders static semantic dots, elevates inactive attention tabs, and jumps via button and handle", async () => {
+    const onActivate = vi.fn();
+    const tabsRef = createRef<RightPanelTabsHandle>();
+    const surfaces: RightPanelSurface[] = [
+      DIFF_SURFACE,
+      APPROVAL_THREAD_SURFACE,
+      TERMINAL_SURFACE,
+      SUBAGENTS_SURFACE,
+    ];
+    const failedTerminalSessions = new Map([
+      [
+        "term-1",
+        {
+          status: "exited" as const,
+          exitCode: 1,
+          hasRunningSubprocess: false,
+        },
+      ],
+    ]);
+
+    const makeElement = (activeSurfaceId: string) => (
+      <RightPanelTabs
+        {...(panel(DIFF_SURFACE, surfaces).props as RightPanelTabsProps)}
+        ref={tabsRef}
+        open
+        surfaces={surfaces}
+        activeSurfaceId={activeSurfaceId}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        terminalLabelsById={new Map([["term-1", "Build"]])}
+        terminalSessionsById={failedTerminalSessions}
+        subagentsStatus="running"
+        onActivate={onActivate}
+      >
+        {null}
+      </RightPanelTabs>
+    );
+
+    await using screen = await render(makeElement(DIFF_SURFACE.id));
+
+    const approvalTab = screen.getByRole("tab", { name: "Side review · needs approval" });
+    const terminalTab = screen.getByRole("tab", { name: "Build · command failed" });
+    const subagentsTab = screen.getByRole("tab", { name: "Subagents · running" });
+    await expect.element(approvalTab).toBeVisible();
+    await expect.element(terminalTab).toBeVisible();
+    await expect.element(subagentsTab).toBeVisible();
+
+    expect(approvalTab.element().className).toContain("text-foreground/90");
+    expect(terminalTab.element().className).toContain("text-foreground/90");
+    expect(subagentsTab.element().className).not.toContain("text-foreground/90");
+
+    const approvalDot = approvalTab.element().querySelector("[data-tab-status]");
+    const terminalDot = terminalTab.element().querySelector("[data-tab-status]");
+    const subagentsDot = subagentsTab.element().querySelector("[data-tab-status]");
+    expect(approvalDot?.className).toContain("bg-info");
+    expect(terminalDot?.className).toContain("bg-destructive");
+    expect(subagentsDot?.className).toContain("bg-muted-foreground");
+    for (const dot of [approvalDot, terminalDot, subagentsDot]) {
+      expect(dot?.className).not.toContain("animate-pulse");
+      expect(dot?.className).not.toContain("animate-ping");
+    }
+
+    const jumpButton = screen.getByRole("button", { name: "Jump to next tab needing attention" });
+    await expect.element(jumpButton).toBeVisible();
+    expect(jumpButton.element().textContent).toBe("2");
+    expect(jumpButton.element().querySelector("[data-attention-tone]")?.className).toContain(
+      "bg-destructive",
+    );
+
+    await userEvent.click(jumpButton);
+    expect(onActivate).toHaveBeenLastCalledWith(APPROVAL_THREAD_SURFACE);
+
+    // Once the failed terminal is active, only the approval tab remains inactive -> info tone, count 1.
+    await screen.rerender(makeElement(TERMINAL_SURFACE.id));
+    expect(jumpButton.element().textContent).toBe("1");
+    expect(jumpButton.element().querySelector("[data-attention-tone]")?.className).toContain(
+      "bg-info",
+    );
+
+    // Imperative handle cycles consistently to the approval tab.
+    let jumped = false;
+    await act(() => {
+      jumped = tabsRef.current?.focusNextAttentionTab() ?? false;
+    });
+    expect(jumped).toBe(true);
+    expect(onActivate).toHaveBeenLastCalledWith(APPROVAL_THREAD_SURFACE);
+
+    // When the active tab is the ONLY attention tab, the jump button does not render and handle returns false.
+    await screen.rerender(
+      <RightPanelTabs
+        {...(panel(APPROVAL_THREAD_SURFACE, [DIFF_SURFACE, APPROVAL_THREAD_SURFACE])
+          .props as RightPanelTabsProps)}
+        ref={tabsRef}
+        open
+        surfaces={[DIFF_SURFACE, APPROVAL_THREAD_SURFACE]}
+        activeSurfaceId={APPROVAL_THREAD_SURFACE.id}
+        keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+        onActivate={onActivate}
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Jump to next tab needing attention" }))
+      .not.toBeInTheDocument();
+    expect(tabsRef.current?.focusNextAttentionTab()).toBe(false);
   });
 });
