@@ -1396,4 +1396,132 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }).pipe(Effect.provide(dependencies));
       }),
   );
+
+  it.effect(
+    "paces scheduled sweeps for already-linked terminal branch PRs while keeping open PRs and turn events immediate",
+    () =>
+      Effect.gen(function* () {
+        const mergedRef = {
+          projectId: ProjectId.make("project-1"),
+          repository: "acme/project",
+          number: 42,
+          url: "https://github.com/acme/project/pull/42",
+        };
+        const openRef = {
+          projectId: ProjectId.make("project-1"),
+          repository: "acme/project",
+          number: 44,
+          url: "https://github.com/acme/project/pull/44",
+        };
+        const mergedThread = makeThread("merged-linked-thread", {
+          createdAt: DateTime.makeUnsafe("2026-09-01T00:00:00.000Z"),
+          updatedAt: NOW,
+          branch: "feature/merged",
+          branchPullRequest: mergedRef,
+        });
+        const openThread = makeThread("open-linked-thread", {
+          createdAt: DateTime.makeUnsafe("2026-09-01T00:00:00.000Z"),
+          updatedAt: NOW,
+          branch: "feature/open",
+          branchPullRequest: openRef,
+        });
+        const project = defaultProject({ id: mergedRef.projectId });
+        const activation = yield* Deferred.make<void>();
+        const sweeps = yield* Queue.unbounded<void>();
+        const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const lookupsByBranch = new Map<string, number>();
+        let mergedBranchCurrent: GitManager.GitBranchPullRequest = {
+          number: 42,
+          title: "Merged work",
+          url: mergedRef.url,
+          baseRef: "main",
+          headRef: "feature/merged",
+          state: "merged",
+          repositoryKey: "github.com/acme/project",
+          updatedAt: "2026-09-19T00:00:00.000Z",
+          closedAt: null,
+          mergedAt: "2026-09-19T00:00:00.000Z",
+        };
+        const openBranchCurrent: GitManager.GitBranchPullRequest = {
+          number: 44,
+          title: "Open work",
+          url: openRef.url,
+          baseRef: "main",
+          headRef: "feature/open",
+          state: "open",
+          repositoryKey: "github.com/acme/project",
+          updatedAt: "2026-09-20T00:00:00.000Z",
+          closedAt: null,
+          mergedAt: null,
+        };
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [mergedThread, openThread],
+          domainEvents: Stream.fromQueue(domainEvents),
+          onPullRequestSnapshot: () => Queue.offer(sweeps, undefined).pipe(Effect.asVoid),
+          onDispatch: (command) => {
+            commands.push(command);
+          },
+          gitManager: {
+            branchPullRequest: ({ branch }) =>
+              Effect.sync(() => {
+                lookupsByBranch.set(branch, (lookupsByBranch.get(branch) ?? 0) + 1);
+                return branch === "feature/merged" ? mergedBranchCurrent : openBranchCurrent;
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(true),
+          },
+          activation: Deferred.await(activation),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Deferred.succeed(activation, undefined);
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(lookupsByBranch.get("feature/merged")).toBe(1);
+          expect(lookupsByBranch.get("feature/open")).toBe(1);
+
+          // Next 1-minute sweep skips the already-linked merged PR but keeps checking the open PR.
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(lookupsByBranch.get("feature/merged")).toBe(1);
+          expect(lookupsByBranch.get("feature/open")).toBe(2);
+
+          // A turn completion on the merged-PR thread still refreshes immediately and unpaces if a new open PR appears.
+          mergedBranchCurrent = {
+            number: 45,
+            title: "Follow-up PR",
+            url: "https://github.com/acme/project/pull/45",
+            baseRef: "main",
+            headRef: "feature/merged",
+            state: "open",
+            repositoryKey: "github.com/acme/project",
+            updatedAt: "2026-09-20T00:02:00.000Z",
+            closedAt: null,
+            mergedAt: null,
+          };
+          yield* Queue.offer(domainEvents, runCompletedEvent(mergedThread));
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(lookupsByBranch.get("feature/merged")).toBe(3);
+          expect(commands).toContainEqual(
+            expect.objectContaining({
+              type: "thread.pull-request.sync",
+              threadId: mergedThread.id,
+              branchPullRequest: expect.objectContaining({ number: 45 }),
+            }),
+          );
+
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(lookupsByBranch.get("feature/merged")).toBe(4);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
 });
