@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   IsoDateTime,
   normalizeTagName,
+  PeerLinkError,
   ProjectIconColor,
   TagId,
   TagName,
@@ -15,8 +16,10 @@ import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { isPeerRoute, peerRequestHeaders } from "../peer/noiseTrust.ts";
@@ -648,6 +651,92 @@ describe("TagStore & TagService", () => {
           assert.equal(httpPosts - postsBeforeUpgraded404, 1);
           assert.equal(syncErrors.length, 1);
         }),
+      ),
+  );
+
+  it.effect(
+    "preserves peer retry backoff when local tag gossip arrives while an offline peer sync is in flight",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const envA = EnvironmentId.make("env-a");
+          const envOffline = EnvironmentId.make("env-offline");
+          const tagService = yield* TagService.TagService;
+          const attempts = yield* Queue.unbounded<number>();
+          let resolveCalls = 0;
+
+          const peerLinksLayer = Layer.succeed(PeerLinks.PeerLinks, {
+            resolve: () =>
+              Effect.suspend(() => {
+                resolveCalls += 1;
+                return Queue.offer(attempts, resolveCalls).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new PeerLinkError({
+                        reason: "unreachable",
+                        message: "peer offline",
+                      }),
+                    ),
+                  ),
+                );
+              }),
+            names: Effect.succeed([{ environmentId: envOffline, name: "offline-peer" }] as never),
+            recordOutcome: () => Effect.void,
+          } as unknown as PeerLinks.PeerLinks["Service"]);
+
+          const dummyHttp = HttpClient.make(() => Effect.die("unexpected http request"));
+          const sync = yield* TagSync.TagSync.pipe(
+            Effect.provide(
+              TagSync.layer.pipe(
+                Layer.provide(Layer.succeed(TagService.TagService, tagService)),
+                Layer.provide(makeTestEnv(envA)),
+                Layer.provide(peerLinksLayer),
+                Layer.provide(Layer.succeed(HttpClient.HttpClient, dummyHttp)),
+              ),
+            ),
+          );
+
+          yield* sync.start;
+
+          // Initial startup attempt fails and schedules the 3s retry.
+          assert.equal(yield* Queue.take(attempts), 1);
+
+          // Local tag gossip during backoff must not reset retry attempts back to 3s.
+          yield* tagService.create({
+            id: TagId.make("tag-gossip-1"),
+            name: TagName.make("Gossip 1"),
+            color: ProjectIconColor.make("blue"),
+            updatedAt: IsoDateTime.make("2026-12-25T00:01:00.000Z"),
+          });
+          yield* TestClock.adjust("3 seconds");
+          assert.equal(yield* Queue.take(attempts), 2);
+
+          yield* tagService.create({
+            id: TagId.make("tag-gossip-2"),
+            name: TagName.make("Gossip 2"),
+            color: ProjectIconColor.make("emerald"),
+            updatedAt: IsoDateTime.make("2026-12-25T00:02:00.000Z"),
+          });
+          yield* TestClock.adjust("3 seconds");
+          assert.equal(resolveCalls, 2);
+          yield* TestClock.adjust("7 seconds");
+          assert.equal(yield* Queue.take(attempts), 3);
+
+          yield* tagService.create({
+            id: TagId.make("tag-gossip-3"),
+            name: TagName.make("Gossip 3"),
+            color: ProjectIconColor.make("amber"),
+            updatedAt: IsoDateTime.make("2026-12-25T00:03:00.000Z"),
+          });
+          yield* TestClock.adjust("10 seconds");
+          assert.equal(resolveCalls, 3);
+          yield* TestClock.adjust("20 seconds");
+          assert.equal(yield* Queue.take(attempts), 4);
+
+          // Backoff budget [3s, 10s, 30s] is exhausted; no further attempts fire.
+          yield* TestClock.adjust("60 seconds");
+          assert.equal(resolveCalls, 4);
+        }).pipe(Effect.provide(makeTagLayer("env-a"))),
       ),
   );
 });
