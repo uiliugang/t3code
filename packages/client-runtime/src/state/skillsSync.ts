@@ -516,14 +516,14 @@ function pickBlobSourceEnvironment(input: {
       (entry) => entry.id === input.def.id,
     );
     if (
-      candidateDef !== undefined &&
-      (candidateDef.deleted.value !== null ||
-        candidateDef.propagation.value.mode === "local-only" ||
-        !isEnvironmentAllowedByPropagation(
-          candidateDef.propagation.value,
-          input.targetEnv.environmentId,
-          candidateTrust,
-        ))
+      candidateDef === undefined ||
+      candidateDef.deleted.value !== null ||
+      candidateDef.propagation.value.mode === "local-only" ||
+      !isEnvironmentAllowedByPropagation(
+        candidateDef.propagation.value,
+        input.targetEnv.environmentId,
+        candidateTrust,
+      )
     ) {
       continue;
     }
@@ -548,7 +548,6 @@ function applyRemoteResultToLocalDefinitions(
   );
   const returnedChangedIds = new Set<SkillId>(result.changed.definitions.map((def) => def.id));
   const returnedSnapshotIds = new Set<SkillId>(result.snapshot.definitions.map((def) => def.id));
-  const currentIds = new Set<SkillId>(current.map((def) => def.id));
 
   const localOnly: Array<SkillDefinition> = [];
   const shared: Array<SkillDefinition> = [];
@@ -571,12 +570,11 @@ function applyRemoteResultToLocalDefinitions(
     ) {
       continue;
     }
-    if (
-      def.propagation.value.mode === "trusted-all" &&
-      !returnedChangedIds.has(def.id) &&
-      !returnedSnapshotIds.has(def.id) &&
-      !currentIds.has(def.id)
-    ) {
+    // Trust authoritative server definitions when returned instead of overwriting them with client-sent copies.
+    if (returnedChangedIds.has(def.id) || returnedSnapshotIds.has(def.id)) {
+      continue;
+    }
+    if (def.propagation.value.mode === "trusted-all" && def.deleted.value === null) {
       continue;
     }
     acceptedSent.push(def);
@@ -1115,11 +1113,14 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
         const updatedTargetDefById = new Map(
           updatedTargetDefs.map((entry) => [entry.id, entry] as const),
         );
+        const targetRevokedIds = new Set<SkillId>(applyResult.revokedSkillIds);
         installationsByEnv.set(
           targetEnv.environmentId,
           (installationsByEnv.get(targetEnv.environmentId) ?? []).filter((inst) => {
+            if (targetRevokedIds.has(inst.skillId)) return false;
             const updated = updatedTargetDefById.get(inst.skillId);
-            if (updated === undefined) return false;
+            if (updated === undefined) return true;
+            if (updated.deleted.value !== null) return false;
             if (
               inst.status === "not-in-scope" &&
               isInEnvironmentScope(updated, targetEnv.environmentId)
@@ -1165,8 +1166,11 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
                 continue;
               }
               const targetKnownDef = targetDefAfterById.get(rev.skillId);
+              // Only fan out a source-specific revocation to another peer when we hold target's
+              // propagation policy at or newer than `rev.clock` and it explicitly excludes `otherEnv`.
               if (
-                targetKnownDef !== undefined &&
+                targetKnownDef === undefined ||
+                compareSkillClocks(targetKnownDef.propagation.clock, rev.clock) < 0 ||
                 !isExcludedByPropagationPolicy(
                   targetKnownDef.propagation.value,
                   otherEnv.environmentId,
@@ -1175,15 +1179,7 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
                 continue;
               }
               const clockCmp = compareSkillClocks(rev.clock, otherDef.propagation.clock);
-              if (
-                clockCmp > 0 ||
-                (clockCmp === 0 &&
-                  targetKnownDef !== undefined &&
-                  isExcludedByPropagationPolicy(
-                    targetKnownDef.propagation.value,
-                    otherEnv.environmentId,
-                  ))
-              ) {
+              if (clockCmp >= 0) {
                 revocationsForOther.push(rev);
               }
             }
