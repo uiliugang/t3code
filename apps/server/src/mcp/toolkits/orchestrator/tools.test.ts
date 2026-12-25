@@ -857,6 +857,56 @@ it.effect(
           locator: relativeFromHomeVersion,
         },
         {
+          label: "non-local source with staging-relative traversal into versions/",
+          sourceId: "community",
+          locator: `../../versions/${foreignSkill.id}/${foreignSkill.activeDigest}`,
+        },
+        {
+          label: "non-local source with staging-relative traversal to skills root",
+          sourceId: "skills",
+          locator: "../..",
+        },
+        {
+          label: "non-local source with staging-relative traversal to stateDir",
+          sourceId: "skills",
+          locator: "../../..",
+        },
+        {
+          label: "non-local source with dot locator",
+          sourceId: "skills",
+          locator: ".",
+        },
+        {
+          label: "non-local source with relative ./ locator",
+          sourceId: "mtskills",
+          locator: "./local-skill",
+        },
+        {
+          label: "non-local source with host-bearing relative file:// locator",
+          sourceId: "skills",
+          locator: "file://../versions/secret",
+        },
+        {
+          label: "non-local source with malformed file:// locator",
+          sourceId: "skills",
+          locator: "file://[invalid",
+        },
+        {
+          label: "non-local source with absolute file:// locator to internal version dir",
+          sourceId: "skills",
+          locator: `file://${path.dirname(foreignVersionPath)}`,
+        },
+        {
+          label: "local source with relative ../ traversal to internal version dir",
+          sourceId: "local",
+          locator: path.relative(process.cwd(), path.dirname(foreignVersionPath)),
+        },
+        {
+          label: "local source with relative ../ traversal to stateDir ancestor",
+          sourceId: "local",
+          locator: path.relative(process.cwd(), config.stateDir),
+        },
+        {
           label: "restricted export directory directly",
           sourceId: "local",
           locator: foreignExportDir,
@@ -1060,7 +1110,7 @@ it.effect(
         input: {
           type: "copy",
           name: "foreign-private",
-          directory: foreignExportDir,
+          directory: targetDir,
           digest: foreignSkill.activeDigest!,
           workKey: "work-1",
         },
@@ -1070,6 +1120,57 @@ it.effect(
         finishedAt: "2026-01-01T00:00:01.000Z",
         reason: null,
       };
+      const visibleSiblingCopyJob: SkillJob = {
+        id: "job-visible-sibling-copy",
+        input: {
+          type: "copy",
+          name: "visible-sibling",
+          directory: targetDir,
+          digest: allowedSkill.activeDigest!,
+          workKey: "work-2",
+        },
+        origin: "user",
+        status: "completed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        reason: null,
+      };
+      const relativeStagingLocatorJob = {
+        id: "job-relative-staging-locator",
+        input: {
+          type: "install",
+          sourceId: "community",
+          locator: `../../versions/${foreignSkill.id}/${foreignSkill.activeDigest}`,
+          skill: "",
+          targetIds: ["fixture"],
+        },
+        origin: "user",
+        status: "failed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        reason: "invalid-package",
+      } as unknown as SkillJob;
+      const hiddenEvidenceJob = {
+        id: "job-hidden-evidence",
+        input: {
+          type: "adopt",
+          path: adoptableSrc,
+          digest: adoptDigest,
+          mode: "copy",
+          targetIds: ["fixture"],
+          origin: {
+            sourceId: "skills",
+            locator: "owner/repo",
+            skill: "clean",
+            evidence: path.join(foreignExportDir, "SKILL.md"),
+          },
+        },
+        origin: "user",
+        status: "completed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        reason: null,
+      } as unknown as SkillJob;
 
       const benignCopiedDir = path.join(directory, "unmanaged-copy");
       const augmentedManager: SkillManagerService = {
@@ -1079,10 +1180,13 @@ it.effect(
             ...snap,
             jobs: [
               benignJob,
+              visibleSiblingCopyJob,
               batchHiddenIdJob,
               batchHiddenLocatorJob,
               syncOnlyDefJob,
               hiddenExportPathJob,
+              relativeStagingLocatorJob,
+              hiddenEvidenceJob,
             ],
             copiedOrigins: [
               {
@@ -1121,6 +1225,15 @@ it.effect(
                   evidence: "copy",
                 },
               },
+              {
+                directory: path.join(directory, "copied-with-hidden-evidence"),
+                origin: {
+                  sourceId: "skills",
+                  locator: "owner/repo",
+                  skill: "clean",
+                  evidence: path.join(foreignExportDir, "SKILL.md"),
+                },
+              },
             ],
             discovered: [
               {
@@ -1144,6 +1257,17 @@ it.effect(
                 path: path.join(directory, "harmless-alias-2", "SKILL.md"),
                 provider: "cursor",
                 identity: path.dirname(foreignVersionPath),
+              },
+              {
+                name: "leaked-via-origin-evidence",
+                path: path.join(directory, "harmless-alias-3", "SKILL.md"),
+                provider: "cursor",
+                origin: {
+                  sourceId: "skills",
+                  locator: "owner/repo",
+                  skill: "clean",
+                  evidence: foreignVersionPath,
+                },
               },
             ],
           })),
@@ -1177,12 +1301,17 @@ it.effect(
         copiedOrigins: ReadonlyArray<{ directory: string }>;
         discovered: ReadonlyArray<{ name: string }>;
       };
-      expect(leakedCheck.jobs.map((job) => job.id)).toEqual(["job-benign"]);
+      expect(leakedCheck.jobs.map((job) => job.id)).toEqual([
+        "job-benign",
+        "job-visible-sibling-copy",
+      ]);
       expect(leakedCheck.copiedOrigins.map((entry) => entry.directory)).toEqual([benignCopiedDir]);
       expect(leakedCheck.discovered.map((item) => item.name)).toEqual(["clean-discovered"]);
       expect(leakedCheckRaw.text).not.toContain("foreign-private");
       expect(leakedCheckRaw.text).not.toContain(syncOnlyHiddenId);
       expect(leakedCheckRaw.text).not.toContain("leaked-via-paths");
       expect(leakedCheckRaw.text).not.toContain("leaked-via-identity");
+      expect(leakedCheckRaw.text).not.toContain("leaked-via-origin-evidence");
+      expect(leakedCheckRaw.text).not.toContain("copied-with-hidden-evidence");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

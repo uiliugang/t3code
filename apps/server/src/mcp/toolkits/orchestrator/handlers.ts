@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -33,6 +34,7 @@ import {
   isAncestorOfInternalSkillStorage,
   isHardScopeGateFailure,
   isPropagationAllowedForEnv,
+  isRelativeLocalSkillLocator,
   isUnrestrictedFullAccessCaller,
   looksLikeLocalSkillLocator,
   PROPAGATION_POLICY_UI_ONLY_MESSAGE,
@@ -204,6 +206,12 @@ const assertSkillPathPermitted = Effect.fn("OrchestratorSkills.assertSkillPathPe
       extraExports,
     );
     if (exportOwner !== null) {
+      if (!resolved.definitionsById.has(exportOwner)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Direct access to unauthorized managed skill export directories is not allowed.",
+        });
+      }
       yield* assertManagedSkillPermitted(
         scope,
         resolved,
@@ -232,8 +240,15 @@ const assertSkillLocatorPermitted = Effect.fn("OrchestratorSkills.assertSkillLoc
     if (!isLocalSource && !looksLikeLocalSkillLocator(trimmed)) {
       return;
     }
+    if (!isLocalSource && isRelativeLocalSkillLocator(trimmed)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Relative local skill locators are not allowed for non-local skill sources.",
+      });
+    }
 
-    const internalTarget = yield* resolveInternalSkillStorageTarget(trimmed, services);
+    const pathOptions = { includeStagingBase: !isLocalSource } as const;
+    const internalTarget = yield* resolveInternalSkillStorageTarget(trimmed, services, pathOptions);
     if (internalTarget !== null) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
@@ -241,7 +256,7 @@ const assertSkillLocatorPermitted = Effect.fn("OrchestratorSkills.assertSkillLoc
       });
     }
 
-    if (yield* isAncestorOfInternalSkillStorage(trimmed, services)) {
+    if (yield* isAncestorOfInternalSkillStorage(trimmed, services, pathOptions)) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
         message:
@@ -254,12 +269,14 @@ const assertSkillLocatorPermitted = Effect.fn("OrchestratorSkills.assertSkillLoc
       resolved.syncedState,
       services,
       extraExports,
+      pathOptions,
     );
     const overlappingExportOwners = yield* findExportOwnerSkillIdsOverlappingPath(
       trimmed,
       resolved.syncedState,
       services,
       extraExports,
+      pathOptions,
     );
     const exportOwners = new Set<SkillId>(overlappingExportOwners);
     if (directExportOwner !== null) {
@@ -462,15 +479,24 @@ const makeHandlers = Effect.gen(function* () {
 
         const isPathHiddenInList = Effect.fnUntraced(function* (
           rawPath: string,
-          options?: { readonly includeAncestors?: boolean },
+          options?: {
+            readonly includeAncestors?: boolean;
+            readonly includeStagingBase?: boolean;
+          },
         ): Effect.fn.Return<boolean> {
           const trimmed = rawPath.trim();
           if (trimmed.length === 0) return false;
-          const internalTarget = yield* resolveInternalSkillStorageTarget(trimmed, skillServices);
+          const pathOptions =
+            options?.includeStagingBase === true ? { includeStagingBase: true } : undefined;
+          const internalTarget = yield* resolveInternalSkillStorageTarget(
+            trimmed,
+            skillServices,
+            pathOptions,
+          );
           if (internalTarget !== null) return true;
           if (
             options?.includeAncestors === true &&
-            (yield* isAncestorOfInternalSkillStorage(trimmed, skillServices))
+            (yield* isAncestorOfInternalSkillStorage(trimmed, skillServices, pathOptions))
           ) {
             return true;
           }
@@ -479,6 +505,7 @@ const makeHandlers = Effect.gen(function* () {
             resolved.syncedState,
             skillServices,
             extraExports,
+            pathOptions,
           );
           if (exportOwner !== null && !isManagedSkillVisibleInList(scope, resolved, exportOwner)) {
             return true;
@@ -489,6 +516,7 @@ const makeHandlers = Effect.gen(function* () {
               resolved.syncedState,
               skillServices,
               extraExports,
+              pathOptions,
             );
             if (
               overlapping.some((ownerId) => !isManagedSkillVisibleInList(scope, resolved, ownerId))
@@ -505,13 +533,19 @@ const makeHandlers = Effect.gen(function* () {
           sourceKind: string | undefined,
           activeSources: ReadonlyMap<string, SkillSource["kind"]>,
         ): Effect.fn.Return<boolean> {
-          const isLocal =
+          const isExplicitLocalSource =
             sourceKind === "local" ||
             (sourceId !== undefined &&
-              (activeSources.get(sourceId) === "local" || sourceId === "local")) ||
-            looksLikeLocalSkillLocator(locator);
+              (activeSources.get(sourceId) === "local" || sourceId === "local"));
+          const isLocal = isExplicitLocalSource || looksLikeLocalSkillLocator(locator);
           if (!isLocal) return false;
-          return yield* isPathHiddenInList(locator, { includeAncestors: true });
+          if (!isExplicitLocalSource && isRelativeLocalSkillLocator(locator)) {
+            return true;
+          }
+          return yield* isPathHiddenInList(locator, {
+            includeAncestors: true,
+            includeStagingBase: !isExplicitLocalSource,
+          });
         });
 
         const doesJobPayloadTouchHidden = Effect.fnUntraced(function* (
@@ -558,10 +592,24 @@ const makeHandlers = Effect.gen(function* () {
           if (typeof record.path === "string" && (yield* isPathHiddenInList(record.path))) {
             return true;
           }
-          if (
-            typeof record.directory === "string" &&
-            (yield* isPathHiddenInList(record.directory))
-          ) {
+          if (typeof record.directory === "string") {
+            if (yield* isPathHiddenInList(record.directory)) {
+              return true;
+            }
+            if (
+              record.type === "copy" &&
+              typeof record.name === "string" &&
+              record.name.trim().length > 0
+            ) {
+              const copiedPath = Option.isSome(skillServices.path)
+                ? skillServices.path.value.join(record.directory, record.name)
+                : `${record.directory.replace(/[\\/]+$/, "")}/${record.name}`;
+              if (yield* isPathHiddenInList(copiedPath)) {
+                return true;
+              }
+            }
+          }
+          if (typeof record.evidence === "string" && (yield* isPathHiddenInList(record.evidence))) {
             return true;
           }
           if (typeof record.locator === "string") {
@@ -620,6 +668,12 @@ const makeHandlers = Effect.gen(function* () {
           for (const entry of snapshot.copiedOrigins) {
             if (yield* isPathHiddenInList(entry.directory)) continue;
             if (
+              entry.origin.evidence.length > 0 &&
+              (yield* isPathHiddenInList(entry.origin.evidence))
+            ) {
+              continue;
+            }
+            if (
               yield* isLocalLocatorHidden(
                 entry.origin.locator,
                 entry.origin.sourceId,
@@ -640,6 +694,9 @@ const makeHandlers = Effect.gen(function* () {
             item.path,
             ...(item.identity === undefined ? [] : [item.identity]),
             ...(item.paths ?? []),
+            ...(item.origin === undefined || item.origin.evidence.length === 0
+              ? []
+              : [item.origin.evidence]),
           ];
           let hidden = false;
           for (const itemPath of itemPaths) {

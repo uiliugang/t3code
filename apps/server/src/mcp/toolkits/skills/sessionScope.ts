@@ -198,6 +198,39 @@ export function looksLikeLocalSkillLocator(locator: string): boolean {
   );
 }
 
+export function isRelativeLocalSkillLocator(locator: string): boolean {
+  const trimmed = locator.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed.toLowerCase().startsWith("file://")) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.hostname.length > 0 && parsed.hostname.toLowerCase() !== "localhost") {
+        return true;
+      }
+      const pathname = decodeURIComponent(parsed.pathname);
+      const unwrapped = /^\/[a-zA-Z]:\//.test(pathname) ? pathname.slice(1) : pathname;
+      return !/^(\/|[a-zA-Z]:[\\/])/.test(unwrapped);
+    } catch {
+      return true;
+    }
+  }
+  if (
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    /^[a-zA-Z]:[\\/]/.test(trimmed)
+  ) {
+    return false;
+  }
+  return looksLikeLocalSkillLocator(trimmed);
+}
+
+export interface PathResolutionOptions {
+  readonly includeStagingBase?: boolean;
+}
+
 function inferProviderKindFromInstanceId(instanceId: ProviderInstanceId): ProviderDriverKind {
   const lower = String(instanceId).toLowerCase();
   if (lower === "claudeagent" || lower.startsWith("claude")) {
@@ -339,6 +372,7 @@ const expandAndResolvePathCandidates = Effect.fn(
 )(function* (
   rawPath: string,
   services: SessionSkillServices,
+  options?: PathResolutionOptions,
 ): Effect.fn.Return<ReadonlySet<string>> {
   const candidates = new Set<string>();
   const trimmed = rawPath.trim();
@@ -351,20 +385,39 @@ const expandAndResolvePathCandidates = Effect.fn(
 
   if (Option.isSome(services.path)) {
     const pathService = services.path.value;
-    const resolved = pathService.resolve(expanded);
-    candidates.add(normalizePathForComparison(resolved));
-    if (Option.isSome(services.fileSystem)) {
-      const fileSystem = services.fileSystem.value;
-      const real = yield* fileSystem.realPath(resolved).pipe(Effect.orElseSucceed(() => undefined));
-      if (real !== undefined) {
-        candidates.add(normalizePathForComparison(real));
-      }
-      const parentReal = yield* fileSystem.realPath(pathService.dirname(resolved)).pipe(
-        Effect.map((dir) => pathService.join(dir, pathService.basename(resolved))),
-        Effect.orElseSucceed(() => undefined),
+    const resolvedTargets = [pathService.resolve(expanded)];
+    if (
+      options?.includeStagingBase === true &&
+      Option.isSome(services.serverConfig) &&
+      !pathService.isAbsolute(expanded)
+    ) {
+      resolvedTargets.push(
+        pathService.resolve(
+          services.serverConfig.value.stateDir,
+          "skills",
+          "staging",
+          "_",
+          expanded.replaceAll("\\", "/"),
+        ),
       );
-      if (parentReal !== undefined) {
-        candidates.add(normalizePathForComparison(parentReal));
+    }
+    for (const resolved of resolvedTargets) {
+      candidates.add(normalizePathForComparison(resolved));
+      if (Option.isSome(services.fileSystem)) {
+        const fileSystem = services.fileSystem.value;
+        const real = yield* fileSystem
+          .realPath(resolved)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (real !== undefined) {
+          candidates.add(normalizePathForComparison(real));
+        }
+        const parentReal = yield* fileSystem.realPath(pathService.dirname(resolved)).pipe(
+          Effect.map((dir) => pathService.join(dir, pathService.basename(resolved))),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (parentReal !== undefined) {
+          candidates.add(normalizePathForComparison(parentReal));
+        }
       }
     }
   }
@@ -405,8 +458,9 @@ export const resolveInternalSkillStorageTarget = Effect.fn(
 )(function* (
   rawPath: string,
   services: SessionSkillServices,
+  options?: PathResolutionOptions,
 ): Effect.fn.Return<InternalSkillStorageTarget | null> {
-  const candidates = yield* expandAndResolvePathCandidates(rawPath, services);
+  const candidates = yield* expandAndResolvePathCandidates(rawPath, services, options);
   if (candidates.size === 0) return null;
   const stateSkillsRoots = yield* resolveStateSkillsRoots(services);
 
@@ -445,8 +499,12 @@ export const resolveInternalSkillStorageTarget = Effect.fn(
 
 export const isAncestorOfInternalSkillStorage = Effect.fn(
   "SkillsSessionScope.isAncestorOfInternalSkillStorage",
-)(function* (rawPath: string, services: SessionSkillServices): Effect.fn.Return<boolean> {
-  const candidates = yield* expandAndResolvePathCandidates(rawPath, services);
+)(function* (
+  rawPath: string,
+  services: SessionSkillServices,
+  options?: PathResolutionOptions,
+): Effect.fn.Return<boolean> {
+  const candidates = yield* expandAndResolvePathCandidates(rawPath, services, options);
   if (candidates.size === 0) return false;
   const stateSkillsRoots = yield* resolveStateSkillsRoots(services);
   for (const candidate of candidates) {
@@ -487,8 +545,9 @@ export const findExportOwnerSkillId = Effect.fn("SkillsSessionScope.findExportOw
     syncedState: SkillSyncedState,
     services: SessionSkillServices,
     extraExports?: ReadonlyArray<SkillExportLocation>,
+    options?: PathResolutionOptions,
   ): Effect.fn.Return<SkillId | null> {
-    const candidates = yield* expandAndResolvePathCandidates(rawPath, services);
+    const candidates = yield* expandAndResolvePathCandidates(rawPath, services, options);
     if (candidates.size === 0) return null;
     for (const entry of collectExportLocations(syncedState, extraExports)) {
       const exportDir = Option.isSome(services.path)
@@ -514,8 +573,9 @@ export const findExportOwnerSkillIdsOverlappingPath = Effect.fn(
   syncedState: SkillSyncedState,
   services: SessionSkillServices,
   extraExports?: ReadonlyArray<SkillExportLocation>,
+  options?: PathResolutionOptions,
 ): Effect.fn.Return<ReadonlyArray<SkillId>> {
-  const candidates = yield* expandAndResolvePathCandidates(rawPath, services);
+  const candidates = yield* expandAndResolvePathCandidates(rawPath, services, options);
   if (candidates.size === 0) return [];
   const owners = new Set<SkillId>();
   for (const entry of collectExportLocations(syncedState, extraExports)) {
