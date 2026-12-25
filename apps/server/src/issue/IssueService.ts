@@ -973,7 +973,7 @@ const make = Effect.gen(function* () {
 
   const readDetail = Effect.fn("IssueService.readDetail")(function* (
     project: SupportedProject & { readonly writable: boolean },
-    input: IssueDetailInput,
+    input: IssueDetailInput & { readonly brief?: boolean },
   ) {
     const isMeituan = project.tracker === "meituan";
     const meituanCacheKey = MeituanExternalStatusCache.meituanMepTrackerIssueCacheKey({
@@ -1016,37 +1016,34 @@ const make = Effect.gen(function* () {
       project.tracker === "github" && project.api.snapshotIssueRead !== undefined
         ? yield* project.api.snapshotIssueRead(target)
         : null;
-    const detail =
-      snapshot === null
-        ? toDetail(
-            project,
-            yield* project.api.getIssue(target).pipe(Effect.mapError(toIssueError("detail"))),
-          )
-        : toDetail(
-            project,
-            yield* Effect.gen(function* () {
-              const issueKey = detailCacheKey(project, input.key);
-              const wholeEntry = new DetailRead(
-                issueKey,
-                snapshot.credentialFingerprint,
-                false,
-                snapshot.read.pipe(Effect.mapError(toIssueError("detail"))),
-              );
-              // A whole detail already here serves a brief one too.
-              const useWhole = !brief || (yield* Cache.has(details, wholeEntry));
-              return yield* Cache.get(
-                details,
-                useWhole
-                  ? wholeEntry
-                  : new DetailRead(
-                      issueKey,
-                      snapshot.credentialFingerprint,
-                      true,
-                      snapshot.read.pipe(Effect.mapError(toIssueError("detail"))),
-                    ),
-              );
-            }),
-          );
+    let trackerDetail: TrackerIssueDetail;
+    if (snapshot === null) {
+      trackerDetail = yield* project.api
+        .getIssue(target)
+        .pipe(Effect.mapError(toIssueError("detail")));
+    } else {
+      const issueKey = detailCacheKey(project, input.key);
+      const wholeEntry = new DetailRead(
+        issueKey,
+        snapshot.credentialFingerprint,
+        false,
+        snapshot.read.pipe(Effect.mapError(toIssueError("detail"))),
+      );
+      // A whole detail already here serves a brief one too.
+      const useWhole = !brief || (yield* Cache.has(details, wholeEntry));
+      trackerDetail = yield* Cache.get(
+        details,
+        useWhole
+          ? wholeEntry
+          : new DetailRead(
+              issueKey,
+              snapshot.credentialFingerprint,
+              true,
+              snapshot.read.pipe(Effect.mapError(toIssueError("detail"))),
+            ),
+      );
+    }
+    const detail = toDetail(project, trackerDetail);
     if (isMeituan && Option.isSome(meituanCache)) {
       const isClosed = detail.state.boardCategory === "done" || detail.state.category === "closed";
       const encoded = yield* encodeIssueDetail(detail).pipe(Effect.option);

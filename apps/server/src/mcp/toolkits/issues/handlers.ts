@@ -298,7 +298,7 @@ const make = Effect.gen(function* () {
           });
         }
         // The linked row already has its name, and linking again changes nothing.
-        const linked = thread.issues?.find((link) => threadIssueKeysEqual(link, target));
+        const linked = thread.issues?.find((link) => threadIssueKeysEqual(link, refOf(target)));
         if (linked !== undefined) {
           return { ...identityOf(target), url: target.url ?? linked.url, alreadyLinked: true };
         }

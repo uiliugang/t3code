@@ -153,7 +153,9 @@ export interface IssueTrackerApi {
    * Optional cacheable read. The read must use the same credential that supplied the
    * fingerprint, with no fallback to another credential. Null opts out of caching.
    */
-  readonly snapshotIssueRead?: (input: GetIssueInput) => Effect.Effect<{
+  readonly snapshotIssueRead?: (
+    input: IssueTarget & { readonly brief?: boolean },
+  ) => Effect.Effect<{
     readonly credentialFingerprint: string;
     readonly read: Effect.Effect<TrackerIssueDetail, IssueTrackerError>;
   } | null>;

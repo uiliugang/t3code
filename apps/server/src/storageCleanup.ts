@@ -31,6 +31,7 @@ import type {
   TaskFolder,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { routineSpan } from "@t3tools/shared/observability";
 import { resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { isMainOrMasterBranch } from "@t3tools/shared/git";

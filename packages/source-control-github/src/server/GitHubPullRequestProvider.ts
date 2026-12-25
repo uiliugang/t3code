@@ -30,7 +30,6 @@ import { KnownWorkflowRuns, type KnownWorkflowRun } from "./gitHubConditionalChe
 import { reviewBody, toMergeability, workflowRunIdOf } from "./gitHubPullRequestJson.ts";
 import * as Arr from "effect/Array";
 import type {
-  GitHubPullRequestCore,
   GitHubPullRequestListItem,
   GitHubViewerAccess,
   GitHubWorkflowRunApproval,

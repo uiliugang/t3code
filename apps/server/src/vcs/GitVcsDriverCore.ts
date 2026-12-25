@@ -11106,9 +11106,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ).pipe(
           Effect.tap(sparseCheckout),
           Effect.tap(
-            fastCheckout
-              ? checkoutCache.schedule(worktreePath, cacheGeneration, checkoutWorkers)
-              : Effect.void,
+            fastCheckout ? checkoutCache.schedule(worktreePath, cacheGeneration) : Effect.void,
           ),
           Effect.tap(
             onWorktreeClaimed

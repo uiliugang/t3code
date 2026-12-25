@@ -1954,24 +1954,15 @@ export const make = Effect.gen(function* () {
     const githubDotCom = input.host.toLowerCase() === "github.com";
     const allowReserve = yield* SourceControlRateLimit.Interactive;
     const target = { ...input, operation, allowReserve };
-    const readCore = (requestedReviewers: number) => {
-      const variables = {
-        owner,
-        name,
-        number: input.number,
-        headRef: `refs/pull/${input.number}/head`,
-        required: asksRequired(input.host),
-        requestedReviewers,
-        mergeQueue: githubDotCom,
-      };
-      return githubDotCom
-        ? client
-            .PullRequestCore({ ...variables, branchRules: true })
-            .pipe(toleratingMissingPullRef(decodePullRequestCore))
-        : client
-            .PullRequestCoreEnterprise(variables)
-            .pipe(toleratingMissingPullRef(decodePullRequestCoreEnterprise));
-    };
+    const readCoreVariables = (requestedReviewers: number) => ({
+      owner,
+      name,
+      number: input.number,
+      headRef: `refs/pull/${input.number}/head`,
+      required: asksRequired(input.host),
+      requestedReviewers,
+      mergeQueue: githubDotCom,
+    });
     // The same answer from three documents read side by side. Null when they saw different heads.
     const readCoreParts = Effect.fn("GitHubPullRequestApi.readCoreParts")(function* () {
       const subject = { owner, name, number: input.number };
@@ -2009,12 +2000,26 @@ export const make = Effect.gen(function* () {
       };
       return { result, workflowRuns: toHeadWorkflowRuns(checks) };
     });
-    const parts = githubDotCom ? yield* readCoreParts().pipe(graphql(target)) : null;
+    const cloud = githubDotCom
+      ? ((yield* readCoreParts().pipe(graphql(target))) ?? {
+          result: yield* readRequestedReviewers(input, 100, (requestedReviewers) =>
+            client
+              .PullRequestCore({ ...readCoreVariables(requestedReviewers), branchRules: true })
+              .pipe(toleratingMissingPullRef(decodePullRequestCore)),
+          ).pipe(graphql(target)),
+          workflowRuns: undefined,
+        })
+      : null;
     const result =
-      parts?.result ?? (yield* readRequestedReviewers(input, 100, readCore).pipe(graphql(target)));
+      cloud?.result ??
+      (yield* readRequestedReviewers(input, 100, (requestedReviewers) =>
+        client
+          .PullRequestCoreEnterprise(readCoreVariables(requestedReviewers))
+          .pipe(toleratingMissingPullRef(decodePullRequestCoreEnterprise)),
+      ).pipe(graphql(target)));
     let core = {
       ...(yield* found({ ...input, operation })(toPullRequestCore(result))),
-      workflowRuns: parts?.workflowRuns,
+      workflowRuns: cloud?.workflowRuns,
     };
     if (core.checksTruncated) {
       const all = yield* readAllCheckContexts(
@@ -2028,9 +2033,9 @@ export const make = Effect.gen(function* () {
         checksTruncated: all.truncated,
       };
     }
-    const repository = result.repository;
+    const repository = cloud?.result.repository;
     const pr = repository?.pullRequest;
-    if (!githubDotCom || repository == null || pr == null) return core;
+    if (repository == null || pr == null) return core;
     const mergeCapabilities = yield* readPullRequestMergeCapabilities(target, repository, pr);
     return {
       ...core,
