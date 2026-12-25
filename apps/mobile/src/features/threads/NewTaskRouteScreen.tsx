@@ -15,6 +15,10 @@ import {
 } from "@react-navigation/native";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import {
+  projectHasReadyProvider,
+  selectProjectWithProvider,
+} from "@t3tools/client-runtime/state/new-thread-project";
+import {
   groupIconFallbacks,
   isPickableProjectMember,
   pickableProjectGroups,
@@ -23,17 +27,25 @@ import { isScratchProject, type CreateProjectInput } from "@t3tools/client-runti
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { workspaceCreateInput } from "@t3tools/client-runtime/operations/create-workspace";
 import {
+  buildProjectRepositoryLookup,
   isMultiRootProject,
   resolveNewThreadTagIntent,
+  resolveProjectRepositoryKeys,
 } from "@t3tools/client-runtime/state/repository-scope-picker";
-import { resolveActiveCanonicalTagIds } from "@t3tools/client-runtime/state/tags";
+import {
+  getTagsForRepositoryKeys,
+  partitionFilterTags,
+  resolveActiveCanonicalTagFilter,
+} from "@t3tools/client-runtime/state/tags";
 import {
   AuthOrchestrationOperateScope,
   CommandId,
   ProjectId,
-  resolveRepositoryKey,
+  type TagEntity,
   TagId,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import {
   isAtomCommandInterrupted,
@@ -41,7 +53,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, ScrollView as RNScrollView, View } from "react-native";
+import { tagDotClassName } from "../tags/tagColors";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cn } from "../../lib/cn";
 import { runtimeConnectionErrorText } from "../connection/environmentStatusText";
@@ -85,11 +98,14 @@ import {
   type WorkspaceProjectSelection,
 } from "./NewTaskMultipleProjectsPicker";
 
+const decodeTagIdOption = Schema.decodeOption(TagId);
+
 type NewTaskRouteParams = {
   readonly incomingShareId?: string | string[];
   /** An existing draft whose project is gone; the chosen project takes it over. */
   readonly draftId?: string | string[];
   readonly initialTagFilter?: string | string[];
+  readonly expandTags?: boolean | string | string[];
   readonly prompt?: string | string[];
   readonly repo?: string | string[];
   readonly pr?: string | string[];
@@ -215,16 +231,36 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const tagRegistry = useMergedTagRegistry();
   const [searchText, setSearchText] = useState("");
   const [choosingMultiple, setChoosingMultiple] = useState(false);
-  const [showAllRepositories, setShowAllRepositories] = useState(false);
+  const rawExpandTags = Array.isArray(route.params?.expandTags)
+    ? route.params.expandTags[0]
+    : route.params?.expandTags;
+  const initialExpandTags =
+    rawExpandTags === true || rawExpandTags === "true" || rawExpandTags === "1";
+  const [filterTagsExpanded, setFilterTagsExpanded] = useState(initialExpandTags);
+  const [lastInitialExpandTags, setLastInitialExpandTags] = useState(initialExpandTags);
+  if (initialExpandTags !== lastInitialExpandTags) {
+    setLastInitialExpandTags(initialExpandTags);
+    setFilterTagsExpanded(initialExpandTags);
+  }
   const rawInitialTagFilter = Array.isArray(route.params?.initialTagFilter)
     ? route.params.initialTagFilter[0]
     : route.params?.initialTagFilter;
   const initialTagFilter =
-    rawInitialTagFilter && rawInitialTagFilter.trim().length > 0
-      ? TagId.make(rawInitialTagFilter.trim())
+    typeof rawInitialTagFilter === "string" && rawInitialTagFilter.trim().length > 0
+      ? Option.getOrNull(decodeTagIdOption(rawInitialTagFilter.trim()))
       : null;
-  const initialTag =
-    initialTagFilter !== null ? (tagRegistry.activeTagsById.get(initialTagFilter) ?? null) : null;
+  const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(initialTagFilter);
+  const [lastInitialTagFilter, setLastInitialTagFilter] = useState<TagId | null>(initialTagFilter);
+  if (initialTagFilter !== lastInitialTagFilter) {
+    setLastInitialTagFilter(initialTagFilter);
+    setActiveTagFilter(initialTagFilter);
+  }
+  const resolvedInitialTagFilter = resolveActiveCanonicalTagFilter(initialTagFilter, tagRegistry);
+  const effectiveTagFilter = resolveActiveCanonicalTagFilter(activeTagFilter, tagRegistry);
+  const activeTag =
+    effectiveTagFilter !== null
+      ? (tagRegistry.activeTagsById.get(effectiveTagFilter) ?? null)
+      : null;
   const flow = useNewTaskFlow();
   const { projectScopes, selectedEnvironmentId, setProject } = flow;
   const { state: catalogState } = useWorkspaceState();
@@ -278,61 +314,6 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const screenTitle = incomingShare ? gt`Start a task` : gt`Choose project`;
   const projectEmptyState = deriveProjectEmptyState(catalogState, m);
   const serverConfigs = useServerConfigs();
-  const rawListScopes = pickableProjectGroups(projectScopes).filter((scope) => {
-    if (
-      scope.projects.every((project) =>
-        isScratchProject(project, serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot),
-      )
-    ) {
-      return false;
-    }
-    if (isMultiRootProject(scope.representative)) {
-      return false;
-    }
-    if (initialTagFilter !== null && !showAllRepositories) {
-      const repoKey = resolveRepositoryKey({
-        repositoryIdentity: scope.representative.repositoryIdentity,
-        environmentId: scope.representative.environmentId,
-        workspaceRoot: scope.representative.workspaceRoot,
-      });
-      const tagIds = resolveActiveCanonicalTagIds(
-        tagRegistry.tagIdsByRepositoryKey.get(repoKey) ?? [],
-        tagRegistry,
-      );
-      if (!tagIds.includes(initialTagFilter)) {
-        return false;
-      }
-    }
-    return true;
-  });
-  const listScopes =
-    lockedEnvironmentId === null
-      ? rawListScopes
-      : rawListScopes.flatMap((scope) => {
-          const lockedProjects = scope.projects.filter(
-            (project) =>
-              project.environmentId === lockedEnvironmentId &&
-              isPickableProjectMember(project) &&
-              !isScratchProject(
-                project,
-                serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot,
-              ),
-          );
-          if (lockedProjects.length === 0) return [];
-          const representative = lockedProjects.includes(scope.representative)
-            ? scope.representative
-            : lockedProjects[0]!;
-          return [{ ...scope, projects: lockedProjects, representative }];
-        });
-  const visibleScopes = filterProjectScopes(listScopes, searchText);
-  const resumedDestinationKeyRef = useRef<string | null>(null);
-  const reservedDestinationProject = incomingShare?.destination
-    ? (projects.find(
-        (project) =>
-          project.environmentId === incomingShare.destination?.environmentId &&
-          project.id === incomingShare.destination?.projectId,
-      ) ?? null)
-    : null;
   const { connectedEnvironments } = useRemoteConnectionStatus();
   const availableEnvironments =
     lockedEnvironmentId === null
@@ -349,6 +330,96 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     availableEnvironments,
     AuthOrchestrationOperateScope,
   );
+  const hasReadyProvider = ({ environmentId, id }: EnvironmentProject): boolean | null => {
+    const config = serverConfigs.get(environmentId);
+    return projectHasReadyProvider(
+      connectedEnvironmentIds.has(environmentId) && permittedEnvironments.has(environmentId),
+      config?.providers ? config : undefined,
+      id,
+    );
+  };
+  const projectRepositoryLookup = buildProjectRepositoryLookup(projects);
+  const selectionTargetByScopeKey = new Map<string, EnvironmentProject>();
+  const scopeTagsByKey = new Map<string, readonly TagEntity[]>();
+  const unfilteredListScopes = pickableProjectGroups(projectScopes).flatMap((scope) => {
+    const eligibleProjects = scope.projects.filter(
+      (project) =>
+        isPickableProjectMember(project) &&
+        !isScratchProject(
+          project,
+          serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot,
+        ) &&
+        (lockedEnvironmentId === null || project.environmentId === lockedEnvironmentId),
+    );
+    if (eligibleProjects.length === 0) return [];
+    const representative = eligibleProjects.includes(scope.representative)
+      ? scope.representative
+      : eligibleProjects[0]!;
+    if (isMultiRootProject(representative)) return [];
+    const normalizedScope = { ...scope, projects: eligibleProjects, representative };
+    const baseSelectionTarget = getProjectScopeSelectionTarget(
+      normalizedScope,
+      lockedEnvironmentId ?? selectedEnvironmentId,
+      connectedEnvironmentIds,
+    );
+    const selectionTarget =
+      lockedEnvironmentId !== null
+        ? baseSelectionTarget
+        : selectProjectWithProvider(
+            baseSelectionTarget,
+            normalizedScope.projects,
+            hasReadyProvider,
+          );
+    selectionTargetByScopeKey.set(scope.key, selectionTarget);
+    const repoKeys = resolveProjectRepositoryKeys(selectionTarget, projectRepositoryLookup);
+    scopeTagsByKey.set(scope.key, getTagsForRepositoryKeys(tagRegistry, repoKeys));
+    return [normalizedScope];
+  });
+  const tagUsageCountById = new Map<TagId, number>();
+  for (const tags of scopeTagsByKey.values()) {
+    for (const tag of tags) {
+      tagUsageCountById.set(tag.id, (tagUsageCountById.get(tag.id) ?? 0) + 1);
+    }
+  }
+  const partitionedFilterTags = partitionFilterTags({
+    tags: tagRegistry.tags,
+    usageCountByTagId: tagUsageCountById,
+    activeTagId: effectiveTagFilter,
+    maxVisible: 3,
+  });
+  const listScopes =
+    effectiveTagFilter === null
+      ? unfilteredListScopes
+      : unfilteredListScopes.filter((scope) =>
+          (scopeTagsByKey.get(scope.key) ?? []).some((tag) => tag.id === effectiveTagFilter),
+        );
+  const trimmedSearch = searchText.trim().toLowerCase();
+  const tagSearchQuery = trimmedSearch.startsWith("#") ? trimmedSearch.slice(1) : trimmedSearch;
+  const visibleScopes =
+    trimmedSearch.length === 0
+      ? listScopes
+      : (() => {
+          const baseMatches = new Set(
+            filterProjectScopes(listScopes, searchText).map((scope) => scope.key),
+          );
+          return listScopes.filter((scope) => {
+            if (baseMatches.has(scope.key)) return true;
+            const scopeTags = scopeTagsByKey.get(scope.key) ?? [];
+            return scopeTags.some(
+              (tag) =>
+                `#${tag.name}`.toLowerCase().includes(trimmedSearch) ||
+                (tagSearchQuery.length > 0 && tag.name.toLowerCase().includes(tagSearchQuery)),
+            );
+          });
+        })();
+  const resumedDestinationKeyRef = useRef<string | null>(null);
+  const reservedDestinationProject = incomingShare?.destination
+    ? (projects.find(
+        (project) =>
+          project.environmentId === incomingShare.destination?.environmentId &&
+          project.id === incomingShare.destination?.projectId,
+      ) ?? null)
+    : null;
   const allowedToChooseMultiple =
     Platform.OS === "android" && !routeShareId && routeDraftId === undefined;
   const combinableProjects = allowedToChooseMultiple
@@ -377,6 +448,10 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
         })
       : null;
   const canStartScratch = scratchOption?.ready === true;
+  const scratchTargetSupportsTags =
+    scratchOption !== null &&
+    serverConfigs.get(scratchOption.environmentId)?.environment.capabilities.repositoryTags ===
+      true;
   const pendingScratchRef = useRef<AbortController | null>(null);
   const cancelPendingScratch = useCallback(() => {
     pendingScratchRef.current?.abort();
@@ -402,8 +477,10 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
       }
       if (signal?.aborted) return;
     }
+    const projectSupportsTags =
+      serverConfigs.get(project.environmentId)?.environment.capabilities.repositoryTags === true;
     const { initialScratchTagIds } = resolveNewThreadTagIntent({
-      initialTagFilter,
+      initialTagFilter: projectSupportsTags ? effectiveTagFilter : null,
       selectedRepoCount: options?.isScratch ? 0 : 1,
     });
     const root = navigation.getState()?.routeNames.includes("NewTaskProject")
@@ -412,11 +489,25 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     const rootState = root?.getState();
     const threadRoute = rootState?.routes[rootState.index - 1];
     if (routeDraftId === undefined && isDraftThreadRoute(threadRoute)) {
-      setProject(project);
+      if (options?.isScratch) {
+        if (initialScratchTagIds !== null && initialScratchTagIds.length > 0) {
+          setProject(project, { initialScratchTagIds });
+        } else if (flow.isScratchDraft && projectSupportsTags) {
+          setProject(project, { keepScratchTags: true });
+        } else {
+          setProject(project);
+        }
+      } else {
+        setProject(project);
+      }
       root?.goBack();
       return;
     }
     // Restamp only on choice, so backing out leaves the draft as it was.
+    const preserveSavedScratchTags =
+      options?.isScratch === true &&
+      projectSupportsTags &&
+      !(initialScratchTagIds !== null && initialScratchTagIds.length > 0);
     const retargeted =
       routeDraftId === undefined
         ? false
@@ -424,6 +515,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
             routeDraftId,
             { environmentId: project.environmentId, projectId: project.id },
             signal,
+            preserveSavedScratchTags ? { keepScratchTags: true } : undefined,
           ).then(
             (found) => found,
             () => null,
@@ -589,6 +681,10 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     );
   }
 
+  const showScratchRow =
+    scratchOption !== null && (unfilteredListScopes.length > 0 || effectiveTagFilter !== null);
+  const showEmptyCatalogScratchButton = canStartScratch && !showScratchRow;
+
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <NewTaskHeader
@@ -623,23 +719,111 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               </Text>
             </View>
           ) : null}
-          {initialTagFilter !== null ? (
+          {tagRegistry.tags.length > 0 || effectiveTagFilter !== null ? (
+            <RNScrollView
+              horizontal
+              keyboardShouldPersistTaps="handled"
+              className="grow-0 shrink-0"
+              showsHorizontalScrollIndicator={false}
+              contentContainerClassName="flex-row gap-1.5"
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: effectiveTagFilter === null }}
+                onPress={() => {
+                  setActiveTagFilter(null);
+                  setFilterTagsExpanded(false);
+                }}
+                className={cn(
+                  "rounded-full border px-3 py-1.5",
+                  effectiveTagFilter === null
+                    ? "border-primary bg-primary"
+                    : "border-border bg-grouped-card",
+                )}
+              >
+                <Text
+                  className={cn(
+                    "text-xs font-t3-medium",
+                    effectiveTagFilter === null ? "text-primary-foreground" : "text-foreground",
+                  )}
+                >
+                  {gt`All`}
+                </Text>
+              </Pressable>
+              {(filterTagsExpanded && partitionedFilterTags.overflow.length > 0
+                ? [...partitionedFilterTags.visible, ...partitionedFilterTags.overflow]
+                : partitionedFilterTags.visible
+              ).map((tag) => {
+                const selected = effectiveTagFilter === tag.id;
+                return (
+                  <Pressable
+                    key={tag.id}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => {
+                      setActiveTagFilter(selected ? null : tag.id);
+                      setFilterTagsExpanded(false);
+                    }}
+                    className={cn(
+                      "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
+                      selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
+                    )}
+                  >
+                    <View
+                      className={cn(
+                        "size-2 rounded-full",
+                        selected ? "bg-primary-foreground" : tagDotClassName(tag.color),
+                      )}
+                    />
+                    <Text
+                      className={cn(
+                        "text-xs font-t3-medium",
+                        selected ? "text-primary-foreground" : "text-foreground",
+                      )}
+                    >
+                      #{tag.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              {partitionedFilterTags.overflow.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={filterTagsExpanded ? gt`Show less` : gt`More tags`}
+                  accessibilityState={{ expanded: filterTagsExpanded }}
+                  onPress={() => setFilterTagsExpanded((expanded) => !expanded)}
+                  className="rounded-full border border-border bg-grouped-card px-3 py-1.5"
+                >
+                  <Text className="text-xs font-t3-medium text-foreground-muted">
+                    {filterTagsExpanded
+                      ? gt`Show less`
+                      : `+${partitionedFilterTags.overflow.length}`}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </RNScrollView>
+          ) : null}
+          {resolvedInitialTagFilter !== null ? (
             <View className="flex-row items-center justify-between gap-2 rounded-xl bg-grouped-card px-4 py-2.5">
               <Text className="min-w-0 flex-1 text-xs text-foreground-muted" numberOfLines={1}>
-                {showAllRepositories
+                {effectiveTagFilter === null
                   ? gt`Showing all single repositories`
-                  : gt`Filtered by #${{ tag: initialTag?.name ?? initialTagFilter }}`}
+                  : activeTag !== null
+                    ? gt`Filtered by #${{ tag: activeTag.name }}`
+                    : gt`Filtered by tag`}
               </Text>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={
-                  showAllRepositories ? gt`Show tagged only` : gt`Show all repositories`
+                  effectiveTagFilter === null ? gt`Show tagged only` : gt`Show all repositories`
                 }
-                onPress={() => setShowAllRepositories((current) => !current)}
+                onPress={() =>
+                  setActiveTagFilter(effectiveTagFilter === null ? resolvedInitialTagFilter : null)
+                }
                 className="rounded-lg border border-border px-2.5 py-1"
               >
                 <Text className="text-xs font-t3-medium text-foreground">
-                  {showAllRepositories ? gt`Show tagged only` : gt`Show all repositories`}
+                  {effectiveTagFilter === null ? gt`Show tagged only` : gt`Show all repositories`}
                 </Text>
               </Pressable>
             </View>
@@ -657,13 +841,17 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               }}
             />
           ) : null}
-          {scratchOption !== null && listScopes.length > 0 ? (
+          {showScratchRow ? (
             Platform.OS === "android" ? (
               <View collapsable={false} className="overflow-hidden rounded-[28px] bg-grouped-card">
                 <NavigationRow
                   className="bg-grouped-card"
                   title={t("No project")}
-                  subtitle={t("Start a task without a project")}
+                  subtitle={
+                    activeTag && scratchTargetSupportsTags
+                      ? gt`Start in #${{ name: activeTag.name }} (No repo)`
+                      : t("Start a task without a project")
+                  }
                   disabled={!canStartScratch}
                   onPress={() => void startScratch()}
                   leading={
@@ -699,7 +887,9 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                   <View className="min-w-0 flex-1">
                     <Text className="text-base font-t3-bold leading-snug">{t("No project")}</Text>
                     <Text className="text-xs leading-snug text-foreground-muted" numberOfLines={1}>
-                      {t("Start a task without a project")}
+                      {activeTag && scratchTargetSupportsTags
+                        ? gt`Start in #${{ name: activeTag.name }} (No repo)`
+                        : t("Start a task without a project")}
                     </Text>
                   </View>
                   <SymbolView
@@ -712,7 +902,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               </View>
             )
           ) : null}
-          {listScopes.length === 0 ? (
+          {unfilteredListScopes.length === 0 ? (
             <View
               collapsable={false}
               className={cn(
@@ -744,7 +934,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       }
                     />
                   </View>
-                  {canStartScratch ? (
+                  {showEmptyCatalogScratchButton ? (
                     <View>
                       <Button
                         label={gt`Start without a project`}
@@ -771,7 +961,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                       onPress={() => navigation.dispatch(StackActions.push("AddProject"))}
                     />
                   </View>
-                  {canStartScratch ? (
+                  {showEmptyCatalogScratchButton ? (
                     <View>
                       <Button
                         label={gt`Start without a project`}
@@ -786,11 +976,23 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
           ) : visibleScopes.length === 0 ? (
             <View className="items-center gap-2 px-6 py-8">
               <Text className="text-center text-lg font-t3-bold text-foreground">
-                {t("No matching projects")}
+                {activeTag !== null && trimmedSearch.length === 0
+                  ? gt`No repositories in #${{ name: activeTag.name }}.`
+                  : t("No matching projects")}
               </Text>
-              <Text className="text-center text-sm leading-normal text-foreground-muted">
-                {t("Try a different project name or workspace path.")}
-              </Text>
+              {effectiveTagFilter !== null && trimmedSearch.length === 0 ? (
+                <View className="mt-1">
+                  <Button
+                    label={gt`Show all repositories`}
+                    tone="secondary"
+                    onPress={() => setActiveTagFilter(null)}
+                  />
+                </View>
+              ) : (
+                <Text className="text-center text-sm leading-normal text-foreground-muted">
+                  {t("Try a different project name or workspace path.")}
+                </Text>
+              )}
             </View>
           ) : (
             <View
@@ -803,27 +1005,31 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
             >
               {visibleScopes.map((scope, scopeIndex) => {
                 const hasMultipleProjects = scope.projects.length > 1;
-                const selectionTarget = getProjectScopeSelectionTarget(
-                  scope,
-                  lockedEnvironmentId ?? selectedEnvironmentId,
-                  connectedEnvironmentIds,
-                );
+                const scopeTags = scopeTagsByKey.get(scope.key) ?? [];
+                const selectionTarget =
+                  selectionTargetByScopeKey.get(scope.key) ??
+                  getProjectScopeSelectionTarget(
+                    scope,
+                    lockedEnvironmentId ?? selectedEnvironmentId,
+                    connectedEnvironmentIds,
+                  );
+                const baseSubtitle = hasMultipleProjects
+                  ? gt`${plural(
+                      { count: scope.projects.length },
+                      {
+                        other: part`${{ count: scope.projects.length }} workspaces`,
+                      },
+                    )}`
+                  : selectionTarget.workspaceRoot;
+                const tagSuffix =
+                  scopeTags.length > 0 ? scopeTags.map((tag) => `#${tag.name}`).join(" ") : null;
                 if (Platform.OS === "android") {
                   return (
                     <NavigationRow
                       className="bg-grouped-card"
                       key={scope.key}
                       title={formatProjectDisplayName(scope.title, capitalizeProjectNames)}
-                      subtitle={
-                        hasMultipleProjects
-                          ? gt`${plural(
-                              { count: scope.projects.length },
-                              {
-                                other: part`${{ count: scope.projects.length }} workspaces`,
-                              },
-                            )}`
-                          : selectionTarget.workspaceRoot
-                      }
+                      subtitle={tagSuffix ? `${tagSuffix} · ${baseSubtitle}` : baseSubtitle}
                       subtitleNumberOfLines={1}
                       subtitleEllipsizeMode="middle"
                       disabled={reservedDestinationProject !== null}
@@ -886,15 +1092,31 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                           ellipsizeMode="middle"
                           numberOfLines={1}
                         >
-                          {hasMultipleProjects
-                            ? gt`${plural(
-                                { count: scope.projects.length },
-                                {
-                                  other: part`${{ count: scope.projects.length }} workspaces`,
-                                },
-                              )}`
-                            : selectionTarget.workspaceRoot}
+                          {baseSubtitle}
                         </Text>
+                        {scopeTags.length > 0 ? (
+                          <View className="mt-1 flex-row flex-wrap gap-1">
+                            {scopeTags.map((tag) => (
+                              <View
+                                key={tag.id}
+                                className="max-w-full flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5"
+                              >
+                                <View
+                                  className={cn(
+                                    "size-1.5 shrink-0 rounded-full",
+                                    tagDotClassName(tag.color),
+                                  )}
+                                />
+                                <Text
+                                  className="shrink text-[11px] text-foreground-muted"
+                                  numberOfLines={1}
+                                >
+                                  #{tag.name}
+                                </Text>
+                              </View>
+                            ))}
+                          </View>
+                        ) : null}
                       </View>
                       <SymbolView
                         name="chevron.right"

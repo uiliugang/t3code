@@ -1,10 +1,26 @@
-import { EnvironmentId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  buildProjectRepositoryLookup,
+  resolveProjectRepositoryKeys,
+} from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  deriveMergedTagRegistry,
+  getTagsForRepositoryKeys,
+} from "@t3tools/client-runtime/state/tags";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  ProviderInstanceId,
+  TagId,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import {
   buildSidebarProjectPickerEntries,
   buildSidebarProjectSnapshots,
   filterSidebarProjectScopeKeysByEnvironment,
+  resolveDraftPickerCheckout,
   resolveSidebarProjectScope,
+  selectCombinableGroupMember,
 } from "./sidebarProjectGrouping";
 import type { Project } from "./types";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
@@ -278,5 +294,205 @@ describe("environment grouping", () => {
       preferredProjectRef: { environmentId: current.environmentId, projectId: current.id },
     });
     expect(entries.map((entry) => entry.group.displayName)).toEqual(["current", "pinned", "other"]);
+  });
+
+  it("resolves draft picker checkouts honoring active rows, sidebar exclusions, provider fallback, and root selection for combining", () => {
+    const localRepoIdentity = { ...repositoryIdentity, rootPath: "/work/repo" };
+    const remoteRepoIdentity = { ...repositoryIdentity, rootPath: "/remote/repo" };
+    const localNested = makeProject({
+      id: ProjectId.make("local-nested"),
+      environmentId: primaryEnvironmentId,
+      workspaceRoot: "/work/repo/frontend",
+      repositoryIdentity: localRepoIdentity,
+      trackedFolders: [{ name: "local-docs", path: "/local/docs" }],
+    });
+    const localRoot = makeProject({
+      id: ProjectId.make("local-root"),
+      environmentId: primaryEnvironmentId,
+      workspaceRoot: "/work/repo",
+      repositoryIdentity: localRepoIdentity,
+      trackedFolders: [{ name: "local-docs", path: "/local/docs" }],
+    });
+    const remoteRoot = makeProject({
+      id: ProjectId.make("remote-root"),
+      environmentId: remoteEnvironmentId,
+      workspaceRoot: "/remote/repo",
+      repositoryIdentity: remoteRepoIdentity,
+      trackedFolders: [{ name: "remote-docs", path: "/remote/docs" }],
+    });
+    const allProjects = [localNested, localRoot, remoteRoot];
+    const groups = buildSidebarProjectSnapshots({
+      projects: allProjects,
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: () => null,
+    });
+    const [entry] = buildSidebarProjectPickerEntries({
+      groups: pickableProjectGroups(groups),
+      preferredProjectRef: { environmentId: primaryEnvironmentId, projectId: localRoot.id },
+    });
+    expect(entry).toBeDefined();
+
+    const now = IsoDateTime.make("2026-12-25T00:00:00.000Z");
+    const tagLocalDocs = TagId.make("tag-local-docs");
+    const tagRemoteDocs = TagId.make("tag-remote-docs");
+    const tagRegistry = deriveMergedTagRegistry([
+      {
+        tags: [
+          {
+            id: tagLocalDocs,
+            name: "LocalDocs",
+            normalizedName: "localdocs",
+            color: "blue",
+            sortOrder: 0,
+            pinnedAt: null,
+            createdAt: now,
+            updatedAt: now,
+            updatedByEnvironmentId: primaryEnvironmentId,
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+          {
+            id: tagRemoteDocs,
+            name: "RemoteDocs",
+            normalizedName: "remotedocs",
+            color: "amber",
+            sortOrder: 1,
+            pinnedAt: null,
+            createdAt: now,
+            updatedAt: now,
+            updatedByEnvironmentId: remoteEnvironmentId,
+            deletedAt: null,
+            mergedIntoTagId: null,
+          },
+        ],
+        repositoryTags: [
+          {
+            repositoryKey: `folder:${primaryEnvironmentId}:/local/docs`,
+            tagId: tagLocalDocs,
+            updatedAt: now,
+            updatedByEnvironmentId: primaryEnvironmentId,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: `folder:${remoteEnvironmentId}:/remote/docs`,
+            tagId: tagRemoteDocs,
+            updatedAt: now,
+            updatedByEnvironmentId: remoteEnvironmentId,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+    const lookup = buildProjectRepositoryLookup(allProjects);
+    const hasReadyProvider = (project: { readonly environmentId: EnvironmentId }) =>
+      project.environmentId === remoteEnvironmentId;
+
+    // 1. Inactive row falls back to the provider-ready remote copy when not excluded.
+    const fallbackCheckout = resolveDraftPickerCheckout({
+      entry: entry!,
+      lockToTarget: false,
+      activeSidebarEnvironmentId: null,
+      excludedSidebarEnvironmentIds: new Set(),
+      hasReadyProvider,
+    });
+    expect(fallbackCheckout.id).toBe(remoteRoot.id);
+    expect(
+      getTagsForRepositoryKeys(
+        tagRegistry,
+        resolveProjectRepositoryKeys(fallbackCheckout, lookup),
+      ).map((tag) => tag.name),
+    ).toEqual(["RemoteDocs"]);
+
+    // 2. Excluding the remote machine prevents fallback and keeps the local checkout + tags.
+    const excludedCheckout = resolveDraftPickerCheckout({
+      entry: entry!,
+      lockToTarget: false,
+      activeSidebarEnvironmentId: null,
+      excludedSidebarEnvironmentIds: new Set([remoteEnvironmentId]),
+      hasReadyProvider,
+    });
+    expect(excludedCheckout.id).toBe(localRoot.id);
+    expect(
+      getTagsForRepositoryKeys(
+        tagRegistry,
+        resolveProjectRepositoryKeys(excludedCheckout, lookup),
+      ).map((tag) => tag.name),
+    ).toEqual(["LocalDocs"]);
+
+    // 3. Active non-ad-hoc row (lockToTarget: true) keeps the active local checkout even when
+    // the remote machine has a ready provider.
+    const activeRowCheckout = resolveDraftPickerCheckout({
+      entry: entry!,
+      lockToTarget: true,
+      activeSidebarEnvironmentId: null,
+      excludedSidebarEnvironmentIds: new Set(),
+      hasReadyProvider,
+    });
+    expect(activeRowCheckout.id).toBe(localRoot.id);
+
+    // 4. Rebuilding picker entries with selectionEnvironmentId prefers the repository root
+    // (/work/repo) over the preceding nested folder (/work/repo/frontend) for unselected groups.
+    const [remotePreferredEntry] = buildSidebarProjectPickerEntries({
+      groups: pickableProjectGroups(groups),
+      preferredProjectRef: { environmentId: remoteEnvironmentId, projectId: remoteRoot.id },
+      selectionEnvironmentId: primaryEnvironmentId,
+    });
+    expect(remotePreferredEntry?.targetProject.id).toBe(localRoot.id);
+    const rebuiltUnselectedCheckout = resolveDraftPickerCheckout({
+      entry: remotePreferredEntry!,
+      lockToTarget: true,
+      activeSidebarEnvironmentId: null,
+      excludedSidebarEnvironmentIds: new Set(),
+      hasReadyProvider,
+    });
+    expect(rebuiltUnselectedCheckout.id).toBe(localRoot.id);
+    const combinedMember = selectCombinableGroupMember({
+      resolvedCheckout: rebuiltUnselectedCheckout,
+      selectedEnvironmentId: primaryEnvironmentId,
+      multiRepoEnvironmentIds: new Set([primaryEnvironmentId]),
+    });
+    expect(combinedMember?.id).toBe(localRoot.id);
+
+    // 5. Existing local draft disables combination when another row's displayed checkout fell
+    // back to a different (remote) machine so checking it cannot silently pick the local copy.
+    expect(
+      selectCombinableGroupMember({
+        resolvedCheckout: fallbackCheckout,
+        selectedEnvironmentId: primaryEnvironmentId,
+        multiRepoEnvironmentIds: new Set([primaryEnvironmentId, remoteEnvironmentId]),
+      }),
+    ).toBeUndefined();
+
+    // 6. Before the first selection (selectedEnvironmentId === null), selecting a nested checkout
+    // whose machine has a ready provider preserves that exact checked member after rebuild, while
+    // keeping root preference for unselected groups.
+    const [remoteOnlyPreferred] = buildSidebarProjectPickerEntries({
+      groups: pickableProjectGroups(groups),
+      preferredProjectRef: { environmentId: remoteEnvironmentId, projectId: remoteRoot.id },
+    });
+    const nestedOnlyReadyCheckout = resolveDraftPickerCheckout({
+      entry: remoteOnlyPreferred!,
+      lockToTarget: false,
+      activeSidebarEnvironmentId: null,
+      excludedSidebarEnvironmentIds: new Set(),
+      hasReadyProvider: (project) => project.id === localNested.id,
+    });
+    expect(nestedOnlyReadyCheckout.id).toBe(localNested.id);
+    const firstCheckboxMember = selectCombinableGroupMember({
+      resolvedCheckout: nestedOnlyReadyCheckout,
+      selectedEnvironmentId: null,
+      multiRepoEnvironmentIds: new Set([primaryEnvironmentId]),
+    });
+    expect(firstCheckboxMember?.id).toBe(localNested.id);
+    const rebuiltCheckedCheckout = resolveDraftPickerCheckout({
+      entry: remotePreferredEntry!,
+      selectedMember: firstCheckboxMember,
+      lockToTarget: true,
+      activeSidebarEnvironmentId: null,
+      excludedSidebarEnvironmentIds: new Set(),
+      hasReadyProvider: (project) => project.id === localNested.id,
+    });
+    expect(rebuiltCheckedCheckout.id).toBe(localNested.id);
   });
 });

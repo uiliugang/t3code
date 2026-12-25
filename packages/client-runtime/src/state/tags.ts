@@ -163,6 +163,32 @@ export function getTagsForRepositoryKey(
   return tags;
 }
 
+export function getTagsForRepositoryKeys(
+  registry: Pick<MergedTagRegistry, "activeTagsById" | "tagIdsByRepositoryKey">,
+  repositoryKeys: ReadonlyArray<string>,
+): TagEntity[] {
+  if (repositoryKeys.length === 0) return [];
+  if (repositoryKeys.length === 1) {
+    return getTagsForRepositoryKey(registry, repositoryKeys[0]!);
+  }
+  const seen = new Set<TagId>();
+  const tags: Array<TagEntity> = [];
+  for (const key of repositoryKeys) {
+    const ids = registry.tagIdsByRepositoryKey.get(key);
+    if (ids === undefined) continue;
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      const tag = registry.activeTagsById.get(id);
+      if (tag !== undefined) {
+        seen.add(id);
+        tags.push(tag);
+      }
+    }
+  }
+  if (tags.length > 1) tags.sort(compareTags);
+  return tags;
+}
+
 export function resolveActiveCanonicalTagIds(
   tagIds: ReadonlyArray<TagId>,
   registry: Pick<MergedTagRegistry, "tagsById" | "activeTagsById">,
@@ -170,6 +196,77 @@ export function resolveActiveCanonicalTagIds(
   return resolveCanonicalTagIds(tagIds, registry.tagsById).filter((id) =>
     registry.activeTagsById.has(id),
   );
+}
+
+/**
+ * Resolves a single tag filter ID through `mergedIntoTagId` redirects while dropping confirmed
+ * deletions and preserving unknown IDs when tag registries are still loading or partially loaded.
+ */
+export function resolveActiveCanonicalTagFilter(
+  tagId: TagId | null,
+  registry: Pick<MergedTagRegistry, "tagsById">,
+): TagId | null {
+  if (tagId === null) return null;
+  return resolveCanonicalTagId(tagId, registry.tagsById);
+}
+
+export interface PartitionFilterTagsInput {
+  readonly tags: ReadonlyArray<TagEntity>;
+  readonly usageCountByTagId?: ReadonlyMap<TagId, number>;
+  readonly activeTagId?: TagId | null;
+  readonly maxVisible?: number;
+}
+
+export interface PartitionedFilterTags {
+  readonly visible: ReadonlyArray<TagEntity>;
+  readonly overflow: ReadonlyArray<TagEntity>;
+}
+
+/**
+ * Splits filter tags into a compact row of common tags (pinned first, then most used across
+ * current repositories, then tag order) plus collapsible overflow tags. If `activeTagId` falls in
+ * overflow, it is promoted into the visible row so the active filter stays immediately visible.
+ */
+export function partitionFilterTags(input: PartitionFilterTagsInput): PartitionedFilterTags {
+  const maxVisible = Math.max(0, input.maxVisible ?? 3);
+  if (input.tags.length === 0) {
+    return { visible: [], overflow: [] };
+  }
+  const usage = input.usageCountByTagId;
+  const ranked = input.tags
+    .map((tag, index) => ({
+      tag,
+      index,
+      pinned: tag.pinnedAt !== null ? 1 : 0,
+      count: usage?.get(tag.id) ?? 0,
+    }))
+    .sort((left, right) => {
+      if (left.pinned !== right.pinned) return right.pinned - left.pinned;
+      if (left.count !== right.count) return right.count - left.count;
+      return left.index - right.index;
+    })
+    .map((entry) => entry.tag);
+
+  if (ranked.length <= maxVisible) {
+    return { visible: ranked, overflow: [] };
+  }
+
+  const visible = ranked.slice(0, maxVisible);
+  const overflow = ranked.slice(maxVisible);
+  if (input.activeTagId != null && maxVisible > 0) {
+    const activeOverflowIndex = overflow.findIndex((tag) => tag.id === input.activeTagId);
+    if (activeOverflowIndex >= 0) {
+      const [activeTag] = overflow.splice(activeOverflowIndex, 1);
+      const displaced = visible.pop();
+      if (activeTag !== undefined) {
+        visible.push(activeTag);
+      }
+      if (displaced !== undefined) {
+        overflow.unshift(displaced);
+      }
+    }
+  }
+  return { visible, overflow };
 }
 
 /**
@@ -233,6 +330,12 @@ export interface SetScratchThreadTagsInput {
   readonly tagIds: ReadonlyArray<TagId>;
   readonly source?: ScratchThreadTagSource;
   readonly commandId?: CommandId;
+  /**
+   * When true (initial draft delivery), drops unresolvable/stale destination tags and retries on
+   * server `InvalidScratchTagId` rejections so valid tags still land. Explicit edits keep this
+   * false so failed creation or missing destination tags surface an error.
+   */
+  readonly allowPartial?: boolean;
 }
 
 export interface TagFanoutResult<A> {
@@ -299,6 +402,38 @@ function isTagNotFoundError(error: unknown): boolean {
   };
   if (record._tag === "TagError" && record.reason === "not_found") return true;
   return typeof record.message === "string" && /was not found|does not exist/i.test(record.message);
+}
+
+function findRejectedScratchTagId(
+  error: unknown,
+  candidateTagIds: ReadonlyArray<TagId>,
+  depth = 0,
+): TagId | null {
+  if (depth > 3 || error === null || error === undefined) return null;
+  const matchInText = (text: string): TagId | null => {
+    for (const id of candidateTagIds) {
+      if (text.includes(`InvalidScratchTagId: Tag '${id}' does not exist or has been deleted.`)) {
+        return id;
+      }
+    }
+    return null;
+  };
+  if (typeof error === "string") {
+    return matchInText(error);
+  }
+  if (typeof error !== "object") return null;
+  const record = error as {
+    readonly message?: unknown;
+    readonly detail?: unknown;
+    readonly cause?: unknown;
+  };
+  for (const field of [record.detail, record.message]) {
+    if (typeof field === "string") {
+      const matched = matchInText(field);
+      if (matched !== null) return matched;
+    }
+  }
+  return findRejectedScratchTagId(record.cause, candidateTagIds, depth + 1);
 }
 
 function noConnectedEnvironmentError(): TagError {
@@ -386,21 +521,26 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
    * tag if the host is non-peered and already holds a duplicate under a different ID, or
    * backfilling via `transport.create` when missing.
    */
-  const ensureTagsOnEnvironment = Effect.fn("tags.ensureTagsOnEnvironment")(function* (
+  const ensureTagsOnEnvironmentDetailed = Effect.fn("tags.ensureTagsOnEnvironment")(function* (
     environmentId: EnvironmentId,
     tagIds: ReadonlyArray<TagId>,
-  ): Effect.fn.Return<ReadonlyMap<TagId, TagId>> {
-    const mapping = new Map<TagId, TagId>();
+  ): Effect.fn.Return<{
+    readonly idMap: ReadonlyMap<TagId, TagId>;
+    readonly confirmedIds: ReadonlySet<TagId>;
+  }> {
+    const idMap = new Map<TagId, TagId>();
+    const confirmedIds = new Set<TagId>();
     const uniqueIds = Array.from(new Set(tagIds));
     for (const requestedId of uniqueIds) {
       const tag = resolveMergedTag(requestedId);
       if (tag === undefined || tag.deletedAt !== null) {
-        mapping.set(requestedId, requestedId);
+        idMap.set(requestedId, requestedId);
         continue;
       }
       const localExisting = findLocalActiveAlias(environmentId, tag);
       if (localExisting !== undefined) {
-        mapping.set(requestedId, localExisting.id);
+        idMap.set(requestedId, localExisting.id);
+        confirmedIds.add(localExisting.id);
         continue;
       }
       const created = yield* options.transport
@@ -414,14 +554,28 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
         })
         .pipe(Effect.orElseSucceed(() => undefined));
       if (created !== undefined) {
-        mapping.set(requestedId, created.id);
+        idMap.set(requestedId, created.id);
+        confirmedIds.add(created.id);
       } else {
         const fallbackLocal = findLocalActiveAlias(environmentId, tag);
-        mapping.set(requestedId, fallbackLocal?.id ?? tag.id);
+        if (fallbackLocal !== undefined) {
+          idMap.set(requestedId, fallbackLocal.id);
+          confirmedIds.add(fallbackLocal.id);
+        } else {
+          idMap.set(requestedId, tag.id);
+        }
       }
     }
-    return mapping;
+    return { idMap, confirmedIds };
   });
+
+  const ensureTagsOnEnvironment = (
+    environmentId: EnvironmentId,
+    tagIds: ReadonlyArray<TagId>,
+  ): Effect.Effect<ReadonlyMap<TagId, TagId>> =>
+    ensureTagsOnEnvironmentDetailed(environmentId, tagIds).pipe(
+      Effect.map((result) => result.idMap),
+    );
 
   const invokeWithBackfill = <TPayload, TResult>(
     environmentId: EnvironmentId,
@@ -637,20 +791,99 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
       input: SetScratchThreadTagsInput,
     ) {
       let resolvedTagIds = input.tagIds;
-      if (
-        input.tagIds.length > 0 &&
-        (options.getMergedRegistry !== undefined || options.getMergedTagById !== undefined)
-      ) {
-        const idMap = yield* ensureTagsOnEnvironment(input.environmentId, input.tagIds);
-        resolvedTagIds = Array.from(new Set(input.tagIds.map((id) => idMap.get(id) ?? id)));
+      const source = input.source ?? "manual";
+      const allowPartial = input.allowPartial === true;
+      if (resolvedTagIds.length === 0) {
+        return yield* options.transport.setScratchThreadTags({
+          environmentId: input.environmentId,
+          commandId: input.commandId ?? genCommandId(),
+          threadId: input.threadId,
+          tagIds: [],
+          source,
+        });
       }
-      return yield* options.transport.setScratchThreadTags({
-        environmentId: input.environmentId,
-        commandId: input.commandId ?? genCommandId(),
-        threadId: input.threadId,
-        tagIds: resolvedTagIds,
-        source: input.source ?? "manual",
-      });
+      const mergedRegistry = options.getMergedRegistry?.();
+      if (!allowPartial) {
+        if (mergedRegistry !== undefined || options.getMergedTagById !== undefined) {
+          const idMap = yield* ensureTagsOnEnvironment(input.environmentId, resolvedTagIds);
+          resolvedTagIds = Array.from(new Set(resolvedTagIds.map((id) => idMap.get(id) ?? id)));
+        }
+        return yield* options.transport.setScratchThreadTags({
+          environmentId: input.environmentId,
+          commandId: input.commandId ?? genCommandId(),
+          threadId: input.threadId,
+          tagIds: resolvedTagIds,
+          source,
+        });
+      }
+      if (mergedRegistry !== undefined) {
+        resolvedTagIds = resolveCanonicalTagIds(resolvedTagIds, mergedRegistry.tagsById);
+      }
+      let confirmedIds: ReadonlySet<TagId> | null = null;
+      if (
+        resolvedTagIds.length > 0 &&
+        (mergedRegistry !== undefined || options.getMergedTagById !== undefined)
+      ) {
+        const ensured = yield* ensureTagsOnEnvironmentDetailed(input.environmentId, resolvedTagIds);
+        confirmedIds = ensured.confirmedIds;
+        resolvedTagIds = Array.from(
+          new Set(resolvedTagIds.map((id) => ensured.idMap.get(id) ?? id)),
+        );
+      }
+      const envSnap = options.getEnvironmentSnapshot?.(input.environmentId);
+      if (resolvedTagIds.length > 0 && envSnap !== undefined) {
+        // Resolve against the destination snapshot so unknown/unbackfilled remote tags cannot
+        // cause the destination server to reject the entire manual assignment.
+        const envTagsById = new Map(envSnap.tags.map((tag) => [tag.id, tag]));
+        const destinationIds: Array<TagId> = [];
+        const seen = new Set<TagId>();
+        for (const id of resolvedTagIds) {
+          let candidate: TagId | null = null;
+          if (confirmedIds?.has(id)) {
+            candidate = id;
+          } else {
+            const canonical = resolveCanonicalTagId(id, envTagsById);
+            const target = canonical === null ? undefined : envTagsById.get(canonical);
+            if (target !== undefined && target.deletedAt === null) {
+              candidate = target.id;
+            }
+          }
+          if (candidate !== null && !seen.has(candidate)) {
+            seen.add(candidate);
+            destinationIds.push(candidate);
+          }
+        }
+        resolvedTagIds = destinationIds;
+      }
+      if (resolvedTagIds.length === 0) {
+        return;
+      }
+      const dispatchWithInvalidTagRetry = (
+        tagIds: ReadonlyArray<TagId>,
+        commandId: CommandId,
+      ): Effect.Effect<void, EScratch> =>
+        options.transport
+          .setScratchThreadTags({
+            environmentId: input.environmentId,
+            commandId,
+            threadId: input.threadId,
+            tagIds,
+            source,
+          })
+          .pipe(
+            Effect.catchIf(
+              (error) => findRejectedScratchTagId(error, tagIds) !== null,
+              (error) => {
+                const invalidId = findRejectedScratchTagId(error, tagIds)!;
+                const remaining = tagIds.filter((id) => id !== invalidId);
+                if (remaining.length === 0) {
+                  return Effect.void;
+                }
+                return dispatchWithInvalidTagRetry(remaining, genCommandId());
+              },
+            ),
+          );
+      return yield* dispatchWithInvalidTagRetry(resolvedTagIds, input.commandId ?? genCommandId());
     }),
   };
 }

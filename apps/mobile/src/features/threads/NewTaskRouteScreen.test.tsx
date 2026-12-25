@@ -4,7 +4,11 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { pastedSecretReference } from "@t3tools/client-runtime/secret-request";
-import { EnvironmentId, ProjectId, WorkspaceRootId } from "@t3tools/contracts";
+import { EnvironmentId, IsoDateTime, ProjectId, TagId, WorkspaceRootId } from "@t3tools/contracts";
+import {
+  deriveMergedTagRegistry,
+  type MergedTagRegistry,
+} from "@t3tools/client-runtime/state/tags";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { retargetSavedNewTaskDraft } from "../../state/use-composer-drafts";
 
@@ -44,6 +48,7 @@ const harness = vi.hoisted(() => ({
     | undefined,
   selectedEnvironmentId: undefined as EnvironmentId | undefined,
   draftKey: "new-task:live" as string | null,
+  isScratchDraft: false,
   hasSecuredKeys: false,
   routeDraft: {
     text: "",
@@ -53,9 +58,13 @@ const harness = vi.hoisted(() => ({
       | undefined,
   },
   multiRepositoryWorkspaces: false,
+  repositoryTags: true,
   canOperate: true,
+  serverConfigs: undefined as Map<EnvironmentId, Record<string, unknown>> | undefined,
+  tagRegistry: undefined as MergedTagRegistry | undefined,
   readNewThreadProject: vi.fn((project: EnvironmentProject) => project),
   setProject: vi.fn(),
+  setComposerDraftInitialScratchTagIds: vi.fn(),
   openScratch: vi.fn(),
   createProject: vi.fn(),
   waitForProject: vi.fn(),
@@ -78,6 +87,7 @@ vi.mock("react-native", () => ({
   Platform: { OS: harness.platform },
   Keyboard: { dismiss: vi.fn() },
   View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   Pressable: (props: {
     accessibilityLabel: string;
     accessibilityRole?: string;
@@ -162,13 +172,17 @@ vi.mock("../connection/environmentStatusText", () => ({ runtimeConnectionErrorTe
 vi.mock("../../state/entities", () => ({
   useProjects: () => harness.projects ?? [regular, scratch],
   useServerConfigs: () =>
+    harness.serverConfigs ??
     new Map(
       [environmentId, secondEnvironmentId].map((id) => [
         id,
         {
           scratchWorkspaceRoot: "/scratch",
           environment: {
-            capabilities: { multiRepositoryWorkspaces: harness.multiRepositoryWorkspaces },
+            capabilities: {
+              multiRepositoryWorkspaces: harness.multiRepositoryWorkspaces,
+              repositoryTags: harness.repositoryTags,
+            },
           },
         },
       ]),
@@ -179,16 +193,17 @@ vi.mock("../../state/new-thread-project", () => ({
   readNewThreadProject: (project: EnvironmentProject) => harness.readNewThreadProject(project),
 }));
 vi.mock("../../state/tags", () => ({
-  useMergedTagRegistry: () => ({
-    tags: [],
-    allTags: [],
-    tagsById: new Map(),
-    activeTagsById: new Map(),
-    repositoryTags: [],
-    tagIdsByRepositoryKey: new Map(),
-    repositoryKeysByTagId: new Map(),
-    snapshot: { tags: [], repositoryTags: [] },
-  }),
+  useMergedTagRegistry: () =>
+    harness.tagRegistry ?? {
+      tags: [],
+      allTags: [],
+      tagsById: new Map(),
+      activeTagsById: new Map(),
+      repositoryTags: [],
+      tagIdsByRepositoryKey: new Map(),
+      repositoryKeysByTagId: new Map(),
+      snapshot: { tags: [], repositoryTags: [] },
+    },
   setPendingDraftScratchTagIds: vi.fn(),
 }));
 vi.mock("../../state/session", () => ({
@@ -204,7 +219,10 @@ vi.mock("../../state/use-atom-command", () => ({
     command === "create" ? harness.createProject : harness.openScratch,
 }));
 vi.mock("../../state/use-composer-drafts", () => ({
+  createNewTaskDraft: vi.fn(() => "new-task:created"),
   retargetSavedNewTaskDraft: vi.fn(),
+  setComposerDraftInitialScratchTagIds: (...args: unknown[]) =>
+    harness.setComposerDraftInitialScratchTagIds(...args),
   useComposerDraft: (key: string | null) =>
     key === null ? { text: "", attachments: [], project: undefined } : harness.routeDraft,
 }));
@@ -245,6 +263,7 @@ vi.mock("./new-task-flow-provider", () => ({
     ],
     selectedEnvironmentId: harness.selectedEnvironmentId ?? environmentId,
     draftKey: harness.draftKey,
+    isScratchDraft: harness.isScratchDraft,
     hasSecuredKeys: harness.hasSecuredKeys,
     setProject: harness.setProject,
   }),
@@ -651,4 +670,512 @@ it("drops archived members on the locked machine from cross-machine groups and k
 
   await act(async () => container.querySelector<HTMLElement>('[aria-label="mixed"]')!.click());
   expect(harness.setProject).toHaveBeenCalledWith(openLocalCopy);
+});
+
+it("filters repositories by tag chips, follows route/merge changes, handles empty tags, and gates on repositoryTags capability", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const tagBeidou = TagId.make("11111111-1111-4111-8111-111111111111");
+  const tagT3 = TagId.make("22222222-2222-4222-8222-222222222222");
+  const tagEmpty = TagId.make("33333333-3333-4333-8333-333333333333");
+  const now = IsoDateTime.make("2026-12-25T00:00:00.000Z");
+  const beidouRepo = project("beidou-fe", "/repo/beidou-fe");
+  const t3Repo = project("t3code", "/repo/t3code");
+
+  harness.projects = [beidouRepo, t3Repo, scratch];
+  harness.projectScopes = [
+    {
+      key: "scope-beidou",
+      title: "beidou-fe",
+      representative: beidouRepo,
+      projects: [beidouRepo],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+    {
+      key: "scope-t3",
+      title: "t3code",
+      representative: t3Repo,
+      projects: [t3Repo],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+  ];
+  harness.draftKey = null;
+  harness.repositoryTags = true;
+  harness.tagRegistry = deriveMergedTagRegistry([
+    {
+      tags: [
+        {
+          id: tagBeidou,
+          name: "Beidou",
+          normalizedName: "beidou",
+          color: "blue",
+          sortOrder: 0,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+        {
+          id: tagT3,
+          name: "T3code",
+          normalizedName: "t3code",
+          color: "emerald",
+          sortOrder: 1,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+        {
+          id: tagEmpty,
+          name: "EmptyTag",
+          normalizedName: "emptytag",
+          color: "amber",
+          sortOrder: 2,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+      ],
+      repositoryTags: [
+        {
+          repositoryKey: `folder:${environmentId}:/repo/beidou-fe`,
+          tagId: tagBeidou,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: `folder:${environmentId}:/repo/t3code`,
+          tagId: tagT3,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+      ],
+    },
+  ]);
+  harness.setProject.mockClear();
+  harness.openScratch.mockReset().mockResolvedValue({ _tag: "Success", value: scratch });
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  using _cleanup = {
+    [Symbol.dispose]() {
+      act(() => root.unmount());
+      harness.projects = undefined;
+      harness.projectScopes = undefined;
+      harness.tagRegistry = undefined;
+      harness.draftKey = "new-task:live";
+      harness.isScratchDraft = false;
+      harness.repositoryTags = true;
+    },
+  };
+
+  // 1. Fresh live draft (draftKey: null) selecting #Beidou -> No project passes initialScratchTagIds to setProject.
+  act(() => root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
+  expect(container.querySelector('[aria-label="beidou-fe"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="t3code"]')).not.toBeNull();
+
+  const findChip = (label: string) =>
+    Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === label,
+    );
+  const beidouChip = findChip("#Beidou");
+  if (!beidouChip) throw new Error("Expected #Beidou tag filter chip to render");
+  await act(async () => beidouChip.click());
+
+  expect(container.querySelector('[aria-label="beidou-fe"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="t3code"]')).toBeNull();
+
+  await act(async () => container.querySelector<HTMLElement>('[aria-label="No project"]')!.click());
+  expect(harness.setProject).toHaveBeenCalledWith(scratch, {
+    initialScratchTagIds: [tagBeidou],
+  });
+
+  // 2. Empty tag filter renders tag-specific empty state instead of "No projects found".
+  const emptyChip = findChip("#EmptyTag");
+  if (!emptyChip) throw new Error("Expected #EmptyTag chip");
+  await act(async () => emptyChip.click());
+  expect(container.textContent).toContain("No repositories in #EmptyTag.");
+  expect(container.textContent).not.toContain("No projects found");
+
+  // 3. Updating route param initialTagFilter A -> B on the mounted screen switches effective filter to B.
+  act(() =>
+    root.render(
+      <NewTaskRouteScreen route={{ params: { initialTagFilter: tagBeidou } } as never} />,
+    ),
+  );
+  expect(container.querySelector('[aria-label="beidou-fe"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="t3code"]')).toBeNull();
+
+  act(() =>
+    root.render(<NewTaskRouteScreen route={{ params: { initialTagFilter: tagT3 } } as never} />),
+  );
+  expect(container.querySelector('[aria-label="t3code"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="beidou-fe"]')).toBeNull();
+
+  // 4. Merging active tag T3 -> Beidou via duplicate normalizedName while mounted redirects filter to Beidou.
+  const later = IsoDateTime.make("2026-12-25T01:00:00.000Z");
+  harness.tagRegistry = deriveMergedTagRegistry([
+    {
+      tags: [
+        {
+          id: tagBeidou,
+          name: "Beidou",
+          normalizedName: "beidou",
+          color: "blue",
+          sortOrder: 0,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+        {
+          id: tagT3,
+          name: "Beidou",
+          normalizedName: "beidou",
+          color: "emerald",
+          sortOrder: 1,
+          pinnedAt: null,
+          createdAt: later,
+          updatedAt: later,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+      ],
+      repositoryTags: [
+        {
+          repositoryKey: `folder:${environmentId}:/repo/beidou-fe`,
+          tagId: tagBeidou,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+      ],
+    },
+  ]);
+  act(() =>
+    root.render(<NewTaskRouteScreen route={{ params: { initialTagFilter: tagT3 } } as never} />),
+  );
+  expect(container.querySelector('[aria-label="beidou-fe"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="t3code"]')).toBeNull();
+
+  // 5. Environment without repositoryTags capability disables tagged scratch creation without passing a tag clear override.
+  harness.repositoryTags = false;
+  harness.setProject.mockClear();
+  act(() =>
+    root.render(
+      <NewTaskRouteScreen route={{ params: { initialTagFilter: tagBeidou } } as never} />,
+    ),
+  );
+  await act(async () => container.querySelector<HTMLElement>('[aria-label="No project"]')!.click());
+  expect(harness.setProject).toHaveBeenCalledWith(scratch);
+
+  // 6. Empty repository catalog with an active tag renders only one scratch action (not duplicate row + button).
+  harness.repositoryTags = true;
+  harness.projects = [scratch];
+  harness.projectScopes = [];
+  act(() =>
+    root.render(
+      <NewTaskRouteScreen route={{ params: { initialTagFilter: tagBeidou } } as never} />,
+    ),
+  );
+  expect(container.querySelectorAll('[aria-label="No project"]')).toHaveLength(1);
+  expect(container.textContent).not.toContain("Start without a project");
+
+  // 7. Existing scratch draft falling back to another tag-capable machine without an active filter passes keepScratchTags: true.
+  harness.isScratchDraft = true;
+  harness.projects = [beidouRepo, scratch];
+  harness.projectScopes = [
+    {
+      key: "scope-beidou",
+      title: "beidou-fe",
+      representative: beidouRepo,
+      projects: [beidouRepo],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+  ];
+  harness.setProject.mockClear();
+  act(() => root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
+  await act(async () => container.querySelector<HTMLElement>('[aria-label="No project"]')!.click());
+  expect(harness.setProject).toHaveBeenCalledWith(scratch, { keepScratchTags: true });
+
+  // 8. Unloaded empty tag registry with an initialTagFilter still exposes "Show all repositories" so the user is never stuck.
+  harness.tagRegistry = deriveMergedTagRegistry([]);
+  act(() =>
+    root.render(
+      <NewTaskRouteScreen route={{ params: { initialTagFilter: tagBeidou } } as never} />,
+    ),
+  );
+  expect(container.querySelector('[aria-label="beidou-fe"]')).toBeNull();
+  const showAllBtn = container.querySelector<HTMLElement>('[aria-label="Show all repositories"]');
+  if (!showAllBtn) throw new Error("Expected Show all repositories button while registry is empty");
+  await act(async () => showAllBtn.click());
+  expect(container.querySelector('[aria-label="beidou-fe"]')).not.toBeNull();
+
+  // 9. Saved scratch draft recovered to a tag-capable scratch destination preserves its saved tags.
+  vi.mocked(retargetSavedNewTaskDraft).mockReset().mockResolvedValue(true);
+  harness.repositoryTags = true;
+  act(() =>
+    root.render(<NewTaskRouteScreen route={{ params: { draftId: "saved-scratch-1" } } as never} />),
+  );
+  await act(async () => container.querySelector<HTMLElement>('[aria-label="No project"]')!.click());
+  expect(retargetSavedNewTaskDraft).toHaveBeenCalledWith(
+    "saved-scratch-1",
+    { environmentId: scratch.environmentId, projectId: scratch.id },
+    expect.any(AbortSignal),
+    { keepScratchTags: true },
+  );
+
+  // 10. Grouped checkouts only derive tags from the eligible selected checkout (not remote/archived copies).
+  const remoteEnvId = EnvironmentId.make("env-remote-only");
+  const tagDocs = TagId.make("tag-docs");
+  const remoteCopyWithTrackedDocs: EnvironmentProject = {
+    ...beidouRepo,
+    environmentId: remoteEnvId,
+    id: ProjectId.make("project-beidou-remote"),
+    trackedFolders: [{ name: "docs", path: "/remote/docs" }],
+  };
+  const archivedLocalCopyWithTrackedDocs: EnvironmentProject = {
+    ...beidouRepo,
+    id: ProjectId.make("project-beidou-archived"),
+    archivedAt: now,
+    trackedFolders: [{ name: "docs", path: "/local/docs" }],
+  };
+  harness.projects = [beidouRepo, remoteCopyWithTrackedDocs, archivedLocalCopyWithTrackedDocs];
+  harness.projectScopes = [
+    {
+      key: "scope-beidou-grouped",
+      title: "beidou-fe",
+      representative: beidouRepo,
+      projects: [beidouRepo, remoteCopyWithTrackedDocs, archivedLocalCopyWithTrackedDocs],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+  ];
+  harness.tagRegistry = deriveMergedTagRegistry([
+    {
+      tags: [
+        {
+          id: tagDocs,
+          name: "Docs",
+          normalizedName: "docs",
+          color: "amber",
+          sortOrder: 0,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+      ],
+      repositoryTags: [
+        {
+          repositoryKey: `folder:${remoteEnvId}:/remote/docs`,
+          tagId: tagDocs,
+          updatedAt: now,
+          updatedByEnvironmentId: remoteEnvId,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: `folder:${environmentId}:/local/docs`,
+          tagId: tagDocs,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+      ],
+    },
+  ]);
+  act(() =>
+    root.render(<NewTaskRouteScreen route={{ params: { initialTagFilter: tagDocs } } as never} />),
+  );
+  expect(container.querySelector('[aria-label="beidou-fe"]')).toBeNull();
+
+  // 11. When the preferred machine lacks a ready provider and another copy has one, row tags
+  // resolve from the provider-ready checkout instead of the unready copy's tracked folders.
+  const unreadyLocalWithDocs: EnvironmentProject = {
+    ...beidouRepo,
+    trackedFolders: [{ name: "docs", path: "/local/docs" }],
+  };
+  const readySecondWithoutDocs: EnvironmentProject = {
+    ...beidouRepo,
+    environmentId: secondEnvironmentId,
+    id: ProjectId.make("project-beidou-ready-second"),
+  };
+  harness.projects = [unreadyLocalWithDocs, readySecondWithoutDocs];
+  harness.projectScopes = [
+    {
+      key: "scope-beidou-provider-fallback",
+      title: "beidou-fe",
+      representative: unreadyLocalWithDocs,
+      projects: [unreadyLocalWithDocs, readySecondWithoutDocs],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+  ];
+  harness.serverConfigs = new Map([
+    [
+      environmentId,
+      {
+        scratchWorkspaceRoot: "/scratch",
+        providers: [],
+        environment: {
+          capabilities: { multiRepositoryWorkspaces: true, repositoryTags: true },
+        },
+      },
+    ],
+    [
+      secondEnvironmentId,
+      {
+        scratchWorkspaceRoot: "/scratch",
+        providers: [
+          {
+            instanceId: "codex",
+            driver: "codex",
+            enabled: true,
+            installed: true,
+            status: "ready",
+            availability: "available",
+            auth: { status: "authenticated" },
+            version: "1.0.0",
+            models: [],
+          },
+        ],
+        environment: {
+          capabilities: { multiRepositoryWorkspaces: true, repositoryTags: true },
+        },
+      },
+    ],
+  ]);
+  act(() =>
+    root.render(<NewTaskRouteScreen route={{ params: { initialTagFilter: tagDocs } } as never} />),
+  );
+  expect(container.querySelector('[aria-label="beidou-fe"]')).toBeNull();
+  harness.serverConfigs = undefined;
+
+  // 12. With more than 3 tags, the mobile filter row collapses overflow behind "+N",
+  // expands on tap, and promotes a chosen overflow tag when collapsing back.
+  const tagFront = TagId.make("tag-front");
+  const tagOverflowA = TagId.make("tag-overflow-a");
+  const tagOverflowB = TagId.make("tag-overflow-b");
+  harness.projects = [beidouRepo, t3Repo, scratch];
+  harness.projectScopes = [
+    {
+      key: "scope-beidou",
+      title: "beidou-fe",
+      representative: beidouRepo,
+      projects: [beidouRepo],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+    {
+      key: "scope-t3",
+      title: "t3code",
+      representative: t3Repo,
+      projects: [t3Repo],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+  ];
+  harness.tagRegistry = deriveMergedTagRegistry([
+    {
+      tags: (
+        [
+          { id: tagBeidou, name: "Beidou", normalizedName: "beidou", color: "blue", sortOrder: 0 },
+          { id: tagT3, name: "T3code", normalizedName: "t3code", color: "emerald", sortOrder: 1 },
+          {
+            id: tagFront,
+            name: "Frontend",
+            normalizedName: "frontend",
+            color: "violet",
+            sortOrder: 2,
+          },
+          {
+            id: tagOverflowA,
+            name: "OverflowA",
+            normalizedName: "overflowa",
+            color: "amber",
+            sortOrder: 3,
+          },
+          {
+            id: tagOverflowB,
+            name: "OverflowB",
+            normalizedName: "overflowb",
+            color: "rose",
+            sortOrder: 4,
+          },
+        ] as const
+      ).map((tag) => ({
+        ...tag,
+        pinnedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        updatedByEnvironmentId: environmentId,
+        deletedAt: null,
+        mergedIntoTagId: null,
+      })),
+      repositoryTags: [
+        {
+          repositoryKey: `folder:${environmentId}:/repo/beidou-fe`,
+          tagId: tagBeidou,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: `folder:${environmentId}:/repo/beidou-fe`,
+          tagId: tagFront,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: `folder:${environmentId}:/repo/t3code`,
+          tagId: tagFront,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+      ],
+    },
+  ]);
+  act(() => root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
+  expect(findChip("#OverflowB")).toBeUndefined();
+  const moreToggle = container.querySelector<HTMLElement>('[aria-label="More tags"]');
+  if (!moreToggle) throw new Error("Expected mobile +N overflow tag toggle");
+  expect(moreToggle.textContent?.trim()).toBe("+2");
+  await act(async () => moreToggle.click());
+  const overflowChip = findChip("#OverflowB");
+  if (!overflowChip) throw new Error("Expected #OverflowB after expanding");
+  await act(async () => overflowChip.click());
+  expect(findChip("#OverflowB")).not.toBeUndefined();
+  expect(container.querySelector('[aria-label="More tags"]')?.textContent?.trim()).toBe("+2");
+
+  // Opening via derived "+N" with expandTags: true reveals overflow tags immediately.
+  act(() => root.render(<NewTaskRouteScreen route={{ params: { expandTags: true } } as never} />));
+  expect(findChip("#OverflowA")).not.toBeUndefined();
+  expect(findChip("#OverflowB")).not.toBeUndefined();
+  expect(container.querySelector('[aria-label="Show less"]')).not.toBeNull();
 });

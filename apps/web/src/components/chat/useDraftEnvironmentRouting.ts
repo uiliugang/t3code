@@ -579,6 +579,17 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           : {};
       carryFanoutSelections(currentDraft, target.environmentId);
       if (activeProjectIsScratch) {
+        const destinationConfig =
+          appAtomRegistry.get(serverEnvironment.configValueAtom(target.environmentId)) ??
+          environmentById.get(target.environmentId)?.serverConfig;
+        const destinationSupportsTags =
+          destinationConfig?.environment.capabilities.repositoryTags === true;
+        const preservedScratchTagIds =
+          destinationSupportsTags &&
+          currentDraft.initialScratchTagIds !== undefined &&
+          currentDraft.initialScratchTagIds.length > 0
+            ? currentDraft.initialScratchTagIds
+            : null;
         setLogicalProjectDraftThreadId(
           deriveLogicalProjectKeyFromSettings(destination, projectGroupingSettings),
           projectRef,
@@ -586,6 +597,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           {
             environmentSelection: "manual",
             loadBalancedEnvironmentId: null,
+            initialScratchTagIds: preservedScratchTagIds,
             ...workspace,
             ...keptBase,
           },

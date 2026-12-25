@@ -47,6 +47,7 @@ import {
   generateTagUuidV4,
   getTagsForRepositoryKey,
   orderTagWriteTargets,
+  partitionFilterTags,
   resolveActiveCanonicalTagIds,
   type TagFanoutTransport,
 } from "./tags.ts";
@@ -704,4 +705,178 @@ describe("createTagFanoutWriter", () => {
         );
       }),
   );
+
+  it.effect(
+    "applies partial recovery only for initial draft delivery (including apostrophe IDs) and preserves errors for explicit edits",
+    () =>
+      Effect.gen(function* () {
+        const deletedAt = IsoDateTime.make("2026-12-24T05:00:00.000Z");
+        const deletedTag = makeTag({
+          id: "tag-deleted-before-send",
+          name: "Deleted",
+          deletedAt,
+        });
+        const activeTag = makeTag({
+          id: "tag-still-active",
+          name: "Active",
+          createdAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+        });
+        const mergedDuplicateTag = makeTag({
+          id: "tag-merged-duplicate",
+          name: "Active",
+          createdAt: IsoDateTime.make("2026-12-24T02:00:00.000Z"),
+        });
+        const remoteOnlyTag = makeTag({
+          id: "tag-remote-backfill-fail",
+          name: "RemoteOnly",
+        });
+        const apostropheUnknownTagId = TagId.make("st'ale");
+        const merged = deriveMergedTagRegistry([
+          { tags: [deletedTag, activeTag, mergedDuplicateTag, remoteOnlyTag], repositoryTags: [] },
+        ]);
+        const validDestinationIds = new Set<TagId>([activeTag.id]);
+        const dispatched: Array<{
+          readonly commandId: CommandId;
+          readonly tagIds: ReadonlyArray<TagId>;
+        }> = [];
+        let failCreate = false;
+        const strictTransport: TagFanoutTransport<TagError> = {
+          create: (_env, payload) =>
+            failCreate
+              ? Effect.fail(new TagError({ reason: "storage", message: "disk full" }))
+              : Effect.succeed(makeTag({ id: payload.id ?? "generated", name: payload.name })),
+          update: (_env, payload) => Effect.succeed(makeTag({ id: payload.id, name: "Updated" })),
+          delete: (_env, payload) =>
+            Effect.succeed(makeTag({ id: payload.id, name: "Deleted", deletedAt })),
+          setRepositoryTags: () => Effect.succeed({ tags: [], repositoryTags: [] }),
+          reorder: () => Effect.succeed({ tags: [], repositoryTags: [] }),
+          setScratchThreadTags: (payload) =>
+            Effect.suspend(() => {
+              dispatched.push({ commandId: payload.commandId, tagIds: payload.tagIds });
+              for (const id of payload.tagIds) {
+                if (!validDestinationIds.has(id)) {
+                  return Effect.fail(
+                    new TagError({
+                      reason: "not_found",
+                      message: `InvalidScratchTagId: Tag '${id}' does not exist or has been deleted.`,
+                    }),
+                  );
+                }
+              }
+              return Effect.void;
+            }),
+        };
+
+        // 1. Initial draft delivery (allowPartial: true) with a loaded destination snapshot strips
+        // deleted/unknown tags and redirects merged duplicates in a single RPC.
+        let nextCmd = 0;
+        const writerWithSnapshot = createTagFanoutWriter({
+          transport: strictTransport,
+          getConnectedEnvironmentIds: () => [envLocal],
+          getPrimaryEnvironmentId: () => envLocal,
+          getMergedRegistry: () => merged,
+          getEnvironmentSnapshot: () => ({ tags: [deletedTag, activeTag], repositoryTags: [] }),
+          generateCommandId: () => CommandId.make(`cmd-snap-${++nextCmd}`),
+        });
+
+        yield* writerWithSnapshot.setScratchThreadTags({
+          environmentId: envLocal,
+          threadId: ThreadId.make("thread-stale-draft"),
+          tagIds: [deletedTag.id, mergedDuplicateTag.id, apostropheUnknownTagId],
+          allowPartial: true,
+        });
+
+        assert.deepEqual(dispatched, [
+          { commandId: CommandId.make("cmd-snap-1"), tagIds: [activeTag.id] },
+        ]);
+
+        // 2. Initial draft delivery (allowPartial: true) without a destination snapshot retries
+        // when the server rejects an unknown tag ID containing an apostrophe.
+        dispatched.length = 0;
+        let retryCmd = 0;
+        const writerWithoutSnapshot = createTagFanoutWriter({
+          transport: strictTransport,
+          getConnectedEnvironmentIds: () => [envLocal],
+          getPrimaryEnvironmentId: () => envLocal,
+          getMergedRegistry: () => merged,
+          generateCommandId: () => CommandId.make(`cmd-retry-${++retryCmd}`),
+        });
+
+        yield* writerWithoutSnapshot.setScratchThreadTags({
+          environmentId: envLocal,
+          threadId: ThreadId.make("thread-stale-draft-2"),
+          tagIds: [apostropheUnknownTagId, activeTag.id],
+          allowPartial: true,
+        });
+
+        assert.deepEqual(dispatched, [
+          {
+            commandId: CommandId.make("cmd-retry-1"),
+            tagIds: [apostropheUnknownTagId, activeTag.id],
+          },
+          { commandId: CommandId.make("cmd-retry-2"), tagIds: [activeTag.id] },
+        ]);
+
+        // 3. Explicit edits (allowPartial omitted/false) surface errors when backfill creation
+        // fails instead of silently reporting success.
+        dispatched.length = 0;
+        failCreate = true;
+        const explicitEditExit = yield* Effect.exit(
+          writerWithSnapshot.setScratchThreadTags({
+            environmentId: envLocal,
+            threadId: ThreadId.make("thread-explicit-edit"),
+            tagIds: [remoteOnlyTag.id],
+          }),
+        );
+        assert.isTrue(Exit.isFailure(explicitEditExit));
+        assert.deepEqual(dispatched, [
+          { commandId: CommandId.make("cmd-snap-2"), tagIds: [remoteOnlyTag.id] },
+        ]);
+      }),
+  );
+
+  it("partitions filter tags by pinned, usage frequency, and active-tag promotion", () => {
+    const tOrder0 = makeTag({ id: "t-0", name: "Alpha", sortOrder: 0 });
+    const tOrder1 = makeTag({ id: "t-1", name: "Beta", sortOrder: 1 });
+    const tFreq = makeTag({ id: "t-freq", name: "Popular", sortOrder: 2 });
+    const tPinned = makeTag({
+      id: "t-pin",
+      name: "Pinned",
+      sortOrder: 3,
+      pinnedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+    });
+    const tOverflow = makeTag({ id: "t-empty", name: "Empty", sortOrder: 4 });
+    const allTags = [tOrder0, tOrder1, tFreq, tPinned, tOverflow];
+    const usage = new Map<TagId, number>([
+      [tFreq.id, 5],
+      [tOrder1.id, 2],
+    ]);
+
+    const defaultSplit = partitionFilterTags({
+      tags: allTags,
+      usageCountByTagId: usage,
+      maxVisible: 3,
+    });
+    expect(defaultSplit.visible.map((t) => t.id)).toEqual([tPinned.id, tFreq.id, tOrder1.id]);
+    expect(defaultSplit.overflow.map((t) => t.id)).toEqual([tOrder0.id, tOverflow.id]);
+
+    // Selecting a tag in overflow promotes it into the visible row and displaces the last visible tag.
+    const promotedSplit = partitionFilterTags({
+      tags: allTags,
+      usageCountByTagId: usage,
+      activeTagId: tOverflow.id,
+      maxVisible: 3,
+    });
+    expect(promotedSplit.visible.map((t) => t.id)).toEqual([tPinned.id, tFreq.id, tOverflow.id]);
+    expect(promotedSplit.overflow.map((t) => t.id)).toEqual([tOrder1.id, tOrder0.id]);
+
+    // When total tags <= maxVisible, overflow is empty.
+    const smallSplit = partitionFilterTags({
+      tags: [tOrder0, tOrder1, tFreq],
+      usageCountByTagId: usage,
+      maxVisible: 3,
+    });
+    expect(smallSplit.visible.map((t) => t.id)).toEqual([tFreq.id, tOrder1.id, tOrder0.id]);
+    expect(smallSplit.overflow).toEqual([]);
+  });
 });
