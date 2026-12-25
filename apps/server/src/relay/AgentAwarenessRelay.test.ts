@@ -177,6 +177,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly failTransport?: () => boolean;
+    readonly hangAttempt?: (attempt: number) => boolean;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
   } = {},
 ) {
@@ -250,6 +251,9 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
       httpAttempts.count += 1;
+      if (options.hangAttempt?.(httpAttempts.count)) {
+        return yield* Effect.never;
+      }
       if (options.failTransport?.()) {
         return yield* new HttpClientError.HttpClientError({
           reason: new HttpClientError.TransportError({
@@ -803,6 +807,100 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(publications.length, 2);
       assert.equal(publications[1]?.state?.threadTitle, "Third");
     }),
+  );
+
+  it.effect(
+    "keeps retry backoff and activates transport cooldown when a stalled publish times out while events arrive",
+    () =>
+      Effect.gen(function* () {
+        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+        const pulls = yield* Queue.unbounded<void>();
+        const primaryShell = yield* Ref.make<OrchestrationV2ThreadShell>(shell());
+        const { relay, publications, httpAttempts } = yield* makeTestRelay({
+          domainEvents: Stream.fromEffectRepeat(
+            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
+          ),
+          readShell: (threadId) =>
+            threadId === THREAD_ID
+              ? Ref.get(primaryShell)
+              : Effect.succeed(shell({ id: threadId })),
+          hangAttempt: (attempt) => attempt === 1,
+        });
+        yield* relay.start();
+        yield* Queue.take(pulls);
+        let emitted = 0;
+        const emit = (title: string) =>
+          Effect.gen(function* () {
+            emitted += 1;
+            yield* Ref.set(primaryShell, shell({ title }));
+            yield* Queue.offer(events, {
+              id: EventId.make(`event:timeout-backoff:${emitted}`),
+              type: "thread.created",
+              threadId: THREAD_ID,
+              occurredAt: DateTime.makeUnsafe(NOW),
+              payload: {
+                createdBy: "user",
+                creationSource: "web",
+                id: THREAD_ID,
+                projectId: PROJECT_ID,
+                title,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "test-model",
+                },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                activeProviderThreadId: null,
+                lineage: {
+                  rootThreadId: THREAD_ID,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+                forkedFrom: null,
+                createdAt: DateTime.makeUnsafe(NOW),
+                updatedAt: DateTime.makeUnsafe(NOW),
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+                lastVisitedAt: null,
+                deletedAt: null,
+              },
+            });
+            yield* Queue.take(pulls);
+          });
+
+        // Start attempt 1 (hangs until 10s timeout), then emit another event while it is in flight.
+        yield* emit("InFlight1");
+        yield* TestClock.adjust("500 millis");
+        assert.equal(httpAttempts.count, 1);
+        yield* emit("InFlight2");
+
+        // Trigger the 10s timeout: neither the queued event nor another thread should hit the relay immediately.
+        yield* TestClock.adjust("10 seconds");
+        yield* relay.drain;
+        assert.equal(httpAttempts.count, 1);
+
+        yield* relay.publishThread(SECOND_THREAD_ID);
+        assert.equal(httpAttempts.count, 1);
+
+        // Before the 3s transport cooldown expires, no retry fires.
+        yield* TestClock.adjust("2 seconds");
+        yield* relay.drain;
+        assert.equal(httpAttempts.count, 1);
+
+        // Once the cooldown elapses, both threads publish with the latest state.
+        yield* TestClock.adjust("2 seconds");
+        yield* relay.drain;
+        assert.equal(httpAttempts.count, 3);
+        assert.equal(publications.length, 2);
+        assert.equal(
+          publications.find((pub) => pub.state?.threadId === THREAD_ID)?.state?.threadTitle,
+          "InFlight2",
+        );
+      }),
   );
 
   it.effect(
