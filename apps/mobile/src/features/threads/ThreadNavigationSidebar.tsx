@@ -76,7 +76,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { useSidebarRowThreadKey } from "./useSidebarRowThreadKey";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
 import { useThreadJumpShortcuts } from "../keyboard/threadKeyboardShortcuts";
-import { requestThreadMessageJump } from "./threadMessageJump";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useThreadListSearchMatches } from "./useThreadListSearchMatches";
 import { useHomeListOptions } from "../home/home-list-options";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";

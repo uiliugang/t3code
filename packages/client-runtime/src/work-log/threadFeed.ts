@@ -193,6 +193,7 @@ type RawThreadFeedEntry = (
     }
   | {
       readonly type: "html-render";
+      readonly itemId: TurnItemId;
       readonly id: string;
       readonly createdAt: string;
       readonly runId: RunId | null;
@@ -200,6 +201,7 @@ type RawThreadFeedEntry = (
     }
   | {
       readonly type: "sent-message";
+      readonly itemId: TurnItemId;
       readonly id: string;
       readonly createdAt: string;
       readonly runId: RunId | null;
@@ -1399,11 +1401,14 @@ export function threadFeedEntryMatchesSource(
   entry: {
     readonly type: string;
     readonly id: string;
+    readonly itemId?: string;
     readonly activities?: ReadonlyArray<ThreadFeedActivity>;
   },
   sourceId: string,
 ): boolean {
   if (entry.type === "message") return entry.id === sourceId;
+  if (entry.type === "sent-message" || entry.type === "html-render")
+    return entry.itemId === sourceId;
   if (entry.type !== "activity-group") return false;
   const item = entry.activities?.[0]?.projectedItem.item;
   return item?.type === "proposed_plan" && item.id === sourceId;
@@ -3376,6 +3381,7 @@ export function buildThreadFeed(
     if (render) {
       const entry: RawThreadFeedEntry = {
         type: "html-render",
+        itemId: item.id,
         id: `html-render:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
         historyEndOrdinal: item.ordinal,
         createdAt,
@@ -3394,6 +3400,7 @@ export function buildThreadFeed(
     if (sentMessage !== undefined) {
       const entry: RawThreadFeedEntry = {
         type: "sent-message",
+        itemId: item.id,
         id: `sent-message:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
         historyEndOrdinal: item.ordinal,
         createdAt,

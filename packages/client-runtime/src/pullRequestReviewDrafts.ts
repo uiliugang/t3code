@@ -37,7 +37,8 @@ export type PullRequestReviewKeyParams = {
   readonly navigationUrl?: string | undefined;
 };
 
-export function pullRequestReviewKey(params: PullRequestReviewKeyParams) {
+/** With a discussion, the key of its unsent reply, which is that entry's `comment`. */
+export function pullRequestReviewKey(params: PullRequestReviewKeyParams, discussionId?: string) {
   const target = params.target ?? changeRequestWebTarget(params, params.navigationUrl);
   return JSON.stringify([
     params.environmentId,
@@ -48,6 +49,7 @@ export function pullRequestReviewKey(params: PullRequestReviewKeyParams) {
     ...(target === undefined || isPublicGitHubPullRequestTarget({ host: params.host, target })
       ? []
       : [target.provider, target.origin]),
+    ...(discussionId === undefined ? [] : [discussionId]),
   ]);
 }
 export const ReviewDraftDocument = Schema.Struct({
@@ -68,6 +70,12 @@ export const ReviewDraftDocument = Schema.Struct({
     }),
   ),
 });
+const decodeDocument = Schema.decodeUnknownSync(Schema.fromJsonString(ReviewDraftDocument));
+
+/** A missing file starts empty; one that does not decode throws, so callers never save over it. */
+export function decodeReviewDrafts(raw: string | undefined): Readonly<Record<string, ReviewDraft>> {
+  return raw === undefined ? {} : decodeDocument(raw).drafts;
+}
 export function clearSubmittedReview(current: ReviewDraft, submitted: ReviewDraft): ReviewDraft {
   return {
     ...current,

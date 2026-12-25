@@ -16,6 +16,10 @@ export interface ListRowContentProps {
   readonly description?: string;
   /** Caps the status line so a long explanation cannot push the row's actions off screen. */
   readonly descriptionNumberOfLines?: number;
+  /** Renders the description in danger color (e.g. a failed action's short error). */
+  readonly problem?: string | undefined;
+  /** Keeps description to a single truncated line. */
+  readonly oneLine?: boolean;
   readonly detail?: string;
   /** Rich secondary content under the description, such as scores with emphasized values. */
   readonly meta?: ReactNode;
@@ -29,6 +33,8 @@ export function ListRowLayout({
   labelNumberOfLines,
   description,
   descriptionNumberOfLines,
+  problem,
+  oneLine,
   detail,
   meta,
   disabled,
@@ -37,12 +43,14 @@ export function ListRowLayout({
 }: ListRowContentProps & { readonly accessory?: ReactNode; readonly tone?: "default" | "danger" }) {
   const { fontScale } = useWindowDimensions();
   const stackDetail = fontScale >= 1.5;
-  const hasSecondaryLine = Boolean(description || meta || (detail && stackDetail));
+  const secondaryText = problem ?? description;
+  const secondaryLines = oneLine ? 1 : descriptionNumberOfLines;
+  const hasSecondaryLine = Boolean(secondaryText || meta || (detail && stackDetail));
   return (
     <View
       className={cn(
         "min-h-14 flex-row items-center gap-3 px-4 py-3",
-        description && "min-h-18",
+        secondaryText && "min-h-18",
         disabled && "opacity-45",
       )}
       style={
@@ -76,13 +84,13 @@ export function ListRowLayout({
         >
           {label}
         </AppText>
-        {description ? (
+        {secondaryText ? (
           <AppText
             textRole="footnote"
-            className="text-foreground-muted"
-            numberOfLines={descriptionNumberOfLines}
+            className={problem ? "text-danger-foreground" : "text-foreground-muted"}
+            numberOfLines={secondaryLines}
           >
-            {description}
+            {secondaryText}
           </AppText>
         ) : null}
         {meta}
