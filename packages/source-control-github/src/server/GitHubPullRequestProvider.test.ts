@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
@@ -1023,14 +1024,109 @@ describe("listChangeRequestsAcross", () => {
     }),
   );
 
-  it.effect("leaves a repository search does not cover to be read on its own", () =>
-    Effect.gen(function* () {
-      const read = yield* providerAnswering({
-        pages: [{ items: [searched("acme/web")], truncated: false }],
-        covered: (repository) => repository !== "acme/docs",
-      });
-      expect((yield* read(across)).unresolved).toEqual(["acme/docs"]);
-    }),
+  it.effect(
+    "leaves a repository search does not cover to be read on its own and skips search on fallback",
+    () =>
+      Effect.gen(function* () {
+        const listCalls: Array<{ readonly repository: string; readonly skipSearch?: boolean }> = [];
+        const provider = yield* make.pipe(
+          Effect.provide(
+            mockApi({
+              listPullRequests: (input) => {
+                listCalls.push({
+                  repository: input.repository,
+                  ...(input.skipSearch === undefined ? {} : { skipSearch: input.skipSearch }),
+                });
+                return Effect.succeed({ items: [], truncated: false, continues: false });
+              },
+              searchPullRequests: (search: Search) => {
+                if (search.state !== "all") {
+                  return Effect.succeed({ items: [searched("acme/web")], truncated: false });
+                }
+                const repository = search.repositories[0]!;
+                return Effect.succeed({
+                  items: repository !== "acme/docs" ? [searched(repository)] : [],
+                  truncated: false,
+                });
+              },
+            }),
+          ),
+        );
+        expect((yield* provider.listChangeRequestsAcross!(across)).unresolved).toEqual([
+          "acme/docs",
+        ]);
+        yield* provider.listChangeRequests({ ...across, repository: "acme/docs" });
+        yield* provider.listChangeRequests({ ...across, repository: "acme/web" });
+        expect(listCalls).toEqual([
+          { repository: "acme/docs", skipSearch: true },
+          { repository: "acme/web" },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "does not block or fail listChangeRequests while a searchCoverage probe is in flight or fails",
+    () =>
+      Effect.gen(function* () {
+        const probeStarted = yield* Deferred.make<void>();
+        const releaseProbe = yield* Deferred.make<void>();
+        const listCalls: Array<{ readonly repository: string; readonly skipSearch?: boolean }> = [];
+        const provider = yield* make.pipe(
+          Effect.provide(
+            mockApi({
+              listPullRequests: (input) => {
+                listCalls.push({
+                  repository: input.repository,
+                  ...(input.skipSearch === undefined ? {} : { skipSearch: input.skipSearch }),
+                });
+                return Effect.succeed({
+                  items: [searched(input.repository)],
+                  truncated: false,
+                  continues: false,
+                });
+              },
+              searchPullRequests: (search: Search) => {
+                if (search.state !== "all") {
+                  return Effect.succeed({ items: [searched("acme/web")], truncated: false });
+                }
+                return Deferred.succeed(probeStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(releaseProbe)),
+                  Effect.andThen(
+                    Effect.fail(
+                      new GitHubPullRequestApi.GitHubViewerLoginUnavailableError({
+                        cwd: search.cwd,
+                      }),
+                    ),
+                  ),
+                );
+              },
+            }),
+          ),
+        );
+
+        const acrossFiber = yield* provider.listChangeRequestsAcross!(across).pipe(
+          Effect.forkChild,
+        );
+        yield* Deferred.await(probeStarted);
+
+        // Concurrent listChangeRequests must complete without waiting on the in-flight probe.
+        const whileInFlight = yield* provider.listChangeRequests({
+          ...across,
+          repository: "acme/docs",
+        });
+        expect(whileInFlight.items).toHaveLength(1);
+
+        // Completing the probe with failure must neither fail across nor affect subsequent lists.
+        yield* Deferred.succeed(releaseProbe, undefined);
+        expect((yield* Fiber.join(acrossFiber)).unresolved).toEqual(["acme/docs"]);
+
+        const afterFailure = yield* provider.listChangeRequests({
+          ...across,
+          repository: "acme/docs",
+        });
+        expect(afterFailure.items).toHaveLength(1);
+        expect(listCalls).toEqual([{ repository: "acme/docs" }, { repository: "acme/docs" }]);
+      }),
   );
 
   it.effect("vouches for no silent repository in a truncated first slice", () =>

@@ -6,6 +6,7 @@ import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Hash from "effect/Hash";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type {
   PullRequestActor,
   PullRequestCapabilities,
@@ -323,7 +324,7 @@ export const make = Effect.gen(function* () {
     timeToLive: (exit) => (Exit.isSuccess(exit) ? SEARCH_COVERAGE_TTL : Duration.zero),
   });
   const coverageOf = (
-    input: Parameters<NonNullable<PullRequestProviderApi["listChangeRequestsAcross"]>>[0],
+    input: { readonly cwd: string; readonly host: string; readonly viewer: string },
     repository: string,
   ) =>
     new SearchCoverage(
@@ -542,33 +543,35 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(fail("getViewer"))),
 
     listChangeRequests: (input) =>
-      cli
-        .listPullRequests({
-          cwd: input.cwd,
-          repository: input.repository,
-          host: input.host,
-          state: input.state,
-          involvement: input.involvement,
-          viewer: input.viewer,
-          limit: input.limit,
-          query: input.query,
-          cursor: input.cursor,
-          filters: input.filters,
-        })
-        .pipe(
-          Effect.mapError(fail("listChangeRequests")),
-          Effect.flatMap((page) =>
-            resolveMergeability(input, page.items).pipe(
-              Effect.map((items) => ({
-                ...page,
-                items: items.map((item) => ({
-                  ...(page.continues ? withViewerRequested(item, input) : item),
-                  author: withAvatar(item.author, new Map<string, string>(), input.host),
-                })),
+      Cache.getSuccess(searchCoverage, coverageOf(input, input.repository)).pipe(
+        Effect.flatMap((coverage) =>
+          cli.listPullRequests({
+            cwd: input.cwd,
+            repository: input.repository,
+            host: input.host,
+            state: input.state,
+            involvement: input.involvement,
+            viewer: input.viewer,
+            limit: input.limit,
+            query: input.query,
+            cursor: input.cursor,
+            filters: input.filters,
+            ...(Option.isSome(coverage) && coverage.value === false ? { skipSearch: true } : {}),
+          }),
+        ),
+        Effect.mapError(fail("listChangeRequests")),
+        Effect.flatMap((page) =>
+          resolveMergeability(input, page.items).pipe(
+            Effect.map((items) => ({
+              ...page,
+              items: items.map((item) => ({
+                ...(page.continues ? withViewerRequested(item, input) : item),
+                author: withAvatar(item.author, new Map<string, string>(), input.host),
               })),
-            ),
+            })),
           ),
         ),
+      ),
 
     listChangeRequestsAcross: (input) =>
       cli

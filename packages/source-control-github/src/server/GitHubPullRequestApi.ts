@@ -611,6 +611,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly query?: string | undefined;
       readonly cursor?: ProviderListCursor | undefined;
       readonly filters?: PullRequestListFilters | undefined;
+      readonly skipSearch?: boolean | undefined;
     }) => Effect.Effect<GitHubPullRequestListBatch, GitHubPullRequestApiError>;
 
     readonly searchPullRequests: (input: {
@@ -2303,13 +2304,18 @@ export const make = Effect.gen(function* () {
       // Unindexed repositories silently return no search rows, and search can fail while the
       // listing answers. The listing cannot apply a text query or an `updated:<=` cursor.
       const listingServes = input.cursor === undefined && (input.query?.trim().length ?? 0) === 0;
-      const listed = read(true).pipe(
-        Effect.matchEffect({
-          onSuccess: (batch) =>
-            batch.items.length > 0 || !listingServes ? Effect.succeed(batch) : read(false),
-          onFailure: (error) =>
-            listingServes && isGitHubServerError(error) ? read(false) : Effect.fail(error),
-        }),
+      const listed = (
+        input.skipSearch === true && listingServes
+          ? read(false)
+          : read(true).pipe(
+              Effect.matchEffect({
+                onSuccess: (batch) =>
+                  batch.items.length > 0 || !listingServes ? Effect.succeed(batch) : read(false),
+                onFailure: (error) =>
+                  listingServes && isGitHubServerError(error) ? read(false) : Effect.fail(error),
+              }),
+            )
+      ).pipe(
         Effect.filterOrElse(
           (batch) => !stacks || batch.items.length === 0,
           (batch) =>
