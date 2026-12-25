@@ -206,4 +206,21 @@ describe("thread focus restoration", () => {
       expect(document.activeElement).not.toBe(drawer.input);
     },
   );
+
+  it("keeps drawer terminal focus when a same-thread dock request is consumed before the drawer-open effect reruns", () => {
+    using thread = mountThread("dock-to-drawer-keeps-focus");
+    const leaveInitial = thread.enter();
+    thread.composer.focus();
+    expect(document.activeElement).toBe(thread.composer);
+
+    // Move terminal to drawer: request is consumed in layout phase when the drawer mounts,
+    // before useFocusComposerOnThreadOpen reruns for terminalOpen: false -> true.
+    focusTerminal(thread.ref, "drawer");
+    using drawer = thread.mountTerminal("drawer");
+    expect(document.activeElement).toBe(drawer.input);
+
+    leaveInitial();
+    using _reentered = { [Symbol.dispose]: thread.enter() };
+    expect(document.activeElement).toBe(drawer.input);
+  });
 });

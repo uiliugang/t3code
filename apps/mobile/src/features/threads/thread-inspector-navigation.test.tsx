@@ -17,7 +17,7 @@ vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
 vi.mock("../../components/ui/Pane", () => ({
   usePaneRole: () => harness.paneRole,
 }));
-vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
+vi.mock("../layout/adaptive-workspace-context", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: harness.inspectorSupported } }),
 }));
 vi.mock("@react-navigation/native", async () => {

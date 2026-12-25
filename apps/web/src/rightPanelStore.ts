@@ -2016,11 +2016,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               surface.id === surfaceId && surface.kind === "terminal",
           );
           if (!existing) return state;
-          const updated = userAction(
-            state,
-            scopedThreadKey(ref),
-            (current) => withoutSurfaces(current, new Set([surfaceId])),
-            false,
+          const updated = automaticUpdate(state, hostThreadKey, (current) =>
+            withoutSurfaces(current, new Set([surfaceId])),
           );
           const terminalObservationsByThreadKey = forgetObservedPanelTerminalIds(
             state.terminalObservationsByThreadKey,

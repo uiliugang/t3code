@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -1051,8 +1051,14 @@ describe("rightPanelStore", () => {
     store.openTerminalGroup(refA, ["term-1", "term-2"], "term-2", "vertical");
     store.reconcileTerminalSurfaces(refA, ["term-1", "term-2"], "manager-1");
 
-    // Detaching while another tab exists switches to the neighbor and leaves closedViewStore empty.
+    // Detaching while another tab exists switches to the neighbor without bumping userActionRevision
+    // (so workspaceFocus does not steal focus from the destination drawer terminal) and leaves closedViewStore empty.
+    const revisionBeforeDetach =
+      useRightPanelStore.getState().userActionRevisionByThreadKey[scopedThreadKey(refA)];
     store.detachTerminalSurface(refA, "terminal:term-1");
+    expect(useRightPanelStore.getState().userActionRevisionByThreadKey[scopedThreadKey(refA)]).toBe(
+      revisionBeforeDetach,
+    );
     expect(state()).toMatchObject({
       isOpen: true,
       activeSurfaceId: "diff",

@@ -212,14 +212,14 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
       <div
         inert={!visible}
         className={cn(
-          "grid shrink-0 overflow-clip",
+          "grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] overflow-clip",
           active ? (visible ? "grid-rows-[1fr]" : "grid-rows-[0fr]") : "hidden",
           active &&
             "[[data-panel-animations=true]_&]:transition-[grid-template-rows] [[data-panel-animations=true]_&]:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:ease-out",
           active && visible && "[[data-panel-animations=true]_&]:starting:grid-rows-[0fr]!",
         )}
       >
-        <div className="min-h-0 overflow-clip">
+        <div className="min-h-0 min-w-0 overflow-clip">
           <ThreadTerminalDrawer
             threadRef={threadRef}
             threadId={threadId}
