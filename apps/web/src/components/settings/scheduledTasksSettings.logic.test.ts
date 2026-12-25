@@ -307,5 +307,63 @@ describe("defaultScheduledTaskModelSelection", () => {
       instanceId: antigravityId,
       model: "gemini-4-neon",
     });
+
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+    const claudeOpus = {
+      slug: "claude-opus-5-6",
+      name: "Opus",
+      aliases: ["opus"],
+      isCustom: false,
+      isDefault: false,
+      isLegacy: false,
+    };
+    const claudeLegacy = {
+      slug: "claude-opus-5",
+      name: "Opus 5",
+      aliases: ["opus-5"],
+      isCustom: false,
+      isDefault: false,
+      isLegacy: true,
+    };
+    const claudeSonnet = {
+      slug: "claude-sonnet-5-6",
+      name: "Sonnet",
+      aliases: ["sonnet"],
+      isCustom: false,
+      isDefault: true,
+      isLegacy: false,
+    };
+    const claudeEntry = {
+      instanceId: claudeId,
+      driverKind: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      status: "ready",
+      isDefault: true,
+      isAvailable: true,
+      snapshot: {
+        instanceId: claudeId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        auth: { status: "authenticated" },
+        models: [claudeOpus, claudeLegacy, claudeSonnet],
+      },
+      models: [claudeOpus, claudeLegacy, claudeSonnet],
+    } as unknown as ProviderInstanceEntry;
+    const claudeSettings = (savedModel: string) => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: { instanceId: claudeId, model: savedModel },
+      providerModelPreferences: {
+        [claudeId]: { hiddenModels: ["claude-opus-5-6"], modelOrder: [] },
+      },
+    });
+    expect(scheduledTaskDefaultModel(claudeSettings("Opus"), null, [claudeEntry])).toEqual({
+      instanceId: claudeId,
+      model: "claude-sonnet-5-6",
+    });
+    expect(scheduledTaskDefaultModel(claudeSettings("Opus-5"), null, [claudeEntry])).toEqual({
+      instanceId: claudeId,
+      model: "claude-sonnet-5-6",
+    });
   });
 });

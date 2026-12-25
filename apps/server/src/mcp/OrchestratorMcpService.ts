@@ -2422,7 +2422,7 @@ const make = Effect.gen(function* () {
         Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
       );
       options = savedModelOptions(
-        resolveProjectSettings(settings, input.parent.thread.projectId).settings,
+        resolveProjectSettings(settings, input.projectId ?? input.parent.thread.projectId).settings,
         provider,
         model,
       );

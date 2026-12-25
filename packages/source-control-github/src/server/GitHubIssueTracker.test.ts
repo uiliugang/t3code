@@ -1008,4 +1008,70 @@ body:
       expect(requests).toHaveLength(5);
     }),
   );
+
+  it.effect("marks timelineTruncated when IssueDetail timelineItems has a previous page", () =>
+    Effect.gen(function* () {
+      const base = JSON.parse(DETAIL_RESPONSE) as {
+        readonly data: {
+          readonly repository: {
+            readonly issue: {
+              readonly labels: {
+                readonly pageInfo: {
+                  readonly hasNextPage: boolean;
+                  readonly endCursor: string | null;
+                };
+                readonly nodes: ReadonlyArray<unknown>;
+              };
+              readonly closedByPullRequestsReferences: {
+                readonly pageInfo: {
+                  readonly hasNextPage: boolean;
+                  readonly endCursor: string | null;
+                };
+                readonly nodes: ReadonlyArray<unknown>;
+              };
+              readonly timelineItems: {
+                readonly pageInfo: { readonly hasPreviousPage: boolean };
+                readonly nodes: ReadonlyArray<unknown>;
+              };
+            };
+          };
+        };
+      };
+      const truncated = {
+        ...base,
+        data: {
+          ...base.data,
+          repository: {
+            ...base.data.repository,
+            issue: {
+              ...base.data.repository.issue,
+              labels: {
+                ...base.data.repository.issue.labels,
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+              closedByPullRequestsReferences: {
+                ...base.data.repository.issue.closedByPullRequestsReferences,
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+              timelineItems: {
+                ...base.data.repository.issue.timelineItems,
+                pageInfo: { hasPreviousPage: true },
+              },
+            },
+          },
+        },
+      };
+      const http = HttpClient.make((request) =>
+        Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(truncated))),
+      );
+      const api = yield* GitHubIssueTracker.make.pipe(Effect.provide(transport(http)));
+      const detail = yield* api.getIssue({
+        cwd: "/w",
+        host: "github.com",
+        scope: "acme/web",
+        key: "42",
+      });
+      expect(detail.timelineTruncated).toBe(true);
+    }),
+  );
 });

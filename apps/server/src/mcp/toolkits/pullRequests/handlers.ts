@@ -38,7 +38,6 @@ import {
   isProjectPullRequest,
   namesPullRequest,
   projectForPullRequestListing,
-  PullRequestBranchHasNoneError,
   resolveBranchTarget,
   resolveTarget,
   type ResolvedTarget,
@@ -580,7 +579,9 @@ const make = Effect.gen(function* () {
             { host: input.host, repository: input.repository },
             callerProject,
           ) ?? callerProject)
-        : callerProject;
+        : input.repository === undefined && callerProject !== undefined
+          ? projectForPullRequestListing(callerProject)
+          : callerProject;
     return yield* Effect.forEach(targets, (input) =>
       resolveTarget(input, urlProject(input)).pipe(
         Effect.map((target) => ({
@@ -808,19 +809,16 @@ const make = Effect.gen(function* () {
       if (project === undefined) {
         return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
       }
-      // Status sync sets branchPullRequest later. Workspace branches can share a name across repos.
-      const opened =
-        thread.branchPullRequest === null || thread.branchPullRequest === undefined
-          ? threadPullRequestsOf(thread).findLast(
-              (link) =>
-                link.source === "created" &&
-                (link.snapshot === null || link.snapshot.headBranch === thread.branch) &&
-                isProjectPullRequest(project!, link),
-            )
-          : undefined;
-      const branchPullRequest = thread.branchPullRequest ?? opened ?? null;
-      if (branchPullRequest === null) return yield* new PullRequestBranchHasNoneError();
-      target = yield* resolveTarget({ url: branchPullRequest.url }, project);
+      target = yield* resolveBranchTarget(thread, project, (ref) =>
+        pullRequests
+          .summary({
+            ...ref,
+            ...(checkoutRoot === undefined
+              ? {}
+              : { [PullRequestService.checkoutRoot]: checkoutRoot }),
+          })
+          .pipe(Effect.mapError(forgeFailure)),
+      );
       const ref: PullRequestService.CheckoutRef = {
         projectId: project.id,
         host: target.host,
@@ -829,11 +827,6 @@ const make = Effect.gen(function* () {
         number: target.number,
         ...(checkoutRoot === undefined ? {} : { [PullRequestService.checkoutRoot]: checkoutRoot }),
       };
-      if (opened !== undefined && opened.snapshot === null) {
-        // Not synced yet, so only the host knows which branch it was opened from.
-        const summary = yield* pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure));
-        if (summary.headBranch !== thread.branch) return yield* new PullRequestBranchHasNoneError();
-      }
       return { thread, project, target, ref };
     }
     const resolvedCheckoutRoot =

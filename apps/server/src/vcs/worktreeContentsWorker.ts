@@ -263,7 +263,7 @@ export function removeRebuildableFolders(folders: ReadonlyArray<string>) {
     for (const aside of asides) if (fs.readdirSync(aside).length === 0) fs.rmdirSync(aside);
     throw cause;
   }
-  // See removeWorktreeContents: moved junctions point nowhere, and rmSync can stop at them.
+  // Unlink moved symlinks before rmSync so broken links inside the moved tree do not block removal.
   for (const link of links) fs.unlinkSync(link);
   for (const [index, folder] of folders.entries()) {
     const aside = asides[index]!;

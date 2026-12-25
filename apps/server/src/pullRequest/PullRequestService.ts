@@ -508,6 +508,8 @@ const FALLBACK_ROUTE_MATCH_PRIORITY = {
 interface WorkspaceProjects {
   /** Every project read, with its repository identity resolved. */
   readonly projects: ReadonlyArray<OrchestrationProjectShell>;
+  /** Unstripped project shells retaining fork upstream and origin repository identities. */
+  readonly rawProjects: ReadonlyArray<OrchestrationProjectShell>;
   readonly supported: ReadonlyArray<SupportedProject>;
   readonly unimplemented: ReadonlyMap<
     string,
@@ -1726,6 +1728,7 @@ const make = Effect.gen(function* () {
     }
     return {
       projects: listingProjects,
+      rawProjects: expanded,
       supported: yield* Effect.forEach(supported, withCredentialScope, {
         concurrency: REPOSITORY_CONCURRENCY,
       }),
@@ -2139,15 +2142,18 @@ const make = Effect.gen(function* () {
     workspaceRoot,
   ) =>
     listWorkspaceProjects({ projectId }, workspaceRoot).pipe(
-      Effect.map(({ projects, supported }) => {
-        const root = projects.find((project) => project.id === projectId);
+      Effect.map(({ projects, rawProjects, supported }) => {
+        const index = projects.findIndex((project) => project.id === projectId);
+        if (index < 0) return undefined;
+        const root = projects[index]!;
+        const rawRoot = rawProjects[index] ?? root;
         // One of several tracked repositories is no default for a pull request named by number.
         const own = supported.find((candidate) => candidate.project === root);
-        if (own === undefined) return root;
-        const identity = own.project.repositoryIdentity;
+        if (own === undefined) return rawRoot;
+        const identity = rawRoot.repositoryIdentity;
         return identity == null || identity.provider === own.kind
-          ? own.project
-          : { ...own.project, repositoryIdentity: { ...identity, provider: own.kind } };
+          ? rawRoot
+          : { ...rawRoot, repositoryIdentity: { ...identity, provider: own.kind } };
       }),
     );
 

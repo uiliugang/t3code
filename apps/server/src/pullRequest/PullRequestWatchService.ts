@@ -2,6 +2,7 @@ import {
   CommandId,
   ProjectId,
   PullRequestOperationError,
+  resolveWorkspaceSummaryBinding,
   ThreadId,
   type OrchestrationV2ThreadShell,
   type PullRequestAutoMergeSettleInput,
@@ -33,6 +34,7 @@ import * as PullRequestService from "./PullRequestService.ts";
 import {
   isProjectPullRequest,
   namesPullRequest,
+  projectForPullRequestListing,
   resolveBranchTarget,
   resolveTarget,
   type PullRequestBranchHasNoneError,
@@ -169,22 +171,46 @@ const make = Effect.gen(function* () {
     );
     const thread = yield* requireThread(input.threadId);
     const initialProjectId = input.projectId ?? thread.projectId;
+    const summaryBinding =
+      !namesPullRequest(input.target) && thread.workspace !== undefined
+        ? resolveWorkspaceSummaryBinding(thread.workspace)
+        : undefined;
+    const boundCheckoutRoot =
+      summaryBinding === undefined
+        ? undefined
+        : thread.workspace?.resources.find((entry) => entry.id === summaryBinding.resourceId)
+            ?.checkoutRoot;
+    const checkoutRoot =
+      input.projectId === undefined
+        ? (boundCheckoutRoot ?? thread.projectWorkspaceRoot)
+        : undefined;
     const initialProject = yield* pullRequests
-      .addressedProject(initialProjectId)
+      .addressedProject(initialProjectId, checkoutRoot)
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
     let target: ResolvedTarget;
     let forgeProjectId: ProjectId = initialProject?.id ?? initialProjectId;
     if (!namesPullRequest(input.target)) {
       target = yield* resolveBranchTarget(thread, initialProject, (ref) =>
-        pullRequests.summary(ref).pipe(
-          Effect.catchTags({
-            PullRequestOperationError: (cause) =>
-              Effect.fail(new PullRequestWatchFailedError({ cause })),
-          }),
-        ),
+        pullRequests
+          .summary({
+            ...ref,
+            ...(checkoutRoot === undefined
+              ? {}
+              : { [PullRequestService.checkoutRoot]: checkoutRoot }),
+          })
+          .pipe(
+            Effect.catchTags({
+              PullRequestOperationError: (cause) =>
+                Effect.fail(new PullRequestWatchFailedError({ cause })),
+            }),
+          ),
       );
     } else if (input.projectId !== undefined || initialProject?.repositoryIdentity != null) {
-      target = yield* resolveTarget(input.target, initialProject);
+      const targetProject =
+        input.target.repository === undefined && initialProject !== undefined
+          ? projectForPullRequestListing(initialProject)
+          : initialProject;
+      target = yield* resolveTarget(input.target, targetProject);
     } else {
       const known = yield* projects
         .listShells()
@@ -466,16 +492,21 @@ const make = Effect.gen(function* () {
     }
 
     const initialProjectId = input.projectId ?? fallbackLinked?.projectId ?? thread.projectId;
-    const initialProject = yield* pullRequests.addressedProject(initialProjectId).pipe(
-      Effect.mapError(
-        (cause) =>
-          new PullRequestOperationError({
-            operation: "setAutoMergeSettle",
-            detail: "Could not resolve the thread's project.",
-            cause,
-          }),
-      ),
-    );
+    const initialProject = yield* pullRequests
+      .addressedProject(
+        initialProjectId,
+        input.projectId === undefined ? thread.projectWorkspaceRoot : undefined,
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new PullRequestOperationError({
+              operation: "setAutoMergeSettle",
+              detail: "Could not resolve the thread's project.",
+              cause,
+            }),
+        ),
+      );
     let target: ResolvedTarget;
     let forgeProjectId: ProjectId = initialProject?.id ?? initialProjectId;
     const mapTargetError = (cause: PullRequestTargetError) =>
@@ -485,7 +516,11 @@ const make = Effect.gen(function* () {
         cause,
       });
     if (input.projectId !== undefined || initialProject?.repositoryIdentity != null) {
-      target = yield* resolveTarget(requestedTarget, initialProject).pipe(
+      const targetProject =
+        requestedTarget.repository === undefined && initialProject !== undefined
+          ? projectForPullRequestListing(initialProject)
+          : initialProject;
+      target = yield* resolveTarget(requestedTarget, targetProject).pipe(
         Effect.mapError(mapTargetError),
       );
     } else {

@@ -135,6 +135,8 @@ function makeLink(
 }
 
 interface HarnessOptions {
+  readonly project?: OrchestrationProjectShell;
+  readonly extraProjects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly thread?: OrchestrationV2AppThread;
   readonly readFailure?: PullRequestProviderError;
   readonly readState?: PullRequestSummary["state"];
@@ -197,7 +199,7 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
 
   const mergeActions = yield* Ref.make<ReadonlyArray<unknown>>([]);
   const prHarness = yield* makePullRequestServiceHarness({
-    projects: [makeProject()],
+    projects: [options.project ?? makeProject(), ...(options.extraProjects ?? [])],
     providers: [
       fakePullRequestProvider("github", {
         capabilities: {
@@ -1005,6 +1007,69 @@ describe("PullRequestWatchService", () => {
           const result = yield* harness.setWatching(true, {});
           expect(result.repository).toBe("t3tools/t3code");
           expect(result.number).toBe(7);
+        }),
+      ),
+  );
+
+  it.effect(
+    "matches a newly created upstream PR on a fork and handles projects without repositoryIdentity",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const baseProject = makeProject();
+          const forkProject: OrchestrationProjectShell = {
+            ...baseProject,
+            repositoryIdentity: {
+              ...baseProject.repositoryIdentity!,
+              origin: {
+                canonicalKey: "github.com/contributor/t3code",
+                remoteUrl: "git@github.com:contributor/t3code.git",
+                displayName: "contributor/t3code",
+              },
+            },
+          };
+          const upstreamLink = makeLink(7, { source: "created", headBranch: "feature" });
+          const forkHarness = yield* makeHarness({
+            project: forkProject,
+            thread: makeThread([upstreamLink], { branch: "feature", branchPullRequest: null }),
+          });
+          const forkResult = yield* forkHarness.setWatching(true, {});
+          expect(forkResult.repository).toBe("t3tools/t3code");
+          expect(forkResult.number).toBe(7);
+
+          const noIdentityProject: OrchestrationProjectShell = {
+            ...baseProject,
+            repositoryIdentity: null,
+          };
+          const siblingGithubProject: OrchestrationProjectShell = {
+            ...baseProject,
+            id: ProjectId.make("project-github-host"),
+            workspaceRoot: "/workspace/sibling",
+          };
+          const singleHarness = yield* makeHarness({
+            project: noIdentityProject,
+            extraProjects: [siblingGithubProject],
+            thread: makeThread([upstreamLink], { branch: "feature", branchPullRequest: null }),
+          });
+          const singleResult = yield* singleHarness.setWatching(true, {});
+          expect(singleResult.repository).toBe("t3tools/t3code");
+          expect(singleResult.number).toBe(7);
+
+          const otherRepoLink: ThreadPullRequestLink = {
+            ...makeLink(8, { source: "created", headBranch: "feature" }),
+            repository: "other/repo",
+            url: "https://github.com/other/repo/pull/8",
+          };
+          const ambiguousHarness = yield* makeHarness({
+            project: noIdentityProject,
+            extraProjects: [siblingGithubProject],
+            thread: makeThread([upstreamLink, otherRepoLink], {
+              branch: "feature",
+              branchPullRequest: null,
+            }),
+          });
+          const ambiguousError = yield* Effect.flip(ambiguousHarness.setWatching(true, {}));
+          expect(ambiguousError._tag).toBe("PullRequestBranchHasNoneError");
         }),
       ),
   );

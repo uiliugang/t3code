@@ -448,9 +448,12 @@ export function scheduledTaskDefaultModel(
     if (!selection) continue;
     const entry = available.find((candidate) => candidate.instanceId === selection.instanceId);
     if (!entry) continue;
+    const normalized = selection.model.toLowerCase();
     const model =
       entry.models.find((candidate) => candidate.slug === selection.model) ??
-      entry.models.find((candidate) => candidate.aliases?.includes(selection.model));
+      entry.models.find((candidate) =>
+        candidate.aliases?.some((alias) => alias.toLowerCase() === normalized),
+      );
     if (model?.isLegacy === true || (!model && entry.driverKind === "antigravity")) continue;
     if (!model?.isCustom && hiddenModels(entry.instanceId).has(model?.slug ?? selection.model)) {
       hiddenDefaultInstanceId ??= entry.instanceId;

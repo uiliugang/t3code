@@ -21,11 +21,14 @@ export type ScheduledTaskModelSource = {
   readonly managedPolicy?: ManagedPolicySummary | undefined;
 };
 
-/** A saved selection can name a model by an alias, such as Antigravity's default. */
+/** A saved selection can name a model by an alias, such as Antigravity's default or Claude aliases. */
 function findModel(provider: ServerProvider, model: string) {
+  const normalized = model.toLowerCase();
   return (
     provider.models.find((candidate) => candidate.slug === model) ??
-    provider.models.find((candidate) => candidate.aliases?.includes(model))
+    provider.models.find((candidate) =>
+      candidate.aliases?.some((alias) => alias.toLowerCase() === normalized),
+    )
   );
 }
 

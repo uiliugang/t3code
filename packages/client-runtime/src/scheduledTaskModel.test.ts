@@ -116,4 +116,30 @@ describe("scheduledTaskDefaultModel", () => {
     expect(scheduledTaskDefaultModel(withSavedDefault(true), null)?.model).toBe("hidden");
     expect(scheduledTaskDefaultModel(withSavedDefault(false), null)?.model).toBe("listed");
   });
+
+  it("matches hidden and legacy model aliases case-insensitively", () => {
+    const withAliasedClaude = (savedModel: string) =>
+      ({
+        settings: {
+          ...DEFAULT_SERVER_SETTINGS,
+          defaultModelSelection: { instanceId: claude, model: savedModel },
+          providerModelPreferences: {
+            [claude]: { hiddenModels: ["claude-opus-5-6"], modelOrder: [] },
+          },
+        },
+        providers: [
+          provider(claude, [
+            { slug: "claude-opus-5-6", aliases: ["opus"] },
+            { slug: "claude-opus-5", isLegacy: true, aliases: ["opus-5"] },
+            { slug: "claude-sonnet-5-6", isDefault: true, aliases: ["sonnet"] },
+          ]),
+        ],
+      }) as unknown as ServerConfig;
+    expect(scheduledTaskDefaultModel(withAliasedClaude("Opus"), null)?.model).toBe(
+      "claude-sonnet-5-6",
+    );
+    expect(scheduledTaskDefaultModel(withAliasedClaude("Opus-5"), null)?.model).toBe(
+      "claude-sonnet-5-6",
+    );
+  });
 });
