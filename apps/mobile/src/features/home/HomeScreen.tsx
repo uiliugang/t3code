@@ -1214,6 +1214,7 @@ export function HomeScreen(props: HomeScreenProps) {
             environmentId: env.environmentId,
             label: env.label,
             connected: env.connectionState === "connected",
+            machineKind: machineByEnvironmentId.get(env.environmentId) ?? "server",
           }))}
           initialTagFilter={pickerTagFilter}
           initialEnvironmentId={props.selectedEnvironmentId}

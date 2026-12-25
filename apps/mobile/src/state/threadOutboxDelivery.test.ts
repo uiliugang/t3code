@@ -9,6 +9,7 @@ import {
   MessageId,
   ProjectId,
   ProviderInstanceId,
+  TagId,
   ThreadId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -393,6 +394,7 @@ describe("thread outbox recovery rollback", () => {
 
   it.effect("restores a rejected new task as its own draft for the project", () =>
     Effect.gen(function* () {
+      const scratchTagIds = [TagId.make("tag-restore-1"), TagId.make("tag-restore-2")];
       const message: QueuedThreadMessage = {
         ...queuedMessage({ messageId: "message-creation-restore", text: "new task text" }),
         modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" },
@@ -401,6 +403,7 @@ describe("thread outbox recovery rollback", () => {
           workspaceMode: "local",
           branch: null,
           worktreePath: null,
+          initialScratchTagIds: scratchTagIds,
         },
       };
       yield* Effect.promise(() => harness.manager.enqueue(message));
@@ -413,6 +416,7 @@ describe("thread outbox recovery rollback", () => {
         text: message.text,
         attachments: message.attachments,
         modelSelection: message.modelSelection,
+        initialScratchTagIds: scratchTagIds,
         project: {
           environmentId: message.environmentId,
           projectId: message.creation!.projectId,

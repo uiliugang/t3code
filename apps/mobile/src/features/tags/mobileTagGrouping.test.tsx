@@ -335,7 +335,7 @@ vi.mock("../../lib/uuid", () => {
 
 import { buildThreadListItems, buildThreadListRowItems } from "../threads/threadList";
 import { TagGroupHeader } from "./TagGroupHeader";
-import { ScratchThreadTagSheet } from "./ScratchThreadTagSheet";
+import { DraftScratchTagSheet, ScratchThreadTagSheet } from "./ScratchThreadTagSheet";
 import { RepositoryScopePickerSheet } from "./RepositoryScopePickerSheet";
 import { SettingsTagsAndRepositoriesRouteScreen } from "../settings/SettingsTagsAndRepositoriesRouteScreen";
 
@@ -707,6 +707,56 @@ describe("RepositoryScopePickerSheet", () => {
       }),
     );
   });
+
+  it("resolves shared repository targets by ordered environment preference rather than alphabetical label", async () => {
+    const zuluEnv = EnvironmentId.make("env-zulu");
+    const alphaEnv = EnvironmentId.make("env-alpha");
+    const sharedOnZulu: EnvironmentProject = {
+      ...repoB,
+      id: ProjectId.make("proj-shared-zulu"),
+      environmentId: zuluEnv,
+    };
+    const sharedOnAlpha: EnvironmentProject = {
+      ...repoB,
+      id: ProjectId.make("proj-shared-alpha"),
+      environmentId: alphaEnv,
+    };
+    const onResolved = vi.fn();
+
+    using screen = render(
+      <RepositoryScopePickerSheet
+        projects={[sharedOnAlpha, sharedOnZulu]}
+        tagRegistry={harness.tagRegistry!}
+        environments={[
+          { environmentId: zuluEnv, label: "Zulu", connected: true, machineKind: "laptop" },
+          { environmentId: alphaEnv, label: "Alpha", connected: true, machineKind: "server" },
+        ]}
+        initialTagFilter={null}
+        onClose={vi.fn()}
+        onResolved={onResolved}
+      />,
+    );
+
+    const repoCheckbox = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="beidou-api"]',
+    )!;
+    act(() => repoCheckbox.click());
+
+    const confirmBtn = Array.from(screen.container.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Continue with 1 repository"),
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+
+    expect(onResolved).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "single-repo",
+        environmentId: zuluEnv,
+        project: sharedOnZulu,
+      }),
+    );
+  });
 });
 
 describe("ScratchThreadTagSheet", () => {
@@ -742,6 +792,50 @@ describe("ScratchThreadTagSheet", () => {
       source: "manual",
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables Save while the tag registry is temporarily empty so existing draft tags are not erased", () => {
+    const previousRegistry = harness.tagRegistry;
+    harness.tagRegistry = deriveMergedTagRegistry([]);
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    try {
+      using screen = render(
+        <DraftScratchTagSheet initialTagIds={[tagAId]} onSave={onSave} onClose={onClose} />,
+      );
+      const saveBtn = Array.from(screen.container.querySelectorAll("button")).find(
+        (btn) => btn.textContent === "Save",
+      )!;
+      expect(saveBtn.disabled).toBe(true);
+      act(() => saveBtn.click());
+      expect(onSave).not.toHaveBeenCalled();
+    } finally {
+      harness.tagRegistry = previousRegistry;
+    }
+  });
+
+  it("preserves unknown tag IDs from unloaded environments when saving in DraftScratchTagSheet", () => {
+    const unknownRemoteTagId = TagId.make("99999999-9999-4999-8999-999999999999");
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+
+    using screen = render(
+      <DraftScratchTagSheet
+        initialTagIds={[unknownRemoteTagId]}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+    const tagBCheckbox = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="TagB"]',
+    )!;
+    act(() => tagBCheckbox.click());
+
+    const saveBtn = Array.from(screen.container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Save",
+    )!;
+    act(() => saveBtn.click());
+    expect(onSave).toHaveBeenCalledWith([unknownRemoteTagId, tagBId]);
   });
 });
 

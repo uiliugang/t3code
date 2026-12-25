@@ -24,6 +24,7 @@ import {
   MessageId,
   ProjectId,
   ProviderInstanceId,
+  TagId,
   ThreadId,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ShellSnapshot,
@@ -220,6 +221,7 @@ import {
   resetComposerDraftsLoadState,
   restoreCloudComposerDrafts,
   retargetNewTaskDraft,
+  retargetSavedNewTaskDraft,
   setComposerDraftText,
   cutComposerDraftImageIds,
   insertComposerDraftContext,
@@ -2215,5 +2217,64 @@ describe("mobile composer drafts", () => {
       },
     });
     expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+  });
+
+  it("drops manual scratch tags when retargeting to a repository and preserves them on scratch machine switches", () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const scratchA = ProjectId.make("scratch-a");
+    const scratchB = ProjectId.make("scratch-b");
+    const repoA = ProjectId.make("repo-a");
+    const tagId = TagId.make("11111111-1111-4111-8111-111111111111");
+
+    const draftKey = createNewTaskDraft(
+      { environmentId: envA, projectId: scratchA },
+      { initialScratchTagIds: [tagId] },
+    );
+    setComposerDraftText(draftKey, "Draft question");
+
+    retargetNewTaskDraft(
+      draftKey,
+      { environmentId: envB, projectId: scratchB },
+      { keepScratchTags: true },
+    );
+    expect(getComposerDraftSnapshot(draftKey)).toMatchObject({
+      text: "Draft question",
+      initialScratchTagIds: [tagId],
+      project: { environmentId: envB, projectId: scratchB },
+    });
+
+    retargetNewTaskDraft(draftKey, { environmentId: envA, projectId: repoA });
+    const afterRepo = getComposerDraftSnapshot(draftKey);
+    expect(afterRepo.text).toBe("Draft question");
+    expect(afterRepo.initialScratchTagIds).toBeUndefined();
+    expect(afterRepo.project).toMatchObject({ environmentId: envA, projectId: repoA });
+  });
+
+  it("preserves saved scratch draft tags through retargetSavedNewTaskDraft when keepScratchTags is true", async () => {
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const scratchA = ProjectId.make("scratch-a");
+    const scratchB = ProjectId.make("scratch-b");
+    const tagId = TagId.make("11111111-1111-4111-8111-111111111111");
+
+    const draftKey = createNewTaskDraft(
+      { environmentId: envA, projectId: scratchA },
+      { initialScratchTagIds: [tagId] },
+    );
+    setComposerDraftText(draftKey, "Saved scratch draft");
+
+    const retargeted = await retargetSavedNewTaskDraft(
+      draftKey,
+      { environmentId: envB, projectId: scratchB },
+      undefined,
+      { keepScratchTags: true },
+    );
+    expect(retargeted).toBe(true);
+    expect(getComposerDraftSnapshot(draftKey)).toMatchObject({
+      text: "Saved scratch draft",
+      initialScratchTagIds: [tagId],
+      project: { environmentId: envB, projectId: scratchB },
+    });
   });
 });

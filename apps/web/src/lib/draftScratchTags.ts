@@ -18,6 +18,7 @@ export function applyDraftScratchTags(
       threadId,
       tagIds,
       source: "manual",
+      allowPartial: true,
     },
     { reportFailure: false, reportDefect: false },
   );

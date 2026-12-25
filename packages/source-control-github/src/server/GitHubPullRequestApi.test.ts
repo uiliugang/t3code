@@ -1139,7 +1139,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
           );
         }
         // Job 16 never started, so GitHub holds no log; its check run explains why.
-        if (log?.[1] === "16") {
+        if (log?.[1] === "16" || log?.[1] === "17" || log?.[1] === "18" || log?.[1] === "19") {
           return Effect.fail(
             new GitHubRequestPolicy.GitHubApiNotFoundError({
               host: "github.com",
@@ -1157,6 +1157,61 @@ layer("GitHubPullRequestApi.layer", (it) => {
                 },
               ]),
             ),
+          );
+        }
+        if (/check-runs\/17$/.test(call.path)) {
+          return Effect.succeed(
+            output(
+              encodeJson({
+                conclusion: "failure",
+                output: {
+                  title: "Workflow failed",
+                  summary: "Runner lost connection.",
+                  annotations_count: 1,
+                },
+              }),
+            ),
+          );
+        }
+        if (/check-runs\/17\/annotations/.test(call.path)) {
+          return Effect.fail(
+            new GitHubRequestPolicy.GitHubApiResponseError({
+              host: "github.com",
+              operation: "readCheckRun",
+              status: 500,
+            }),
+          );
+        }
+        if (/check-runs\/18$/.test(call.path)) {
+          return Effect.succeed(
+            output(
+              encodeJson({
+                conclusion: "skipped",
+                output: {
+                  title: "Job skipped",
+                  summary: "Skipped by path filter.",
+                  annotations_count: 0,
+                },
+              }),
+            ),
+          );
+        }
+        if (/check-runs\/19$/.test(call.path)) {
+          return Effect.succeed(
+            output(
+              encodeJson({
+                conclusion: "failure",
+                output: { annotations_count: 1 },
+              }),
+            ),
+          );
+        }
+        if (/check-runs\/19\/annotations/.test(call.path)) {
+          return Effect.fail(
+            new GitHubRequestPolicy.GitHubApiAuthenticationError({
+              host: "github.com",
+              operation: "readCheckRun",
+            }),
           );
         }
         if (log) return Effect.succeed(output("setup\nbuild\nError: boom\n"));
@@ -1198,6 +1253,22 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const refused = yield* Effect.flip(api.readCheckLogs({ ...capped, checks: [job(14, 30)] }));
       const [unstarted] = yield* api.readCheckLogs({ ...capped, checks: [job(16, 30)] });
       expect(unstarted?.detail).toContain("The job was not started because of a billing problem.");
+      const [annotationsFailed] = yield* api.readCheckLogs({ ...capped, checks: [job(17, 30)] });
+      expect(annotationsFailed?.detail).toContain("it concluded failure.");
+      expect(annotationsFailed?.detail).toContain("Workflow failed");
+      expect(annotationsFailed?.detail).toContain("Runner lost connection.");
+      const [zeroAnnotations] = yield* api.readCheckLogs({ ...capped, checks: [job(18, 30)] });
+      expect(zeroAnnotations?.detail).toContain("it concluded skipped.");
+      expect(zeroAnnotations?.detail).toContain("Skipped by path filter.");
+      expect(
+        mockedExecute.mock.calls.some(
+          ([call]) => call.kind === "rest" && /check-runs\/18\/annotations/.test(call.path),
+        ),
+      ).toBe(false);
+      const annotationsAuthFailed = yield* Effect.flip(
+        api.readCheckLogs({ ...capped, checks: [job(19, 30)] }),
+      );
+      expect(annotationsAuthFailed._tag).toBe("GitHubApiAuthenticationError");
       const [huge] = yield* api.readCheckLogs({ ...capped, checks: [job(15, 30)] });
       expect(huge?.log?.length).toBe(32_000);
       expect(huge?.truncated).toBe(true);

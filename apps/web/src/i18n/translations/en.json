@@ -7508,6 +7508,7 @@
   "b655b62eded46c1a": "Could not load older threads. Retry",
   "2c9a9539e606d4fd": "No threads in the selected environments",
   "067beea7d8f6e2c9": "Show all environments",
+  "c07e952ac796cc4b": "Show all repositories",
   "6392f9e0f61ae70c": "No projects yet",
   "19df05d390e2c3ae": "Show all projects",
   "84fa7d3765db7e84": "No threads yet",
@@ -9786,6 +9787,11 @@
   "617eacd73691e907": [["provider"], " is out of usage"],
   "8e06c110d8bdbf7b": ["Use ", ["model"]],
   "2609a5de095121e5": "Dismiss fallback model notice",
+  "31451e5eb9f7d327": "Search repositories or #tags…",
+  "861a6e21a86d725d": "Filter by tag",
+  "d7f2e3ff24324436": "More tags",
+  "819a8bbfd17f717a": ["No repositories in #", ["name"], "."],
+  "b3e05febafc1d4c9": "Add tag",
   "90f531e74be9f1ea": ["What should we build in ", ["project"], "?"],
   "2c283e575bd29741": "Media",
   "b03fcaabf3fbb5a4": "Show screenshot",
@@ -18884,15 +18890,13 @@
   "6ad6ee34140ffa21": "Group sidebar by tag",
   "527be028ac4c4156": "Switch sidebar to flat list",
   "8635a6ab1cd3aecd": ["New thread in #", ["name"]],
-  "2d319100fc592b46": [
-    "Select 1 or more repositories, or start with 0 repositories to pre-fill #",
-    ["name"],
-    ". Selecting repositories derives tags from them."
-  ],
-  "730d8d728fe0068f": "Select 0, 1, or multiple single repositories. Combined legacy projects are hidden.",
+  "5279f7365b589632": ["Select repositories, or start without one to pre-fill #", ["name"], "."],
+  "42c30fa4199c366b": "Select 0, 1, or multiple repositories to start a thread.",
   "442f0b28549f1847": "Search repositories…",
   "000911665fdb0498": "Search repositories",
   "00f3121107471f03": "Environment filter",
+  "157c35337e21c7b6": "This machine",
+  "f5065ffe02812006": "Remote",
   "99a646af07e96ea9": "Save tags",
   "1618eb9eabefe88d": "Edit tag",
   "f5f8c03e18405e44": "New tag",
@@ -18943,6 +18947,9 @@
   "1d2f48226fd713e7": "Single-home",
   "3a52af5873eb6be7": "Tag name",
   "a9c744b211a180ea": "Tags",
+  "cd71fc7a65b0d7ea": ["Filter repositories by #", ["name"]],
+  "9d8c3f548f5c0f00": "Tags for this thread",
+  "e366b11c57011953": "Clear tags",
   "1cdcf180a723b528": "Assign tags to group this repository across all connected environments.",
   "38ee19520cd925db": "No tags yet",
   "f8cf91e003dedb27": "Failed to update repository tags",
@@ -18968,7 +18975,6 @@
   "9694e2d0ecae5b5f": "Show all repositories",
   "2b14c69068233450": ["Start in #", ["name"], " (No repo)"],
   "1848ff3b0cb52b7b": "Start without repository",
-  "6ef812dcd1a9fa27": ["Start in ", ["name"]],
   "fbccbec67fc29f23": [
     [
       "count",
@@ -18979,9 +18985,29 @@
       }
     ]
   ],
+  "6439d1a303b789be": "Some environments are hidden by the sidebar filter.",
   "a65ad03dda72be9a": "All",
+  "ace3070cbeb32e31": "Show fewer",
+  "9da34002deebdb07": [
+    "No matching repositories on",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
   "b81fd1ad62b019ae": "No matching repositories.",
   "88f2ab1f71cc4b0d": "Scratch threads are unavailable on the selected environment.",
+  "0835c108d19201de": "Run on",
+  "0976b640a7e8201a": [
+    "Start in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "799e90d6ea80ae77": ", needs you",
   "796823e950369538": ", failed",
   "76c2117d528fbfb4": ", unread",

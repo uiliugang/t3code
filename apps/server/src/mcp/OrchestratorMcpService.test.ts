@@ -5036,6 +5036,124 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
   );
 
   it.effect(
+    "reuses remote launch status for async delegate_task and skips remote runStatus probes inside waitForTask",
+    () =>
+      Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const waiting = yield* Deferred.make<void>();
+        const remoteChild = {
+          environmentId: EnvironmentId.make("env-linked"),
+          threadId: ThreadId.make("thread-remote-probe-check"),
+          label: "Box",
+          runId: RunId.make("run-remote-probe-check"),
+        } as const;
+        let runStatusCalls = 0;
+        let nextCommand = 0;
+        const layerTest = layerIsolatedMcpEnvironment({
+          name: "mcp-remote-status-reuse",
+          adapters: [makeStubAdapter(codexInstanceId, driver)],
+          settings: {
+            providerInstances: { [codexInstanceId]: { driver: "codex", enabled: true } },
+          },
+          providers: [providerSnapshot({ instanceId: codexInstanceId, driver, model: "gpt-5.4" })],
+          wrapThreads: (threads) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...threads,
+              streamStoredEventsFrom: (input) =>
+                Stream.unwrap(
+                  Deferred.succeed(waiting, undefined).pipe(
+                    Effect.as(threads.streamStoredEventsFrom(input)),
+                  ),
+                ),
+            }),
+          wrapRemoteDelegation: (real, orchestrator) =>
+            RemoteDelegation.RemoteDelegation.of({
+              ...real,
+              delegate: (_scope, input) =>
+                Effect.gen(function* () {
+                  nextCommand += 1;
+                  const run = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+                  yield* orchestrator.dispatch({
+                    type: "delegated_task.remote.request",
+                    commandId: CommandId.make(`command:remote-delegate:probe-${nextCommand}`),
+                    parentThreadId,
+                    parentRunId: run.id,
+                    parentNodeId: run.rootNodeId!,
+                    task: input.task,
+                    driver: ProviderDriverKind.make("remote"),
+                    modelSelection: run.modelSelection,
+                    remoteChild: { ...remoteChild, title: "Remote task" },
+                    completionWake: input.mode === "wait" ? "settled_only" : "always",
+                  });
+                  const parent = yield* orchestrator.getThreadProjection(parentThreadId);
+                  return {
+                    taskId: parent.subagents[parent.subagents.length - 1]!.id,
+                    initialRunStatus: "starting" as const,
+                  };
+                }).pipe(Effect.orDie),
+              runStatus: () =>
+                Effect.sync(() => {
+                  runStatusCalls += 1;
+                  return "starting" as const;
+                }),
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("parent:create:probe"),
+            threadId: parentThreadId,
+            projectId,
+            title: "MCP parent",
+            modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("parent:start:probe"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("parent:message:probe"),
+            text: "Delegate remotely.",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+          });
+
+          const asyncResult = yield* service.delegateTask(scope, {
+            task: "Async remote work.",
+            target: { environmentId: remoteChild.environmentId },
+            mode: "async",
+          });
+          assert.equal(asyncResult.status, "starting");
+          assert.equal(runStatusCalls, 0);
+
+          const waitCall = yield* service
+            .delegateTask(scope, {
+              task: "Wait remote work.",
+              target: { environmentId: remoteChild.environmentId },
+              mode: "wait",
+            })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(waiting);
+          assert.equal(runStatusCalls, 0);
+          yield* Fiber.interrupt(waitCall);
+
+          const liveStatus = yield* service.taskStatus(scope, asyncResult.taskId);
+          assert.equal(liveStatus.status, "starting");
+          assert.equal(runStatusCalls, 1);
+        }).pipe(Effect.provide(layerTest));
+      }),
+  );
+
+  it.effect(
     "inherits an available parent instance for driver-only targets and otherwise selects a healthy peer",
     () =>
       Effect.gen(function* () {

@@ -954,6 +954,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             environmentId: env.environmentId,
             label: env.label,
             connected: env.connectionState === "connected",
+            machineKind: listEnvironments.machineByEnvironmentId.get(env.environmentId) ?? "server",
           }))}
           initialTagFilter={pickerTagFilter}
           initialEnvironmentId={options.selectedEnvironmentId}

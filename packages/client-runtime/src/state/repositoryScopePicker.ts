@@ -16,7 +16,7 @@ export type PickerProject = Pick<
   EnvironmentProject,
   "environmentId" | "id" | "title" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
 > &
-  Partial<Pick<EnvironmentProject, "workspaceConfig" | "archivedAt">>;
+  Partial<Pick<EnvironmentProject, "workspaceConfig" | "archivedAt" | "trackedFolders">>;
 
 export interface PickerRepositoryEntry<TProject extends PickerProject = PickerProject> {
   readonly key: string;
@@ -39,6 +39,7 @@ export interface PickerRepositoriesInput<TProject extends PickerProject = Picker
   >;
   readonly environmentLabelsById?: ReadonlyMap<EnvironmentId, string>;
   readonly environmentScope?: EnvironmentId | "all";
+  readonly preferredEnvironmentId?: EnvironmentId | null;
   readonly tagFilter?: TagId | null;
   readonly showAllRepositories?: boolean;
   readonly selectedKeys?: ReadonlyArray<string>;
@@ -48,6 +49,44 @@ export interface PickerRepositoriesInput<TProject extends PickerProject = Picker
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
+
+export function orderPickerEnvironments<T extends { readonly environmentId: EnvironmentId }>(
+  environments: ReadonlyArray<T>,
+  preferredEnvironmentId: EnvironmentId | null | undefined,
+): ReadonlyArray<T> {
+  if (environments.length <= 1 || preferredEnvironmentId == null) return environments;
+  const preferredIndex = environments.findIndex(
+    (environment) => environment.environmentId === preferredEnvironmentId,
+  );
+  if (preferredIndex <= 0) return environments;
+  return [
+    environments[preferredIndex]!,
+    ...environments.slice(0, preferredIndex),
+    ...environments.slice(preferredIndex + 1),
+  ];
+}
+
+export function resolveInitialPickerEnvironmentScope(input: {
+  readonly explicitScope?: EnvironmentId | "all" | null | undefined;
+  readonly preferredEnvironmentId: EnvironmentId | null;
+  readonly availableEnvironmentIds: ReadonlyArray<EnvironmentId>;
+}): EnvironmentId | "all" {
+  if (input.explicitScope === "all") return "all";
+  if (
+    input.explicitScope != null &&
+    (input.availableEnvironmentIds.length === 0 ||
+      input.availableEnvironmentIds.includes(input.explicitScope))
+  ) {
+    return input.explicitScope;
+  }
+  if (
+    input.preferredEnvironmentId !== null &&
+    input.availableEnvironmentIds.includes(input.preferredEnvironmentId)
+  ) {
+    return input.preferredEnvironmentId;
+  }
+  return "all";
+}
 
 /** Returns true for any multi-root project, including manually named combinations. */
 export function isMultiRootProject(project: Pick<PickerProject, "workspaceConfig">): boolean {
@@ -72,6 +111,84 @@ function resolveRepositoryKey(project: PickerProject): string {
     workspaceRoot: project.workspaceRoot,
     repositoryIdentity: project.repositoryIdentity,
   });
+}
+
+export type ProjectRepositoryLookup = ReadonlyMap<string, PickerProject>;
+
+/**
+ * Builds an environment+normalized-path lookup over single-repo projects so callers resolving
+ * tags across an entire picker catalog avoid O(N) scans per root or tracked folder.
+ */
+export function buildProjectRepositoryLookup(
+  projects: ReadonlyArray<PickerProject>,
+): ProjectRepositoryLookup {
+  const byEnvPath = new Map<string, PickerProject>();
+  for (const project of projects) {
+    if (isScratchLikeProject(project) || isMultiRootProject(project)) continue;
+    const envPathKey = `${project.environmentId}:${normalizeProjectPathForComparison(project.workspaceRoot)}`;
+    byEnvPath.set(envPathKey, project);
+  }
+  return byEnvPath;
+}
+
+/**
+ * Resolves all unique repository keys for a project (single-repo, multi-root workspace, and
+ * tracked folders). Workspace roots and tracked folders resolve against same-environment
+ * single-repo projects so git remote canonical keys match sidebar repository tag bindings.
+ */
+export function resolveProjectRepositoryKeys(
+  project: PickerProject,
+  allProjectsOrLookup: ReadonlyArray<PickerProject> | ProjectRepositoryLookup,
+): string[] {
+  if (isScratchLikeProject(project)) return [];
+  const lookup =
+    "get" in allProjectsOrLookup
+      ? allProjectsOrLookup
+      : buildProjectRepositoryLookup(allProjectsOrLookup);
+  const seen = new Set<string>();
+  const keys: Array<string> = [];
+  const addKey = (key: string) => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    keys.push(key);
+  };
+  const resolvePathKey = (path: string): string => {
+    const normalizedPath = normalizeProjectPathForComparison(path);
+    const matchingSingle = lookup.get(`${project.environmentId}:${normalizedPath}`);
+    if (matchingSingle) {
+      return resolveRepositoryKey(matchingSingle);
+    }
+    if (
+      project.repositoryIdentity != null &&
+      !isMultiRootProject(project) &&
+      normalizedPath === normalizeProjectPathForComparison(project.workspaceRoot)
+    ) {
+      return resolveRepositoryKey(project);
+    }
+    return resolveContractRepositoryKey({
+      environmentId: project.environmentId,
+      workspaceRoot: path,
+      repositoryIdentity: null,
+    });
+  };
+
+  const roots = project.workspaceConfig?.roots;
+  if (roots !== undefined && roots.length > 0) {
+    for (const root of roots) {
+      if (root.defaultSelected === false) continue;
+      addKey(resolvePathKey(root.sourcePath));
+    }
+  } else {
+    addKey(resolveRepositoryKey(project));
+  }
+
+  if (project.trackedFolders !== undefined) {
+    for (const folder of project.trackedFolders) {
+      addKey(resolvePathKey(folder.path));
+    }
+  }
+
+  return keys;
 }
 
 function resolveDisplayName(project: PickerProject): string {
@@ -147,11 +264,24 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
   input: PickerRepositoriesInput<TProject>,
 ): PickerRepositoryEntry<TProject>[] {
   const environmentScope = input.environmentScope ?? "all";
+  const preferredEnvironmentId = input.preferredEnvironmentId ?? null;
   const showAllRepositories = input.showAllRepositories ?? false;
   const selectedKeySet = new Set(input.selectedKeys ?? []);
   const environmentLabelsById = input.environmentLabelsById;
   const resolveMessage = input.resolveMessage ?? mSource;
   const query = input.searchQuery?.trim().toLowerCase() ?? "";
+
+  const compareEnvironmentIds = (left: EnvironmentId, right: EnvironmentId): number => {
+    if (preferredEnvironmentId !== null) {
+      const leftPreferred = left === preferredEnvironmentId;
+      const rightPreferred = right === preferredEnvironmentId;
+      if (leftPreferred !== rightPreferred) return leftPreferred ? -1 : 1;
+    }
+    const leftLabel = (environmentLabelsById?.get(left) ?? left).toLowerCase();
+    const rightLabel = (environmentLabelsById?.get(right) ?? right).toLowerCase();
+    const byLabel = compareStrings(leftLabel, rightLabel);
+    return byLabel !== 0 ? byLabel : compareStrings(left, right);
+  };
 
   const canonicalTagFilter =
     input.tagFilter == null
@@ -228,7 +358,7 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
     if (sharedProjects.length > 0) {
       const availableEnvironmentIds = Array.from(
         new Set(sharedProjects.map((project) => project.environmentId)),
-      ).sort(compareStrings);
+      ).sort(compareEnvironmentIds);
       rawEntries.push({
         key: repositoryKey,
         repositoryKey,
@@ -333,6 +463,11 @@ export function derivePickerRepositories<TProject extends PickerProject = Picker
   }
 
   result.sort((left, right) => {
+    if (preferredEnvironmentId !== null && environmentScope === "all") {
+      const leftHasPreferred = left.availableEnvironmentIds.includes(preferredEnvironmentId);
+      const rightHasPreferred = right.availableEnvironmentIds.includes(preferredEnvironmentId);
+      if (leftHasPreferred !== rightHasPreferred) return leftHasPreferred ? -1 : 1;
+    }
     const byName = compareStrings(left.displayName.toLowerCase(), right.displayName.toLowerCase());
     if (byName !== 0) return byName;
     const byDisambiguator = compareStrings(left.disambiguator ?? "", right.disambiguator ?? "");

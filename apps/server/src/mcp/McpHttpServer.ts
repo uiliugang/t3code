@@ -1325,24 +1325,33 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
       return server.addTool({
         ...options,
         // Never the current span: Toolkit.handle annotates that one with the raw arguments.
-        handle: (payload) =>
-          Effect.useSpan(
+        handle: (payload) => {
+          const isLongPoll =
+            name === "t3_thread_wait" ||
+            (name === "delegate_task" &&
+              typeof payload === "object" &&
+              payload !== null &&
+              "mode" in payload &&
+              payload.mode === "wait");
+          return Effect.useSpan(
             `mcp.tool.${name}`,
             {
               attributes: {
                 "rpc.system": "mcp",
                 "rpc.method": "tools/call",
                 "mcp.tool.name": name,
+                ...(isLongPoll ? { "t3.trace.long_poll": true } : {}),
               },
             },
             () =>
-              name === "t3_thread_wait"
+              isLongPoll
                 ? Effect.flatMap(NoisePeerLongPoll, (mark) => {
                     mark?.();
                     return options.handle(payload);
                   })
                 : options.handle(payload),
-          ),
+          );
+        },
       });
     }),
   });

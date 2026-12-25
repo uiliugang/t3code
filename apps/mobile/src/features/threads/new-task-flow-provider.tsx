@@ -20,6 +20,7 @@ import type {
   ProviderOptionSelection,
   RuntimeMode,
   ServerProvider,
+  TagId,
 } from "@t3tools/contracts";
 import {
   CommandId,
@@ -67,6 +68,7 @@ import {
   replaceComposerDraftAttachments,
   newWorktreeBase,
   retargetNewTaskDraft,
+  setComposerDraftInitialScratchTagIds,
   setComposerDraftText,
   setStickyComposerModelSelection,
   updateComposerDraftSettings,
@@ -207,7 +209,13 @@ type NewTaskFlowContextValue = {
   readonly selectedModelOption: ModelOption | null;
   readonly selectedProviderStatus: ServerProvider | null;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
-  readonly setProject: (project: EnvironmentProject) => void;
+  readonly setProject: (
+    project: EnvironmentProject,
+    options?: {
+      readonly initialScratchTagIds?: ReadonlyArray<TagId> | null;
+      readonly keepScratchTags?: boolean;
+    },
+  ) => void;
   /** The flow's project, read when a continuation resumes after an await. */
   readonly getSelectedProjectKey: () => string | null;
   /**
@@ -669,7 +677,9 @@ export function NewTaskFlowProvider(
 
   const carryDraftContentTo = (
     project: EnvironmentProject,
-    options?: Parameters<typeof retargetNewTaskDraft>[2],
+    options?: Parameters<typeof retargetNewTaskDraft>[2] & {
+      readonly initialScratchTagIds?: ReadonlyArray<TagId> | null;
+    },
   ): string => {
     const target = { environmentId: project.environmentId, projectId: project.id };
     const current = readFlow().draftKey;
@@ -679,9 +689,17 @@ export function NewTaskFlowProvider(
         abortComposerDraftOperations(current);
       }
       retargetNewTaskDraft(current, target, options);
+      if (options?.initialScratchTagIds !== undefined) {
+        setComposerDraftInitialScratchTagIds(current, options.initialScratchTagIds);
+      }
       return current;
     }
-    return createNewTaskDraft(target);
+    return createNewTaskDraft(
+      target,
+      options?.initialScratchTagIds !== undefined
+        ? { initialScratchTagIds: options.initialScratchTagIds }
+        : undefined,
+    );
   };
 
   const [switchingToEnvironmentId, setSwitchingToEnvironmentId] = useState<EnvironmentId | null>(
@@ -709,7 +727,13 @@ export function NewTaskFlowProvider(
     };
   }, [flowKey]);
 
-  const setProject = (project: EnvironmentProject) => {
+  const setProject = (
+    project: EnvironmentProject,
+    options?: {
+      readonly initialScratchTagIds?: ReadonlyArray<TagId> | null;
+      readonly keepScratchTags?: boolean;
+    },
+  ) => {
     const currentDraftKey = readFlow().draftKey;
     if (
       currentDraftKey !== null &&
@@ -721,7 +745,7 @@ export function NewTaskFlowProvider(
     }
     clearPendingSwitch();
     updateFlow({
-      draftKey: carryDraftContentTo(project),
+      draftKey: carryDraftContentTo(project, options),
       environmentId: project.environmentId,
       projectKey: scopedProjectKey(project.environmentId, project.id),
     });
@@ -832,7 +856,9 @@ export function NewTaskFlowProvider(
         const nextText = replaceTriagePlaybookLink(text, loaded.triage.value.prompt);
         if (nextText !== text) setComposerDraftText(draftKey, nextText);
       }
-      setProject(loaded.result.value);
+      const targetSupportsTags =
+        serverConfigs.get(environmentId)?.environment.capabilities.repositoryTags === true;
+      setProject(loaded.result.value, targetSupportsTags ? { keepScratchTags: true } : undefined);
       return true;
     }
     const failureResult = loaded.kind === "triage-failure" ? loaded.triage : loaded.result;

@@ -4789,7 +4789,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       <RepositoryScopePicker
         open={repoPickerState.open}
         initialTagFilter={repoPickerState.initialTagFilter}
-        initialEnvironmentScope={effectiveEnvironmentId ?? "all"}
+        initialEnvironmentScope={effectiveEnvironmentId}
+        excludedEnvironmentIds={excludedEnvironmentIds}
         onOpenChange={(open) => setRepoPickerState((current) => ({ ...current, open }))}
         onConfirm={(selection) => {
           if (isMobile) setOpenMobile(false);
