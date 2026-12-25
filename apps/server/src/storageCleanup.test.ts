@@ -5063,6 +5063,23 @@ describe("deleted thread worktrees", () => {
         expect(branchCheck).toBe(true);
       } else {
         expect(branchCheck).toBe(false);
+        if (scenario === "tracked-changes") {
+          yield* fixture.command(fixture.repo, [
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/owner/repo.git",
+          ]);
+          const operations: string[] = [];
+          fixture.setBeforeGitExecute((input) =>
+            Effect.sync(() => {
+              operations.push(input.operation);
+            }),
+          );
+          yield* fixture.service.runNow;
+          expect(operations).toContain("StorageCleanup.deletedLocalBranches");
+          expect(operations).not.toContain("StorageCleanup.deletedBranchDefaultRef");
+        }
       }
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
