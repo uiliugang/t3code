@@ -35,6 +35,7 @@ import { PULL_REQUEST_ENDED_CLOSING } from "../../../orchestration-v2/pullReques
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import {
+  isProjectPullRequest,
   namesPullRequest,
   projectForPullRequestListing,
   PullRequestBranchHasNoneError,
@@ -45,10 +46,7 @@ import {
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
-import {
-  ownPullRequestRepositories,
-  pullRequestSyncKey,
-} from "../../../pullRequest/pullRequestSyncKey.ts";
+import { ownPullRequestRepositories } from "../../../pullRequest/pullRequestSyncKey.ts";
 import { sourceControlDefinitions } from "../../../sourceControl/sourceControlDefinitions.ts";
 import {
   normalizeThreadPullRequestKey,
@@ -304,22 +302,6 @@ function listThreadPullRequests(
       })),
     nextCursor: after.length > page.length ? page.at(-1)!.position : null,
   };
-}
-
-function isProjectPullRequest(
-  project: OrchestrationProjectShell,
-  target: { readonly host: string; readonly repository: string },
-): boolean {
-  const own = pullRequestSyncKey(
-    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
-    project.repositoryIdentity,
-  );
-  return (
-    own !== null &&
-    ownPullRequestRepositories(project.repositoryIdentity).some(
-      ({ key }) => own.host === key.host && own.repository === key.repository,
-    )
-  );
 }
 
 function projectForPullRequest(

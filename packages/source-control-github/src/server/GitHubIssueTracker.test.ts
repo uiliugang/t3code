@@ -98,6 +98,7 @@ const DETAIL_RESPONSE = JSON.stringify({
           ],
         },
         timelineItems: {
+          pageInfo: { hasPreviousPage: false },
           nodes: [
             {
               __typename: "LabeledEvent",

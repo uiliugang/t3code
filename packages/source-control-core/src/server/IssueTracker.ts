@@ -96,6 +96,8 @@ export interface TrackerIssueDetail extends TrackerIssueSummary {
   /** The issue was read but its comments were not, so `comments` is not the conversation. */
   readonly commentsUnavailable?: boolean;
   readonly events: ReadonlyArray<IssueEvent>;
+  /** True when the full mixed timeline hit its page cap, so older cross-references may be absent. */
+  readonly timelineTruncated?: boolean;
   readonly linkedPullRequests: ReadonlyArray<IssueLinkedPullRequest>;
 }
 

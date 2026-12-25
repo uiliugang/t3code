@@ -180,6 +180,9 @@ fragment IssueDetailFields on Issue {
       CROSS_REFERENCED_EVENT
     ]
   ) @include(if: $page) {
+    pageInfo {
+      hasPreviousPage
+    }
     nodes {
       __typename
       ... on ClosedEvent {

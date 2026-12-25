@@ -3,7 +3,6 @@ import {
   ProjectId,
   PullRequestOperationError,
   ThreadId,
-  type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
   type PullRequestAutoMergeSettleInput,
   type PullRequestAutoMergeSettleResult,
@@ -31,8 +30,8 @@ import {
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PullRequestService from "./PullRequestService.ts";
-import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 import {
+  isProjectPullRequest,
   namesPullRequest,
   resolveBranchTarget,
   resolveTarget,
@@ -114,22 +113,6 @@ export class PullRequestWatchService extends Context.Service<
     >;
   }
 >()("t3/pullRequest/PullRequestWatchService") {}
-
-function isProjectPullRequest(
-  project: OrchestrationProjectShell,
-  target: { readonly host: string; readonly repository: string },
-): boolean {
-  const own = pullRequestSyncKey(
-    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
-    project.repositoryIdentity,
-  );
-  return (
-    own !== null &&
-    ownPullRequestRepositories(project.repositoryIdentity).some(
-      ({ key }) => own.host === key.host && own.repository === key.repository,
-    )
-  );
-}
 
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;

@@ -11738,6 +11738,7 @@
   "dfeb121b3d5b58c6": ["Update T3 Code on ", ["environment"]],
   "77270e69fabec88c": ["This device needs the View relay permission on ", ["environment"], "."],
   "a9698336bd4db2c3": ["Fix: ", ["fix"]],
+  "66e7650ca867ad61": "This setting is no longer available.",
   "f035d15b725e7af5": "When the app opens the sign-in page, choose what it may do and approve with your T3 Connect account.",
   "815797a8ec35954c": [
     "When ",

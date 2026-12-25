@@ -296,6 +296,7 @@ interface GitHubIssueDetail extends TrackerIssueSummary {
   readonly comments: ReadonlyArray<IssueComment>;
   readonly commentsCursor: string | null;
   readonly events: ReadonlyArray<IssueEvent>;
+  readonly timelineTruncated?: boolean;
   readonly linkedPullRequests: ReadonlyArray<IssueLinkedPullRequest>;
 }
 
@@ -350,6 +351,7 @@ export function toIssueDetail(
     comments: toComments(issue.comments, viewer),
     commentsCursor: previousCursorOf(issue.comments?.pageInfo),
     events,
+    ...(issue.timelineItems?.pageInfo?.hasPreviousPage === true ? { timelineTruncated: true } : {}),
     linkedPullRequests: [...links.values()],
   };
 }

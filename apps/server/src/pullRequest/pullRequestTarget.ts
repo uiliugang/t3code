@@ -14,7 +14,7 @@ import {
   normalizeThreadPullRequestKey,
   threadPullRequestsOf,
 } from "../sourceControl/threadPullRequests.ts";
-import { pullRequestSyncKey } from "./pullRequestSyncKey.ts";
+import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 
 export interface PullRequestTarget {
   readonly url?: string | undefined;
@@ -87,6 +87,22 @@ export type PullRequestTargetError =
 
 export interface ResolvedTarget extends ThreadPullRequestKey {
   readonly url: string;
+}
+
+export function isProjectPullRequest(
+  project: OrchestrationProjectShell,
+  target: { readonly host: string; readonly repository: string },
+): boolean {
+  const own = pullRequestSyncKey(
+    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
+    project.repositoryIdentity,
+  );
+  return (
+    own !== null &&
+    ownPullRequestRepositories(project.repositoryIdentity).some(
+      ({ key }) => own.host === key.host && own.repository === key.repository,
+    )
+  );
 }
 
 export function projectForPullRequestListing(
@@ -245,15 +261,24 @@ export const resolveBranchTarget = Effect.fn("PullRequestsToolkit.resolveBranchT
   readSummary: (ref: PullRequestRef) => Effect.Effect<PullRequestSummary, E>,
 ) {
   // Status sync sets branchPullRequest later, so a PR this thread just opened counts too,
-  // unless it is another branch's.
-  const opened =
-    thread.branchPullRequest == null
-      ? threadPullRequestsOf(thread).findLast(
-          (link) =>
-            link.source === "created" &&
-            (link.snapshot === null || link.snapshot.headBranch === thread.branch),
-        )
-      : undefined;
+  // unless it is another branch's or another repository's.
+  let opened: ReturnType<typeof threadPullRequestsOf>[number] | undefined;
+  if (thread.branchPullRequest == null) {
+    const candidates = threadPullRequestsOf(thread).filter(
+      (link) =>
+        link.source === "created" &&
+        (link.snapshot === null || link.snapshot.headBranch === thread.branch) &&
+        (project?.repositoryIdentity == null || isProjectPullRequest(project, link)),
+    );
+    if (project?.repositoryIdentity != null) {
+      opened = candidates.at(-1);
+    } else {
+      const repositories = new Set(
+        candidates.map((link) => `${link.host.toLowerCase()}/${link.repository.toLowerCase()}`),
+      );
+      opened = repositories.size === 1 ? candidates.at(-1) : undefined;
+    }
+  }
   const known = thread.branchPullRequest ?? opened;
   if (known === undefined) return yield* new PullRequestBranchHasNoneError();
   // Its own URL names its host, which a project without a recognised remote cannot.

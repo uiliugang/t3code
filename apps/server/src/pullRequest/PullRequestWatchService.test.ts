@@ -984,4 +984,28 @@ describe("PullRequestWatchService", () => {
       }),
     ),
   );
+
+  it.effect(
+    "ignores created PRs from other repositories on the same branch when watching without a target",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const ownLink = makeLink(7, { source: "created", headBranch: "feature" });
+          const otherRepoLink: ThreadPullRequestLink = {
+            ...makeLink(8, { source: "created", headBranch: "feature" }),
+            repository: "other/repo",
+            url: "https://github.com/other/repo/pull/8",
+          };
+          const harness = yield* makeHarness({
+            thread: makeThread([ownLink, otherRepoLink], {
+              branch: "feature",
+              branchPullRequest: null,
+            }),
+          });
+          const result = yield* harness.setWatching(true, {});
+          expect(result.repository).toBe("t3tools/t3code");
+          expect(result.number).toBe(7);
+        }),
+      ),
+  );
 });

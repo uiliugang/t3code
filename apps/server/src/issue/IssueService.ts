@@ -1024,16 +1024,19 @@ const make = Effect.gen(function* () {
     } else {
       const issueKey = detailCacheKey(project, input.key);
       const lookup = snapshot.read.pipe(Effect.mapError(toIssueError("detail")));
-      // A whole detail already here serves a brief one too; probe without populating the whole key.
+      // Reuse an already-succeeded whole detail unless its mixed timeline was truncated.
       const cachedWhole = brief
-        ? yield* Cache.getOption(
-            details,
-            new DetailRead(
-              issueKey,
-              snapshot.credentialFingerprint,
-              false,
-              Effect.die("brief probe must not populate whole detail cache"),
+        ? Option.filter(
+            yield* Cache.getSuccess(
+              details,
+              new DetailRead(
+                issueKey,
+                snapshot.credentialFingerprint,
+                false,
+                Effect.die("brief probe must not populate whole detail cache"),
+              ),
             ),
+            (detail) => detail.timelineTruncated !== true,
           )
         : Option.none();
       trackerDetail = Option.isSome(cachedWhole)

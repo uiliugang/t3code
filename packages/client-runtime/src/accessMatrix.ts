@@ -53,7 +53,7 @@ const LINKED_MACHINE_PREFIX = "T3 Code · ";
 export interface AccessEnvironment extends MatrixEnvironment {
   /** "denied": this client may not see who has access. "pending" also while offline. */
   readonly read: "ready" | "pending" | "failed" | "denied";
-  readonly failure: { readonly error: unknown } | null;
+  readonly failure: { readonly error: unknown; readonly source: "session" | "access" } | null;
   readonly retrying: boolean;
   readonly canWrite: boolean;
   readonly canCreateLink: boolean;
@@ -107,6 +107,8 @@ export function createAccessEnvironmentsAtom(input: {
             : changes?._tag === "Failure"
               ? changes
               : null;
+      const failureSource =
+        sessionResult?._tag === "Failure" ? ("session" as const) : ("access" as const);
       return {
         environmentId,
         label: presentation.entry.target.label,
@@ -120,7 +122,8 @@ export function createAccessEnvironmentsAtom(input: {
               : session !== null && !canRead
                 ? "denied"
                 : "pending",
-        failure: failed === null ? null : { error: Cause.squash(failed.cause) },
+        failure:
+          failed === null ? null : { error: Cause.squash(failed.cause), source: failureSource },
         retrying: failed?.waiting ?? false,
         canWrite,
         canCreateLink:

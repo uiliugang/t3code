@@ -167,7 +167,7 @@ function ProviderAccountsScreen() {
           <>
             {projectSelected ? null : (
               <UpdateAllProviders
-                key={selectedTargets.map(({ environmentId }) => environmentId).join()}
+                key={providerEnvironments.map(({ environmentId }) => environmentId).join()}
                 environments={providerEnvironments}
               />
             )}
@@ -211,7 +211,10 @@ function ProviderAccountsScreen() {
                     onPress={() => pushSettingsPage(navigation, "SettingsUsageSources")}
                   />
                 </SettingsSection>
-                <ProvidersAdvancedSection online={providerEnvironments} />
+                <ProvidersAdvancedSection
+                  key={providerEnvironments.map(({ environmentId }) => environmentId).join()}
+                  online={providerEnvironments}
+                />
               </>
             )}
           </>

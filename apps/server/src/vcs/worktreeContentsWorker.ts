@@ -153,14 +153,10 @@ function removeAside(fs: typeof NodeFS, aside: string) {
 
 export function removeWorktreeContents(
   worktreePath: string,
-  options?: {
-    readonly makeWritable?: boolean;
-    readonly fs?: typeof NodeFS;
-    readonly forceMoveTree?: boolean;
-  },
+  options?: { readonly makeWritable?: boolean; readonly fs?: typeof NodeFS },
 ) {
   const fs = options?.fs ?? unpatchedFs();
-  if (NodePath.sep === "/" && options?.forceMoveTree !== true) {
+  if (NodePath.sep === "/") {
     const restore = prepareTreeRemovableSync(fs, worktreePath, Boolean(options?.makeWritable));
     let aside: string | undefined;
     try {
@@ -180,38 +176,27 @@ export function removeWorktreeContents(
     return;
   }
   // Links move as links, so nothing outside the tree is followed. `from` goes only once empty.
-  const movedLinks: string[] = [];
-  let movingBack = false;
-  let leftAside = 0;
   const moveTree = (from: string, to: string) => {
     const { mode } = fs.statSync(from);
     // Moving back, a directory that was never removed is already there and keeps its mode.
     const created = fs.mkdirSync(to, { recursive: true }) !== undefined;
-    const leftAsideBefore = leftAside;
     const entries = fs.readdirSync(from, { withFileTypes: true });
     // `.git` moves last, so a worktree whose move was killed is still one.
     entries.sort((a, b) => Number(a.name === ".git") - Number(b.name === ".git"));
     for (const entry of entries) {
       const source = NodePath.join(from, entry.name);
       const target = NodePath.join(to, entry.name);
-      const existing = movingBack ? fs.lstatSync(target, { throwIfNoEntry: false }) : undefined;
-      // Only a real directory is entered: a link in its place can lead outside the worktree.
-      if (existing && !(entry.isDirectory() && existing.isDirectory())) leftAside++;
-      else if (entry.isDirectory()) moveTree(source, target);
-      else {
-        fs.renameSync(source, target);
-        if (entry.isSymbolicLink()) movedLinks.push(target);
-      }
+      if (entry.isDirectory()) moveTree(source, target);
+      else fs.renameSync(source, target);
     }
     if (created) fs.chmodSync(to, mode);
-    if (leftAside === leftAsideBefore) fs.rmdirSync(from);
+    fs.rmdirSync(from);
   };
   // Beside the worktree, so the moves stay on its filesystem.
   const aside = fs.mkdtempSync(`${worktreePath}.removing-`);
   try {
     moveTree(worktreePath, aside);
   } catch (cause) {
-    movingBack = true;
     try {
       moveTree(aside, worktreePath);
     } catch (restoreCause) {
@@ -221,16 +206,8 @@ export function removeWorktreeContents(
         { cause: restoreCause },
       );
     }
-    if (leftAside > 0) {
-      throw new Error(
-        `kept what was written to '${worktreePath}' during the removal; the older copies are in '${aside}'`,
-        { cause },
-      );
-    }
     throw cause;
   }
-  // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
-  for (const link of movedLinks) fs.unlinkSync(link);
   removeAside(fs, aside);
 }
 

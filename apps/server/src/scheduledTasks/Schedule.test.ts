@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import { isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
+import { isSameSchedule, nextScheduledRunAt, rezonedFixedTimeSlot } from "./Schedule.ts";
 
 describe("scheduled task schedule calculation", () => {
   it("skips to the next matching fixed-time weekday", () => {
@@ -120,5 +120,49 @@ describe("scheduled task schedule calculation", () => {
         { type: "fixed_time", timeOfDay: "09:00" },
       ),
     ).toBe(false);
+  });
+
+  it("rezones fixed-time slots across >12h eastward, dateline, and westward zone shifts", () => {
+    const weeklyMonday = { type: "fixed_time", timeOfDay: "09:00", weekdays: [1] } as const;
+    // Monday 09:00 Los Angeles (UTC-8) -> Shanghai (UTC+8, +16h) moves to Monday 09:00 Shanghai.
+    const laToShanghai = rezonedFixedTimeSlot(
+      weeklyMonday,
+      DateTime.makeUnsafe("2026-12-28T17:00:00.000Z"),
+      DateTime.makeZonedUnsafe("2026-12-26T12:00:00.000Z", { timeZone: "Asia/Shanghai" }),
+    );
+    expect(laToShanghai ? DateTime.formatIso(laToShanghai) : null).toBe("2026-12-28T01:00:00.000Z");
+
+    // Cross-dateline +24h shift: Honolulu (UTC-10) -> Kiritimati (UTC+14).
+    const dateline = rezonedFixedTimeSlot(
+      weeklyMonday,
+      DateTime.makeUnsafe("2026-12-28T19:00:00.000Z"),
+      DateTime.makeZonedUnsafe("2026-12-26T12:00:00.000Z", { timeZone: "Pacific/Kiritimati" }),
+    );
+    expect(dateline ? DateTime.formatIso(dateline) : null).toBe("2026-12-27T19:00:00.000Z");
+
+    // Westward -16h shift: Shanghai (UTC+8) -> Los Angeles (UTC-8).
+    const shanghaiToLa = rezonedFixedTimeSlot(
+      weeklyMonday,
+      DateTime.makeUnsafe("2026-12-28T01:00:00.000Z"),
+      DateTime.makeZonedUnsafe("2026-12-26T12:00:00.000Z", { timeZone: "America/Los_Angeles" }),
+    );
+    expect(shanghaiToLa ? DateTime.formatIso(shanghaiToLa) : null).toBe("2026-12-28T17:00:00.000Z");
+
+    // Daily schedule still picks the occurrence nearest to the saved slot (+8h over -16h).
+    const daily = rezonedFixedTimeSlot(
+      { type: "fixed_time", timeOfDay: "09:00" },
+      DateTime.makeUnsafe("2026-12-27T17:00:00.000Z"),
+      DateTime.makeZonedUnsafe("2026-12-26T18:00:00.000Z", { timeZone: "Asia/Shanghai" }),
+    );
+    expect(daily ? DateTime.formatIso(daily) : null).toBe("2026-12-28T01:00:00.000Z");
+
+    // Slot already on the target zone's wall time returns null.
+    expect(
+      rezonedFixedTimeSlot(
+        weeklyMonday,
+        DateTime.makeUnsafe("2026-12-28T01:00:00.000Z"),
+        DateTime.makeZonedUnsafe("2026-12-26T12:00:00.000Z", { timeZone: "Asia/Shanghai" }),
+      ),
+    ).toBeNull();
   });
 });

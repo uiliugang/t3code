@@ -1551,6 +1551,7 @@
     ]
   ],
   "21a479a4e2ae9e93": ["Link created at ", ["time"]],
+  "891185dfc2702cf2": "Select an environment to view its settings and access.",
   "21a55baa48b25330": "Workstation",
   "21b356f469c39669": "Unread",
   "21bb835e9417726d": "Add your feedback and check your permissions before submitting.",
@@ -4696,6 +4697,7 @@
   "685d0fc8abc6fe08": "Prompt from a link",
   "688280f8a1e75025": "Turn off",
   "a9698336bd4db2c3": ["Fix: ", ["fix"]],
+  "66e7650ca867ad61": "This setting is no longer available.",
   "5bc460c4c96a778f": "Wait until the current T3 Connect settings can be read.",
   "95b073613e3f05cc": "Untitled session",
   "688481c7d3782a33": "New worktree",

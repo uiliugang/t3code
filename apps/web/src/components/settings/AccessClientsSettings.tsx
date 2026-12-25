@@ -62,7 +62,7 @@ import { cn } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { authEnvironment } from "../../state/auth";
 import { useEnvironments } from "../../state/environments";
-import { readEnvironmentScope } from "../../state/session";
+import { environmentSession, readEnvironmentScope } from "../../state/session";
 import { textDirection } from "../../textDirection";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Button } from "../ui/button";
@@ -248,11 +248,15 @@ export function AccessClientsSettings(props: {
                 size="xs"
                 variant="outline"
                 disabled={retrying}
-                onClick={() =>
-                  appAtomRegistry.refresh(
-                    authEnvironment.accessChanges({ environmentId, input: null }),
-                  )
-                }
+                onClick={() => {
+                  if (failure?.source === "session") {
+                    appAtomRegistry.refresh(environmentSession.sessionStateAtom(environmentId));
+                  } else {
+                    appAtomRegistry.refresh(
+                      authEnvironment.accessChanges({ environmentId, input: null }),
+                    );
+                  }
+                }}
               >
                 {retrying ? gt`Checking…` : gt`Try again`}
               </Button>

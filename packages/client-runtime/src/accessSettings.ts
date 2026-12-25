@@ -483,7 +483,10 @@ export function createAccessSettingWriter(app: {
     const current = read(environmentId);
     if (current === undefined) return { refused: msg`${{ environment: label }} isn't connected.` };
     const target = accessSettingTarget(id, current);
-    const blocked = on ? target?.blocked.on : target?.blocked.off;
+    if (target === null) {
+      return { refused: msg("This setting is no longer available.") };
+    }
+    const blocked = on ? target.blocked.on : target.blocked.off;
     if (blocked != null) return { refused: blocked };
     if (id === "approval" || id === "preview") {
       return runAtomCommand(

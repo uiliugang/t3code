@@ -214,6 +214,77 @@ describe("createAccessSettingWriter", () => {
       expect(entry && accessSettingTarget("webhooks", entry)?.on).toBe(false);
     }),
   );
+
+  it.effect("refuses a queued webhook write without unlinking once the tunnel is turned off", () =>
+    Effect.gen(function* () {
+      const mini = environment("mini");
+      let current: EnvironmentCloudLinkStateResult = {
+        linked: true,
+        cloudUserId: "account",
+        relayUrl: null,
+        relayIssuer: null,
+        managedTunnelActive: true,
+        publishAgentActivity: false,
+        holdWebhooksWhileOffline: false,
+      };
+      const calls: string[] = [];
+      const linkState = Atom.make(Effect.promise(async () => current)).pipe(
+        Atom.swr({ staleTime: 5_000, revalidateOnMount: true }),
+        Atom.keepAlive,
+      );
+      const settingsAtom = createAccessSettingsAtom({
+        accessEnvironmentsAtom: Atom.make([mini]),
+        presentationsAtom: Atom.make(
+          new Map([[mini.environmentId, { serverConfig: null } as EnvironmentPresentation]]),
+        ),
+        preparedConnectionValueAtom: () => Atom.make(Option.none()),
+        linkStateAtom: () => linkState,
+        relayDiscoveryAtom: Atom.make({ environments: new Map() }),
+        cloudConfigured: () => true,
+      });
+      const command = <W, A>(label: string, execute: (input: W) => A) =>
+        createRuntimeCommand(Atom.runtime(Layer.empty), {
+          label,
+          execute: (input: W) =>
+            Effect.try({ try: () => execute(input), catch: () => new CommandError({}) }),
+        });
+      const registry = AtomRegistry.make();
+      yield* Effect.addFinalizer(() => Effect.sync(() => registry.dispose()));
+      setManagedRelaySession(registry, {
+        accountId: "account",
+        readClerkToken: async () => "token",
+      });
+      const { save } = createAccessSettingWriter({
+        registry,
+        settingsAtom,
+        linkStateAtom: () => linkState,
+        commands: {
+          link: command("link", () => {
+            calls.push("link");
+            return undefined;
+          }),
+          unlink: command("unlink", () => {
+            calls.push("unlink");
+            return current;
+          }),
+          updatePreferences: command("preferences", () => {
+            calls.push("updatePreferences");
+            return current;
+          }),
+        },
+        updateSettings: command("settings", () => {}),
+        refreshRelayEnvironments: command("refresh", () => {}),
+        onTunnelsChanged: () => {},
+      });
+      yield* AtomRegistry.getResult(registry, linkState);
+
+      // Tunnel turns off elsewhere before the webhook toggle runs its fresh-read write.
+      current = { ...current, managedTunnelActive: false };
+      const outcome = yield* Effect.promise(() => save("webhooks", [mini], true, mSource));
+      expect(calls).toEqual([]);
+      expect(outcome.failed).toHaveLength(1);
+    }),
+  );
 });
 
 describe("the managed tunnel", () => {

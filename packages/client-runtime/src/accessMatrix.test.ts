@@ -281,10 +281,18 @@ describe("access clients", () => {
     });
     registry.set(changes, failed);
     expect(read()).toEqual(["failed", null, false]);
+    expect(registry.get(atom)[0]?.failure?.source).toBe("access");
     registry.set(changes, AsyncResult.waitingFrom(Option.some(failed)));
     expect(read()).toEqual(["failed", null, true]);
     registry.set(changes, snapshot);
     expect(read()).toEqual(["ready", 1, false]);
+
+    const sessionFailedAtom = createAccessEnvironmentsAtom({
+      presentationsAtom: Atom.make(new Map([[id, presentation]])),
+      sessionStateAtom: () => Atom.make(AsyncResult.fail(new Error("session timeout"))),
+      accessChanges: () => changes,
+    });
+    expect(registry.get(sessionFailedAtom)[0]?.failure?.source).toBe("session");
   });
 
   it("does not take an environment's word for which key is this device's", () => {

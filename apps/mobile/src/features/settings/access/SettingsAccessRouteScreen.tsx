@@ -39,6 +39,7 @@ import * as Dialog from "../../../components/ui/Dialog";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ListRow } from "../../../components/ui/ListRow";
 import { ScreenScrollView } from "../../../components/ui/ScreenScrollView";
+import { useNowMinuteMs } from "../../../lib/clock";
 import { authEnvironment } from "../../../state/auth";
 import { environmentPresentations } from "../../../state/presentation";
 import { readEnvironmentScope } from "../../../state/session";
@@ -48,9 +49,14 @@ import { useSettingsEnvironmentMenu } from "../components/SettingsEnvironmentFil
 import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSelectRow } from "../components/SettingsSelectRow";
 import { SettingsSection } from "../components/SettingsSection";
+import { useSettingsEnvironmentFilter } from "../settings-environment-filter";
 import { AccessRow } from "./AccessRow";
 import { AccessSettingsSection } from "./AccessSettings";
-import { accessEnvironmentsAtom, useAccessClients } from "./accessClients";
+import {
+  accessEnvironmentsAtom,
+  useFilteredAccessEnvironments,
+  useForgetEndedPairingLinks,
+} from "./accessClients";
 import { SessionPermissions } from "./SessionPermissions";
 import { useEnvironmentAccess } from "./useEnvironmentAccess";
 
@@ -75,16 +81,19 @@ export function SettingsAccessRouteScreen({
   const requested = route.params?.environmentId ?? null;
   const [picked, setPicked] = useState<EnvironmentId | null>(null);
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const { selectedIds } = useSettingsEnvironmentFilter();
   const allAccessEnvironments = useAtomValue(accessEnvironmentsAtom);
-  const { environments: filteredEnvironments } = useAccessClients();
+  const filteredEnvironments = useFilteredAccessEnvironments();
+  useForgetEndedPairingLinks(useNowMinuteMs());
   // Opened for one environment, the page stays on it instead of following the shared filter.
   const scopedEnvironments =
     requested !== null
       ? allAccessEnvironments.filter((entry) => entry.environmentId === requested)
       : filteredEnvironments;
-  const scopedIds = new Set(scopedEnvironments.map((entry) => entry.environmentId));
-  const choices = accessEnvironmentChoices(presentations).filter(
-    (choice) => requested !== null || scopedIds.size === 0 || scopedIds.has(choice.environmentId),
+  const choices = accessEnvironmentChoices(presentations).filter((choice) =>
+    requested !== null
+      ? choice.environmentId === requested
+      : selectedIds === null || selectedIds.has(choice.environmentId),
   );
   const machineById = new Map(
     allAccessEnvironments.map((entry) => [entry.environmentId, entry.machine] as const),
@@ -136,7 +145,11 @@ export function SettingsAccessRouteScreen({
         ) : null}
         {environmentId === null ? (
           <Text className="px-2 text-base text-foreground-muted">
-            <T>Connect an environment to view its settings and access.</T>
+            {selectedIds !== null && allAccessEnvironments.length > 0 ? (
+              <T>Select an environment to view its settings and access.</T>
+            ) : (
+              <T>Connect an environment to view its settings and access.</T>
+            )}
           </Text>
         ) : (
           <EnvironmentAccess

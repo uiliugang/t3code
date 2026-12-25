@@ -35,15 +35,19 @@ export const accessEnvironmentsAtom = createAccessEnvironmentsAtom({
   accessChanges: authEnvironment.accessChanges,
 });
 
+/** The environments the Settings filter shows, or `everywhere`, without client-matrix timers. */
+export function useFilteredAccessEnvironments(everywhere = false) {
+  const { selectedIds } = useSettingsEnvironmentFilter();
+  const all = useAtomValue(accessEnvironmentsAtom);
+  return everywhere || selectedIds === null
+    ? all
+    : all.filter(({ environmentId }) => selectedIds.has(environmentId));
+}
+
 /** The clients of the environments the Settings filter shows, or of `everywhere`, as one list. */
 export function useAccessClients(everywhere = false) {
   const messages = useMessages();
-  const { selectedIds } = useSettingsEnvironmentFilter();
-  const all = useAtomValue(accessEnvironmentsAtom);
-  const environments =
-    everywhere || selectedIds === null
-      ? all
-      : all.filter(({ environmentId }) => selectedIds.has(environmentId));
+  const environments = useFilteredAccessEnvironments(everywhere);
   const deviceKey = useAtomValue(authEnvironment.deviceKeyAtom);
   const minuteMs = useNowMinuteMs();
   const linksOpen = hasOpenAccessLinks(environments);

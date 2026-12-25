@@ -739,13 +739,14 @@ const selectsModel = (selection: ModelSelection, provider: ServerProvider, model
  * model. An agent's own mode is left out: a saved one must not widen what the task may do.
  */
 export function savedModelOptions(
-  settings: Pick<ServerSettingsValues, "defaultModelSelection" | "fallbackModelSelection">,
+  settings: ServerSettingsValues,
   provider: ServerProvider,
   model: string,
 ): ReadonlyArray<ProviderOptionSelection> | undefined {
-  const saved = [settings.defaultModelSelection, settings.fallbackModelSelection].find(
-    (selection) => selection !== null && selectsModel(selection, provider, model),
-  );
+  const saved = [
+    resolveVirtualModel(settings, settings.defaultModelSelection),
+    resolveVirtualModel(settings, settings.fallbackModelSelection),
+  ].find((selection) => selection !== null && selectsModel(selection, provider, model));
   const descriptors = advertisedModel(provider, model)?.capabilities?.optionDescriptors;
   return withoutAgentModePicks(
     knownOptions(withLegacyUltracodeEffort(descriptors, saved?.options), descriptors),

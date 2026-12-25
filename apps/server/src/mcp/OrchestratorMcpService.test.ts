@@ -5,6 +5,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   ContextTransferId,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   EventId,
   type ExecutionEnvironmentDescriptor,
@@ -6933,4 +6934,75 @@ describe("OrchestratorMcpService thread stop", () => {
       }).pipe(Effect.provide(layerTest));
     }),
   );
+
+  it("inherits saved options from a virtual model default binding", () => {
+    const provider: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: "test",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-09-13T00:00:00.000Z",
+      models: [
+        {
+          slug: "claude-opus-4-6",
+          name: "Opus",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "effort",
+                label: "Effort",
+                type: "select",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High" },
+                ],
+              },
+              {
+                id: "agentMode",
+                label: "Mode",
+                type: "select",
+                options: [
+                  { id: "default", label: "Default" },
+                  { id: "plan", label: "Plan" },
+                ],
+                role: "mode",
+              },
+            ],
+          },
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+      supportedRuntimeModes: ["full-access"],
+    };
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      defaultModelSelection: virtualModelReference("team"),
+      virtualModels: {
+        team: {
+          binding: {
+            instanceId: provider.instanceId,
+            model: "claude-opus-4-6",
+            options: [
+              { id: "effort", value: "high" },
+              { id: "agentMode", value: "plan" },
+            ],
+          },
+        },
+      },
+    };
+    assert.deepEqual(
+      OrchestratorMcpService.savedModelOptions(settings, provider, "claude-opus-4-6"),
+      [{ id: "effort", value: "high" }],
+    );
+    assert.equal(
+      OrchestratorMcpService.savedModelOptions(settings, provider, "other-model"),
+      undefined,
+    );
+  });
 });

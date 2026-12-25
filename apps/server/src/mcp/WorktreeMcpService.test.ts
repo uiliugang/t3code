@@ -10,12 +10,14 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   WorktreeMcpHandoffInput,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -402,9 +404,28 @@ describe("t3_worktree_handoff", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
       const service = yield* WorktreeMcpService.WorktreeMcpService;
       const caller = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      yield* service.handoff(harness.scope, { branch: "feature/continue" }, caller.id);
+      const now = yield* DateTime.now;
+      const providerThreadId = ProviderThreadId.make("provider-thread:worktree-handoff");
+      yield* projections.apply({
+        id: EventId.make("event:worktree-handoff:running"),
+        type: "run.updated",
+        threadId,
+        occurredAt: now,
+        payload: {
+          ...caller,
+          status: "running",
+          providerThreadId,
+        },
+      });
+      const result = yield* service.handoff(
+        harness.scope,
+        { branch: "feature/continue" },
+        caller.id,
+      );
+      expect(result.continuation).toEqual({ status: "scheduled", delivery: "queued" });
       expect(harness.dispatch).toHaveBeenCalledTimes(1);
       expect(harness.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -413,6 +434,9 @@ describe("t3_worktree_handoff", () => {
           continuation: expect.objectContaining({ resumeRunId: caller.id }),
         }),
       );
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      expect(after.runs).toHaveLength(2);
+      expect(after.runs[1]?.modelSelection).toEqual(caller.modelSelection);
     }).pipe(Effect.provide(harness.layer));
   });
 
