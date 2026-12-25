@@ -89,12 +89,14 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
       appendTruncationMarker: true,
       keepLineCallbacksAfterTruncation: true,
       progress: {
-        onStdoutLine: (line) =>
-          Effect.sync(() => {
+        onStdoutLine: (line) => {
+          if (!line.startsWith("160000 ")) return Effect.void;
+          return Effect.sync(() => {
             const match = /^160000 [0-9a-f]+ \d\t(.*)$/s.exec(line);
             if (match === null) return;
             overflow ??= appendGitlink(cwd, gitlinks, match[1]!);
-          }),
+          });
+        },
       },
     });
     return overflow;
@@ -132,8 +134,12 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
       appendTruncationMarker: true,
       keepLineCallbacksAfterTruncation: true,
       progress: {
-        onStdoutLine: (line) =>
-          Effect.sync(() => {
+        onStdoutLine: (line) => {
+          // Normal tracked entries start with `H ` and only matter when collecting gitlinks.
+          if (line.startsWith("H ") && (!gitlinks || !line.startsWith("H 160000 "))) {
+            return Effect.void;
+          }
+          return Effect.sync(() => {
             const match = /^(\S) (\d+) ([0-9a-f]+) \d\t(.*)$/s.exec(line);
             if (match === null) return;
             if (match[2] === "160000") {
@@ -145,7 +151,8 @@ export const makeWorktreeFileInspection = Effect.gen(function* () {
             if (flagged.length < 10_000)
               flagged.push({ mode: match[2]!, id: match[3]!, file: match[4]! });
             else overflow = "hidden tracked files exceed the inspection limit";
-          }),
+          });
+        },
       },
     });
     if (overflow !== null) return overflow;

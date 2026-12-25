@@ -147,8 +147,31 @@ const decodeCleanupPreparation = Schema.decodeUnknownEffect(
     }),
   ),
 );
-const decodeCleanupThread = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(OrchestrationV2AppThreadJson),
+// Decode only the fields cleanup and branch protection read, avoiding full thread/PR validation.
+const CleanupThreadSchema = OrchestrationV2AppThreadJson.mapFields(
+  ({ id, projectId, title, branch, worktreePath, lineage, linkOrigin, workspace }) => ({
+    id,
+    projectId,
+    title,
+    branch,
+    worktreePath,
+    archivedAt: Schema.NullOr(Schema.String),
+    deletedAt: Schema.NullOr(Schema.String),
+    lineage,
+    linkOrigin,
+    workspace,
+  }),
+);
+const CleanupBranchProtectionThreadSchema = OrchestrationV2AppThreadJson.mapFields(
+  ({ id, branch, workspace }) => ({
+    id,
+    branch,
+    workspace,
+  }),
+);
+const decodeCleanupThread = Schema.decodeUnknownEffect(Schema.fromJsonString(CleanupThreadSchema));
+const decodeBranchProtectionThread = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(CleanupBranchProtectionThreadSchema),
 );
 const decodeCleanupSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
@@ -650,7 +673,8 @@ const make = Effect.gen(function* () {
       readonly expiresAt: number;
     }
   >();
-  // Patch-equivalence proofs for immutable (repo, baseSha, headSha) commit pairs reused across automatic sweeps.
+  // Ancestry and patch-equivalence proofs for immutable (repo, baseSha, headSha) commit pairs reused across automatic sweeps.
+  const integratedBranchCache = new Map<string, boolean>();
   const integratedPatchesCache = new Map<string, boolean>();
 
   const pathKey = (target: string) => path.resolve(target);
@@ -2435,33 +2459,58 @@ const make = Effect.gen(function* () {
         yield* refreshDefaultRef(repositoryCwd, remote, branch, defaultRef);
       }
       const base = yield* resolveRepositoryCommit(repositoryCwd, defaultRef);
-      let isAncestor = head.commitSha === base.commitSha;
-      if (!isAncestor) {
-        const repoBaseKey = `${pathKey(repositoryCwd)}\0${base.commitSha}`;
-        let mergedCommits = sweepMergedCommitsByBase.get(repoBaseKey);
-        if (mergedCommits === undefined) {
-          const checks = (repoBaseAncestorChecks.get(repoBaseKey) ?? 0) + 1;
-          repoBaseAncestorChecks.set(repoBaseKey, checks);
-          if (checks >= 2) {
-            mergedCommitsByBaseInputs.set(repoBaseKey, {
-              repositoryCwd,
-              baseSha: base.commitSha,
-            });
-            mergedCommits = yield* Cache.get(mergedCommitsByBaseCache, repoBaseKey);
+      const rememberIntegratedBranch = (cacheKey: string, value: boolean) => {
+        if (trigger === "manual") return;
+        integratedBranchCache.delete(cacheKey);
+        if (integratedBranchCache.size >= MAX_INTEGRATED_PATCHES_CACHE_ENTRIES) {
+          const oldest = integratedBranchCache.keys().next().value;
+          if (oldest !== undefined) integratedBranchCache.delete(oldest);
+        }
+        integratedBranchCache.set(cacheKey, value);
+      };
+      const isCommitAncestor = Effect.fnUntraced(function* (
+        baseSha: string,
+        headSha: string,
+        operation: "StorageCleanup.integratedBranch" | "StorageCleanup.shippedThroughParent",
+        useMergedBatch: boolean,
+      ) {
+        if (headSha === baseSha) return true;
+        const cacheKey = `${pathKey(repositoryCwd)}\0${baseSha}\0${headSha}`;
+        if (trigger !== "manual") {
+          const cached = integratedBranchCache.get(cacheKey);
+          if (cached !== undefined) return cached;
+        }
+        if (useMergedBatch) {
+          const repoBaseKey = `${pathKey(repositoryCwd)}\0${baseSha}`;
+          let mergedCommits = sweepMergedCommitsByBase.get(repoBaseKey);
+          if (mergedCommits === undefined) {
+            const checks = (repoBaseAncestorChecks.get(repoBaseKey) ?? 0) + 1;
+            repoBaseAncestorChecks.set(repoBaseKey, checks);
+            if (checks >= 2) {
+              mergedCommitsByBaseInputs.set(repoBaseKey, {
+                repositoryCwd,
+                baseSha,
+              });
+              mergedCommits = yield* Cache.get(mergedCommitsByBaseCache, repoBaseKey);
+            }
+          }
+          if (mergedCommits?.has(headSha) === true) {
+            rememberIntegratedBranch(cacheKey, true);
+            return true;
           }
         }
-        if (mergedCommits?.has(head.commitSha) === true) {
-          isAncestor = true;
-        } else {
-          const ancestor = yield* git.execute({
-            operation: "StorageCleanup.integratedBranch",
-            cwd: worktreePath,
-            args: ["merge-base", "--is-ancestor", head.commitSha, base.commitSha],
-            allowNonZeroExit: true,
-          });
-          isAncestor = ancestor.exitCode === 0;
+        const ancestor = yield* git.execute({
+          operation,
+          cwd: worktreePath,
+          args: ["merge-base", "--is-ancestor", headSha, baseSha],
+          allowNonZeroExit: true,
+        });
+        const matched = ancestor.exitCode === 0;
+        if (ancestor.exitCode === 0 || ancestor.exitCode === 1) {
+          rememberIntegratedBranch(cacheKey, matched);
         }
-      }
+        return matched;
+      });
       // A rebase or cherry-pick land rewrites SHAs; patch-equivalent commits still count.
       // Merge commits have no patch id, so `--cherry-pick` never drops them.
       const isPatchEquivalent = Effect.fnUntraced(function* (
@@ -2497,9 +2546,20 @@ const make = Effect.gen(function* () {
         }
         return matched;
       });
-      let integratedValue: boolean | undefined = isAncestor ? true : undefined;
+      let integratedValue: boolean | undefined;
       const resolveIntegrated = Effect.fnUntraced(function* () {
         if (integratedValue !== undefined) return integratedValue;
+        if (
+          yield* isCommitAncestor(
+            base.commitSha,
+            head.commitSha,
+            "StorageCleanup.integratedBranch",
+            true,
+          )
+        ) {
+          integratedValue = true;
+          return true;
+        }
         integratedValue = yield* isPatchEquivalent(
           base.commitSha,
           head.commitSha,
@@ -2598,14 +2658,14 @@ const make = Effect.gen(function* () {
             !/^[0-9a-f]{40,64}$/i.test(headSha)
           )
             continue;
-          const shipped = yield* git.execute({
-            operation: "StorageCleanup.shippedThroughParent",
-            cwd: worktreePath,
-            args: ["merge-base", "--is-ancestor", head.commitSha, headSha],
-            allowNonZeroExit: true,
-          });
+          const shipped = yield* isCommitAncestor(
+            headSha,
+            head.commitSha,
+            "StorageCleanup.shippedThroughParent",
+            false,
+          );
           const shippedByPatch =
-            shipped.exitCode === 0 ||
+            shipped ||
             (yield* isPatchEquivalent(
               headSha,
               head.commitSha,
@@ -6315,7 +6375,9 @@ const make = Effect.gen(function* () {
           const liveThreadIds = new Set<string>(liveThreads.map((thread) => thread.id));
           for (const row of liveRows) {
             if (typeof row.payload_json !== "string") continue;
-            const decoded = yield* decodeCleanupThread(row.payload_json).pipe(Effect.option);
+            const decoded = yield* decodeBranchProtectionThread(row.payload_json).pipe(
+              Effect.option,
+            );
             if (Option.isNone(decoded)) continue;
             const thread = decoded.value;
             liveThreadIds.add(thread.id);
@@ -6733,6 +6795,7 @@ const make = Effect.gen(function* () {
       mergedPrBranchesCache.clear();
       remoteMainHeadsCache.clear();
       remoteDefaultBranchCache.clear();
+      integratedBranchCache.clear();
       integratedPatchesCache.clear();
     }
     for (const [key, entry] of unmergedBranchPrCache)
