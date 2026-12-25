@@ -23,6 +23,8 @@ import {
   ProviderSessionId,
   type RunId,
   type ServerSettings as ServerSettingsValue,
+  type SkillDigest,
+  type SkillId,
   type TagRegistrySnapshot,
   ThreadId,
   type OrchestrationV2TurnItem,
@@ -1441,6 +1443,28 @@ export const layerWithOptions = (
               }
             : {}),
           refreshGatewayTools,
+          ...(Option.isSome(skillManager)
+            ? {
+                readManagedSkill: (input: {
+                  readonly skillId: SkillId;
+                  readonly digest?: SkillDigest | undefined;
+                  readonly file?: string | undefined;
+                }) =>
+                  skillManager.value
+                    .readPackageFile({
+                      skillId: input.skillId,
+                      ...(input.digest === undefined ? {} : { digest: input.digest }),
+                      file: input.file ?? "SKILL.md",
+                    })
+                    .pipe(
+                      Effect.map((result) => ({
+                        text: result.text,
+                        directory: result.directory,
+                      })),
+                      Effect.orElseSucceed(() => undefined),
+                    ),
+              }
+            : {}),
           ...(Option.isSome(mcpGateway) && mcpGatewayEnabled && Option.isSome(commandRelay)
             ? { relayCommands: commandRelay.value.relay }
             : {}),

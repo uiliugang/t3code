@@ -71,7 +71,11 @@ import {
   summarizeNativeProtocolPayload,
 } from "@t3tools/provider-core/server/nativeProtocolLogging";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
-import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  formatManagedSkillsIndexForPlan,
+  resolveExplicitManagedSkillPrompt,
+  t3OrchestrationSystemPrompt,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
@@ -3956,10 +3960,20 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         const resolvePromptParts = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
         ) {
-          if (turnInput.resume) return [];
+          if (turnInput.resume) return { parts: [], explicitSkillMatched: false };
+          const liveMcp = yield* mcpSessions.read(turnInput.threadId);
+          const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+            prompt: turnInput.message.text,
+            managedSkills: liveMcp?.tools?.managedSkills,
+            readManagedSkill: liveMcp?.readManagedSkill,
+            localExecutionAvailable:
+              !connection.external && liveMcp?.localExecutionAvailable !== false,
+            fallbackReadFile: (filePath) =>
+              fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+          });
           const text = trimMessageText(
             yield* providerMessageTextWithAttachmentPaths({
-              text: turnInput.message.text,
+              text: invokedSkill.text,
               attachments: turnInput.message.attachments,
               resolveAttachmentPath: host.resolveAttachmentPath,
               resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -3973,7 +3987,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           if (text.length === 0 && files.length === 0) {
             throw protocolError("OpenCode turns require text or at least one valid attachment");
           }
-          return [...(text.length === 0 ? [] : [{ type: "text" as const, text }]), ...files];
+          return {
+            parts: [...(text.length === 0 ? [] : [{ type: "text" as const, text }]), ...files],
+            explicitSkillMatched: invokedSkill.matched !== null,
+          };
         });
 
         const readSnapshot = Effect.fnUntraced(function* (
@@ -4048,7 +4065,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
 
         // OpenCode runs each step with the agent and system prompt of the latest
         // user message, so every prompt in a turn, steers included, repeats them.
-        const turnPromptOptions = (turn: ActiveOpenCodeTurn) => {
+        const turnPromptOptions = (
+          turn: ActiveOpenCodeTurn,
+          managedSkillsIndex: string | null = null,
+        ) => {
           const agent =
             getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??
             (turn.runtimePolicy.interactionMode === "plan" ? "plan" : undefined);
@@ -4063,6 +4083,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 model: turn.modelSelection.model,
                 runtimePolicy: turn.runtimePolicy,
               }),
+              hasT3Mcp ? managedSkillsIndex : null,
             ]
               .filter(Boolean)
               .join("\n\n"),
@@ -4961,8 +4982,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 !continuation &&
                 turnInput.message.text.trim() === "/compact" &&
                 turnInput.message.attachments.length === 0;
-              const parts =
-                isCompaction || continuation ? [] : yield* resolvePromptParts(turnInput);
+              const resolvedParts =
+                isCompaction || continuation
+                  ? { parts: [], explicitSkillMatched: false }
+                  : yield* resolvePromptParts(turnInput);
+              const { parts, explicitSkillMatched } = resolvedParts;
               const startedAt = yield* DateTime.now;
               const syntheticNativeTurnId = `${sessionId}:attempt:${turnInput.attemptId}`;
               const providerTurnId = idAllocator.derive.providerTurn({
@@ -5156,6 +5180,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 );
                 return;
               }
+              const liveMcpForTurn = yield* mcpSessions.read(turnInput.threadId);
+              const managedSkillsIndex = formatManagedSkillsIndexForPlan(
+                liveMcpForTurn?.tools?.managedSkills,
+              );
               yield* submitPrompt(
                 state,
                 turn,
@@ -5163,11 +5191,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   sessionID: sessionId,
                   messageID: turn.admissionMessageId!,
                   model: parsedModel,
-                  ...turnPromptOptions(turn),
+                  ...turnPromptOptions(turn, managedSkillsIndex),
                   parts,
                 },
                 admissionAbortController!,
-                turnInput.message.text,
+                explicitSkillMatched ? "" : turnInput.message.text,
                 turnInput.onPromptOffer,
               ).pipe(
                 Effect.tapError((cause) =>
@@ -5245,9 +5273,19 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   `OpenCode model '${turn.modelSelection.model}' must use provider/model format`,
                 );
               }
+              const liveMcpForSteer = yield* mcpSessions.read(steerInput.threadId);
+              const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+                prompt: steerInput.message.text,
+                managedSkills: liveMcpForSteer?.tools?.managedSkills,
+                readManagedSkill: liveMcpForSteer?.readManagedSkill,
+                localExecutionAvailable:
+                  !connection.external && liveMcpForSteer?.localExecutionAvailable !== false,
+                fallbackReadFile: (filePath) =>
+                  fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+              });
               const text = trimMessageText(
                 yield* providerMessageTextWithAttachmentPaths({
-                  text: steerInput.message.text,
+                  text: invokedSkill.text,
                   attachments: steerInput.message.attachments,
                   resolveAttachmentPath: host.resolveAttachmentPath,
                   resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -5306,6 +5344,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   ? reconcilePromptAdmission(state, turn)
                   : Effect.void,
               );
+              const steerManagedSkillsIndex = formatManagedSkillsIndexForPlan(
+                liveMcpForSteer?.tools?.managedSkills,
+              );
               yield* submitPrompt(
                 state,
                 turn,
@@ -5313,11 +5354,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   sessionID: sessionId,
                   messageID: turn.admissionMessageId,
                   model: parsedModel,
-                  ...turnPromptOptions(turn),
+                  ...turnPromptOptions(turn, steerManagedSkillsIndex),
                   parts,
                 },
                 admissionAbortController!,
-                steerInput.message.text,
+                invokedSkill.matched !== null ? "" : steerInput.message.text,
               ).pipe(
                 Effect.tapError((error) => {
                   if (!promptAdmissionIsCurrent(state, turn, generation)) return Effect.void;

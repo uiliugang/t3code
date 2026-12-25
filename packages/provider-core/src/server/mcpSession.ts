@@ -5,6 +5,8 @@ import type {
   ProjectId,
   ProviderInstanceId,
   ResolvedMcpServer,
+  SkillDigest,
+  SkillId,
   TagId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -50,6 +52,8 @@ export interface McpProviderManagedSkillsPlan {
   readonly enabledManaged: ReadonlyArray<EffectiveSkill>;
   /** Enabled managed skills delivered via MCP fallback. */
   readonly mcpFallbackSkills: ReadonlyArray<EffectiveSkill>;
+  /** Enabled MCP-fallback managed skill IDs matched by explicit tag-group scope. */
+  readonly tagMatchedSkillIds?: ReadonlyArray<SkillId> | undefined;
   /** Leased Claude SDK local plugin projection directory (`t3` plugin). */
   readonly claudePluginDir?: string | undefined;
   /** External Claude CLI export entry names to disable via `sdkSettings.skillOverrides`. */
@@ -124,6 +128,16 @@ export interface McpProviderSessionConfig {
   ) => Effect.Effect<McpProviderSessionConfig>;
   /** The user's servers and skill switches; absent means none. */
   readonly tools?: McpProviderSessionTools;
+  /** False when the provider process cannot access this server's local filesystem directly. */
+  readonly localExecutionAvailable?: boolean | undefined;
+  /** Reads a managed skill package file through SkillManager for explicit `/<name>` / `$<name>` invocation. */
+  readonly readManagedSkill?:
+    | ((input: {
+        readonly skillId: SkillId;
+        readonly digest?: SkillDigest | undefined;
+        readonly file?: string | undefined;
+      }) => Effect.Effect<{ readonly text: string; readonly directory: string } | undefined>)
+    | undefined;
   readonly mcpProject?:
     | { readonly id: ProjectId; readonly servers: ReadonlySet<string> }
     | undefined;

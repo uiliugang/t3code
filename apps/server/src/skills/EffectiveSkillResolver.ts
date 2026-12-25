@@ -354,6 +354,13 @@ export const evaluateManagedSkillsForSession = Effect.fn(
   const mcpFallbackSkills = effective.enabledManaged.filter(
     (skill) => skill.deliveryMode === "mcp-fallback",
   );
+  const definitionsById = new Map(
+    input.syncedState.definitions.map((definition) => [definition.id, definition]),
+  );
+  const tagMatchedSkillIds = mcpFallbackSkills
+    .filter((skill) => definitionsById.get(skill.skillId)?.scope.value.tags.mode === "selected")
+    .map((skill) => skill.skillId)
+    .sort(compareStrings);
 
   let claudeExportDedupeNames: ReadonlyArray<string> | undefined;
   let codexExtraRoots: ReadonlyArray<string> | undefined;
@@ -543,6 +550,7 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     skills: effective.skills,
     enabledManaged: effective.enabledManaged,
     mcpFallbackSkills,
+    ...(tagMatchedSkillIds.length === 0 ? {} : { tagMatchedSkillIds }),
     ...(claudeExportDedupeNames === undefined ? {} : { claudeExportDedupeNames }),
     ...(codexExtraRoots === undefined ? {} : { codexExtraRoots }),
     ...(codexDisabledNames === undefined ? {} : { codexDisabledNames }),

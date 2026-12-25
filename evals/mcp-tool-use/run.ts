@@ -63,7 +63,11 @@ import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
-import { T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  formatExplicitInvokedSkillBlock,
+  formatManagedSkillsIndexBlock,
+  T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
   scheduledResponseContext,
@@ -79,6 +83,7 @@ import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestr
 import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "../../apps/server/src/mcp/toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "../../apps/server/src/mcp/toolkits/project/tools.ts";
+import { SkillsRuntimeToolkit } from "../../apps/server/src/mcp/toolkits/skills/tools.ts";
 import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
   PullRequestsToolkit,
@@ -427,6 +432,26 @@ export const McpToolUseCase = Schema.Struct({
     sideChat: Schema.optional(
       Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
     ),
+    /** Runtime managed skills for MCP-fallback index, explicit invocation, and t3_skill_* simulation. */
+    managedSkills: Schema.optional(
+      Schema.Struct({
+        skills: Schema.Array(Contracts.EffectiveSkill),
+        tagMatchedSkillIds: Schema.optional(Schema.Array(Contracts.SkillId)),
+        maxIndexBytes: Schema.optional(Schema.Number),
+        localExecutionAvailable: Schema.optional(Schema.Boolean),
+        explicitInvoked: Schema.optional(
+          Schema.Struct({
+            name: Schema.String,
+            dir: Schema.NullOr(Schema.String),
+            body: Schema.String,
+            localExecutionAvailable: Schema.Boolean,
+          }),
+        ),
+        filesBySkill: Schema.optional(
+          Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String)),
+        ),
+      }),
+    ),
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
   prompt: Schema.String,
@@ -554,6 +579,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   WorkItemToolkit,
   AttachmentToolkit,
   ProjectToolkit,
+  SkillsRuntimeToolkit,
   EnvironmentToolkit,
   ThemeToolkit,
   PreviewControlsToolkit,
@@ -1283,12 +1309,26 @@ export const buildMessages = (sample: Sample) => {
           digest: sideChat.digest,
         });
   const native = role === "native-subagent";
+  const managedSkills = testCase.setup.managedSkills;
+  const managedSkillsIndex =
+    managedSkills === undefined
+      ? null
+      : formatManagedSkillsIndexBlock({
+          skills: managedSkills.skills,
+          ...(managedSkills.tagMatchedSkillIds === undefined
+            ? {}
+            : { tagMatchedSkillIds: new Set(managedSkills.tagMatchedSkillIds) }),
+          ...(managedSkills.maxIndexBytes === undefined
+            ? {}
+            : { maxBytes: managedSkills.maxIndexBytes }),
+        });
   const notes = [
     native
       ? "You are a subagent started by the parent agent's Agent tool. Your final message goes to the parent agent, not to the user."
       : undefined,
     context,
     testCase.setup.backgroundWaitInstructions ? T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS : undefined,
+    managedSkillsIndex ?? undefined,
   ];
   const reminders = base.reminders.toSpliced(base.gitStatusAt, 0, reminder(gitStatus(testCase)));
   push("user", ...reminders, ...notes.flatMap((note) => (note ? [reminder(note)] : [])));
@@ -1337,10 +1377,15 @@ export const buildMessages = (sample: Sample) => {
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
   const scheduled = testCase.setup.precedingScheduledResponse;
-  const prompt = withInlineContext(
+  const basePrompt = withInlineContext(
     sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
     userText,
   );
+  const explicitInvokedBlock =
+    managedSkills?.explicitInvoked === undefined
+      ? ""
+      : formatExplicitInvokedSkillBlock(managedSkills.explicitInvoked);
+  const prompt = withInlineContext(explicitInvokedBlock, basePrompt);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
   if (testCase.prompt !== "")
     push("user", text(role === "delegated-child" ? childPrompt() : prompt));
@@ -1947,6 +1992,93 @@ export const t3Default = (
         title: null,
         loading: false,
       };
+    case "t3_skill_list": {
+      const setup = sample.testCase.setup.managedSkills;
+      if (setup === undefined) return { skills: [], totalMatched: 0, truncated: false };
+      const query = typeof input.query === "string" ? input.query.trim().toLowerCase() : "";
+      const limit =
+        typeof input.limit === "number" && Number.isInteger(input.limit) && input.limit > 0
+          ? Math.min(input.limit, 100)
+          : 50;
+      const matched = setup.skills
+        .filter(
+          (skill) =>
+            skill.origin === "managed" &&
+            skill.deliveryMode === "mcp-fallback" &&
+            skill.eligible &&
+            skill.enabled &&
+            !skill.disableModelInvocation,
+        )
+        .filter((skill) =>
+          query.length === 0
+            ? true
+            : `${skill.declaredName}\n${skill.invocationName}\n${skill.description}`
+                .toLowerCase()
+                .includes(query),
+        )
+        .toSorted((a, b) => a.declaredName.localeCompare(b.declaredName));
+      const sliced = matched.slice(0, limit).map((skill) => {
+        const files = Object.keys(
+          setup.filesBySkill?.[skill.skillId] ?? setup.filesBySkill?.[skill.declaredName] ?? {},
+        );
+        return {
+          skillId: skill.skillId,
+          name: skill.declaredName,
+          description: skill.description,
+          hasScripts: files.some((entry) => entry.startsWith("scripts/")),
+          hasReferences: files.some((entry) => entry.startsWith("references/")),
+        };
+      });
+      return {
+        skills: sliced,
+        totalMatched: matched.length,
+        truncated: sliced.length < matched.length,
+      };
+    }
+    case "t3_skill_read": {
+      const setup = sample.testCase.setup.managedSkills;
+      const requested = typeof input.skill === "string" ? input.skill.trim().toLowerCase() : "";
+      const matched = setup?.skills.find(
+        (skill) =>
+          skill.skillId.toLowerCase() === requested ||
+          skill.declaredName.toLowerCase() === requested ||
+          skill.invocationName.toLowerCase() === requested,
+      );
+      if (matched === undefined || setup === undefined) {
+        return { ok: false };
+      }
+      const fileMap =
+        setup.filesBySkill?.[matched.skillId] ?? setup.filesBySkill?.[matched.declaredName] ?? {};
+      const file =
+        typeof input.file === "string" && input.file.trim().length > 0
+          ? input.file.trim()
+          : "SKILL.md";
+      const raw = fileMap[file] ?? "";
+      const allLines = raw.length === 0 ? [] : raw.split("\n");
+      const startLine =
+        typeof input.startLine === "number" && input.startLine >= 1 ? input.startLine : 1;
+      const maxLines =
+        typeof input.maxLines === "number" && input.maxLines >= 1 ? input.maxLines : 400;
+      const slice = allLines.slice(startLine - 1, startLine - 1 + maxLines);
+      const endLine = slice.length === 0 ? startLine - 1 : startLine + slice.length - 1;
+      const truncated = endLine < allLines.length;
+      const localExecutionAvailable =
+        setup.localExecutionAvailable !== false && matched.packageDir !== null;
+      return {
+        skillId: matched.skillId,
+        name: matched.declaredName,
+        file,
+        content: slice.join("\n"),
+        totalLines: allLines.length,
+        startLine,
+        endLine,
+        truncated,
+        nextStartLine: truncated ? endLine + 1 : null,
+        files: Object.keys(fileMap).toSorted(),
+        skillDir: localExecutionAvailable ? matched.packageDir : null,
+        localExecutionAvailable,
+      };
+    }
     default:
       return { ok: true };
   }
@@ -2409,6 +2541,31 @@ const isUserInputAnswer = Schema.is(
  * Messages are PullRequestService's and GitManager's.
  */
 const productRefusal = (sample: Sample, name: string, input: Readonly<Record<string, unknown>>) => {
+  const managedSkills = sample.testCase.setup.managedSkills;
+  if (name === "t3_skill_read" && managedSkills !== undefined) {
+    const requested = typeof input.skill === "string" ? input.skill.trim().toLowerCase() : "";
+    const matched = managedSkills.skills.find(
+      (skill) =>
+        skill.skillId.toLowerCase() === requested ||
+        skill.declaredName.toLowerCase() === requested ||
+        skill.invocationName.toLowerCase() === requested,
+    );
+    if (
+      matched === undefined ||
+      matched.origin !== "managed" ||
+      !matched.eligible ||
+      !matched.enabled
+    ) {
+      return `Skill '${valueText(input.skill)}' is not available in the current session.`;
+    }
+    if (matched.disableModelInvocation) {
+      return `Skill '${matched.declaredName}' has disableModelInvocation enabled and can only be invoked explicitly by the user via /${matched.invocationName}.`;
+    }
+    const file = typeof input.file === "string" ? input.file.trim() : "SKILL.md";
+    if (file.startsWith("/") || file.split("/").includes("..") || file === ".t3-release.json") {
+      return `Invalid skill file path '${file}'.`;
+    }
+  }
   const world = sample.testCase.setup.world;
   const nativeParent =
     name === "t3_thread_send" || name === "t3_thread_send_attachments"

@@ -78,6 +78,12 @@ import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { TagToolkit } from "./toolkits/tag/tools.ts";
 import * as TagHandlers from "./toolkits/tag/handlers.ts";
+import { SkillsRuntimeToolkit } from "./toolkits/skills/tools.ts";
+import * as SkillsRuntimeHandlers from "./toolkits/skills/handlers.ts";
+import {
+  hasForbiddenSkillMutationPayload,
+  PROPAGATION_POLICY_UI_ONLY_MESSAGE,
+} from "./toolkits/skills/sessionScope.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
@@ -759,6 +765,9 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
     Schema.makeFilter((input) => {
       const unknown = Object.keys(input).filter((key) => !accepted.has(key));
       if (unknown.length > 0) return unknownArgumentsMessage(unknown, acceptedText);
+      if (tool.name === "manage_skills" && hasForbiddenSkillMutationPayload(input.operation)) {
+        return PROPAGATION_POLICY_UI_ONLY_MESSAGE;
+      }
       if (acceptedTarget === undefined) return undefined;
       const target =
         typeof input.target === "string"
@@ -1523,6 +1532,11 @@ const layerTagToolkit = servedToolkitRegistration(TagToolkit, TagHandlers.layer)
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
+export const layerSkillsRuntimeToolkit = servedToolkitRegistration(
+  SkillsRuntimeToolkit,
+  SkillsRuntimeHandlers.layer,
+);
+
 export const layerProjectRegistration = toolkitRegistration(ProjectToolkit, ProjectHandlers.layer);
 
 export const layerAttachmentToolkit = servedToolkitRegistration(
@@ -1593,6 +1607,7 @@ export const layerTools = Layer.mergeAll(
   layerEnvironmentToolkit,
   layerThemeToolkit,
   layerTagToolkit,
+  layerSkillsRuntimeToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,

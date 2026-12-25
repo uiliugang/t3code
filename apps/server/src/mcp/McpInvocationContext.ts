@@ -36,6 +36,8 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
+  /** False when the calling agent runs without shared access to this server's local filesystem. */
+  readonly localExecutionAvailable?: boolean;
 }
 
 export interface McpClientCaller {

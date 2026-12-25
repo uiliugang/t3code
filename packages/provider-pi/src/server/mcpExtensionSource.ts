@@ -16,6 +16,7 @@ export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
 export const T3_PI_SUBAGENT_DELEGATION_MODE_ENV = "T3_PI_SUBAGENT_DELEGATION_MODE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
+export const T3_PI_MANAGED_SKILLS_INDEX_ENV = "T3_PI_MANAGED_SKILLS_INDEX";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
 export const PI_T3_PREPARED_COMPACTION_COMMAND = "t3-prepared-compaction";
 // Pi reports no compaction settings over RPC, so the extension reports its model's compaction
@@ -112,6 +113,7 @@ const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
 const SUBAGENT_DELEGATION_MODE_ENV = ${JSON.stringify(T3_PI_SUBAGENT_DELEGATION_MODE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
+const MANAGED_SKILLS_INDEX_ENV = ${JSON.stringify(T3_PI_MANAGED_SKILLS_INDEX_ENV)};
 const ORCHESTRATION_INSTRUCTIONS_MCP = ${JSON.stringify(t3CodeOrchestrationInstructions(false).trim())};
 const ORCHESTRATION_INSTRUCTIONS_NATIVE = ${JSON.stringify(t3CodeOrchestrationInstructions(true).trim())};
 const BROWSER_TOOLS_ENV = ${JSON.stringify(T3_MCP_BROWSER_TOOLS_ENV)};
@@ -877,11 +879,13 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
       env(SUBAGENT_DELEGATION_MODE_ENV) !== "mcp" && pi.getActiveTools().includes("subagent")
         ? ORCHESTRATION_INSTRUCTIONS_NATIVE
         : ORCHESTRATION_INSTRUCTIONS_MCP;
+    const managedSkillsIndex = env(MANAGED_SKILLS_INDEX_ENV);
     const instructions =
       orchestration +
       "\\n\\n" +
       PULL_REQUEST_LINKING_INSTRUCTIONS +
-      (env(BROWSER_TOOLS_ENV) === "1" ? "\\n\\n" + BROWSER_INSTRUCTIONS : "");
+      (env(BROWSER_TOOLS_ENV) === "1" ? "\\n\\n" + BROWSER_INSTRUCTIONS : "") +
+      (managedSkillsIndex ? "\\n\\n" + managedSkillsIndex : "");
     const sections = event.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {
       // A full prompt override bypasses Pi's later section rendering.

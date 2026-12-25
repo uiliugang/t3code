@@ -408,7 +408,7 @@ const ListSkillsTool = Tool.make("list_managed_skills", {
   success: SkillSnapshot,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies: [SkillManager.SkillManager],
+  dependencies: [McpInvocationContext.McpInvocationContext, SkillManager.SkillManager],
 }).annotate(Tool.Readonly, true);
 
 const InspectSkillsTool = Tool.make("inspect_skill", {

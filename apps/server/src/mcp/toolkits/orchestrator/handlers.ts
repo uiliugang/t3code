@@ -1,6 +1,8 @@
 import {
   OrchestratorMcpFailure,
+  type SkillAgentAction,
   type SkillAgentInspect,
+  type SkillAgentMutation,
   type SkillCopySource,
   type SkillInspect,
   type SkillManagerError,
@@ -19,6 +21,20 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 import * as SkillManager from "../../../skills/SkillManager.ts";
+import * as SkillSyncStore from "../../../skills/SkillSyncStore.ts";
+import {
+  captureSessionSkillServices,
+  findExportOwnerSkillId,
+  hasForbiddenSkillMutationPayload,
+  isHardScopeGateFailure,
+  isPropagationAllowedForEnv,
+  isUnrestrictedFullAccessCaller,
+  PROPAGATION_POLICY_UI_ONLY_MESSAGE,
+  type ResolvedSessionSkills,
+  resolveInternalSkillStorageTarget,
+  resolveSessionSkills,
+  type SessionSkillServices,
+} from "../skills/sessionScope.ts";
 
 const mapSkillError = (error: SkillManagerError) =>
   new OrchestratorMcpFailure({
@@ -40,316 +56,583 @@ const toSkillInspect = (inspection: SkillAgentInspect): SkillInspect => {
   };
 };
 
-const handlers = {
-  list_managed_skills: McpToolAccess.reads(() =>
-    Effect.gen(function* () {
-      const service = yield* SkillManager.SkillManager;
-      return yield* service.snapshot.pipe(Effect.mapError(mapSkillError));
-    }),
-  ),
-  inspect_skill: McpToolAccess.writesEnvironment(({ inspection }) =>
-    Effect.gen(function* () {
-      const service = yield* SkillManager.SkillManager;
-      return yield* service
-        .inspect(toSkillInspect(inspection))
-        .pipe(Effect.mapError(mapSkillError));
-    }),
-  ),
-  manage_skills: McpToolAccess.writesEnvironment(({ operation }) =>
-    Effect.gen(function* () {
-      const service = yield* SkillManager.SkillManager;
-      if (operation.type === "edit") {
-        const result = yield* service.edit(operation).pipe(Effect.mapError(mapSkillError));
-        return { queued: false, digest: result.digest };
+function isManagedSkillVisibleInList(
+  scope: McpInvocationContext.McpInvocationScope,
+  resolved: ResolvedSessionSkills,
+  rawSkillId: string,
+): boolean {
+  const skillId = SkillSyncStore.legacySkillIdToSkillId(rawSkillId);
+  const definition = resolved.definitionsById.get(skillId);
+  if (
+    definition !== undefined &&
+    !isPropagationAllowedForEnv(definition, resolved.environmentId, resolved.settings)
+  ) {
+    return false;
+  }
+  const effective = resolved.effectiveManagedById.get(skillId);
+  const unrestrictedFullAccess = isUnrestrictedFullAccessCaller(scope, resolved.thread);
+  if (scope.thread !== undefined) {
+    if (isHardScopeGateFailure(effective?.disabledReason)) return false;
+    if (!unrestrictedFullAccess && effective !== undefined && !effective.eligible) {
+      return false;
+    }
+    return true;
+  }
+  if (!unrestrictedFullAccess) {
+    if (isHardScopeGateFailure(effective?.disabledReason)) return false;
+    if (effective !== undefined && !effective.eligible) return false;
+  }
+  return true;
+}
+
+const assertManagedSkillPermitted = Effect.fn("OrchestratorSkills.assertManagedSkillPermitted")(
+  function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    resolved: ResolvedSessionSkills,
+    rawSkillId: string,
+    mode: "view" | "diff" | "manage",
+  ) {
+    const skillId = SkillSyncStore.legacySkillIdToSkillId(rawSkillId);
+    const definition = resolved.definitionsById.get(skillId);
+    if (definition === undefined) return;
+
+    if (!isPropagationAllowedForEnv(definition, resolved.environmentId, resolved.settings)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          mode === "manage"
+            ? `Skill '${rawSkillId}' is not permitted by this environment's propagation policy. ${PROPAGATION_POLICY_UI_ONLY_MESSAGE}`
+            : `Skill '${rawSkillId}' is restricted by propagation policy for this environment.`,
+      });
+    }
+
+    const effective = resolved.effectiveManagedById.get(skillId);
+    const unrestrictedFullAccess = isUnrestrictedFullAccessCaller(scope, resolved.thread);
+    if (scope.thread !== undefined) {
+      if (isHardScopeGateFailure(effective?.disabledReason)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `Skill '${rawSkillId}' is outside the calling thread's authorized environment or tag scope.`,
+        });
       }
-      yield* service.mutate(operation).pipe(Effect.mapError(mapSkillError));
-      return { queued: true };
-    }),
-  ),
-  orchestrator_capabilities: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.capabilities(scope, input);
-    }),
-  ),
-  delegate_task: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.delegateTask(scope, input);
-    }),
-  ),
-  task_status: McpToolAccess.actsAsCaller(({ taskId }) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.taskStatus(scope, taskId);
-    }),
-  ),
-  task_cancel: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.cancelTask(scope, input);
-    }),
-  ),
-  t3_workflow_stop: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
-      Effect.gen(function* () {
-        const { threads } = yield* readCaller();
-        return yield* threads.stopWorkflow(input).pipe(
-          Effect.as({}),
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorMcpFailure({
-                code:
-                  cause.reason === "unavailable" || cause.reason === "stop-failed"
-                    ? "orchestration_error"
-                    : "invalid_request",
-                message: cause.message,
-              }),
-          ),
-        );
-      }),
-  ),
-  // Claude can start a turn by itself before T3 starts its run, so a live-run check would refuse the mark.
-  t3_background_wait: McpToolAccess.readsAsCaller((input) =>
-    Effect.gen(function* () {
-      const { scope, threads } = yield* readCaller();
-      const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_background_wait");
-      return yield* threads
-        .awaitBackgroundTasks({
-          threadId: caller.thread.threadId,
-          taskIds: input.taskIds,
-          awaited: input.waiting ?? true,
-          needsUserAction: input.needsUserAction === true,
-        })
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestratorMcpFailure({
-                code:
-                  cause.reason === "unmatched"
-                    ? "task_not_found"
-                    : cause.reason === "unsupported" || cause.reason === "user_action_unsupported"
-                      ? "invalid_request"
-                      : "orchestration_error",
-                message: cause.message,
-              }),
-          ),
-        );
-    }),
-  ),
-  schedule_task: McpToolAccess.either(
-    (input) => input.scheduledTaskId === undefined,
-    McpToolAccess.startsThreads(
-      () => ({}),
-      ({ prompt, schedule, ...input }) =>
-        Effect.gen(function* () {
-          if (prompt === undefined || schedule === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "A new scheduled task needs `prompt` and `schedule`.",
-            });
-          }
-          const scope = yield* McpInvocationContext.McpInvocationContext;
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.scheduleTask(scope, { ...input, prompt, schedule });
-        }),
-      // A scheduled run starts long after its caller, with nothing to carry the link.
-      { refused: "schedule tasks in this environment" },
-    ),
-    McpToolAccess.writes(
-      ({
-        scheduledTaskId,
-        prompt,
-        title,
-        schedule,
-        enabled,
-        freshSession,
-        bindToCurrentThread,
-        sendMode,
-      }) =>
-        Effect.gen(function* () {
-          if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
-          const scope = yield* McpInvocationContext.McpInvocationContext;
-          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.updateScheduledTask(scope, {
-            scheduledTaskId,
-            prompt,
-            title,
-            schedule,
-            enabled,
-            freshSession,
-            bindToCurrentThread,
-            sendMode,
+      if (mode === "view" && effective !== undefined && !effective.eligible) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `Skill '${rawSkillId}' is not eligible in the calling thread.`,
+        });
+      }
+      return;
+    }
+
+    if (
+      !unrestrictedFullAccess &&
+      (isHardScopeGateFailure(effective?.disabledReason) ||
+        (effective !== undefined && !effective.eligible))
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: `Skill '${rawSkillId}' is outside the caller's authorized scope.`,
+      });
+    }
+  },
+);
+
+const assertSkillPathPermitted = Effect.fn("OrchestratorSkills.assertSkillPathPermitted")(
+  function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    resolved: ResolvedSessionSkills,
+    services: SessionSkillServices,
+    rawPath: string,
+    mode: "view" | "adopt",
+  ) {
+    const internalTarget = yield* resolveInternalSkillStorageTarget(rawPath, services);
+    if (internalTarget !== null) {
+      if (mode === "adopt" || internalTarget.kind === "reserved") {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Direct access to internal T3 managed skill storage paths is not allowed.",
+        });
+      }
+      if (!resolved.definitionsById.has(internalTarget.skillId)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Direct access to unauthorized managed skill version directories is not allowed.",
+        });
+      }
+      yield* assertManagedSkillPermitted(scope, resolved, internalTarget.skillId, "view");
+    }
+
+    const exportOwner = yield* findExportOwnerSkillId(rawPath, resolved.syncedState, services);
+    if (exportOwner !== null) {
+      yield* assertManagedSkillPermitted(
+        scope,
+        resolved,
+        exportOwner,
+        mode === "adopt" ? "manage" : "view",
+      );
+    }
+  },
+);
+
+const assertManageActionPermitted = Effect.fn("OrchestratorSkills.assertManageActionPermitted")(
+  function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    resolved: ResolvedSessionSkills,
+    services: SessionSkillServices,
+    action: SkillAgentAction,
+  ) {
+    if (hasForbiddenSkillMutationPayload(action)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: PROPAGATION_POLICY_UI_ONLY_MESSAGE,
+      });
+    }
+
+    if (action.type === "adopt") {
+      yield* assertSkillPathPermitted(scope, resolved, services, action.path, "adopt");
+      return;
+    }
+
+    if (action.type === "target.save") {
+      const internalTarget = yield* resolveInternalSkillStorageTarget(
+        action.target.directory,
+        services,
+      );
+      if (internalTarget !== null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Managed skill target directories cannot point inside T3 internal skill storage.",
+        });
+      }
+      return;
+    }
+
+    if ("id" in action && typeof action.id === "string") {
+      yield* assertManagedSkillPermitted(scope, resolved, action.id, "manage");
+      if (action.type === "configure") {
+        const skillId = SkillSyncStore.legacySkillIdToSkillId(action.id);
+        const definition = resolved.definitionsById.get(skillId);
+        const addsExternalBindings =
+          action.bindingScope === "all" ||
+          (action.targetIds !== undefined && action.targetIds.length > 0) ||
+          action.locationChange?.mode === "add";
+        if (definition?.scope.value.tags.mode === "selected" && addsExternalBindings) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message:
+              "Tag-scoped skills cannot be exported to external CLI directories via MCP. Adjust scope or export settings in the UI.",
           });
-        }),
-    ),
-  ),
-  list_scheduled_tasks: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.listScheduledTasks(scope, input);
-    }),
-  ),
-  delete_scheduled_task: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.deleteScheduledTask(scope, input);
-    }),
-  ),
-  request_secret: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.requestSecret(scope, input);
-    }),
-  ),
-  create_threads: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.createThreads(scope, input);
-    }),
-  ),
-  t3_thread_list: McpToolAccess.readsHistory((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.listThreads(scope, input);
-    }),
-  ),
-  t3_thread_read: McpToolAccess.readsHistory((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.readThread(scope, input);
-    }),
-  ),
-  t3_thread_update: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
+        }
+      }
+    }
+  },
+);
+
+const assertManageMutationPermitted = Effect.fn("OrchestratorSkills.assertManageMutationPermitted")(
+  function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    resolved: ResolvedSessionSkills,
+    services: SessionSkillServices,
+    operation: SkillAgentMutation,
+  ) {
+    if (hasForbiddenSkillMutationPayload(operation)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: PROPAGATION_POLICY_UI_ONLY_MESSAGE,
+      });
+    }
+    const actions = operation.type === "batch" ? operation.operations : [operation];
+    for (const action of actions) {
+      yield* assertManageActionPermitted(scope, resolved, services, action);
+    }
+  },
+);
+
+const makeHandlers = Effect.gen(function* () {
+  const skillServices = yield* captureSessionSkillServices;
+
+  return {
+    list_managed_skills: McpToolAccess.reads(() =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
-        return yield* service.update(scope, input);
+        const service = yield* SkillManager.SkillManager;
+        const snapshot = yield* service.snapshot.pipe(Effect.mapError(mapSkillError));
+        const resolved = yield* resolveSessionSkills(skillServices, service, scope).pipe(
+          Effect.mapError(mapSkillError),
+        );
+
+        const hiddenIds = new Set<string>();
+        const visibleSkills = snapshot.skills.filter((skill) => {
+          const visible = isManagedSkillVisibleInList(scope, resolved, skill.id);
+          if (!visible) {
+            hiddenIds.add(skill.id);
+            hiddenIds.add(SkillSyncStore.legacySkillIdToSkillId(skill.id));
+          }
+          return visible;
+        });
+
+        const visibleJobs = snapshot.jobs?.filter((job) => {
+          if (job.skillId !== undefined && hiddenIds.has(job.skillId)) return false;
+          if ("id" in job.input && typeof job.input.id === "string" && hiddenIds.has(job.input.id))
+            return false;
+          return true;
+        });
+
+        const visibleDiscovered: Array<(typeof snapshot.discovered)[number]> = [];
+        for (const item of snapshot.discovered) {
+          const internalTarget = yield* resolveInternalSkillStorageTarget(item.path, skillServices);
+          if (internalTarget !== null) continue;
+          const exportOwner = yield* findExportOwnerSkillId(
+            item.path,
+            resolved.syncedState,
+            skillServices,
+          );
+          if (exportOwner !== null && !isManagedSkillVisibleInList(scope, resolved, exportOwner)) {
+            continue;
+          }
+          visibleDiscovered.push(item);
+        }
+
+        return {
+          ...snapshot,
+          skills: visibleSkills,
+          discovered: visibleDiscovered,
+          ...(visibleJobs === undefined ? {} : { jobs: visibleJobs }),
+        };
       }),
-  ),
-  t3_thread_send: McpToolAccess.afterForwarding(
-    McpToolAccess.writesThreads(
+    ),
+    inspect_skill: McpToolAccess.writesEnvironment(({ inspection }) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* SkillManager.SkillManager;
+        const resolved = yield* resolveSessionSkills(skillServices, service, scope).pipe(
+          Effect.mapError(mapSkillError),
+        );
+        if (inspection.type === "view") {
+          if (inspection.id !== undefined) {
+            yield* assertManagedSkillPermitted(scope, resolved, inspection.id, "view");
+          } else if (inspection.path !== undefined) {
+            yield* assertSkillPathPermitted(
+              scope,
+              resolved,
+              skillServices,
+              inspection.path,
+              "view",
+            );
+          }
+        } else if (inspection.type === "diff") {
+          yield* assertManagedSkillPermitted(scope, resolved, inspection.id, "diff");
+        } else {
+          yield* assertSkillPathPermitted(scope, resolved, skillServices, inspection.path, "adopt");
+        }
+        return yield* service
+          .inspect(toSkillInspect(inspection))
+          .pipe(Effect.mapError(mapSkillError));
+      }),
+    ),
+    manage_skills: McpToolAccess.writesEnvironment(({ operation }) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* SkillManager.SkillManager;
+        const resolved = yield* resolveSessionSkills(skillServices, service, scope).pipe(
+          Effect.mapError(mapSkillError),
+        );
+        yield* assertManageMutationPermitted(scope, resolved, skillServices, operation);
+        if (operation.type === "edit") {
+          const result = yield* service.edit(operation).pipe(Effect.mapError(mapSkillError));
+          return { queued: false, digest: result.digest };
+        }
+        yield* service.mutate(operation).pipe(Effect.mapError(mapSkillError));
+        return { queued: true };
+      }),
+    ),
+    orchestrator_capabilities: McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.capabilities(scope, input);
+      }),
+    ),
+    delegate_task: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.delegateTask(scope, input);
+      }),
+    ),
+    task_status: McpToolAccess.actsAsCaller(({ taskId }) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.taskStatus(scope, taskId);
+      }),
+    ),
+    task_cancel: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.cancelTask(scope, input);
+      }),
+    ),
+    t3_workflow_stop: McpToolAccess.writesThreads(
+      (input) => [input.threadId],
+      (input) =>
+        Effect.gen(function* () {
+          const { threads } = yield* readCaller();
+          return yield* threads.stopWorkflow(input).pipe(
+            Effect.as({}),
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorMcpFailure({
+                  code:
+                    cause.reason === "unavailable" || cause.reason === "stop-failed"
+                      ? "orchestration_error"
+                      : "invalid_request",
+                  message: cause.message,
+                }),
+            ),
+          );
+        }),
+    ),
+    // Claude can start a turn by itself before T3 starts its run, so a live-run check would refuse the mark.
+    t3_background_wait: McpToolAccess.readsAsCaller((input) =>
+      Effect.gen(function* () {
+        const { scope, threads } = yield* readCaller();
+        const caller = yield* McpInvocationContext.requireThreadScope(scope, "t3_background_wait");
+        return yield* threads
+          .awaitBackgroundTasks({
+            threadId: caller.thread.threadId,
+            taskIds: input.taskIds,
+            awaited: input.waiting ?? true,
+            needsUserAction: input.needsUserAction === true,
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new OrchestratorMcpFailure({
+                  code:
+                    cause.reason === "unmatched"
+                      ? "task_not_found"
+                      : cause.reason === "unsupported" || cause.reason === "user_action_unsupported"
+                        ? "invalid_request"
+                        : "orchestration_error",
+                  message: cause.message,
+                }),
+            ),
+          );
+      }),
+    ),
+    schedule_task: McpToolAccess.either(
+      (input) => input.scheduledTaskId === undefined,
+      McpToolAccess.startsThreads(
+        () => ({}),
+        ({ prompt, schedule, ...input }) =>
+          Effect.gen(function* () {
+            if (prompt === undefined || schedule === undefined) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: "A new scheduled task needs `prompt` and `schedule`.",
+              });
+            }
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.scheduleTask(scope, { ...input, prompt, schedule });
+          }),
+        // A scheduled run starts long after its caller, with nothing to carry the link.
+        { refused: "schedule tasks in this environment" },
+      ),
+      McpToolAccess.writes(
+        ({
+          scheduledTaskId,
+          prompt,
+          title,
+          schedule,
+          enabled,
+          freshSession,
+          bindToCurrentThread,
+          sendMode,
+        }) =>
+          Effect.gen(function* () {
+            if (scheduledTaskId === undefined) return yield* Effect.die("unreachable");
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.updateScheduledTask(scope, {
+              scheduledTaskId,
+              prompt,
+              title,
+              schedule,
+              enabled,
+              freshSession,
+              bindToCurrentThread,
+              sendMode,
+            });
+          }),
+      ),
+    ),
+    list_scheduled_tasks: McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.listScheduledTasks(scope, input);
+      }),
+    ),
+    delete_scheduled_task: McpToolAccess.writes((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.deleteScheduledTask(scope, input);
+      }),
+    ),
+    request_secret: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.requestSecret(scope, input);
+      }),
+    ),
+    create_threads: McpToolAccess.actsAsCaller((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.createThreads(scope, input);
+      }),
+    ),
+    t3_thread_list: McpToolAccess.readsHistory((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.listThreads(scope, input);
+      }),
+    ),
+    t3_thread_read: McpToolAccess.readsHistory((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.readThread(scope, input);
+      }),
+    ),
+    t3_thread_update: McpToolAccess.writesThreads(
+      (input) => [input.threadId],
+      (input) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const service = yield* ThreadMetadataMcpService.ThreadMetadataMcpService;
+          return yield* service.update(scope, input);
+        }),
+    ),
+    t3_thread_send: McpToolAccess.afterForwarding(
+      McpToolAccess.writesThreads(
+        (input) => [input.threadId],
+        (input) =>
+          Effect.gen(function* () {
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* service.sendToThread(scope, input);
+          }),
+      ),
+      // There the thread's parent is here, so only this side can make a follow-up a task.
+      (input, environmentId, sent) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const remote = yield* RemoteDelegation.RemoteDelegation;
+          return yield* remote.followUp(scope, environmentId, input, sent);
+        }),
+    ),
+    t3_thread_wait: McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.waitForThread(scope, input);
+      }),
+    ),
+    t3_thread_handoff: McpToolAccess.writesThreads(
+      () => [],
+      (input) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const handoff = yield* ThreadHandoff.ThreadHandoff;
+          // An agent only asks: the user confirms in the thread and picks the machine.
+          const proposed = yield* handoff
+            .propose(scope, {
+              environmentId: input.environmentId,
+              projectId: input.projectId,
+              continuationPrompt: input.continuationPrompt,
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code:
+                      error.reason === "not_found"
+                        ? "thread_not_found"
+                        : error.reason === "refused"
+                          ? "invalid_request"
+                          : "orchestration_error",
+                    message: error.message,
+                  }),
+              ),
+            );
+          return {
+            state: "proposed" as const,
+            environmentId: proposed.environmentId ?? null,
+            label: proposed.label ?? null,
+            message: `The user was asked to confirm the move${
+              proposed.label === undefined ? "" : ` to ${proposed.label}`
+            } in a card. End your turn: the thread moves if they accept and stays here if they decline. Do not ask again.`,
+          };
+        }),
+    ),
+    t3_environment_links: McpToolAccess.reads(() =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const forwarding = yield* PeerForwarding.PeerForwarding;
+        return yield* forwarding.links(scope);
+      }),
+    ),
+    // A link lets every agent here reach the other environment, so it is an
+    // environment setting: full access, and never for linked work.
+    t3_environment_link: McpToolAccess.writesEnvironment((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const requests = yield* PeerLinkRequests.PeerLinkRequests;
+        return yield* requests.request(scope, input);
+      }),
+    ),
+    t3_environment_unlink: McpToolAccess.writesEnvironment(({ environmentId }) =>
+      Effect.gen(function* () {
+        const links = yield* PeerLinks.PeerLinks;
+        const result = yield* links
+          .unlink(environmentId)
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+            ),
+          );
+        return { environmentId, ...result };
+      }),
+    ),
+    t3_thread_interrupt: McpToolAccess.writesThreads(
       (input) => [input.threadId],
       (input) =>
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
+          return yield* service.interruptThread(scope, input);
         }),
     ),
-    // There the thread's parent is here, so only this side can make a follow-up a task.
-    (input, environmentId, sent) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
-      }),
-  ),
-  t3_thread_wait: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-      return yield* service.waitForThread(scope, input);
-    }),
-  ),
-  t3_thread_handoff: McpToolAccess.writesThreads(
-    () => [],
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const handoff = yield* ThreadHandoff.ThreadHandoff;
-        // An agent only asks: the user confirms in the thread and picks the machine.
-        const proposed = yield* handoff
-          .propose(scope, {
-            environmentId: input.environmentId,
-            projectId: input.projectId,
-            continuationPrompt: input.continuationPrompt,
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code:
-                    error.reason === "not_found"
-                      ? "thread_not_found"
-                      : error.reason === "refused"
-                        ? "invalid_request"
-                        : "orchestration_error",
-                  message: error.message,
-                }),
-            ),
-          );
-        return {
-          state: "proposed" as const,
-          environmentId: proposed.environmentId ?? null,
-          label: proposed.label ?? null,
-          message: `The user was asked to confirm the move${
-            proposed.label === undefined ? "" : ` to ${proposed.label}`
-          } in a card. End your turn: the thread moves if they accept and stays here if they decline. Do not ask again.`,
-        };
-      }),
-  ),
-  t3_environment_links: McpToolAccess.reads(() =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const forwarding = yield* PeerForwarding.PeerForwarding;
-      return yield* forwarding.links(scope);
-    }),
-  ),
-  // A link lets every agent here reach the other environment, so it is an
-  // environment setting: full access, and never for linked work.
-  t3_environment_link: McpToolAccess.writesEnvironment((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const requests = yield* PeerLinkRequests.PeerLinkRequests;
-      return yield* requests.request(scope, input);
-    }),
-  ),
-  t3_environment_unlink: McpToolAccess.writesEnvironment(({ environmentId }) =>
-    Effect.gen(function* () {
-      const links = yield* PeerLinks.PeerLinks;
-      const result = yield* links
-        .unlink(environmentId)
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
-          ),
-        );
-      return { environmentId, ...result };
-    }),
-  ),
-  t3_thread_interrupt: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.interruptThread(scope, input);
-      }),
-  ),
-  t3_thread_force_stop: McpToolAccess.writesThreads(
-    (input) => [input.threadId],
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.forceStopThread(scope, input);
-      }),
-  ),
-} satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
+    t3_thread_force_stop: McpToolAccess.writesThreads(
+      (input) => [input.threadId],
+      (input) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.forceStopThread(scope, input);
+        }),
+    ),
+  } satisfies McpToolAccess.Handlers<typeof OrchestratorToolkit.tools>;
+});
 
-export const layer = McpToolAccess.toLayer(OrchestratorToolkit, handlers);
+export const layer = McpToolAccess.toLayer(OrchestratorToolkit, makeHandlers);

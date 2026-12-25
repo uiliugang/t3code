@@ -1,5 +1,289 @@
-import type { ProviderInteractionMode } from "@t3tools/contracts";
-import type { McpToolExposureMode } from "./mcpSession.ts";
+import type { EffectiveSkill, ProviderInteractionMode, SkillId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import type {
+  McpProviderManagedSkillsPlan,
+  McpProviderSessionConfig,
+  McpToolExposureMode,
+} from "./mcpSession.ts";
+
+const textEncoder = new TextEncoder();
+const DEFAULT_MANAGED_SKILLS_INDEX_MAX_BYTES = 3_600;
+const MAX_MANAGED_SKILL_INDEX_DESCRIPTION_CHARS = 180;
+const EXPLICIT_SKILL_INVOCATION_PATTERN =
+  /^([/$])([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})(?:$|\s+([\s\S]*))$/;
+
+const compareStrings = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
+
+const utf8ByteLength = (text: string): number => textEncoder.encode(text).length;
+
+function truncateUtf8Safe(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (utf8ByteLength(text) <= maxBytes) return text;
+  let endOffset = 0;
+  let bytes = 0;
+  for (const char of text) {
+    const charBytes = utf8ByteLength(char);
+    if (bytes + charBytes > maxBytes) break;
+    bytes += charBytes;
+    endOffset += char.length;
+  }
+  return text.slice(0, endOffset);
+}
+
+function escapeXmlAttribute(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("\r", "&#13;")
+    .replaceAll("\n", "&#10;");
+}
+
+function sanitizeManagedSkillIndexText(value: string, maxChars: number): string {
+  const collapsed = value
+    .replace(/<\/?t3_managed_skills>/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  const cut = Math.max(0, maxChars - 1);
+  const lastCode = collapsed.charCodeAt(cut - 1);
+  const safeEnd = lastCode >= 0xd800 && lastCode <= 0xdbff ? cut - 1 : cut;
+  return `${collapsed.slice(0, safeEnd).trimEnd()}…`;
+}
+
+function isIndexableManagedFallbackSkill(skill: EffectiveSkill): boolean {
+  return (
+    skill.origin === "managed" &&
+    skill.deliveryMode === "mcp-fallback" &&
+    skill.eligible &&
+    skill.enabled &&
+    !skill.disableModelInvocation
+  );
+}
+
+const MANAGED_SKILLS_INDEX_OPEN = "<t3_managed_skills>";
+const MANAGED_SKILLS_INDEX_HEADER =
+  "Managed skills available in this session. Call `t3_skill_read({ skill })` to read a skill's instructions before using it, or `t3_skill_list` to search available skills.";
+const MANAGED_SKILLS_INDEX_CLOSE = "</t3_managed_skills>";
+
+function renderManagedSkillsIndex(
+  entries: ReadonlyArray<string>,
+  omittedCount: number,
+  omittedAllGeneral: boolean,
+): string {
+  const lines = [MANAGED_SKILLS_INDEX_OPEN, MANAGED_SKILLS_INDEX_HEADER, ...entries];
+  if (omittedCount > 0) {
+    lines.push(
+      omittedAllGeneral
+        ? `... and ${omittedCount} more general skill(s); call t3_skill_list to discover them.`
+        : `... and ${omittedCount} more skill(s); call t3_skill_list to discover them.`,
+    );
+  }
+  lines.push(MANAGED_SKILLS_INDEX_CLOSE);
+  return lines.join("\n");
+}
+
+/**
+ * Formats a compact, cache-stable `<t3_managed_skills>` index for MCP-fallback providers.
+ * Prioritizes tag-matched skills, uses deterministic sorting, and stays strictly under `maxBytes`
+ * (default 3,600 UTF-8 bytes, below Codex's 4,000-byte section truncation limit).
+ */
+export function formatManagedSkillsIndexBlock(input: {
+  readonly skills: ReadonlyArray<EffectiveSkill>;
+  readonly tagMatchedSkillIds?: ReadonlySet<SkillId> | undefined;
+  readonly maxBytes?: number | undefined;
+}): string | null {
+  const maxBytes = Math.max(
+    1,
+    Math.floor(input.maxBytes ?? DEFAULT_MANAGED_SKILLS_INDEX_MAX_BYTES),
+  );
+  const candidates = input.skills.filter(isIndexableManagedFallbackSkill);
+  if (candidates.length === 0) return null;
+
+  const byStableName = (left: EffectiveSkill, right: EffectiveSkill) =>
+    compareStrings(left.declaredName, right.declaredName) ||
+    compareStrings(left.skillId, right.skillId);
+
+  const tagMatched: Array<EffectiveSkill> = [];
+  const general: Array<EffectiveSkill> = [];
+  for (const skill of candidates) {
+    if (input.tagMatchedSkillIds?.has(skill.skillId)) {
+      tagMatched.push(skill);
+    } else {
+      general.push(skill);
+    }
+  }
+  tagMatched.sort(byStableName);
+  general.sort(byStableName);
+
+  const ordered = [...tagMatched, ...general];
+  const entryLines = ordered.map((skill) => {
+    const name = sanitizeManagedSkillIndexText(skill.declaredName, 128);
+    const description = sanitizeManagedSkillIndexText(
+      skill.description,
+      MAX_MANAGED_SKILL_INDEX_DESCRIPTION_CHARS,
+    );
+    return description.length > 0 ? `- ${name}: ${description}` : `- ${name}`;
+  });
+
+  const fullBlock = renderManagedSkillsIndex(entryLines, 0, true);
+  if (utf8ByteLength(fullBlock) <= maxBytes) {
+    return fullBlock;
+  }
+
+  for (let kept = entryLines.length - 1; kept >= 0; kept -= 1) {
+    const omittedCount = entryLines.length - kept;
+    const omittedAllGeneral = omittedCount <= general.length;
+    const candidate = renderManagedSkillsIndex(
+      entryLines.slice(0, kept),
+      omittedCount,
+      omittedAllGeneral,
+    );
+    if (utf8ByteLength(candidate) <= maxBytes) {
+      return candidate;
+    }
+  }
+
+  const minimal = renderManagedSkillsIndex([], entryLines.length, tagMatched.length === 0);
+  return utf8ByteLength(minimal) <= maxBytes ? minimal : truncateUtf8Safe(minimal, maxBytes);
+}
+
+/**
+ * Formats an explicitly user-invoked MCP-fallback skill (`/<name>` or `$<name>`) for prompt
+ * injection, including manual-only (`disableModelInvocation: true`) skills.
+ */
+export function formatExplicitInvokedSkillBlock(input: {
+  readonly name: string;
+  readonly dir: string | null;
+  readonly body: string;
+  readonly localExecutionAvailable: boolean;
+}): string {
+  const dirValue = input.localExecutionAvailable && input.dir !== null ? input.dir : "";
+  return `<t3_invoked_skill name="${escapeXmlAttribute(input.name)}" dir="${escapeXmlAttribute(dirValue)}" local_execution_available="${input.localExecutionAvailable ? "true" : "false"}">\n${input.body}\n</t3_invoked_skill>`;
+}
+
+/**
+ * Matches a leading `/<name>` or `$<name>` invocation against eligible, enabled, user-invocable
+ * MCP-fallback managed skills (including `disableModelInvocation: true`). Unmatched slash commands
+ * return `null` so native provider commands remain untouched.
+ */
+export function matchExplicitManagedSkillInvocation(
+  prompt: string,
+  skills: ReadonlyArray<EffectiveSkill>,
+): {
+  readonly skill: EffectiveSkill;
+  readonly trigger: "/" | "$";
+  readonly matchedName: string;
+  readonly argumentsText: string;
+} | null {
+  const trimmedStart = prompt.trimStart();
+  const match = EXPLICIT_SKILL_INVOCATION_PATTERN.exec(trimmedStart);
+  if (match === null) return null;
+
+  const trigger = match[1] as "/" | "$";
+  const token = match[2]!;
+  const argumentsText = (match[3] ?? "").trim();
+  const tokenLower = token.toLowerCase();
+
+  const invocable = skills.filter(
+    (skill) =>
+      skill.origin === "managed" &&
+      skill.deliveryMode === "mcp-fallback" &&
+      skill.eligible &&
+      skill.enabled &&
+      skill.userInvocable !== false,
+  );
+  if (invocable.length === 0) return null;
+
+  const matchesExact = (skill: EffectiveSkill) =>
+    skill.declaredName === token || skill.invocationName === token || skill.aliases.includes(token);
+  const matchesCaseInsensitive = (skill: EffectiveSkill) =>
+    skill.declaredName.toLowerCase() === tokenLower ||
+    skill.invocationName.toLowerCase() === tokenLower ||
+    skill.aliases.some((alias) => alias.toLowerCase() === tokenLower);
+
+  const matched = invocable.find(matchesExact) ?? invocable.find(matchesCaseInsensitive);
+  if (matched === undefined) return null;
+
+  return {
+    skill: matched,
+    trigger,
+    matchedName: token,
+    argumentsText,
+  };
+}
+
+export function formatManagedSkillsIndexForPlan(
+  plan: McpProviderManagedSkillsPlan | undefined,
+  maxBytes?: number,
+): string | null {
+  if (plan === undefined || plan.mcpFallbackSkills.length === 0) return null;
+  return formatManagedSkillsIndexBlock({
+    skills: plan.mcpFallbackSkills,
+    tagMatchedSkillIds:
+      plan.tagMatchedSkillIds === undefined || plan.tagMatchedSkillIds.length === 0
+        ? undefined
+        : new Set(plan.tagMatchedSkillIds),
+    maxBytes,
+  });
+}
+
+export const resolveExplicitManagedSkillPrompt = Effect.fn(
+  "orchestrationInstructions.resolveExplicitManagedSkillPrompt",
+)(function* (input: {
+  readonly prompt: string;
+  readonly managedSkills: McpProviderManagedSkillsPlan | undefined;
+  readonly readManagedSkill?: McpProviderSessionConfig["readManagedSkill"];
+  readonly localExecutionAvailable: boolean;
+  readonly fallbackReadFile?: (filePath: string) => Effect.Effect<string | undefined>;
+}) {
+  if (input.managedSkills === undefined || input.managedSkills.mcpFallbackSkills.length === 0) {
+    return { text: input.prompt, matched: null };
+  }
+  const matched = matchExplicitManagedSkillInvocation(
+    input.prompt,
+    input.managedSkills.mcpFallbackSkills,
+  );
+  if (matched === null) {
+    return { text: input.prompt, matched: null };
+  }
+
+  let body: string | undefined;
+  let directory: string | null = matched.skill.packageDir;
+  if (input.readManagedSkill !== undefined) {
+    const loaded = yield* input
+      .readManagedSkill({
+        skillId: matched.skill.skillId,
+        ...(matched.skill.digest === null ? {} : { digest: matched.skill.digest }),
+        file: "SKILL.md",
+      })
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (loaded !== undefined) {
+      body = loaded.text;
+      directory = loaded.directory;
+    }
+  } else if (matched.skill.packageDir !== null && input.fallbackReadFile !== undefined) {
+    const skillMdPath = `${matched.skill.packageDir.replace(/[\\/]+$/, "")}/SKILL.md`;
+    body = yield* input.fallbackReadFile(skillMdPath).pipe(Effect.orElseSucceed(() => undefined));
+  }
+
+  if (body === undefined) {
+    return { text: input.prompt, matched: null };
+  }
+
+  const block = formatExplicitInvokedSkillBlock({
+    name: matched.skill.declaredName,
+    dir: directory,
+    body,
+    localExecutionAvailable: input.localExecutionAvailable && directory !== null,
+  });
+  return {
+    text: matched.argumentsText.length > 0 ? `${block}\n\n${matched.argumentsText}` : block,
+    matched,
+  };
+});
 
 // In the evals only an OpenAI model (GPT-6 Luna) edited files when asked to restyle T3 Code, so
 // only Codex carries this line.
@@ -109,6 +393,7 @@ export interface T3AcpInstructionState {
   readonly hasBrowserTools: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly nativeSubagents?: boolean | undefined;
+  readonly managedSkillsIndex?: string | null | undefined;
 }
 
 /** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
@@ -125,7 +410,8 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     input.previousState.toolExposure === input.state.toolExposure &&
     (input.previousState.nativeSubagents ?? true) === (input.state.nativeSubagents ?? true) &&
-    input.previousState.hasBrowserTools === input.state.hasBrowserTools
+    input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
+    (input.previousState.managedSkillsIndex ?? null) === (input.state.managedSkillsIndex ?? null)
   ) {
     return input.prompt;
   }
@@ -142,6 +428,8 @@ export function t3AcpPromptWithInstructions(input: {
             ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
             : []),
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
+          // Placed after stable common instructions to preserve prompt prefix caching.
+          ...(input.state.managedSkillsIndex ? [input.state.managedSkillsIndex] : []),
         ]
       : []),
   ];
@@ -178,8 +466,14 @@ export function t3OrchestrationPrompt(input: {
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
+  /** Compact `<t3_managed_skills>` index appended after stable common instructions when changed. */
+  readonly managedSkillsIndex?: string | null | undefined;
+  readonly deliveredManagedSkillsIndex?: string | null | undefined;
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
+  const managedSkillsChanged =
+    (input.managedSkillsIndex ?? null) !== null &&
+    (input.managedSkillsIndex ?? null) !== (input.deliveredManagedSkillsIndex ?? null);
   const instructions = [
     ...(input.orchestrationDelivered
       ? [
@@ -198,6 +492,7 @@ export function t3OrchestrationPrompt(input: {
           ),
         ]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
+    managedSkillsChanged ? (input.managedSkillsIndex ?? undefined) : undefined,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
     ? input.prompt

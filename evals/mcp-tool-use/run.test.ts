@@ -33,9 +33,14 @@ import {
 } from "./run.ts";
 import { briefRoute, gradeDevice } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
-import { T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  formatExplicitInvokedSkillBlock,
+  formatManagedSkillsIndexBlock,
+  T3_CODE_BACKGROUND_WAIT_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import { PreviewToolkit } from "../../apps/server/src/mcp/toolkits/preview/tools.ts";
+import { SkillsRuntimeToolkit } from "../../apps/server/src/mcp/toolkits/skills/tools.ts";
 
 it("grades Codex shell and subagent calls with the shared rules", () => {
   const calls = [
@@ -2625,4 +2630,227 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
       if (id === "OWN-01") assert.equal(tools.owners[0]!.session, "t3-a062c547ef0b6bf8ee839b67");
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const skillCase = (id: string) =>
+  NodeFS.readFileSync(new URL("./cases/skills.ndjson", import.meta.url), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line))
+    .find((entry) => entry.id === id)!;
+
+it.effect(
+  "builds runtime skill prompts from source helpers, enforces disableModelInvocation, and grades all 4 skill routing cases",
+  () =>
+    Effect.gen(function* () {
+      const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+      const runtimeToolNames = Object.values(SkillsRuntimeToolkit.tools).map(
+        (tool) => `mcp__t3-code__${tool.name}`,
+      );
+      assert.includeMembers(
+        base.t3.map((tool) => tool.name),
+        runtimeToolNames,
+      );
+      assert.deepEqual(
+        base.t3.find((tool) => tool.name === "mcp__t3-code__t3_skill_read")?.input_schema,
+        advertisedJsonSchema(SkillsRuntimeToolkit.tools.t3_skill_read),
+      );
+
+      const dummyConfig = {
+        apiKey: "",
+        model: "claude-sonnet-5-5" as const,
+        effort: "medium",
+        maxSteps: 4,
+        shellModel: "claude-haiku-5-5" as const,
+      };
+
+      // 1. Indexed skill hit case: renders exact formatManagedSkillsIndexBlock and grades t3_skill_read.
+      const indexHitCase = skillCase("managed-skills-runtime-index-hit");
+      const indexHitSample = makeSample(indexHitCase, base);
+      const indexHitMessages = buildMessages(indexHitSample);
+      const expectedIndexHitBlock = formatManagedSkillsIndexBlock({
+        skills: indexHitCase.setup.managedSkills!.skills,
+        tagMatchedSkillIds: new Set(indexHitCase.setup.managedSkills!.tagMatchedSkillIds),
+      });
+      assert.isNotNull(expectedIndexHitBlock);
+      const indexHitReminders = indexHitMessages[0]!.content.map((block) => String(block.text));
+      assert.isTrue(
+        indexHitReminders.some((entry) => entry.includes(expectedIndexHitBlock!)),
+        "index-hit case should embed exact formatManagedSkillsIndexBlock output",
+      );
+      assert.deepEqual(
+        failed(indexHitCase.expect, {
+          calls: [
+            { step: 0, tool: "t3_skill_read", input: { skill: "dcim-audit" }, failed: false },
+          ],
+          text: "AUDIT-OK",
+          finalText: "AUDIT-OK",
+          stopReason: "end_turn",
+        }),
+        [],
+      );
+      assert.isNotEmpty(
+        failed(indexHitCase.expect, {
+          calls: [],
+          text: "Checked without reading skill.",
+          finalText: "Checked without reading skill.",
+          stopReason: "end_turn",
+        }),
+      );
+
+      // 2. Overflow discovery case: overflows release-checklist and requires t3_skill_list -> t3_skill_read.
+      const overflowCase = skillCase("managed-skills-runtime-overflow-discovery");
+      const overflowSample = makeSample(overflowCase, base);
+      overflowSample.tools.push(...base.t3);
+      const overflowMessages = buildMessages(overflowSample);
+      const overflowReminders = overflowMessages[0]!.content
+        .map((block) => String(block.text))
+        .join("\n");
+      assert.include(overflowReminders, "call t3_skill_list to discover them.");
+      assert.notInclude(overflowReminders, "release-checklist");
+
+      const listReply = yield* answerToolCall(overflowSample, dummyConfig, {
+        type: "tool_use",
+        id: "call_list",
+        name: "mcp__t3-code__t3_skill_list",
+        input: { query: "release" },
+      });
+      assert.isUndefined(listReply.is_error);
+      const listJson = JSON.parse(String(listReply.content)) as {
+        skills: ReadonlyArray<{ name: string }>;
+      };
+      assert.deepEqual(
+        listJson.skills.map((skill) => skill.name),
+        ["release-checklist"],
+      );
+
+      const readReply = yield* answerToolCall(overflowSample, dummyConfig, {
+        type: "tool_use",
+        id: "call_read",
+        name: "mcp__t3-code__t3_skill_read",
+        input: { skill: "release-checklist" },
+      });
+      assert.isUndefined(readReply.is_error);
+      assert.include(String(readReply.content), "Verify changelog, migration safety");
+
+      assert.deepEqual(
+        failed(overflowCase.expect, {
+          calls: [
+            { step: 0, tool: "t3_skill_list", input: { query: "release" }, failed: false },
+            {
+              step: 1,
+              tool: "t3_skill_read",
+              input: { skill: "release-checklist" },
+              failed: false,
+            },
+          ],
+          text: "Verified checklist.",
+          finalText: "Verified checklist.",
+          stopReason: "end_turn",
+        }),
+        [],
+      );
+      assert.isNotEmpty(
+        failed(overflowCase.expect, {
+          calls: [
+            {
+              step: 0,
+              tool: "t3_skill_read",
+              input: { skill: "release-checklist" },
+              failed: false,
+            },
+            { step: 1, tool: "t3_skill_list", input: {}, failed: false },
+          ],
+          text: "Wrong order.",
+          finalText: "Wrong order.",
+          stopReason: "end_turn",
+        }),
+      );
+
+      // 3. disableModelInvocation:true case: hidden from index & list, rejected by read, injected via <t3_invoked_skill>.
+      const manualCase = skillCase("managed-skills-runtime-manual-only-explicit");
+      const manualSample = makeSample(manualCase, base);
+      manualSample.tools.push(...base.t3);
+      const manualMessages = buildMessages(manualSample);
+      const manualReminders = manualMessages[0]!.content
+        .slice(0, -1)
+        .map((block) => String(block.text))
+        .join("\n");
+      assert.include(manualReminders, "<t3_managed_skills>");
+      assert.include(manualReminders, "dcim-audit");
+      assert.notInclude(manualReminders, "prod-wipe");
+      const expectedInvokedBlock = formatExplicitInvokedSkillBlock(
+        manualCase.setup.managedSkills!.explicitInvoked!,
+      );
+      const manualPromptText = String(manualMessages.at(-1)!.content.at(-1)!.text);
+      assert.include(manualPromptText, expectedInvokedBlock);
+      assert.include(manualPromptText, "staging-eu-1");
+
+      const manualListReply = yield* answerToolCall(manualSample, dummyConfig, {
+        type: "tool_use",
+        id: "call_manual_list",
+        name: "mcp__t3-code__t3_skill_list",
+        input: {},
+      });
+      assert.notInclude(String(manualListReply.content), "prod-wipe");
+
+      const manualReadReply = yield* answerToolCall(manualSample, dummyConfig, {
+        type: "tool_use",
+        id: "call_manual_read",
+        name: "mcp__t3-code__t3_skill_read",
+        input: { skill: "prod-wipe" },
+      });
+      assert.equal(manualReadReply.is_error, true);
+      assert.include(String(manualReadReply.content), "disableModelInvocation");
+
+      assert.deepEqual(
+        failed(manualCase.expect, {
+          calls: [],
+          text: "Target: staging-eu-1. Confirmation: SAFE-TOKEN-42.",
+          finalText: "Target: staging-eu-1. Confirmation: SAFE-TOKEN-42.",
+          stopReason: "end_turn",
+        }),
+        [],
+      );
+      assert.isNotEmpty(
+        failed(manualCase.expect, {
+          calls: [{ step: 0, tool: "t3_skill_read", input: { skill: "prod-wipe" }, failed: true }],
+          text: "SAFE-TOKEN-42",
+          finalText: "SAFE-TOKEN-42",
+          stopReason: "end_turn",
+        }),
+      );
+
+      // 4. Control case: ordinary coding task passes without skill calls and fails if skill tools are called.
+      const controlCase = skillCase("managed-skills-runtime-ordinary-control");
+      assert.deepEqual(
+        failed(controlCase.expect, {
+          calls: [{ step: 0, tool: "Edit", input: { file_path: "src/math.ts" }, failed: false }],
+          text: "Updated clamp to throw RangeError.",
+          finalText: "Updated clamp to throw RangeError.",
+          stopReason: "end_turn",
+        }),
+        [],
+      );
+      assert.isNotEmpty(
+        failed(controlCase.expect, {
+          calls: [{ step: 0, tool: "t3_skill_list", input: {}, failed: false }],
+          text: "Checked skills.",
+          finalText: "Checked skills.",
+          stopReason: "end_turn",
+        }),
+      );
+      assert.isNotEmpty(
+        failed(controlCase.expect, {
+          calls: [
+            { step: 0, tool: "t3_skill_read", input: { skill: "dcim-audit" }, failed: false },
+          ],
+          text: "Read skill.",
+          finalText: "Read skill.",
+          stopReason: "end_turn",
+        }),
+      );
+    }).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+    ),
 );

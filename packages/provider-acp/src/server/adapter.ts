@@ -153,6 +153,8 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
+  formatManagedSkillsIndexForPlan,
+  resolveExplicitManagedSkillPrompt,
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -12619,6 +12621,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 Effect.orElseSucceed(() => false),
               )
             : false;
+          const managedSkillsIndex =
+            mcpSession === undefined
+              ? null
+              : formatManagedSkillsIndexForPlan(mcpSession.tools?.managedSkills);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
@@ -12626,8 +12632,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             nativeSubagents,
             hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
+            ...(managedSkillsIndex === null ? {} : { managedSkillsIndex }),
           } satisfies T3AcpInstructionState;
-          const userText =
+          const rawUserText =
             flavor.rewriteUserText === undefined
               ? turnInput.message.text
               : yield* flavor
@@ -12638,13 +12645,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       childProcessSpawner,
                     ),
                   );
+          const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+            prompt: rawUserText,
+            managedSkills: mcpSession?.tools?.managedSkills,
+            readManagedSkill: mcpSession?.readManagedSkill,
+            localExecutionAvailable: mcpSession?.localExecutionAvailable !== false,
+            fallbackReadFile: (filePath) =>
+              fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+          });
+          const userText = invokedSkill.text;
           const messageText = yield* providerMessageTextWithAttachmentPaths({
             text: userText,
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
           });
-          const isNativeSlashCommand = userText.trimStart().startsWith("/");
+          const isNativeSlashCommand =
+            invokedSkill.matched === null && userText.trimStart().startsWith("/");
           const attachmentBlocks = yield* promptAttachmentBlocks(
             messageText,
             turnInput.message.attachments,
@@ -13651,9 +13668,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           turnInput: ProviderAdapter.ProviderAdapterSteerInput,
           trackSteer = true,
         ) {
-          const isNativeSlashCommand = turnInput.message.text.trimStart().startsWith("/");
+          const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+            prompt: turnInput.message.text,
+            managedSkills: mcpSession?.tools?.managedSkills,
+            readManagedSkill: mcpSession?.readManagedSkill,
+            localExecutionAvailable: mcpSession?.localExecutionAvailable !== false,
+            fallbackReadFile: (filePath) =>
+              fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+          });
+          const isNativeSlashCommand =
+            invokedSkill.matched === null && invokedSkill.text.trimStart().startsWith("/");
           const text = yield* providerMessageTextWithAttachmentPaths({
-            text: turnInput.message.text,
+            text: invokedSkill.text,
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
@@ -14426,14 +14453,24 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   Effect.timeoutOption(startHold.bound),
                 );
               }
+              const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+              const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+                prompt: turnInput.message.text,
+                managedSkills: mcpSession?.tools?.managedSkills,
+                readManagedSkill: mcpSession?.readManagedSkill,
+                localExecutionAvailable: mcpSession?.localExecutionAvailable !== false,
+                fallbackReadFile: (filePath) =>
+                  fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+              });
               const text = yield* providerMessageTextWithAttachmentPaths({
-                text: turnInput.message.text,
+                text: invokedSkill.text,
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
               });
               const images = yield* imageAttachmentBlocks(turnInput.message.attachments);
-              const isNativeSlashCommand = turnInput.message.text.trimStart().startsWith("/");
+              const isNativeSlashCommand =
+                invokedSkill.matched === null && invokedSkill.text.trimStart().startsWith("/");
               const compactionMarker = (yield* Ref.get(compactionMarkers)).get(
                 context.nativeThreadId,
               );

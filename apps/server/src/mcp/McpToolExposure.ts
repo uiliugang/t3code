@@ -119,6 +119,9 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
+      if (terms.includes("skills") && !terms.includes("skill")) {
+        terms.push("skill");
+      }
       const matches = tools()
         .filter(
           (tool) =>

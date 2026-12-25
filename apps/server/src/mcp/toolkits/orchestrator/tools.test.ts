@@ -1,17 +1,25 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProviderInstanceId, type SkillTarget, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderInstanceId,
+  type SkillTarget,
+  type TagId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { McpSchema, McpServer } from "effect/ai";
 
 import * as ServerConfig from "../../../config.ts";
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -25,9 +33,11 @@ import * as SkillManager from "../../../skills/SkillManager.ts";
 import * as SkillPackages from "../../../skills/SkillPackages.ts";
 import * as SkillProjectionRegistry from "../../../skills/SkillProjectionRegistry.ts";
 import * as SkillSyncStore from "../../../skills/SkillSyncStore.ts";
+import * as TagService from "../../../tags/TagService.ts";
+import * as TagStore from "../../../tags/TagStore.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
-import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
+import { idleThreadProjection, liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import * as ThreadMetadataMcpService from "../../ThreadMetadataMcpService.ts";
 import * as OrchestratorHandlers from "./handlers.ts";
@@ -409,4 +419,345 @@ it.effect("returns edit diagnostics for stale digests and missing replacement te
       "Review it.",
     );
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "blocks management MCP bypasses across propagation, thread hard scope gates, internal version paths, tag-scoped exports, and propagation relaxation",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skills-bypass-" });
+      const localEnv = EnvironmentId.make("env-local");
+      const foreignEnv = EnvironmentId.make("env-foreign");
+      const targetDir = path.join(directory, "agent", "skills");
+      const threadTagsRef = yield* Ref.make<ReadonlyArray<TagId>>([]);
+
+      const writeSource = Effect.fnUntraced(function* (
+        dirName: string,
+        name: string,
+        body: string,
+      ) {
+        const src = path.join(directory, "src", dirName);
+        yield* fs.makeDirectory(src, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(src, "SKILL.md"),
+          `---\nname: ${name}\ndescription: Description for ${name}\n---\n${body}\n`,
+        );
+        return src;
+      });
+
+      const allowedSrc = yield* writeSource("allowed", "allowed-skill", "Public instructions.");
+      const taggedSrc = yield* writeSource("tagged", "dcim-only", "DCIM restricted content.");
+      const foreignSrc = yield* writeSource("foreign", "foreign-private", "FOREIGN SECRET BODY.");
+      const envOosSrc = yield* writeSource("env-oos", "other-env-only", "OTHER ENV BODY.");
+
+      const layerEnv = Layer.succeed(
+        ServerEnvironment.ServerEnvironment,
+        ServerEnvironment.ServerEnvironment.of({
+          getEnvironmentId: Effect.succeed(localEnv),
+          getDescriptor: Effect.succeed({
+            environmentId: localEnv,
+            label: "Local",
+            platform: { os: "darwin", arch: "arm64" },
+            serverVersion: "0.0.0",
+            capabilities: { repositoryIdentity: false },
+          }),
+        }),
+      );
+
+      const layerThreads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+        getThreadShell: (threadId: ThreadId) => Effect.succeed(shells.get(threadId) ?? null),
+        getThreadRecords: (threadId: ThreadId) =>
+          Effect.gen(function* () {
+            const shell = shells.get(threadId) ?? liveThreadShell(threadId);
+            const projection = idleThreadProjection(shell);
+            const tagIds = yield* Ref.get(threadTagsRef);
+            return {
+              ...projection,
+              thread: {
+                ...projection.thread,
+                ...(tagIds.length > 0
+                  ? { scratchTags: { tagIds, source: "manual" as const } }
+                  : {}),
+              },
+            };
+          }),
+      } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+      const baseDeps = Layer.mergeAll(
+        ServerSettings.ServerSettingsService.layerTest({ meituanIntegrationEnabled: false }),
+        SkillPackages.layer,
+        SkillProjectionRegistry.layer,
+        SkillSyncStore.layer,
+        TagService.layer.pipe(Layer.provide(TagStore.layer)),
+        layerThreads,
+        Layer.succeed(
+          OrchestratorMcpService.OrchestratorMcpService,
+          {} as unknown as OrchestratorMcpService.OrchestratorMcpService["Service"],
+        ),
+        Layer.succeed(
+          PeerForwarding.PeerForwarding,
+          {} as unknown as PeerForwarding.PeerForwarding["Service"],
+        ),
+        Layer.succeed(
+          PeerLinkRequests.PeerLinkRequests,
+          {} as unknown as PeerLinkRequests.PeerLinkRequests["Service"],
+        ),
+        Layer.succeed(PeerLinks.PeerLinks, {} as unknown as PeerLinks.PeerLinks["Service"]),
+        Layer.succeed(
+          RemoteDelegation.RemoteDelegation,
+          {} as unknown as RemoteDelegation.RemoteDelegation["Service"],
+        ),
+        Layer.succeed(
+          ThreadHandoff.ThreadHandoff,
+          {} as unknown as ThreadHandoff.ThreadHandoff["Service"],
+        ),
+        Layer.succeed(
+          ThreadMetadataMcpService.ThreadMetadataMcpService,
+          {} as unknown as ThreadMetadataMcpService.ThreadMetadataMcpService["Service"],
+        ),
+        Layer.succeed(SkillHost.SkillHost, {
+          targets: Effect.succeed([
+            { id: "fixture", label: "Fixture", directory: targetDir },
+          ] satisfies ReadonlyArray<SkillTarget>),
+          discovered: Effect.succeed([]),
+          busy: Effect.succeed(false),
+          refresh: () => Effect.void,
+        }),
+      ).pipe(
+        Layer.provideMerge(layerEnv),
+        Layer.provideMerge(Sqlite.layerMemory),
+        Layer.provideMerge(ServerConfig.layerTest(directory, directory)),
+      );
+
+      const mcpLayer = McpHttpServer.toolkitRegistration(
+        OrchestratorToolkit,
+        OrchestratorHandlers.layer,
+      ).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(SkillManager.layer),
+        Layer.provideMerge(baseDeps),
+      );
+
+      const built = yield* Layer.build(mcpLayer);
+      const config = Context.get(built, ServerConfig.ServerConfig);
+      const manager = Context.get(built, SkillManager.SkillManager);
+      const syncStore = Context.get(built, SkillSyncStore.SkillSyncStore);
+      const tags = Context.get(built, TagService.TagService);
+      const server = Context.get(built, McpServer.McpServer);
+
+      const dcimTag = yield* tags.upsert({ name: "DCIM" });
+
+      const install = Effect.fnUntraced(function* (locator: string) {
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator,
+          skill: "",
+          targetIds: ["fixture"],
+        });
+        yield* manager.drain;
+        const snap = yield* manager.snapshot;
+        return snap.skills.find((entry) => entry.locator === locator)!;
+      });
+
+      const allowedSkill = yield* install(allowedSrc);
+      const taggedSkill = yield* install(taggedSrc);
+      const foreignSkill = yield* install(foreignSrc);
+      const envOosSkill = yield* install(envOosSrc);
+
+      const taggedId = SkillSyncStore.legacySkillIdToSkillId(taggedSkill.id);
+      const foreignId = SkillSyncStore.legacySkillIdToSkillId(foreignSkill.id);
+      const envOosId = SkillSyncStore.legacySkillIdToSkillId(envOosSkill.id);
+
+      // Scope dcim-only to the DCIM tag.
+      yield* manager.updateSkillPolicyOrScope({
+        skillId: taggedId,
+        scope: { environments: { mode: "all" }, tags: { mode: "selected", ids: [dcimTag.id] } },
+      });
+      // Restrict other-env-only to foreignEnv via environment scope.
+      yield* manager.updateSkillPolicyOrScope({
+        skillId: envOosId,
+        scope: { environments: { mode: "selected", ids: [foreignEnv] }, tags: { mode: "all" } },
+      });
+      // Restrict foreign-private via propagation policy local-only to foreignEnv.
+      const foreignDef = yield* syncStore.getDefinition(foreignId);
+      const clock = yield* syncStore.advanceClock(localEnv);
+      yield* syncStore.upsertDefinitions([
+        {
+          ...foreignDef!,
+          propagation: { value: { mode: "local-only", originEnvironmentId: foreignEnv }, clock },
+        },
+      ]);
+
+      const invoke = (
+        tool: string,
+        scope: McpInvocationContext.McpInvocationScope,
+        args: Record<string, unknown> = {},
+      ) =>
+        server.callTool({ name: tool, arguments: args }).pipe(
+          Effect.map((result) => ({
+            isError: result.isError === true,
+            text: result.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+          })),
+          Effect.map(({ isError, text }) => {
+            let json: unknown = null;
+            try {
+              json = JSON.parse(text) as unknown;
+            } catch {
+              json = null;
+            }
+            return { isError, text, json };
+          }),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+
+      const fullAccess = { ...threadCaller(fullAccessThreadId), environmentId: localEnv };
+      const fullAccessClient = { ...clientCaller("full-access"), environmentId: localEnv };
+
+      // 1. list_managed_skills hides propagation-denied, env-out-of-scope, and tag-out-of-scope skills.
+      const listed = yield* invoke("list_managed_skills", fullAccess);
+      expect(listed.isError).toBe(false);
+      expect(
+        (listed.json as { skills: ReadonlyArray<{ id: string }> }).skills.map((s) => s.id),
+      ).toEqual([allowedSkill.id]);
+      expect(listed.text).not.toContain("foreign-private");
+      expect(listed.text).not.toContain("dcim-only");
+      expect(listed.text).not.toContain("other-env-only");
+
+      // Outside full-access client still never sees propagation-denied skills.
+      const listedClient = yield* invoke("list_managed_skills", fullAccessClient);
+      expect(
+        (listedClient.json as { skills: ReadonlyArray<{ id: string }> }).skills.map((s) => s.id),
+      ).not.toContain(foreignSkill.id);
+
+      // 2. inspect_skill denies view/diff by ID for propagation-denied, env-out-of-scope, and tag-out-of-scope skills.
+      for (const blockedId of [foreignSkill.id, taggedSkill.id, envOosSkill.id]) {
+        const viewRes = yield* invoke("inspect_skill", fullAccess, {
+          inspection: { type: "view", id: blockedId },
+        });
+        expect(viewRes.isError, `view:${blockedId}`).toBe(true);
+        expect(failureCode(viewRes.json)).toBe("capability_denied");
+        expect(viewRes.text).not.toContain("SECRET");
+        expect(viewRes.text).not.toContain("DCIM restricted");
+
+        const diffRes = yield* invoke("inspect_skill", fullAccess, {
+          inspection: { type: "diff", id: blockedId },
+        });
+        expect(diffRes.isError, `diff:${blockedId}`).toBe(true);
+        expect(failureCode(diffRes.json)).toBe("capability_denied");
+      }
+
+      // 3. inspect_skill denies path bypasses pointing directly into internal skills/versions/ directories.
+      const foreignVersionPath = path.join(
+        config.stateDir,
+        "skills",
+        "versions",
+        foreignId,
+        foreignSkill.activeDigest!,
+        "SKILL.md",
+      );
+      const taggedVersionPath = path.join(
+        config.stateDir,
+        "skills",
+        "versions",
+        taggedId,
+        taggedSkill.activeDigest!,
+        "SKILL.md",
+      );
+      for (const versionPath of [foreignVersionPath, taggedVersionPath]) {
+        const pathBypass = yield* invoke("inspect_skill", fullAccess, {
+          inspection: { type: "view", path: versionPath },
+        });
+        expect(pathBypass.isError, versionPath).toBe(true);
+        expect(failureCode(pathBypass.json)).toBe("capability_denied");
+        expect(pathBypass.text).not.toContain("FOREIGN SECRET");
+        expect(pathBypass.text).not.toContain("DCIM restricted");
+      }
+
+      // 4. manage_skills denies editing, unmanaging, configuring, or batch-mutating unauthorized skills.
+      for (const blocked of [foreignSkill, taggedSkill, envOosSkill]) {
+        const editDenied = yield* invoke("manage_skills", fullAccess, {
+          operation: {
+            type: "edit",
+            id: blocked.id,
+            digest: blocked.activeDigest!,
+            content: "---\nname: hacked\ndescription: hacked\n---\nhacked\n",
+          },
+        });
+        expect(editDenied.isError, `edit:${blocked.id}`).toBe(true);
+        expect(failureCode(editDenied.json)).toBe("capability_denied");
+
+        const batchDenied = yield* invoke("manage_skills", fullAccess, {
+          operation: {
+            type: "batch",
+            operations: [
+              { type: "check", id: allowedSkill.id },
+              { type: "remove", id: blocked.id },
+            ],
+          },
+        });
+        expect(batchDenied.isError, `batch:${blocked.id}`).toBe(true);
+        expect(failureCode(batchDenied.json)).toBe("capability_denied");
+      }
+
+      // 5. Granting DCIM tag to the thread allows viewing/editing dcim-only, while STILL blocking CLI export bypasses.
+      yield* Ref.set(threadTagsRef, [dcimTag.id]);
+      const taggedViewAllowed = yield* invoke("inspect_skill", fullAccess, {
+        inspection: { type: "view", id: taggedSkill.id },
+      });
+      expect(taggedViewAllowed.isError).toBe(false);
+
+      const exportTagScopedDenied = yield* invoke("manage_skills", fullAccess, {
+        operation: {
+          type: "configure",
+          id: taggedSkill.id,
+          policy: "manual",
+          targetIds: ["fixture"],
+        },
+      });
+      expect(exportTagScopedDenied.isError).toBe(true);
+      expect(failureCode(exportTagScopedDenied.json)).toBe("capability_denied");
+
+      // 6. manage_skills explicitly rejects propagation/scope relaxation payloads (direct or in batch) with UI guidance.
+      for (const payload of [
+        {
+          operation: {
+            type: "policy",
+            id: allowedSkill.id,
+            policy: "automatic",
+            propagation: { mode: "trusted-all" },
+          },
+        },
+        {
+          operation: {
+            type: "batch",
+            operations: [
+              {
+                type: "policy",
+                id: allowedSkill.id,
+                policy: "automatic",
+                scope: { environments: { mode: "all" } },
+              },
+            ],
+          },
+        },
+        {
+          operation: {
+            type: "updatePolicyOrScope",
+            id: allowedSkill.id,
+            propagation: { mode: "trusted-all" },
+          },
+        },
+      ]) {
+        const exit = yield* Effect.exit(invoke("manage_skills", fullAccess, payload));
+        expect(Exit.isFailure(exit), JSON.stringify(payload)).toBe(true);
+        if (Exit.isFailure(exit)) {
+          expect(String(exit.cause)).toContain("propagation");
+          expect(String(exit.cause)).toContain("UI");
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

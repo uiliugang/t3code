@@ -4,12 +4,14 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
+import { formatManagedSkillsIndexForPlan } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   PI_T3_MCP_EXTENSION_FILENAME,
   PI_T3_MCP_EXTENSION_SOURCE,
   T3_MCP_BEARER_ENV,
   T3_MCP_BROWSER_TOOLS_ENV,
   T3_MCP_URL_ENV,
+  T3_PI_MANAGED_SKILLS_INDEX_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_SUBAGENT_DELEGATION_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
@@ -299,6 +301,13 @@ export function buildPiRpcLaunch(input: {
   ) {
     args.push("--extension", input.extensionPath);
   }
+  const piProjectionDir = input.mcpSession?.tools?.managedSkills?.piProjectionDir?.trim();
+  if (hasT3Mcp && piProjectionDir) {
+    args.push("--skill", piProjectionDir);
+  }
+  const managedSkillsIndex = hasT3Mcp
+    ? formatManagedSkillsIndexForPlan(input.mcpSession?.tools?.managedSkills)
+    : null;
   const environment = { ...input.environment };
   // MCP credentials belong to this T3 session; discard inherited server/parent credentials.
   delete environment[T3_MCP_URL_ENV];
@@ -306,6 +315,7 @@ export function buildPiRpcLaunch(input: {
   delete environment[T3_MCP_BROWSER_TOOLS_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
   delete environment[T3_PI_SUBAGENT_DELEGATION_MODE_ENV];
+  delete environment[T3_PI_MANAGED_SKILLS_INDEX_ENV];
 
   return {
     args,
@@ -331,6 +341,9 @@ export function buildPiRpcLaunch(input: {
             [T3_MCP_BEARER_ENV]: bearerTokenFromAuthorizationHeader(
               input.mcpSession.authorizationHeader,
             ),
+            ...(managedSkillsIndex === null
+              ? {}
+              : { [T3_PI_MANAGED_SKILLS_INDEX_ENV]: managedSkillsIndex }),
           }
         : {}),
     },

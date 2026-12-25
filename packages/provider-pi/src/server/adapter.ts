@@ -58,6 +58,7 @@ import {
   offerablePromptSuggestion,
   PROMPT_SUGGESTION_INSTRUCTION,
 } from "@t3tools/provider-core/server/promptSuggestion";
+import { resolveExplicitManagedSkillPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import {
   extractStreamedToolField,
@@ -4212,9 +4213,18 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         text: string,
         attachments: ReadonlyArray<ChatAttachment>,
       ) {
+        const liveMcp = yield* mcpSessions.read(input.threadId);
+        const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+          prompt: text,
+          managedSkills: liveMcp?.tools?.managedSkills,
+          readManagedSkill: liveMcp?.readManagedSkill,
+          localExecutionAvailable: liveMcp?.localExecutionAvailable !== false,
+          fallbackReadFile: (filePath) =>
+            fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+        });
         const images: Array<{ type: "image"; data: string; mimeType: string }> = [];
         const message = yield* providerMessageTextWithAttachmentPaths({
-          text,
+          text: invokedSkill.text,
           attachments,
           resolveAttachmentPath: host.resolveAttachmentPath,
           resolveExtractedTextPath: host.resolveExtractedTextPath,
