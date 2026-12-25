@@ -75,6 +75,17 @@ export class SkillProjectionRegistry extends Context.Service<
     readonly releasedProjections: Effect.Effect<ReadonlyMap<string, number>>;
     readonly getProjectionReleasedAt: (projectionKey: string) => Effect.Effect<number | null>;
     readonly leaseSnapshot: Effect.Effect<SkillProjectionLeaseSnapshot>;
+    readonly pruneProjectionIfUnleased: <A, E, R>(
+      projectionKey: string,
+      nowMs: number,
+      graceMs: number,
+      remove: Effect.Effect<A, E, R>,
+      options?: { readonly fallbackReleasedAtMs?: number | undefined },
+    ) => Effect.Effect<boolean, E, R>;
+    readonly pruneVersionIfUnleased: <A, E, R>(
+      versionKey: string,
+      remove: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<boolean, E, R>;
   }
 >()("t3/skills/SkillProjectionRegistry") {}
 
@@ -131,6 +142,7 @@ const make = Effect.gen(function* () {
     }
   };
 
+  // Lease helpers share the enclosing SkillProjectionRegistry operation span.
   const resolveVersionDir = Effect.fnUntraced(function* (entry: SkillVersionRootEntry) {
     if (!SAFE_SEGMENT_PATTERN.test(entry.skillId) || !SAFE_SEGMENT_PATTERN.test(entry.digest)) {
       return yield* new SkillManagerError({
@@ -173,13 +185,6 @@ const make = Effect.gen(function* () {
     kind: "claude" | "pi",
     skills: ReadonlyArray<SkillProjectionEntry>,
   ) {
-    const resolvedEntries: Array<{
-      readonly skillId: SkillId;
-      readonly digest: SkillDigest;
-      readonly declaredName: string;
-      readonly targetDir: string;
-      readonly versionKey: string;
-    }> = [];
     const seenNames = new Set<string>();
     const sorted = [...skills].sort(
       (left, right) =>
@@ -202,33 +207,43 @@ const make = Effect.gen(function* () {
         });
       }
       seenNames.add(lower);
-      const targetDir = yield* resolveVersionDir(entry);
-      resolvedEntries.push({
-        skillId: entry.skillId,
-        digest: entry.digest,
-        declaredName: entry.declaredName,
-        targetDir,
-        versionKey: formatSkillVersionKey(entry.skillId, entry.digest),
-      });
     }
-
-    const manifestHash = yield* computeManifestHash({
-      kind,
-      ...(kind === "claude" ? { plugin: "t3", version: "1.0.0" } : {}),
-      entries: resolvedEntries.map((entry) => [
-        entry.declaredName,
-        entry.skillId,
-        entry.digest,
-        entry.targetDir,
-      ]),
-    });
-    const projectionKey = `${kind}-${manifestHash}`;
-    const projectionDir = path.join(projectionsRoot, projectionKey);
-    const versionKeys = new Set(resolvedEntries.map((entry) => entry.versionKey));
 
     return yield* Effect.acquireRelease(
       lock.withPermits(1)(
         Effect.gen(function* () {
+          const resolvedEntries: Array<{
+            readonly skillId: SkillId;
+            readonly digest: SkillDigest;
+            readonly declaredName: string;
+            readonly targetDir: string;
+            readonly versionKey: string;
+          }> = [];
+          for (const entry of sorted) {
+            const targetDir = yield* resolveVersionDir(entry);
+            resolvedEntries.push({
+              skillId: entry.skillId,
+              digest: entry.digest,
+              declaredName: entry.declaredName,
+              targetDir,
+              versionKey: formatSkillVersionKey(entry.skillId, entry.digest),
+            });
+          }
+
+          const manifestHash = yield* computeManifestHash({
+            kind,
+            ...(kind === "claude" ? { plugin: "t3", version: "1.0.0" } : {}),
+            entries: resolvedEntries.map((entry) => [
+              entry.declaredName,
+              entry.skillId,
+              entry.digest,
+              entry.targetDir,
+            ]),
+          });
+          const projectionKey = `${kind}-${manifestHash}`;
+          const projectionDir = path.join(projectionsRoot, projectionKey);
+          const versionKeys = new Set(resolvedEntries.map((entry) => entry.versionKey));
+
           // Hold refcounts before materializing so concurrent GC cannot race with directory creation.
           incrementLeases(projectionKey, versionKeys);
           const materialize = Effect.gen(function* () {
@@ -266,17 +281,17 @@ const make = Effect.gen(function* () {
                   linkPath,
                 );
               }
-              yield* fs.rename(tempDir, projectionDir).pipe(
-                Effect.catchIf(
-                  () => true,
-                  (cause) =>
+              yield* fs
+                .rename(tempDir, projectionDir)
+                .pipe(
+                  Effect.catch((cause) =>
                     fs
                       .exists(readyMarker)
                       .pipe(
                         Effect.flatMap((exists) => (exists ? Effect.void : Effect.fail(cause))),
                       ),
-                ),
-              );
+                  ),
+                );
             }).pipe(
               Effect.ensuring(
                 fs.remove(tempDir, { recursive: true, force: true }).pipe(Effect.ignore),
@@ -284,7 +299,7 @@ const make = Effect.gen(function* () {
             );
           });
           yield* materialize.pipe(
-            Effect.tapError(() =>
+            Effect.onError(() =>
               Clock.currentTimeMillis.pipe(
                 Effect.map((nowMs) => decrementLeases(projectionKey, versionKeys, nowMs)),
               ),
@@ -298,10 +313,10 @@ const make = Effect.gen(function* () {
           } satisfies ProjectionLease;
         }),
       ),
-      () =>
+      (lease) =>
         lock.withPermits(1)(
           Clock.currentTimeMillis.pipe(
-            Effect.map((nowMs) => decrementLeases(projectionKey, versionKeys, nowMs)),
+            Effect.map((nowMs) => decrementLeases(lease.projectionKey, lease.versionKeys, nowMs)),
           ),
         ),
     );
@@ -325,25 +340,25 @@ const make = Effect.gen(function* () {
 
   const leaseCodexVersionRoots = Effect.fn("SkillProjectionRegistry.leaseCodexVersionRoots")(
     function* (entries: ReadonlyArray<SkillVersionRootEntry>) {
-      const rootSet = new Set<string>();
-      const versionKeys = new Set<string>();
-      for (const entry of entries) {
-        const resolved = yield* resolveVersionDir(entry);
-        rootSet.add(resolved);
-        versionKeys.add(formatSkillVersionKey(entry.skillId, entry.digest));
-      }
-      const roots = Array.from(rootSet).sort(compareStrings);
       return yield* Effect.acquireRelease(
         lock.withPermits(1)(
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            const rootSet = new Set<string>();
+            const versionKeys = new Set<string>();
+            for (const entry of entries) {
+              const resolved = yield* resolveVersionDir(entry);
+              rootSet.add(resolved);
+              versionKeys.add(formatSkillVersionKey(entry.skillId, entry.digest));
+            }
+            const roots = Array.from(rootSet).sort(compareStrings);
             incrementLeases(null, versionKeys);
             return { roots, versionKeys } satisfies CodexVersionRootsLease;
           }),
         ),
-        () =>
+        (lease) =>
           lock.withPermits(1)(
             Clock.currentTimeMillis.pipe(
-              Effect.map((nowMs) => decrementLeases(null, versionKeys, nowMs)),
+              Effect.map((nowMs) => decrementLeases(null, lease.versionKeys, nowMs)),
             ),
           ),
       );
@@ -379,6 +394,50 @@ const make = Effect.gen(function* () {
     })),
   );
 
+  const pruneProjectionIfUnleased = Effect.fn("SkillProjectionRegistry.pruneProjectionIfUnleased")(
+    function* <A, E, R>(
+      projectionKey: string,
+      nowMs: number,
+      graceMs: number,
+      remove: Effect.Effect<A, E, R>,
+      options?: { readonly fallbackReleasedAtMs?: number | undefined },
+    ): Effect.fn.Return<boolean, E, R> {
+      return yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          const refCount = projectionRefCounts.get(projectionKey) ?? 0;
+          const releasedAt =
+            projectionReleasedAt.get(projectionKey) ?? options?.fallbackReleasedAtMs;
+          if (refCount > 0 || releasedAt === undefined || nowMs - releasedAt < graceMs) {
+            return false;
+          }
+          const result = yield* remove;
+          const removed = result !== false;
+          if (removed) {
+            projectionReleasedAt.delete(projectionKey);
+          }
+          return removed;
+        }),
+      );
+    },
+  );
+
+  const pruneVersionIfUnleased = Effect.fn("SkillProjectionRegistry.pruneVersionIfUnleased")(
+    function* <A, E, R>(
+      versionKey: string,
+      remove: Effect.Effect<A, E, R>,
+    ): Effect.fn.Return<boolean, E, R> {
+      return yield* lock.withPermits(1)(
+        Effect.gen(function* () {
+          if ((versionRefCounts.get(versionKey) ?? 0) > 0) {
+            return false;
+          }
+          const result = yield* remove;
+          return result !== false;
+        }),
+      );
+    },
+  );
+
   return SkillProjectionRegistry.of({
     leaseClaudePluginProjection,
     leasePiProjection,
@@ -388,6 +447,8 @@ const make = Effect.gen(function* () {
     releasedProjections,
     getProjectionReleasedAt,
     leaseSnapshot,
+    pruneProjectionIfUnleased,
+    pruneVersionIfUnleased,
   });
 });
 

@@ -21,6 +21,7 @@ export interface SkillStorageGcInput {
   readonly skills: ReadonlyArray<ManagedSkill>;
   readonly definitions?: ReadonlyArray<SkillDefinition> | undefined;
   readonly installations?: ReadonlyArray<SkillInstallation> | undefined;
+  readonly revokedCleanupSkillIds?: ReadonlyArray<SkillId> | undefined;
   readonly activeLeasedVersions?: ReadonlySet<string> | undefined;
   readonly activeLeasedProjections?: ReadonlySet<string> | undefined;
   readonly projectionReleasedAt?: ReadonlyMap<string, number> | undefined;
@@ -36,6 +37,7 @@ export interface SkillStorageGcResult {
   readonly removedProjections: number;
   readonly trimmedVersions: ReadonlyMap<string, ManagedSkill["versions"]>;
   readonly trimmedInstallationVersions: ReadonlyMap<SkillId, ReadonlyArray<SkillDigest>>;
+  readonly cleanedRevokedSkillIds: ReadonlyArray<SkillId>;
 }
 
 export const makeSkillStorageGc = Effect.gen(function* () {
@@ -45,6 +47,7 @@ export const makeSkillStorageGc = Effect.gen(function* () {
     SkillProjectionRegistry.SkillProjectionRegistry,
   );
 
+  // Filesystem traversal helpers share the enclosing SkillStorageGc.collect span.
   const list = Effect.fnUntraced(function* (directory: string) {
     return yield* fs
       .readDirectory(directory)
@@ -119,6 +122,10 @@ export const makeSkillStorageGc = Effect.gen(function* () {
 
     const knownLegacy = new Map(input.skills.map((skill) => [skill.id, skill]));
     const managedSkillIds = new Set<string>(knownLegacy.keys());
+    const revokedCleanupSet = new Set<SkillId>(input.revokedCleanupSkillIds ?? []);
+    for (const skillId of revokedCleanupSet) {
+      managedSkillIds.add(skillId);
+    }
     const protectedDigestsBySkill = new Map<string, Set<string>>();
 
     for (const skill of input.skills) {
@@ -196,13 +203,33 @@ export const makeSkillStorageGc = Effect.gen(function* () {
         const directory = path.join(input.root, area, skillId);
         for (const digest of yield* list(directory)) {
           if (referenced.has(digest)) continue;
-          const versionKey = SkillProjectionRegistry.formatSkillVersionKey(skillId, digest);
-          if (Option.isSome(projectionRegistry)) {
-            const liveVersions = yield* projectionRegistry.value.activeLeasedVersions;
-            if (liveVersions.has(versionKey)) continue;
-          }
-          if (yield* removeTree(path.join(directory, digest))) removedVersions += 1;
+          const target = path.join(directory, digest);
+          const removed =
+            area === "versions" && Option.isSome(projectionRegistry)
+              ? yield* projectionRegistry.value.pruneVersionIfUnleased(
+                  SkillProjectionRegistry.formatSkillVersionKey(skillId, digest),
+                  removeTree(target),
+                )
+              : yield* removeTree(target);
+          if (removed) removedVersions += 1;
         }
+      }
+    }
+
+    const cleanedRevokedSkillIds: Array<SkillId> = [];
+    for (const skillId of revokedCleanupSet) {
+      const versionsDir = path.join(input.root, "versions", skillId);
+      const baselinesDir = path.join(input.root, "baselines", skillId);
+      const remainingVersions = yield* list(versionsDir);
+      const remainingBaselines = yield* list(baselinesDir);
+      if (remainingVersions.length === 0) {
+        yield* removeTree(versionsDir);
+      }
+      if (remainingBaselines.length === 0) {
+        yield* removeTree(baselinesDir);
+      }
+      if (remainingVersions.length === 0 && remainingBaselines.length === 0) {
+        cleanedRevokedSkillIds.push(skillId);
       }
     }
 
@@ -247,20 +274,29 @@ export const makeSkillStorageGc = Effect.gen(function* () {
       }
       if (activeProjections.has(entry)) continue;
       const releasedAt = releasedProjections.get(entry);
+      const knownInRegistry = liveLeaseSnapshot?.projectionReleasedAt.has(entry) ?? false;
+      let fallbackReleasedAtMs: number | undefined;
       if (releasedAt !== undefined) {
         if (nowMs - releasedAt < projectionGracePeriodMs) continue;
+        if (!knownInRegistry) fallbackReleasedAtMs = releasedAt;
       } else {
         const mtime = yield* fs.stat(target).pipe(
           Effect.map((info) => Option.getOrNull(info.mtime)),
           Effect.orElseSucceed(() => null),
         );
         if (mtime === null || nowMs - mtime.getTime() < projectionGracePeriodMs) continue;
+        fallbackReleasedAtMs = mtime.getTime();
       }
-      if (Option.isSome(projectionRegistry)) {
-        const liveProjections = yield* projectionRegistry.value.activeLeasedProjections;
-        if (liveProjections.has(entry)) continue;
-      }
-      if (yield* removeTree(target)) removedProjections += 1;
+      const removed = Option.isSome(projectionRegistry)
+        ? yield* projectionRegistry.value.pruneProjectionIfUnleased(
+            entry,
+            nowMs,
+            projectionGracePeriodMs,
+            removeTree(target),
+            fallbackReleasedAtMs !== undefined ? { fallbackReleasedAtMs } : undefined,
+          )
+        : yield* removeTree(target);
+      if (removed) removedProjections += 1;
     }
 
     return {
@@ -270,6 +306,7 @@ export const makeSkillStorageGc = Effect.gen(function* () {
       removedProjections,
       trimmedVersions,
       trimmedInstallationVersions,
+      cleanedRevokedSkillIds,
     } satisfies SkillStorageGcResult;
   });
 

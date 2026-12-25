@@ -22,8 +22,16 @@ export default Effect.gen(function* () {
   yield* sql`
     CREATE TABLE IF NOT EXISTS skill_hlc_state (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      physical_ms INTEGER NOT NULL,
-      logical INTEGER NOT NULL
+      physical_ms INTEGER,
+      logical INTEGER,
+      legacy_catalog_migrated_at TEXT
+    )
+  `;
+
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS skill_revoked_cleanup (
+      skill_id TEXT PRIMARY KEY,
+      revoked_at TEXT NOT NULL
     )
   `;
 });

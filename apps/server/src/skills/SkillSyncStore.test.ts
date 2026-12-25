@@ -105,7 +105,8 @@ describe("SkillSyncStore", () => {
             'skill_jobs',
             'skill_definitions',
             'skill_installations',
-            'skill_hlc_state'
+            'skill_hlc_state',
+            'skill_revoked_cleanup'
           )
         ORDER BY name ASC
       `;
@@ -115,6 +116,7 @@ describe("SkillSyncStore", () => {
         "skill_hlc_state",
         "skill_installations",
         "skill_jobs",
+        "skill_revoked_cleanup",
       ]);
       // Running migrations again must remain idempotent.
       expect(yield* runMigrations()).toEqual([]);
@@ -372,6 +374,41 @@ describe("SkillSyncStore", () => {
           SELECT payload FROM skill_catalog WHERE id = 1
         `;
         expect(legacyRows[0]?.payload).toBe(payload);
+
+        // Deleting a migrated skill (revocation) must never resurrect it after restart.
+        yield* store.deleteInstallation(pubId);
+        yield* store.deleteDefinition(pubId);
+        const restarted = yield* SkillSyncStore.SkillSyncStore.pipe(
+          Effect.provide(SkillSyncStore.layer),
+          Effect.provideService(SqlClient.SqlClient, sql),
+        );
+        const postRestartRun = yield* restarted.migrateLegacyCatalogIfNeeded(envA);
+        expect(postRestartRun.migratedCount).toBe(0);
+        expect(yield* restarted.getDefinition(pubId)).toBeNull();
+        expect(yield* restarted.listDefinitions).toHaveLength(2);
+      }).pipe(Effect.provide(makeLayer)),
+  );
+
+  it.effect(
+    "tracks revoked cleanup queue entries and clears them on explicit clear or live re-upsert",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* SkillSyncStore.SkillSyncStore;
+        const revokedA = SkillId.make("revoked-a");
+        const revokedB = SkillId.make("revoked-b");
+        const revokedAt = IsoDateTime.make("2026-01-01T00:00:00.000Z");
+
+        yield* store.markRevokedForCleanup(revokedB, revokedAt);
+        yield* store.markRevokedForCleanup(revokedA, revokedAt);
+        expect(yield* store.listRevokedCleanupSkillIds).toEqual([revokedA, revokedB]);
+
+        yield* store.clearRevokedCleanup(revokedA);
+        expect(yield* store.listRevokedCleanupSkillIds).toEqual([revokedB]);
+
+        // Re-upserting a non-deleted definition clears any stale cleanup marker.
+        const clock = yield* store.advanceClock(envA);
+        yield* store.upsertDefinitions([sampleDefinition("revoked-b", clock)]);
+        expect(yield* store.listRevokedCleanupSkillIds).toEqual([]);
       }).pipe(Effect.provide(makeLayer)),
   );
 });

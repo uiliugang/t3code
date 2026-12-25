@@ -148,6 +148,7 @@ const make = Effect.gen(function* () {
   const skillInstallerNode = yield* makeSkillInstallerNode;
   const inside = (root: string, file: string) => file === root || file.startsWith(root + path.sep);
 
+  // Shared by metadata and release extraction under the caller's span.
   const readFrontmatter = Effect.fnUntraced(function* (directory: string) {
     if (Number((yield* fs.stat(path.join(directory, "SKILL.md"))).size) > 1024 * 1024)
       return yield* new SkillManagerError({ operation: "metadata", reason: "invalid-package" });

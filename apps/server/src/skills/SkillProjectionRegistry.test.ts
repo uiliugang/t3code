@@ -185,4 +185,184 @@ describe("SkillProjectionRegistry", () => {
         }).pipe(Effect.provide(makeTestLayer(baseDir)));
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "rejects unsafe declaredName segments and case-insensitive name collisions before creating projections",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-proj-validate-" });
+
+        yield* Effect.gen(function* () {
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          yield* writeVersion(stateDir, "skill-1", "digest-1", "Review");
+          yield* writeVersion(stateDir, "skill-2", "digest-2", "review");
+          const registry = yield* SkillProjectionRegistry.SkillProjectionRegistry;
+
+          for (const badName of ["../escape", ".hidden", "nested/name", ""]) {
+            const result = yield* registry
+              .leaseClaudePluginProjection([
+                { skillId: SkillId.make("skill-1"), digest: "digest-1", declaredName: badName },
+              ])
+              .pipe(Effect.scoped, Effect.result);
+            expect(result._tag).toBe("Failure");
+            if (result._tag === "Failure") {
+              expect(result.failure.reason).toBe("invalid-package");
+            }
+          }
+
+          const collision = yield* registry
+            .leasePiProjection([
+              { skillId: SkillId.make("skill-1"), digest: "digest-1", declaredName: "Review" },
+              { skillId: SkillId.make("skill-2"), digest: "digest-2", declaredName: "review" },
+            ])
+            .pipe(Effect.scoped, Effect.result);
+          expect(collision._tag).toBe("Failure");
+          if (collision._tag === "Failure") {
+            expect(collision.failure.reason).toBe("conflict");
+          }
+          expect((yield* registry.activeLeasedProjections).size).toBe(0);
+          expect((yield* registry.activeLeasedVersions).size).toBe(0);
+        }).pipe(Effect.provide(makeTestLayer(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "serializes concurrent first-time materialization of the same projection directory cleanly",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-proj-race-" });
+
+        yield* Effect.gen(function* () {
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          yield* writeVersion(stateDir, "skill-race", "digest-race", "race-skill");
+          const registry = yield* SkillProjectionRegistry.SkillProjectionRegistry;
+          const scopes = yield* Effect.all([
+            Scope.make(),
+            Scope.make(),
+            Scope.make(),
+            Scope.make(),
+          ]);
+
+          const leases = yield* Effect.all(
+            scopes.map((scope) =>
+              registry
+                .leaseClaudePluginProjection([
+                  {
+                    skillId: SkillId.make("skill-race"),
+                    digest: "digest-race",
+                    declaredName: "race-skill",
+                  },
+                ])
+                .pipe(Scope.provide(scope)),
+            ),
+            { concurrency: "unbounded" },
+          );
+
+          const firstKey = leases[0]!.projectionKey;
+          expect(leases.every((lease) => lease.projectionKey === firstKey)).toBe(true);
+          expect(leases.every((lease) => lease.directory === leases[0]!.directory)).toBe(true);
+          expect((yield* registry.activeLeasedProjections).has(firstKey)).toBe(true);
+
+          const projectionsDir = path.join(stateDir, "skills", "projections");
+          const entries = yield* fs.readDirectory(projectionsDir);
+          expect(entries).toEqual([firstKey]);
+
+          for (const scope of scopes.slice(0, -1)) {
+            yield* Scope.close(scope, Exit.void);
+            expect((yield* registry.activeLeasedProjections).has(firstKey)).toBe(true);
+          }
+          yield* Scope.close(scopes.at(-1)!, Exit.void);
+          expect((yield* registry.activeLeasedProjections).has(firstKey)).toBe(false);
+        }).pipe(Effect.provide(makeTestLayer(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "atomically refuses pruning while leased or within grace period and prunes once expired",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-proj-prune-" });
+
+        yield* Effect.gen(function* () {
+          const { stateDir } = yield* ServerConfig.ServerConfig;
+          const versionDir = yield* writeVersion(stateDir, "skill-prune", "digest-p1", "prune-me");
+          const registry = yield* SkillProjectionRegistry.SkillProjectionRegistry;
+          const versionKey = SkillProjectionRegistry.formatSkillVersionKey(
+            "skill-prune",
+            "digest-p1",
+          );
+          const scope = yield* Scope.make();
+          const lease = yield* registry
+            .leasePiProjection([
+              {
+                skillId: SkillId.make("skill-prune"),
+                digest: "digest-p1",
+                declaredName: "prune-me",
+              },
+            ])
+            .pipe(Scope.provide(scope));
+
+          const graceMs = 60 * 60 * 1000;
+          let versionRemoveCalls = 0;
+          let projectionRemoveCalls = 0;
+          const removeVersion = Effect.sync(() => {
+            versionRemoveCalls += 1;
+          }).pipe(Effect.andThen(fs.remove(versionDir, { recursive: true, force: true })));
+          const removeProjection = Effect.sync(() => {
+            projectionRemoveCalls += 1;
+          }).pipe(Effect.andThen(fs.remove(lease.directory, { recursive: true, force: true })));
+
+          // While lease is active, both prune methods must refuse without invoking remove.
+          expect(yield* registry.pruneVersionIfUnleased(versionKey, removeVersion)).toBe(false);
+          expect(
+            yield* registry.pruneProjectionIfUnleased(
+              lease.projectionKey,
+              1_700_000_000_000 + graceMs * 2,
+              graceMs,
+              removeProjection,
+            ),
+          ).toBe(false);
+          expect(versionRemoveCalls).toBe(0);
+          expect(projectionRemoveCalls).toBe(0);
+          expect(yield* fs.exists(versionDir)).toBe(true);
+          expect(yield* fs.exists(lease.directory)).toBe(true);
+
+          // Close the lease: version can prune immediately, projection must still wait for grace period.
+          yield* Scope.close(scope, Exit.void);
+          expect(
+            yield* registry.pruneProjectionIfUnleased(
+              lease.projectionKey,
+              1_700_000_000_000 + graceMs - 1,
+              graceMs,
+              removeProjection,
+            ),
+          ).toBe(false);
+          expect(projectionRemoveCalls).toBe(0);
+          expect(yield* fs.exists(lease.directory)).toBe(true);
+
+          // Once grace period elapses, projection prunes and clears its released timestamp.
+          expect(
+            yield* registry.pruneProjectionIfUnleased(
+              lease.projectionKey,
+              1_700_000_000_000 + graceMs,
+              graceMs,
+              removeProjection,
+            ),
+          ).toBe(true);
+          expect(projectionRemoveCalls).toBe(1);
+          expect(yield* fs.exists(lease.directory)).toBe(false);
+          expect(yield* registry.getProjectionReleasedAt(lease.projectionKey)).toBeNull();
+
+          // Version directory prunes cleanly once unleased.
+          expect(yield* registry.pruneVersionIfUnleased(versionKey, removeVersion)).toBe(true);
+          expect(versionRemoveCalls).toBe(1);
+          expect(yield* fs.exists(versionDir)).toBe(false);
+        }).pipe(Effect.provide(makeTestLayer(baseDir)));
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

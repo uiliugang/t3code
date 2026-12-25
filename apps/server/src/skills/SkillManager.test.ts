@@ -3,12 +3,14 @@ import { describe, expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Ref from "effect/Ref";
@@ -3881,6 +3883,561 @@ if (selected === "*" || !selected) {
             `${stateDir}/skills/backups/revoked/${skillId}/${revokedBackups[0]}/script.sh`,
           ),
         ).toBe("unsaved-local-work");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "cleans revoked version directories immediately or after lease release and never resurrects after restart (B1 & M1)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, stateDir, source, target, manager, projectionRegistry, syncStore, restart } =
+          yield* harness;
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const initial = yield* manager.listSyncedState;
+        const def = initial.definitions[0]!;
+        const v1Digest = def.desiredRelease.value.digest;
+        const propClock = def.propagation.clock;
+
+        // Advance meta.clock past T2 so propagation.clock (T1) < revocation.clock (T2) < meta.clock (T3).
+        yield* TestClock.adjust("10 seconds");
+        const metaUpdated = yield* manager.updateSkillPolicyOrScope({
+          skillId: def.id,
+          description: "Meta updated after propagation",
+        });
+        expect(metaUpdated.definition.meta.clock.physicalMs).toBeGreaterThan(propClock.physicalMs);
+
+        // Stale revocation older than propagation.clock must be ignored.
+        const staleRevocation = yield* manager.applyRemoteDefinitions({
+          definitions: [],
+          revocations: [
+            {
+              skillId: def.id,
+              clock: {
+                physicalMs: propClock.physicalMs - 1_000,
+                logical: 0,
+                environmentId: EnvironmentId.make("env-remote"),
+              },
+              revokedAt: IsoDateTime.make("2026-01-01T00:00:01.000Z"),
+            },
+          ],
+        });
+        expect(staleRevocation.revokedSkillIds).toEqual([]);
+        expect(yield* manager.syncSummary).toHaveLength(1);
+
+        // Hold an active lease on v1 while also creating a second unleased version directory.
+        yield* fs.makeDirectory(`${stateDir}/skills/versions/${def.id}/unleased-extra`, {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          `${stateDir}/skills/versions/${def.id}/unleased-extra/SKILL.md`,
+          "---\nname: review\ndescription: extra\n---\n",
+        );
+        const leaseScope = yield* Scope.make();
+        yield* projectionRegistry
+          .leaseCodexVersionRoots([{ skillId: def.id, digest: v1Digest }])
+          .pipe(Scope.provide(leaseScope));
+
+        // Revocation with T1 < clock < meta.clock must succeed (M1).
+        const revocationResult = yield* manager.applyRemoteDefinitions({
+          definitions: [],
+          revocations: [
+            {
+              skillId: def.id,
+              clock: {
+                physicalMs: propClock.physicalMs + 5_000,
+                logical: 0,
+                environmentId: EnvironmentId.make("env-remote"),
+              },
+              revokedAt: IsoDateTime.make("2026-01-01T00:00:05.000Z"),
+            },
+          ],
+        });
+        expect(revocationResult.revokedSkillIds).toEqual([def.id]);
+        expect(yield* manager.syncSummary).toEqual([]);
+        expect((yield* manager.snapshot).skills).toEqual([]);
+        expect(yield* fs.exists(`${stateDir}/skills/baselines/${def.id}`)).toBe(false);
+        expect(yield* fs.exists(`${stateDir}/skills/working/${def.id}`)).toBe(false);
+        // Unleased digest is pruned immediately; leased digest is retained and queued for GC.
+        expect(yield* fs.exists(`${stateDir}/skills/versions/${def.id}/unleased-extra`)).toBe(
+          false,
+        );
+        expect(yield* fs.exists(`${stateDir}/skills/versions/${def.id}/${v1Digest}`)).toBe(true);
+        expect(yield* syncStore.listRevokedCleanupSkillIds).toEqual([def.id]);
+
+        // Tick while leased must keep the leased digest and keep cleanup queued.
+        yield* manager.tick;
+        expect(yield* fs.exists(`${stateDir}/skills/versions/${def.id}/${v1Digest}`)).toBe(true);
+        expect(yield* syncStore.listRevokedCleanupSkillIds).toEqual([def.id]);
+
+        // Release lease and tick: GC removes the revoked version directory and clears the marker.
+        yield* Scope.close(leaseScope, Exit.void);
+        yield* manager.tick;
+        expect(yield* fs.exists(`${stateDir}/skills/versions/${def.id}`)).toBe(false);
+        expect(yield* syncStore.listRevokedCleanupSkillIds).toEqual([]);
+
+        // Restarting SkillManager must not resurrect the revoked skill from skill_catalog.
+        const restarted = yield* restart;
+        yield* restarted.drain;
+        expect(yield* restarted.syncSummary).toEqual([]);
+        expect((yield* restarted.snapshot).skills).toEqual([]);
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "records version-conflict on the LWW winner side and preserves it across unrelated meta updates (M2)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { source, manager } = yield* harness;
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const baseSkill = (yield* manager.snapshot).skills[0]!;
+        const v1Def = (yield* manager.listSyncedState).definitions[0]!;
+        const v1Digest = v1Def.desiredRelease.value.digest;
+
+        // Local manual edit at T2 wins LWW over a concurrent remote manual edit at T1 < T2.
+        yield* TestClock.adjust("20 seconds");
+        const localEdit = yield* manager.edit({
+          type: "edit",
+          id: baseSkill.id,
+          digest: v1Digest,
+          file: "script.sh",
+          content: "local-winner",
+        });
+        const localV2Def = (yield* manager.listSyncedState).definitions[0]!;
+        expect(localV2Def.desiredRelease.value.digest).toBe(localEdit.digest);
+
+        const loserClock = {
+          physicalMs: localV2Def.desiredRelease.clock.physicalMs - 10_000,
+          logical: 0,
+          environmentId: EnvironmentId.make("env-remote"),
+        };
+        const remoteConcurrentDef: SkillDefinition = {
+          ...localV2Def,
+          desiredRelease: {
+            value: {
+              digest: "remote-loser-digest",
+              baseDigest: v1Digest,
+              changeKind: "manual",
+              updatedByEnvironmentId: EnvironmentId.make("env-remote"),
+            },
+            clock: loserClock,
+          },
+        };
+
+        const conflictResult = yield* manager.applyRemoteDefinitions({
+          definitions: [remoteConcurrentDef],
+        });
+        // Local definition won every field so changed is empty, yet conflict must still persist.
+        expect(conflictResult.changed).toEqual([]);
+        expect(conflictResult.conflicts).toEqual([
+          {
+            skillId: localV2Def.id,
+            winnerDigest: localEdit.digest,
+            loserDigest: "remote-loser-digest",
+          },
+        ]);
+        const conflictedInst = (yield* manager.listSyncedState).installations[0]!;
+        expect(conflictedInst.status).toBe("version-conflict");
+        expect(conflictedInst.conflictDigests).toEqual([localEdit.digest, "remote-loser-digest"]);
+
+        // Subsequent unrelated meta update must not silently reset version-conflict back to installed.
+        const metaOnlyRemoteDef: SkillDefinition = {
+          ...localV2Def,
+          meta: {
+            value: {
+              ...localV2Def.meta.value,
+              description: "Unrelated metadata tweak",
+            },
+            clock: {
+              physicalMs: localV2Def.desiredRelease.clock.physicalMs + 5_000,
+              logical: 0,
+              environmentId: EnvironmentId.make("env-remote"),
+            },
+          },
+        };
+        yield* manager.applyRemoteDefinitions({ definitions: [metaOnlyRemoteDef] });
+        const afterMeta = (yield* manager.listSyncedState).installations[0]!;
+        expect(afterMeta.status).toBe("version-conflict");
+        expect(afterMeta.conflictDigests).toEqual([localEdit.digest, "remote-loser-digest"]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "never touches unowned or conflicting external directories when disabling CLI exports (M6 & Minor 2)",
+    () =>
+      Effect.gen(function* () {
+        const { fs, directory, stateDir, source, target, manager } = yield* harness;
+        const sourceB = `${directory}/source-b`;
+        yield* fs.makeDirectory(sourceB, { recursive: true });
+        yield* fs.writeFileString(
+          `${sourceB}/SKILL.md`,
+          "---\nname: review\ndescription: Second review skill\n---\nSecond.\n",
+        );
+
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: sourceB,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const defs = (yield* manager.listSyncedState).definitions;
+        const skillA = defs.find((d) => d.meta.value.source.locator === source)!;
+        const skillB = defs.find((d) => d.meta.value.source.locator === sourceB)!;
+
+        // Unrelated user directory at target/review before any export exists.
+        yield* fs.makeDirectory(`${target}/review`, { recursive: true });
+        yield* fs.writeFileString(`${target}/review/user.txt`, "keep-me");
+
+        // Disabling an unexported target must not touch or back up the unrelated directory.
+        const disabledUnowned = yield* manager.setCliExport({
+          skillId: skillA.id,
+          targetId: "fixture",
+          enabled: false,
+        });
+        expect(disabledUnowned.cliExports[0]?.status).toBe("disabled");
+        expect(yield* fs.readFileString(`${target}/review/user.txt`)).toBe("keep-me");
+        expect(yield* fs.exists(`${stateDir}/skills/backups/cli-exports/${skillA.id}`)).toBe(false);
+
+        // Skill A exports to target/review; active copy export must be excluded from discovery (Minor 2).
+        const exportedA = yield* manager.setCliExport({
+          skillId: skillA.id,
+          targetId: "fixture",
+          enabled: true,
+        });
+        expect(exportedA.cliExports[0]?.status).toBe("exported");
+        expect((yield* manager.snapshot).discovered.some((entry) => entry.name === "review")).toBe(
+          false,
+        );
+
+        // Skill B attempts export to the same path -> conflict; disabling B must leave A's export untouched.
+        const conflictB = yield* manager.setCliExport({
+          skillId: skillB.id,
+          targetId: "fixture",
+          enabled: true,
+        });
+        expect(conflictB.cliExports[0]?.status).toBe("conflict");
+
+        const disabledConflictB = yield* manager.setCliExport({
+          skillId: skillB.id,
+          targetId: "fixture",
+          enabled: false,
+        });
+        expect(disabledConflictB.cliExports[0]?.status).toBe("disabled");
+        expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("first");
+        expect(yield* fs.exists(`${stateDir}/skills/backups/cli-exports/${skillB.id}`)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "recovers from reverted local edits, keeps not-in-scope stable, and handles accept-remote, save-as-copy, and rollback cleanly (M7)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, stateDir, source, target, manager } = yield* harness;
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const def = (yield* manager.listSyncedState).definitions[0]!;
+        const v1Digest = def.desiredRelease.value.digest;
+        yield* manager.setCliExport({ skillId: def.id, targetId: "fixture", enabled: true });
+
+        // Edit external copy -> local-modified, then revert -> recovers cleanly to installed.
+        yield* fs.writeFileString(`${target}/review/script.sh`, "temp-edit");
+        const modified = (yield* manager.listSyncedState).installations[0]!;
+        expect(modified.status).toBe("local-modified");
+        expect(modified.actualDigest).not.toBe(v1Digest);
+
+        yield* fs.writeFileString(`${target}/review/script.sh`, "first");
+        const recovered = (yield* manager.listSyncedState).installations[0]!;
+        expect(recovered.status).toBe("installed");
+        expect(recovered.actualDigest).toBe(v1Digest);
+
+        // Moving a local-modified skill out of scope must stay not-in-scope on subsequent reads.
+        yield* fs.writeFileString(`${target}/review/script.sh`, "out-of-scope-edit");
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("local-modified");
+        const outOfScope = yield* manager.updateSkillPolicyOrScope({
+          skillId: def.id,
+          scope: {
+            environments: { mode: "selected", ids: [EnvironmentId.make("env-other")] },
+            tags: { mode: "all" },
+          },
+        });
+        expect(outOfScope.installation?.status).toBe("not-in-scope");
+        expect(outOfScope.installation?.actualDigest).toBe(v1Digest);
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("not-in-scope");
+
+        // Bring back in scope, export again, edit externally, then receive an unfetched remote digest.
+        yield* manager.updateSkillPolicyOrScope({
+          skillId: def.id,
+          scope: {
+            environments: { mode: "all" },
+            tags: { mode: "all" },
+          },
+        });
+        yield* manager.setCliExport({ skillId: def.id, targetId: "fixture", enabled: true });
+        yield* fs.writeFileString(`${target}/review/script.sh`, "unsynced-edit");
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("local-modified");
+
+        const latestDef = (yield* manager.listSyncedState).definitions[0]!;
+        const remoteUnfetchedDef: SkillDefinition = {
+          ...latestDef,
+          desiredRelease: {
+            value: {
+              digest: "remote-unfetched-v2",
+              baseDigest: v1Digest,
+              changeKind: "manual",
+              updatedByEnvironmentId: EnvironmentId.make("env-remote"),
+            },
+            clock: {
+              physicalMs: latestDef.desiredRelease.clock.physicalMs + 10_000,
+              logical: 0,
+              environmentId: EnvironmentId.make("env-remote"),
+            },
+          },
+        };
+        yield* manager.applyRemoteDefinitions({ definitions: [remoteUnfetchedDef] });
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("local-modified");
+
+        // accept-remote when remote package is not yet on disk must not bounce back to local-modified.
+        const accepted = yield* manager.resolveConflict({
+          skillId: def.id,
+          resolution: { mode: "accept-remote" },
+        });
+        expect(accepted.installation.status).toBe("waiting-transfer");
+        expect(accepted.installation.actualDigest).toBe(v1Digest);
+        expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("first");
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("waiting-transfer");
+
+        // save-as-copy preserves local edits as a new local-only skill and does not bounce original back.
+        yield* fs.writeFileString(`${target}/review/script.sh`, "forked-copy-edit");
+        expect((yield* manager.listSyncedState).installations[0]?.status).toBe("local-modified");
+        const savedCopy = yield* manager.resolveConflict({
+          skillId: def.id,
+          resolution: { mode: "save-as-copy", newName: "review-copy" },
+        });
+        expect(savedCopy.copiedSkillId).toBeDefined();
+        expect(savedCopy.installation.status).toBe("waiting-transfer");
+        expect(
+          (yield* manager.listSyncedState).installations.find((i) => i.skillId === def.id)?.status,
+        ).toBe("waiting-transfer");
+        const copiedState = yield* manager.listSyncedState;
+        const copiedDef = copiedState.definitions.find((d) => d.id === savedCopy.copiedSkillId)!;
+        expect(copiedDef.meta.value.name).toBe("review-copy");
+        expect(
+          yield* fs.readFileString(
+            `${stateDir}/skills/versions/${copiedDef.id}/${copiedDef.desiredRelease.value.digest}/script.sh`,
+          ),
+        ).toBe("forked-copy-edit");
+
+        // Publish a second version then rollback to v1 via resolveConflict.
+        yield* fs.writeFileString(`${target}/review/script.sh`, "published-v2");
+        const published = yield* manager.resolveConflict({
+          skillId: def.id,
+          resolution: { mode: "publish-local" },
+        });
+        expect(published.installation.installedDigest).not.toBe(v1Digest);
+        const rolledBack = yield* manager.resolveConflict({
+          skillId: def.id,
+          resolution: { mode: "rollback", digest: v1Digest },
+        });
+        expect(rolledBack.definition.desiredRelease.value.digest).toBe(v1Digest);
+        expect(rolledBack.definition.meta.value.policy).toBe("pinned");
+        expect(rolledBack.installation.status).toBe("installed");
+        expect(rolledBack.installation.installedDigest).toBe(v1Digest);
+        expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("first");
+
+        // accept-remote when desired digest already exists locally restores active CLI copy and marks installed.
+        yield* fs.writeFileString(`${target}/review/script.sh`, "dirty-before-accept");
+        expect(
+          (yield* manager.listSyncedState).installations.find((i) => i.skillId === def.id)?.status,
+        ).toBe("local-modified");
+        const acceptedLocal = yield* manager.resolveConflict({
+          skillId: def.id,
+          resolution: { mode: "accept-remote" },
+        });
+        expect(acceptedLocal.installation.status).toBe("installed");
+        expect(acceptedLocal.installation.installedDigest).toBe(v1Digest);
+        expect(acceptedLocal.installation.actualDigest).toBe(v1Digest);
+        expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("first");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "tombstones local-only definitions and removes this environment from shared scopes on unmanage (M8)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, directory, source, manager } = yield* harness;
+        const sourceShared = `${directory}/source-shared`;
+        yield* fs.makeDirectory(sourceShared, { recursive: true });
+        yield* fs.writeFileString(
+          `${sourceShared}/SKILL.md`,
+          "---\nname: shared-skill\ndescription: Shared skill\n---\nShared.\n",
+        );
+
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: sourceShared,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const snap = yield* manager.snapshot;
+        const localSkill = snap.skills.find((s) => s.name === "review")!;
+        const sharedSkill = snap.skills.find((s) => s.name === "shared-skill")!;
+        const localSkillId = SkillSyncStore.legacySkillIdToSkillId(localSkill.id);
+        const sharedSkillId = SkillSyncStore.legacySkillIdToSkillId(sharedSkill.id);
+        const remoteEnv = EnvironmentId.make("env-remote");
+
+        // Promote sharedSkill to trusted-all across [local, env-remote].
+        const localEnv = (yield* manager.listSyncedState).environmentId;
+        yield* manager.updateSkillPolicyOrScope({
+          skillId: sharedSkillId,
+          propagation: { mode: "trusted-all" },
+          scope: {
+            environments: { mode: "selected", ids: [localEnv, remoteEnv] },
+            tags: { mode: "all" },
+          },
+        });
+
+        yield* manager.mutate({ type: "unmanage", id: localSkill.id, restore: false });
+        yield* manager.mutate({ type: "unmanage", id: sharedSkill.id, restore: false });
+        yield* manager.drain;
+
+        const after = yield* manager.listSyncedState;
+        const localDefAfter = after.definitions.find((d) => d.id === localSkillId)!;
+        const sharedDefAfter = after.definitions.find((d) => d.id === sharedSkillId)!;
+        expect(localDefAfter.deleted.value).not.toBeNull();
+        expect(after.installations.find((i) => i.skillId === localSkillId)).toBeUndefined();
+
+        expect(sharedDefAfter.deleted.value).toBeNull();
+        expect(sharedDefAfter.scope.value.environments).toEqual({
+          mode: "selected",
+          ids: [remoteEnv],
+        });
+        expect(after.installations.find((i) => i.skillId === sharedSkillId)).toBeUndefined();
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "enforces safe path segments, propagation gates, and CLI export local-change protection on auto-update (Minor 1, 3, 4)",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, source, target, manager } = yield* harness;
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+          policy: "automatic",
+        });
+        yield* manager.drain;
+
+        const def = (yield* manager.listSyncedState).definitions[0]!;
+        const v1Digest = def.desiredRelease.value.digest;
+
+        // Minor 1: unsafe skillId/digest segments rejected consistently.
+        const invalidCalls = [
+          manager
+            .exportVersionArchive({ skillId: def.id, digest: "../escape" })
+            .pipe(Effect.asVoid),
+          manager.readPackageFile({ skillId: def.id, digest: "../escape" }).pipe(Effect.asVoid),
+          manager
+            .resolveConflict({
+              skillId: def.id,
+              resolution: { mode: "accept-remote", digest: "../escape" },
+            })
+            .pipe(Effect.asVoid),
+          manager
+            .resolveConflict({
+              skillId: def.id,
+              resolution: { mode: "rollback", digest: "../escape" },
+            })
+            .pipe(Effect.asVoid),
+        ];
+        for (const call of invalidCalls) {
+          const result = yield* Effect.result(call);
+          expect(result._tag).toBe("Failure");
+          if (result._tag === "Failure") expect(result.failure.reason).toBe("invalid-package");
+        }
+
+        // Minor 4: external CLI export edit blocks scheduled automatic update instead of overwriting.
+        yield* manager.setCliExport({ skillId: def.id, targetId: "fixture", enabled: true });
+        yield* fs.writeFileString(`${target}/review/script.sh`, "user-edited-external");
+        yield* fs.writeFileString(`${source}/script.sh`, "upstream-v2");
+        yield* TestClock.adjust("1 day");
+        yield* manager.tick;
+        yield* manager.drain;
+
+        expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("user-edited-external");
+        const afterAuto = (yield* manager.listSyncedState).installations[0]!;
+        expect(afterAuto.status).toBe("local-modified");
+        expect(afterAuto.installedDigest).toBe(v1Digest);
+        expect(afterAuto.availableUpstreamDigest).not.toBeNull();
+
+        // Minor 3: propagation policy excluding this environment disables local activation and CLI export.
+        const denied = yield* manager.updateSkillPolicyOrScope({
+          skillId: def.id,
+          propagation: {
+            mode: "selected-environments",
+            environmentIds: [EnvironmentId.make("env-other")],
+          },
+          scope: {
+            environments: { mode: "all" },
+            tags: { mode: "all" },
+          },
+        });
+        expect(denied.installation?.status).toBe("not-in-scope");
+        const blockedExport = yield* manager
+          .setCliExport({ skillId: def.id, targetId: "fixture", enabled: true })
+          .pipe(Effect.result);
+        expect(blockedExport._tag).toBe("Failure");
+        if (blockedExport._tag === "Failure") expect(blockedExport.failure.reason).toBe("conflict");
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

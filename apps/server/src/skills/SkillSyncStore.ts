@@ -43,8 +43,9 @@ const isSkillId = Schema.is(SkillId);
 const isSkillManagerError = Schema.is(SkillManagerError);
 
 interface HlcRow {
-  readonly physical_ms: number;
-  readonly logical: number;
+  readonly physical_ms: number | null;
+  readonly logical: number | null;
+  readonly legacy_catalog_migrated_at: string | null;
 }
 
 interface PayloadRow {
@@ -124,6 +125,12 @@ export class SkillSyncStore extends Context.Service<
     readonly migrateLegacyCatalogIfNeeded: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<MigrateLegacyCatalogResult, SkillManagerError>;
+    readonly listRevokedCleanupSkillIds: Effect.Effect<ReadonlyArray<SkillId>, SkillManagerError>;
+    readonly markRevokedForCleanup: (
+      skillId: SkillId,
+      revokedAt: IsoDateTime,
+    ) => Effect.Effect<void, SkillManagerError>;
+    readonly clearRevokedCleanup: (skillId: SkillId) => Effect.Effect<void, SkillManagerError>;
   }
 >()("t3/skills/SkillSyncStore") {}
 
@@ -131,12 +138,17 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const clockLock = Semaphore.makeUnsafe(1);
 
-  const readHlcState = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
+  // Transaction-internal helpers share the enclosing SkillSyncStore operation span.
+  const readHlcRow = Effect.fnUntraced(function* () {
     const rows = yield* sql<HlcRow>`
-      SELECT physical_ms, logical FROM skill_hlc_state WHERE id = 1
+      SELECT physical_ms, logical, legacy_catalog_migrated_at FROM skill_hlc_state WHERE id = 1
     `;
-    const row = rows[0];
-    if (row === undefined) return null;
+    return rows[0] ?? null;
+  });
+
+  const readHlcState = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
+    const row = yield* readHlcRow();
+    if (row === null || row.physical_ms === null || row.logical === null) return null;
     return {
       physicalMs: row.physical_ms,
       logical: row.logical,
@@ -154,6 +166,20 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  const markLegacyCatalogMigrated = Effect.fnUntraced(function* (
+    migratedAt: IsoDateTime,
+    clock: SkillClock | null,
+  ) {
+    yield* sql`
+      INSERT INTO skill_hlc_state (id, physical_ms, logical, legacy_catalog_migrated_at)
+      VALUES (1, ${clock?.physicalMs ?? null}, ${clock?.logical ?? null}, ${migratedAt})
+      ON CONFLICT(id) DO UPDATE SET
+        physical_ms = COALESCE(excluded.physical_ms, skill_hlc_state.physical_ms),
+        logical = COALESCE(excluded.logical, skill_hlc_state.logical),
+        legacy_catalog_migrated_at = excluded.legacy_catalog_migrated_at
+    `;
+  });
+
   const upsertDefinitionInTx = Effect.fnUntraced(function* (definition: SkillDefinition) {
     const payload = yield* encodeDefinition(definition);
     const updatedClock = formatSortableClock(maxSkillDefinitionClock(definition));
@@ -164,6 +190,9 @@ const make = Effect.gen(function* () {
         payload = excluded.payload,
         updated_clock = excluded.updated_clock
     `;
+    if (definition.deleted.value === null) {
+      yield* sql`DELETE FROM skill_revoked_cleanup WHERE skill_id = ${definition.id}`;
+    }
   });
 
   const saveInstallationInTx = Effect.fnUntraced(function* (installation: SkillInstallation) {
@@ -301,11 +330,18 @@ const make = Effect.gen(function* () {
       return yield* clockLock.withPermits(1)(
         sql.withTransaction(
           Effect.gen(function* () {
+            const hlcRow = yield* readHlcRow();
+            if (hlcRow !== null && hlcRow.legacy_catalog_migrated_at !== null) {
+              return { migratedCount: 0, legacyToSkillId: new Map<string, SkillId>() };
+            }
+
+            const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
             const legacyRows = yield* sql<PayloadRow>`
               SELECT payload FROM skill_catalog WHERE id = 1
             `;
             const legacyRow = legacyRows[0];
             if (legacyRow === undefined) {
+              yield* markLegacyCatalogMigrated(nowIso, null);
               return { migratedCount: 0, legacyToSkillId: new Map<string, SkillId>() };
             }
             const legacyCatalog = yield* decodeLegacyCatalogSlice(legacyRow.payload);
@@ -317,7 +353,6 @@ const make = Effect.gen(function* () {
 
             let lastClock = yield* readHlcState(environmentId);
             const nowMs = yield* Clock.currentTimeMillis;
-            const nowIso = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
             let migratedCount = 0;
 
             for (const legacy of legacyCatalog.skills) {
@@ -446,9 +481,7 @@ const make = Effect.gen(function* () {
               migratedCount += 1;
             }
 
-            if (migratedCount > 0 && lastClock !== null) {
-              yield* writeHlcState(lastClock);
-            }
+            yield* markLegacyCatalogMigrated(nowIso, migratedCount > 0 ? lastClock : null);
 
             return { migratedCount, legacyToSkillId } satisfies MigrateLegacyCatalogResult;
           }),
@@ -456,6 +489,35 @@ const make = Effect.gen(function* () {
       );
     },
     Effect.mapError(mapStorageError("migrateLegacyCatalogIfNeeded")),
+  );
+
+  const listRevokedCleanupSkillIds = Effect.gen(function* () {
+    const rows = yield* sql<SkillIdRow>`
+      SELECT skill_id FROM skill_revoked_cleanup ORDER BY skill_id ASC
+    `;
+    return rows.map((row) => SkillId.make(row.skill_id));
+  }).pipe(
+    Effect.withSpan("SkillSyncStore.listRevokedCleanupSkillIds"),
+    Effect.mapError(mapStorageError("listRevokedCleanupSkillIds")),
+  );
+
+  const markRevokedForCleanup = Effect.fn("SkillSyncStore.markRevokedForCleanup")(
+    function* (skillId: SkillId, revokedAt: IsoDateTime) {
+      yield* sql`
+        INSERT INTO skill_revoked_cleanup (skill_id, revoked_at)
+        VALUES (${skillId}, ${revokedAt})
+        ON CONFLICT(skill_id) DO UPDATE SET
+          revoked_at = excluded.revoked_at
+      `;
+    },
+    Effect.mapError(mapStorageError("markRevokedForCleanup")),
+  );
+
+  const clearRevokedCleanup = Effect.fn("SkillSyncStore.clearRevokedCleanup")(
+    function* (skillId: SkillId) {
+      yield* sql`DELETE FROM skill_revoked_cleanup WHERE skill_id = ${skillId}`;
+    },
+    Effect.mapError(mapStorageError("clearRevokedCleanup")),
   );
 
   return SkillSyncStore.of({
@@ -470,6 +532,9 @@ const make = Effect.gen(function* () {
     advanceClock,
     observeClock,
     migrateLegacyCatalogIfNeeded,
+    listRevokedCleanupSkillIds,
+    markRevokedForCleanup,
+    clearRevokedCleanup,
   });
 });
 

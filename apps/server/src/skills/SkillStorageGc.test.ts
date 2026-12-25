@@ -401,3 +401,68 @@ it.effect(
       );
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "defers revoked version cleanup while leased and removes the revoked directory once unleased",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-gc-revoked-" });
+
+      yield* Effect.gen(function* () {
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const root = path.join(stateDir, "skills");
+        const writeVersion = (skillId: string, digest: string) =>
+          Effect.gen(function* () {
+            const dir = path.join(root, "versions", skillId, digest);
+            yield* fs.makeDirectory(dir, { recursive: true });
+            yield* fs.writeFileString(
+              path.join(dir, "SKILL.md"),
+              `---\nname: ${skillId}\ndescription: ${skillId}\n---\n`,
+            );
+          });
+
+        const revokedId = SkillId.make("revoked-skill");
+        yield* writeVersion(revokedId, "d-leased");
+        yield* writeVersion(revokedId, "d-unleased");
+        yield* writeVersion("unmanaged-lib", "d-keep");
+
+        const registry = yield* SkillProjectionRegistry.SkillProjectionRegistry;
+        const gc = yield* makeSkillStorageGc;
+        const scope = yield* Scope.make();
+        yield* registry
+          .leaseCodexVersionRoots([{ skillId: revokedId, digest: "d-leased" }])
+          .pipe(Scope.provide(scope));
+
+        const firstPass = yield* gc.collect({
+          root,
+          skills: [],
+          revokedCleanupSkillIds: [revokedId],
+        });
+        expect(firstPass.removedVersions).toBe(1);
+        expect(firstPass.cleanedRevokedSkillIds).toEqual([]);
+        expect(yield* fs.exists(path.join(root, "versions", revokedId, "d-unleased"))).toBe(false);
+        expect(yield* fs.exists(path.join(root, "versions", revokedId, "d-leased"))).toBe(true);
+        expect(yield* fs.exists(path.join(root, "versions/unmanaged-lib/d-keep"))).toBe(true);
+
+        yield* Scope.close(scope, Exit.void);
+        const secondPass = yield* gc.collect({
+          root,
+          skills: [],
+          revokedCleanupSkillIds: [revokedId],
+        });
+        expect(secondPass.removedVersions).toBe(1);
+        expect(secondPass.cleanedRevokedSkillIds).toEqual([revokedId]);
+        expect(yield* fs.exists(path.join(root, "versions", revokedId))).toBe(false);
+        expect(yield* fs.exists(path.join(root, "versions/unmanaged-lib/d-keep"))).toBe(true);
+      }).pipe(
+        Effect.provide(
+          SkillProjectionRegistry.layer.pipe(
+            Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
+            Layer.provide(NodeCrypto.layer),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
