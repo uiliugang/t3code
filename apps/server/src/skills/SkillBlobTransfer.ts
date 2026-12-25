@@ -39,6 +39,8 @@ const ARCHIVE_HEADER_MAX_BYTES = 512 * 1024;
 const ARCHIVE_MAX_UNCOMPRESSED_BYTES =
   ARCHIVE_PREAMBLE_BYTES + ARCHIVE_HEADER_MAX_BYTES + SKILL_BLOB_MAX_BYTES;
 const CHUNK_TRANSFER_TTL_MS = 10 * 60 * 1000;
+const ENCODED_BLOB_CACHE_MAX_ENTRIES = 2;
+const ENCODED_BLOB_CACHE_TTL_MS = 60 * 1000;
 const MAX_CHUNKS_PER_TRANSFER = Math.ceil(SKILL_BLOB_MAX_BYTES / SKILL_BLOB_CHUNK_BYTES);
 const SAFE_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
@@ -148,7 +150,42 @@ const make = Effect.gen(function* () {
   const digester = yield* Digest.Digest;
   const skillManager = yield* SkillManager.SkillManager;
   const chunkLock = Semaphore.makeUnsafe(1);
-  const chunksRoot = path.join(config.stateDir, "skills", "staging", "chunks");
+  // Keep chunk staging outside `skills/staging` so SkillStorageGc never races active chunk transfers.
+  const chunksRoot = path.join(config.stateDir, "skills", "chunk-staging");
+  const encodedBlobCache = new Map<
+    string,
+    { readonly bytes: Uint8Array; readonly expiresAtMs: number }
+  >();
+
+  const getCachedEncodedBlob = (key: string, nowMs: number): Uint8Array | undefined => {
+    const entry = encodedBlobCache.get(key);
+    if (entry === undefined) return undefined;
+    if (nowMs >= entry.expiresAtMs) {
+      encodedBlobCache.delete(key);
+      return undefined;
+    }
+    encodedBlobCache.delete(key);
+    encodedBlobCache.set(key, entry);
+    return entry.bytes;
+  };
+
+  const putCachedEncodedBlob = (key: string, bytes: Uint8Array, nowMs: number) => {
+    for (const [entryKey, entry] of encodedBlobCache) {
+      if (nowMs >= entry.expiresAtMs) {
+        encodedBlobCache.delete(entryKey);
+      }
+    }
+    encodedBlobCache.delete(key);
+    while (encodedBlobCache.size >= ENCODED_BLOB_CACHE_MAX_ENTRIES) {
+      const oldestKey = encodedBlobCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      encodedBlobCache.delete(oldestKey);
+    }
+    encodedBlobCache.set(key, {
+      bytes,
+      expiresAtMs: nowMs + ENCODED_BLOB_CACHE_TTL_MS,
+    });
+  };
 
   const transferDir = (transferId: string) => path.join(chunksRoot, transferId);
   const transferMetaPath = (transferId: string) => path.join(transferDir(transferId), "meta.json");
@@ -157,6 +194,12 @@ const make = Effect.gen(function* () {
 
   const encodeBlob = Effect.fn("SkillBlobTransfer.encodeBlob")(
     function* (input: { readonly skillId: SkillId; readonly digest: SkillDigest }) {
+      const cacheKey = `${input.skillId}\0${input.digest}`;
+      const nowMs = yield* Clock.currentTimeMillis;
+      const cached = getCachedEncodedBlob(cacheKey, nowMs);
+      if (cached !== undefined) {
+        return cached;
+      }
       const archive = yield* skillManager.exportVersionArchive(input);
       if (archive.files.length === 0 || archive.files.length > SKILL_BLOB_MAX_FILES) {
         return yield* invalidPackage("encodeBlob", "Skill archive file count is out of bounds.");
@@ -238,7 +281,13 @@ const make = Effect.gen(function* () {
           "Compressed skill archive exceeds maximum byte limit.",
         );
       }
-      return new Uint8Array(compressed.buffer, compressed.byteOffset, compressed.byteLength);
+      const encoded = new Uint8Array(
+        compressed.buffer,
+        compressed.byteOffset,
+        compressed.byteLength,
+      );
+      putCachedEncodedBlob(cacheKey, encoded, yield* Clock.currentTimeMillis);
+      return encoded;
     },
     Effect.mapError(mapIoError("encodeBlob")),
   );

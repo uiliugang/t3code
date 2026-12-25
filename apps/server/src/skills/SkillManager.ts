@@ -1067,7 +1067,7 @@ const make = Effect.gen(function* () {
       readonly versionLabel?: string | undefined;
     },
   ) {
-    const publishedDef = yield* syncLock.withPermits(1)(
+    yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
         const skillId = SkillSyncStore.legacySkillIdToSkillId(skill.id);
         const existingDef = yield* syncStore.getDefinition(skillId);
@@ -1191,17 +1191,16 @@ const make = Effect.gen(function* () {
           ...baseInstallation,
           cliExports: refreshedExports.cliExports,
         });
-        return nextDef;
+        yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
       }),
     );
-    yield* publishSyncDelta({ changed: { definitions: [publishedDef] } });
   });
   const syncManagedSkillMetaOnly = Effect.fnUntraced(function* (skill: ManagedSkill) {
-    const publishedDef = yield* syncLock.withPermits(1)(
+    yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
         const skillId = SkillSyncStore.legacySkillIdToSkillId(skill.id);
         const existingDef = yield* syncStore.getDefinition(skillId);
-        if (existingDef === null || existingDef.deleted.value !== null) return null;
+        if (existingDef === null || existingDef.deleted.value !== null) return;
         const currentCatalog = yield* Ref.get(state);
         const source = currentCatalog.sources.find((entry) => entry.id === skill.sourceId);
         const sourceKind: SkillSourceKind =
@@ -1231,15 +1230,12 @@ const make = Effect.gen(function* () {
           },
         };
         yield* syncStore.upsertDefinitions([nextDef]);
-        return nextDef;
+        yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
       }),
     );
-    if (publishedDef !== null) {
-      yield* publishSyncDelta({ changed: { definitions: [publishedDef] } });
-    }
   });
   const recordSyncTombstone = Effect.fnUntraced(function* (legacySkillId: string) {
-    const publishedDef = yield* syncLock.withPermits(1)(
+    yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
         const skillId = SkillSyncStore.legacySkillIdToSkillId(legacySkillId);
         const existingDef = yield* syncStore.getDefinition(skillId);
@@ -1255,14 +1251,10 @@ const make = Effect.gen(function* () {
             deleted: { value: IsoDateTime.make(yield* now), clock },
           };
           yield* syncStore.upsertDefinitions([tombstone]);
-          return tombstone;
+          yield* publishSyncDelta({ changed: { definitions: [tombstone] } });
         }
-        return null;
       }),
     );
-    if (publishedDef !== null) {
-      yield* publishSyncDelta({ changed: { definitions: [publishedDef] } });
-    }
   });
   const linkPath = (skill: ManagedSkill, target: SkillTarget & { readonly entryName?: string }) =>
     path.join(target.directory, target.entryName ?? skill.name);
@@ -2430,12 +2422,12 @@ const make = Effect.gen(function* () {
     if (restore) yield* restoreBackups(skill);
     // Unassigned library versions and original backups remain available after management ends.
     const skillId = SkillSyncStore.legacySkillIdToSkillId(skill.id);
-    const updatedSyncDef = yield* syncLock.withPermits(1)(
+    yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
         const existingDef = yield* syncStore.getDefinition(skillId);
         if (existingDef === null || existingDef.deleted.value !== null) {
           yield* syncStore.deleteInstallation(skillId);
-          return null;
+          return;
         }
         const prop = existingDef.propagation.value;
         const envScope = existingDef.scope.value.environments;
@@ -2452,7 +2444,7 @@ const make = Effect.gen(function* () {
             deleted: { value: nowIso, clock },
           };
           yield* syncStore.upsertDefinitions([nextDef]);
-          return nextDef;
+          yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
         } else if (envScope.mode === "selected") {
           yield* syncStore.deleteInstallation(skillId);
           const nextDef: SkillDefinition = {
@@ -2469,7 +2461,7 @@ const make = Effect.gen(function* () {
             },
           };
           yield* syncStore.upsertDefinitions([nextDef]);
-          return nextDef;
+          yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
         } else if (prop.mode === "selected-environments") {
           yield* syncStore.deleteInstallation(skillId);
           const nextDef: SkillDefinition = {
@@ -2486,7 +2478,7 @@ const make = Effect.gen(function* () {
             },
           };
           yield* syncStore.upsertDefinitions([nextDef]);
-          return nextDef;
+          yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
         } else {
           // Keep trusted-all + all-environments intact for other peers, but opt out locally.
           yield* syncStore.saveInstallation({
@@ -2502,13 +2494,9 @@ const make = Effect.gen(function* () {
             cliExports: [],
             lastSyncedAt: nowIso,
           });
-          return null;
         }
       }),
     );
-    if (updatedSyncDef !== null) {
-      yield* publishSyncDelta({ changed: { definitions: [updatedSyncDef] } });
-    }
     const current = yield* Ref.get(state);
     yield* save({ ...current, skills: current.skills.filter((entry) => entry.id !== skill.id) });
     if (yield* filePresent(activePath(skill.id))) yield* fs.remove(activePath(skill.id));
@@ -4640,6 +4628,16 @@ const make = Effect.gen(function* () {
             }
           }
 
+          if (mergedResult.changed.length > 0) {
+            yield* publishSyncDelta({
+              changed: { definitions: mergedResult.changed },
+              ...(previousPropagations.size > 0 ? { previousPropagations } : {}),
+              ...(input.sourcePeerEnvironmentId !== undefined
+                ? { sourcePeerEnvironmentId: input.sourcePeerEnvironmentId }
+                : {}),
+            });
+          }
+
           return {
             result: {
               merged: mergedResult.merged,
@@ -4648,22 +4646,10 @@ const make = Effect.gen(function* () {
               revokedSkillIds,
               clockSkewWarnings,
             } satisfies ApplyRemoteDefinitionsResult,
-            previousPropagations,
             shouldRefreshDiscovery: refreshedDirs.size > 0 || revokedSkillIds.length > 0,
           };
         }),
       );
-      if (outcome.result.changed.length > 0) {
-        yield* publishSyncDelta({
-          changed: { definitions: outcome.result.changed },
-          ...(outcome.previousPropagations.size > 0
-            ? { previousPropagations: outcome.previousPropagations }
-            : {}),
-          ...(input.sourcePeerEnvironmentId !== undefined
-            ? { sourcePeerEnvironmentId: input.sourcePeerEnvironmentId }
-            : {}),
-        });
-      }
       if (outcome.shouldRefreshDiscovery) {
         yield* refreshDiscovery;
       }
@@ -4802,19 +4788,16 @@ const make = Effect.gen(function* () {
                   [existing.id, existing.propagation.value],
                 ])
               : undefined;
+          yield* publishSyncDelta({
+            changed: { definitions: [nextDef] },
+            ...(previousPropagations !== undefined ? { previousPropagations } : {}),
+          });
           return {
             result: { definition: nextDef, installation: nextInstallation },
-            previousPropagations,
             shouldRefreshDiscovery: touchedDirs.size > 0,
           };
         }),
       );
-      yield* publishSyncDelta({
-        changed: { definitions: [outcome.result.definition] },
-        ...(outcome.previousPropagations !== undefined
-          ? { previousPropagations: outcome.previousPropagations }
-          : {}),
-      });
       if (outcome.shouldRefreshDiscovery) {
         yield* refreshDiscovery;
       }
@@ -4933,7 +4916,6 @@ const make = Effect.gen(function* () {
                   definition: existingDef,
                   installation: nextInst,
                 } satisfies ResolveSkillConflictResult,
-                publishedDefinitions: [] as ReadonlyArray<SkillDefinition>,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5025,12 +5007,12 @@ const make = Effect.gen(function* () {
               }
               yield* Ref.set(gcDirty, true);
               yield* SubscriptionRef.update(revision, (n) => n + 1);
+              yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
               return {
                 result: {
                   definition: nextDef,
                   installation: nextInst,
                 } satisfies ResolveSkillConflictResult,
-                publishedDefinitions: [nextDef] as ReadonlyArray<SkillDefinition>,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5162,13 +5144,13 @@ const make = Effect.gen(function* () {
               }
               yield* Ref.set(gcDirty, true);
               yield* SubscriptionRef.update(revision, (n) => n + 1);
+              yield* publishSyncDelta({ changed: { definitions: [copiedDef] } });
               return {
                 result: {
                   definition: existingDef,
                   installation: nextOriginalInst,
                   copiedSkillId,
                 } satisfies ResolveSkillConflictResult,
-                publishedDefinitions: [copiedDef] as ReadonlyArray<SkillDefinition>,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5238,21 +5220,18 @@ const make = Effect.gen(function* () {
               }
               yield* Ref.set(gcDirty, true);
               yield* SubscriptionRef.update(revision, (n) => n + 1);
+              yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
               return {
                 result: {
                   definition: nextDef,
                   installation: nextInst,
                 } satisfies ResolveSkillConflictResult,
-                publishedDefinitions: [nextDef] as ReadonlyArray<SkillDefinition>,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
           }
         }),
       );
-      if (outcome.publishedDefinitions.length > 0) {
-        yield* publishSyncDelta({ changed: { definitions: outcome.publishedDefinitions } });
-      }
       if (outcome.shouldRefreshDiscovery) {
         yield* refreshDiscovery;
       }
@@ -5776,6 +5755,15 @@ const make = Effect.gen(function* () {
           (entry) => entry.enabled && entry.kind === sourceRef.kind && registryMatches(entry),
         );
       if (matchingSource === undefined) {
+        return {
+          materialized: false,
+          reason: "source-unavailable",
+        } satisfies TryMaterializeFromSourceResult;
+      }
+      if (
+        matchingSource.kind === "mtskills" &&
+        !(yield* settings.getSettings).meituanIntegrationEnabled
+      ) {
         return {
           materialized: false,
           reason: "source-unavailable",

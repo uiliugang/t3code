@@ -15,13 +15,15 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SkillSyncService from "../skills/SkillSyncService.ts";
 import * as TagService from "../tags/TagService.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 
 const decodeSourceEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
-export const PEER_TAG_SYNC_SOURCE_HEADER = "x-t3-source-environment-id";
+export const PEER_SYNC_SOURCE_HEADER = "x-t3-source-environment-id";
+export const PEER_TAG_SYNC_SOURCE_HEADER = PEER_SYNC_SOURCE_HEADER;
 
 // The response is a credential.
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
@@ -42,7 +44,19 @@ export const layer = HttpApiBuilder.group(
     const issuer = yield* PeerClientPairing.PeerClientPairingIssuer;
     const tagServiceOption = yield* Effect.serviceOption(TagService.TagService);
     const skillSyncServiceOption = yield* Effect.serviceOption(SkillSyncService.SkillSyncService);
+    const serverEnvironmentOption = yield* Effect.serviceOption(
+      ServerEnvironment.ServerEnvironment,
+    );
+    const serverIdentityOption = yield* Effect.serviceOption(
+      ServerEnvironment.ServerEnvironmentIdentity,
+    );
     const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+
+    const getSelfEnvironmentId = Option.isSome(serverEnvironmentOption)
+      ? serverEnvironmentOption.value.getEnvironmentId.pipe(Effect.asSome)
+      : Option.isSome(serverIdentityOption)
+        ? serverIdentityOption.value.getEnvironmentId.pipe(Effect.asSome)
+        : Effect.succeed(Option.none<EnvironmentId>());
 
     // Shared peer-link full-access guard runs under the enclosing route handler span.
     const authorizeFullAccessPeer = Effect.fnUntraced(function* (
@@ -88,7 +102,7 @@ export const layer = HttpApiBuilder.group(
     });
 
     const readSourceEnvironmentId = (request: HttpServerRequest.HttpServerRequest) => {
-      const sourceHeader = request.headers[PEER_TAG_SYNC_SOURCE_HEADER];
+      const sourceHeader = request.headers[PEER_SYNC_SOURCE_HEADER];
       return typeof sourceHeader === "string"
         ? Option.getOrUndefined(decodeSourceEnvironmentId(sourceHeader))
         : undefined;
@@ -178,6 +192,12 @@ export const layer = HttpApiBuilder.group(
               message: "A valid x-t3-source-environment-id header is required for skill sync.",
             });
           }
+          const selfEnvId = Option.getOrUndefined(yield* getSelfEnvironmentId);
+          if (selfEnvId !== undefined && sourceEnvironmentId === selfEnvId) {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "Source environment cannot match the target environment for skill sync.",
+            });
+          }
           if (Option.isNone(skillSyncServiceOption)) {
             return {
               changed: { definitions: [] },
@@ -187,12 +207,15 @@ export const layer = HttpApiBuilder.group(
           return yield* skillSyncServiceOption.value
             .handlePeerSync(args.payload, sourceEnvironmentId)
             .pipe(
-              Effect.mapError(
-                (error) =>
-                  new EnvironmentHttpInternalServerError({
-                    message: error.message,
-                  }),
-              ),
+              Effect.catchTags({
+                EnvironmentHttpForbiddenError: (error) => Effect.fail(error),
+                SkillManagerError: (error) =>
+                  Effect.fail(
+                    new EnvironmentHttpInternalServerError({
+                      message: error.message,
+                    }),
+                  ),
+              }),
             );
         }),
       )
@@ -209,6 +232,12 @@ export const layer = HttpApiBuilder.group(
           if (sourceEnvironmentId === undefined) {
             return yield* new EnvironmentHttpForbiddenError({
               message: "A valid x-t3-source-environment-id header is required for skill blobs.",
+            });
+          }
+          const selfEnvId = Option.getOrUndefined(yield* getSelfEnvironmentId);
+          if (selfEnvId !== undefined && sourceEnvironmentId === selfEnvId) {
+            return yield* new EnvironmentHttpForbiddenError({
+              message: "Source environment cannot match the target environment for skill blobs.",
             });
           }
           if (Option.isNone(skillSyncServiceOption)) {

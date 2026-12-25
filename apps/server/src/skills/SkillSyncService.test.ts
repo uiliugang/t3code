@@ -9,6 +9,7 @@ import {
   IsoDateTime,
   PeerLinkError,
   SKILL_BLOB_CHUNK_BYTES,
+  SKILL_BLOB_MAX_BYTES,
   SkillId,
   TagId,
   type ExecutionEnvironmentCapabilities,
@@ -87,6 +88,7 @@ const makeTestEnvLayer = (
 const makeSkillNode = (
   envId: EnvironmentId,
   options?: {
+    readonly meituanIntegrationEnabled?: boolean;
     readonly packagesWrapper?: (
       real: SkillPackages.SkillPackages["Service"],
     ) => SkillPackages.SkillPackages["Service"];
@@ -111,7 +113,9 @@ const makeSkillNode = (
 
     const baseLayer = Layer.mergeAll(
       makeTestEnvLayer(envId),
-      ServerSettings.ServerSettingsService.layerTest({ meituanIntegrationEnabled: true }),
+      ServerSettings.ServerSettingsService.layerTest({
+        meituanIntegrationEnabled: options?.meituanIntegrationEnabled ?? true,
+      }),
       packagesLayer,
       SkillProjectionRegistry.layer,
       SkillSyncStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
@@ -259,15 +263,13 @@ const buildSkillSync = (
   peerLinksService: PeerLinks.PeerLinks["Service"],
   httpClient: HttpClient.HttpClient,
 ) =>
-  SkillSyncService.SkillSyncService.pipe(
-    Effect.provide(
-      SkillSyncService.layer.pipe(
-        Layer.provide(Layer.succeedContext(node.context)),
-        Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinksService)),
-        Layer.provide(Layer.succeed(HttpClient.HttpClient, httpClient)),
-      ),
+  Layer.build(
+    SkillSyncService.layer.pipe(
+      Layer.provide(Layer.succeedContext(node.context)),
+      Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinksService)),
+      Layer.provide(Layer.succeed(HttpClient.HttpClient, httpClient)),
     ),
-  );
+  ).pipe(Effect.map((ctx) => Context.get(ctx, SkillSyncService.SkillSyncService)));
 
 interface PeerRouteEntry {
   readonly envId: EnvironmentId;
@@ -392,19 +394,44 @@ const makeInMemoryPeerNetwork = (
           request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}";
         const payload = JSON.parse(rawBody) as SkillSyncPayload;
         hooks?.onSyncPost?.({ targetEnv, sourceEnv, payload });
-        const result: SkillSyncResult = yield* targetService
-          .handlePeerSync(payload, sourceEnv)
-          .pipe(Effect.orDie);
-        if (hooks?.onSyncPostComplete !== undefined) {
-          yield* hooks.onSyncPostComplete({ targetEnv, sourceEnv, payload, result });
-        }
-        return HttpClientResponse.fromWeb(
-          request,
-          new Response(JSON.stringify(result), {
-            status: 200,
-            headers: { "content-type": "application/json" },
+        const syncResponse = yield* targetService.handlePeerSync(payload, sourceEnv).pipe(
+          Effect.flatMap((result) =>
+            (hooks?.onSyncPostComplete !== undefined
+              ? hooks.onSyncPostComplete({ targetEnv, sourceEnv, payload, result })
+              : Effect.void
+            ).pipe(
+              Effect.as(
+                new Response(JSON.stringify(result), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              ),
+            ),
+          ),
+          Effect.catchTags({
+            EnvironmentHttpForbiddenError: (error) =>
+              Effect.succeed(
+                new Response(
+                  JSON.stringify({
+                    _tag: "EnvironmentHttpForbiddenError",
+                    message: error.message,
+                  }),
+                  { status: 403, headers: { "content-type": "application/json" } },
+                ),
+              ),
+            SkillManagerError: (error) =>
+              Effect.succeed(
+                new Response(
+                  JSON.stringify({
+                    _tag: "EnvironmentHttpInternalServerError",
+                    message: error.message,
+                  }),
+                  { status: 500, headers: { "content-type": "application/json" } },
+                ),
+              ),
           }),
         );
+        return HttpClientResponse.fromWeb(request, syncResponse);
       }
 
       const blobMatch = /^\/peer\/skills\/blob\/([^/]+)\/([^/]+)$/.exec(url.pathname);
@@ -608,6 +635,26 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
             (yield* postSync(fullPeerSession.token, { "x-t3-source-environment-id": "   " }))
               .status,
           ).toBe(403);
+          // Spoofing the target's own environmentId must be rejected with 403 on both routes and service methods.
+          expect(
+            (yield* postSync(fullPeerSession.token, { "x-t3-source-environment-id": envA })).status,
+          ).toBe(403);
+          expect(
+            (yield* getBlob("local-secret", localSkill.digest, fullPeerSession.token, {
+              "x-t3-source-environment-id": envA,
+            })).status,
+          ).toBe(403);
+          expect(
+            (yield* getBlob("shared-all", sharedSkill.digest, fullPeerSession.token, {
+              "x-t3-source-environment-id": envA,
+            })).status,
+          ).toBe(403);
+          const selfSyncErr = yield* Effect.flip(syncA.handlePeerSync({ definitions: [] }, envA));
+          expect(selfSyncErr._tag).toBe("EnvironmentHttpForbiddenError");
+          const selfBlobErr = yield* Effect.flip(
+            syncA.serveBlobForPeer(localSkill.definition.id, localSkill.digest, envA),
+          );
+          expect(selfBlobErr._tag).toBe("SkillBlobForbiddenError");
 
           // Valid sync from Peer B receives ONLY shared-all; local-secret and selected-c never leak.
           const syncRespB = yield* postSync(fullPeerSession.token, {
@@ -743,10 +790,9 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           services.set(envA, syncA);
           services.set(envB, syncB);
 
-          // Initial sync A -> B and materialize both shared skills on B.
+          // Initial sync A -> B and let background materializationWorker automatically materialize both skills.
           yield* syncA.syncWithPeer(envB);
           yield* syncB.drain;
-          yield* syncB.materializeMissingSkills(envA);
 
           const stateBAfterSync = yield* nodeB.manager.listSyncedState;
           expect(stateBAfterSync.definitions.map((d) => d.id).toSorted()).toEqual([
@@ -1207,7 +1253,7 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           const stagingEntries = yield* fs
             .readDirectory(path.join(nodeB.stateDir, "skills", "staging"))
             .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
-          expect(stagingEntries.filter((entry) => entry !== "chunks")).toEqual([]);
+          expect(stagingEntries).toEqual([]);
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
   );
@@ -1274,10 +1320,10 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
             }
           }
           expect(
-            yield* fs.exists(path.join(nodeB.stateDir, "skills", "staging", "chunks", transferId)),
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", transferId)),
           ).toBe(false);
 
-          // 2. Verify mismatched chunk metadata rejects and cleans up staging/chunks/<transferId>.
+          // 2. Verify mismatched chunk metadata rejects and cleans up chunk-staging/<transferId>.
           const badTransferId = "transfer-mismatch";
           yield* nodeB.blobTransfer.writeBlobChunk({
             transferId: badTransferId,
@@ -1295,9 +1341,7 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           );
           expect(mismatchErr.reason).toBe("invalid-package");
           expect(
-            yield* fs.exists(
-              path.join(nodeB.stateDir, "skills", "staging", "chunks", badTransferId),
-            ),
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", badTransferId)),
           ).toBe(false);
 
           // 3. Verify TTL expiration cleans incomplete chunk staging directories.
@@ -1307,17 +1351,13 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
             chunk: firstChunk,
           });
           expect(
-            yield* fs.exists(
-              path.join(nodeB.stateDir, "skills", "staging", "chunks", staleTransferId),
-            ),
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", staleTransferId)),
           ).toBe(true);
           yield* TestClock.adjust("11 minutes");
           const cleaned = yield* nodeB.blobTransfer.cleanupExpiredTransfers();
           expect(cleaned).toBe(1);
           expect(
-            yield* fs.exists(
-              path.join(nodeB.stateDir, "skills", "staging", "chunks", staleTransferId),
-            ),
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", staleTransferId)),
           ).toBe(false);
 
           // 3. Verify single-flight deduplication across concurrent fetchBlobFromPeers calls.
@@ -1633,6 +1673,510 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           const postsBeforeRepeat = postCount;
           yield* syncA.syncWithPeer(envB);
           expect(postCount - postsBeforeRepeat).toBe(1);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+  );
+
+  it.effect(
+    "aborts oversized (> 25 MiB) streamed peer blob downloads immediately without consuming the rest of the stream or writing to disk",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const envA = EnvironmentId.make("env-oversized-a");
+          const envB = EnvironmentId.make("env-oversized-b");
+          const nodeA = yield* makeSkillNode(envA);
+          const nodeB = yield* makeSkillNode(envB);
+
+          const targetSkill = yield* nodeA.seedSkill({
+            skillId: SkillId.make("oversized-peer-blob"),
+            name: "oversized-peer-blob",
+            propagation: { mode: "trusted-all" },
+          });
+          yield* nodeB.manager.applyRemoteDefinitions({
+            definitions: [targetSkill.definition],
+            sourcePeerEnvironmentId: envA,
+          });
+
+          const totalChunks = 40;
+          const chunkSize = 1024 * 1024; // 1 MiB per chunk -> 40 MiB > 25 MiB cap
+          let streamedPulls = 0;
+          let streamedCancelled = false;
+          let declaredPulls = 0;
+          let declaredCancelled = false;
+          let mode: "chunked-no-length" | "content-length" = "chunked-no-length";
+
+          const http = HttpClient.make((request) =>
+            Effect.sync(() => {
+              if (mode === "chunked-no-length") {
+                const body = new ReadableStream<Uint8Array>({
+                  pull(controller) {
+                    if (streamedPulls >= totalChunks) {
+                      controller.close();
+                      return;
+                    }
+                    streamedPulls += 1;
+                    controller.enqueue(new Uint8Array(chunkSize));
+                  },
+                  cancel() {
+                    streamedCancelled = true;
+                  },
+                });
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(body, {
+                    status: 200,
+                    headers: { "content-type": "application/octet-stream" },
+                  }),
+                );
+              }
+              const body = new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  declaredPulls += 1;
+                  controller.enqueue(new Uint8Array(chunkSize));
+                },
+                cancel() {
+                  declaredCancelled = true;
+                },
+              });
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(body, {
+                  status: 200,
+                  headers: {
+                    "content-type": "application/octet-stream",
+                    "content-length": String(SKILL_BLOB_MAX_BYTES + 1),
+                  },
+                }),
+              );
+            }),
+          );
+
+          const syncB = yield* buildSkillSync(
+            nodeB,
+            makePeerLinksStub([
+              { envId: envA, url: "https://env-a.peer", capabilities: { skillSync: true } },
+            ]),
+            http,
+          );
+
+          const streamedOk = yield* syncB.fetchBlobFromPeers(
+            targetSkill.definition.id,
+            targetSkill.digest,
+            [envA],
+          );
+          expect(streamedOk).toBe(false);
+          expect(streamedPulls).toBeGreaterThan(25);
+          expect(streamedPulls).toBeLessThan(totalChunks);
+          expect(streamedCancelled).toBe(true);
+          expect(
+            yield* fs.exists(
+              path.join(
+                nodeB.stateDir,
+                "skills",
+                "versions",
+                targetSkill.definition.id,
+                targetSkill.digest,
+              ),
+            ),
+          ).toBe(false);
+          expect((yield* nodeB.syncStore.getInstallation(targetSkill.definition.id))?.status).toBe(
+            "waiting-transfer",
+          );
+
+          mode = "content-length";
+          const declaredOk = yield* syncB.fetchBlobFromPeers(
+            targetSkill.definition.id,
+            targetSkill.digest,
+            [envA],
+          );
+          expect(declaredOk).toBe(false);
+          expect(declaredPulls).toBe(0);
+          expect(declaredCancelled).toBe(true);
+          expect(
+            yield* fs.exists(
+              path.join(
+                nodeB.stateDir,
+                "skills",
+                "versions",
+                targetSkill.definition.id,
+                targetSkill.digest,
+              ),
+            ),
+          ).toBe(false);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+  );
+
+  it.effect(
+    "still revokes an offline peer when a previously shared skill is tightened to local-only and then deleted",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const envA = EnvironmentId.make("env-tighten-del-a");
+          const envB = EnvironmentId.make("env-tighten-del-b");
+          const nodeA = yield* makeSkillNode(envA);
+          const nodeB = yield* makeSkillNode(envB);
+
+          const pullSkill = yield* nodeA.seedSkill({
+            skillId: SkillId.make("tighten-then-delete-pull"),
+            name: "tighten-then-delete-pull",
+            propagation: { mode: "trusted-all" },
+          });
+          const pushSkill = yield* nodeA.seedSkill({
+            skillId: SkillId.make("tighten-then-delete-push"),
+            name: "tighten-then-delete-push",
+            propagation: { mode: "trusted-all" },
+          });
+
+          const services = new Map<EnvironmentId, SkillSyncService.SkillSyncService["Service"]>();
+          const hostToEnv = new Map<string, EnvironmentId>([
+            ["https://env-a.peer", envA],
+            ["https://env-b.peer", envB],
+          ]);
+          const network = makeInMemoryPeerNetwork((id) => services.get(id), hostToEnv);
+
+          const syncA = yield* buildSkillSync(
+            nodeA,
+            makePeerLinksStub([
+              { envId: envB, url: "https://env-b.peer", capabilities: { skillSync: true } },
+            ]),
+            network,
+          );
+          const syncB = yield* buildSkillSync(
+            nodeB,
+            makePeerLinksStub([
+              { envId: envA, url: "https://env-a.peer", capabilities: { skillSync: true } },
+            ]),
+            network,
+          );
+          services.set(envA, syncA);
+          services.set(envB, syncB);
+
+          yield* syncA.syncWithPeer(envB);
+          yield* syncB.drain;
+          expect((yield* nodeB.syncStore.getDefinition(pullSkill.definition.id))?.id).toBe(
+            pullSkill.definition.id,
+          );
+          expect((yield* nodeB.syncStore.getDefinition(pushSkill.definition.id))?.id).toBe(
+            pushSkill.definition.id,
+          );
+
+          // B goes offline; A tightens both skills to local-only, then tombstones both.
+          services.delete(envB);
+          for (const skill of [pullSkill, pushSkill]) {
+            yield* nodeA.manager.updateSkillPolicyOrScope({
+              skillId: skill.definition.id,
+              propagation: { mode: "local-only", originEnvironmentId: envA },
+            });
+            const tightened = (yield* nodeA.syncStore.getDefinition(skill.definition.id))!;
+            const deleteClock = yield* nodeA.syncStore.advanceClock(envA);
+            yield* nodeA.syncStore.upsertDefinitions([
+              {
+                ...tightened,
+                deleted: {
+                  value: IsoDateTime.make("2026-12-25T13:00:00.000Z"),
+                  clock: deleteClock,
+                },
+              },
+            ]);
+          }
+
+          // Restart A fresh (no in-memory pendingRevocationsByPeer) and reconnect B.
+          const restartedSyncA = yield* buildSkillSync(
+            nodeA,
+            makePeerLinksStub([
+              { envId: envB, url: "https://env-b.peer", capabilities: { skillSync: true } },
+            ]),
+            network,
+          );
+          services.set(envA, restartedSyncA);
+          services.set(envB, syncB);
+
+          // B initiates pull sync -> receives revocations for both tightened+deleted skills.
+          yield* syncB.syncWithPeer(envA);
+          for (const skill of [pullSkill, pushSkill]) {
+            expect(yield* nodeB.syncStore.getDefinition(skill.definition.id)).toBeNull();
+            expect(yield* nodeB.syncStore.getInstallation(skill.definition.id)).toBeNull();
+            expect(
+              yield* fs.exists(
+                path.join(nodeB.stateDir, "skills", "versions", skill.definition.id),
+              ),
+            ).toBe(false);
+          }
+
+          // Also verify symmetric follow-up push when A initiates sync after tighten+delete.
+          const symSkill = yield* nodeA.seedSkill({
+            skillId: SkillId.make("tighten-then-delete-sym"),
+            name: "tighten-then-delete-sym",
+            propagation: { mode: "trusted-all" },
+          });
+          yield* restartedSyncA.syncWithPeer(envB);
+          yield* syncB.drain;
+          expect((yield* nodeB.syncStore.getDefinition(symSkill.definition.id))?.id).toBe(
+            symSkill.definition.id,
+          );
+
+          yield* nodeA.manager.updateSkillPolicyOrScope({
+            skillId: symSkill.definition.id,
+            propagation: { mode: "local-only", originEnvironmentId: envA },
+          });
+          const tightenedSym = (yield* nodeA.syncStore.getDefinition(symSkill.definition.id))!;
+          const deleteSymClock = yield* nodeA.syncStore.advanceClock(envA);
+          yield* nodeA.syncStore.upsertDefinitions([
+            {
+              ...tightenedSym,
+              deleted: {
+                value: IsoDateTime.make("2026-12-25T13:05:00.000Z"),
+                clock: deleteSymClock,
+              },
+            },
+          ]);
+          const restartedSyncA2 = yield* buildSkillSync(
+            nodeA,
+            makePeerLinksStub([
+              { envId: envB, url: "https://env-b.peer", capabilities: { skillSync: true } },
+            ]),
+            network,
+          );
+          services.set(envA, restartedSyncA2);
+          yield* restartedSyncA2.syncWithPeer(envB);
+          expect(yield* nodeB.syncStore.getDefinition(symSkill.definition.id)).toBeNull();
+          expect(yield* nodeB.syncStore.getInstallation(symSkill.definition.id)).toBeNull();
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+  );
+
+  it.effect(
+    "silently pre-fetches newer remote versions into versions/ for local-modified skills without overwriting local edits",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const envA = EnvironmentId.make("env-local-mod-a");
+          const envB = EnvironmentId.make("env-local-mod-b");
+          const nodeA = yield* makeSkillNode(envA);
+          const nodeB = yield* makeSkillNode(envB);
+
+          const v1 = yield* nodeA.seedSkill({
+            skillId: SkillId.make("prefetch-local-mod"),
+            name: "prefetch-local-mod",
+            body: "Version 1 content",
+            propagation: { mode: "trusted-all" },
+          });
+
+          let blobGets = 0;
+          const services = new Map<EnvironmentId, SkillSyncService.SkillSyncService["Service"]>();
+          const hostToEnv = new Map<string, EnvironmentId>([
+            ["https://env-a.peer", envA],
+            ["https://env-b.peer", envB],
+          ]);
+          const network = makeInMemoryPeerNetwork((id) => services.get(id), hostToEnv, {
+            onBlobGet: () =>
+              Effect.sync(() => {
+                blobGets += 1;
+                return undefined;
+              }),
+          });
+          const syncA = yield* buildSkillSync(
+            nodeA,
+            makePeerLinksStub([
+              { envId: envB, url: "https://env-b.peer", capabilities: { skillSync: true } },
+            ]),
+            network,
+          );
+          const syncB = yield* buildSkillSync(
+            nodeB,
+            makePeerLinksStub([
+              { envId: envA, url: "https://env-a.peer", capabilities: { skillSync: true } },
+            ]),
+            network,
+          );
+          services.set(envA, syncA);
+          services.set(envB, syncB);
+
+          yield* syncA.syncWithPeer(envB);
+          yield* syncB.drain;
+
+          // User exports and locally edits the skill on B -> local-modified.
+          yield* nodeB.manager.setCliExport({
+            skillId: v1.definition.id,
+            targetId: "cli-target",
+            enabled: true,
+          });
+          const exportedSkillMd = path.join(nodeB.cliTargetDir, "prefetch-local-mod", "SKILL.md");
+          const localEditText =
+            "---\nname: prefetch-local-mod\ndescription: Skill prefetch-local-mod\n---\nLocal user edit kept intact!\n";
+          yield* fs.writeFileString(exportedSkillMd, localEditText);
+          const instModified = (yield* nodeB.manager.listSyncedState).installations.find(
+            (inst) => inst.skillId === v1.definition.id,
+          );
+          expect(instModified?.status).toBe("local-modified");
+          const localDraftDigest = instModified?.actualDigest;
+
+          // Peer A publishes v2 and syncs to B.
+          const v2Stage = yield* fs.makeTempDirectoryScoped({ prefix: "t3-local-mod-v2-" });
+          yield* fs.writeFileString(
+            path.join(v2Stage, "SKILL.md"),
+            "---\nname: prefetch-local-mod\ndescription: Skill prefetch-local-mod\n---\nVersion 2 upstream content!\n",
+          );
+          const v2Inspected = yield* nodeA.packages.inspect(v2Stage);
+          const v2VersionDir = path.join(
+            nodeA.stateDir,
+            "skills",
+            "versions",
+            v1.definition.id,
+            v2Inspected.digest,
+          );
+          yield* fs.makeDirectory(path.dirname(v2VersionDir), { recursive: true });
+          yield* nodeA.packages.inspect(v2Stage, v2VersionDir);
+          const v2Clock = yield* nodeA.syncStore.advanceClock(envA);
+          yield* nodeA.syncStore.upsertDefinitions([
+            {
+              ...v1.definition,
+              desiredRelease: {
+                value: {
+                  digest: v2Inspected.digest,
+                  baseDigest: v1.digest,
+                  changeKind: "manual",
+                  updatedByEnvironmentId: envA,
+                },
+                clock: v2Clock,
+              },
+            },
+          ]);
+
+          blobGets = 0;
+          yield* syncA.syncWithPeer(envB);
+          yield* syncB.drain;
+
+          expect(blobGets).toBe(1);
+          expect(
+            yield* fs.exists(
+              path.join(
+                nodeB.stateDir,
+                "skills",
+                "versions",
+                v1.definition.id,
+                v2Inspected.digest,
+                "SKILL.md",
+              ),
+            ),
+          ).toBe(true);
+          const instAfter = (yield* nodeB.manager.listSyncedState).installations.find(
+            (inst) => inst.skillId === v1.definition.id,
+          );
+          expect(instAfter?.status).toBe("local-modified");
+          expect(instAfter?.installedDigest).toBe(v1.digest);
+          expect(instAfter?.actualDigest).toBe(localDraftDigest);
+          expect(instAfter?.localVersions).toContain(v2Inspected.digest);
+          expect(yield* fs.readFileString(exportedSkillMd)).toBe(localEditText);
+
+          // Calling materializeMissingSkills again skips once desiredDigest is already in localVersions.
+          yield* syncB.materializeMissingSkills(envA);
+          expect(blobGets).toBe(1);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+  );
+
+  it.effect(
+    "skips mtskills upstream fetch when meituanIntegrationEnabled is false and falls back to peer blob transfer",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const envA = EnvironmentId.make("env-mt-a");
+          const envB = EnvironmentId.make("env-mt-b");
+          let upstreamFetchCalls = 0;
+          const nodeA = yield* makeSkillNode(envA);
+          const nodeB = yield* makeSkillNode(envB, {
+            meituanIntegrationEnabled: false,
+            packagesWrapper: (real) => ({
+              ...real,
+              fetch: (input) =>
+                Effect.suspend(() => {
+                  upstreamFetchCalls += 1;
+                  return real.fetch(input);
+                }),
+            }),
+          });
+
+          // Even if the meituan source is enabled in catalog, meituanIntegrationEnabled=false must gate it.
+          yield* nodeB.manager.mutate({
+            type: "source.save",
+            source: {
+              id: "meituan",
+              label: "Meituan Skills",
+              kind: "mtskills",
+              enabled: true,
+              executable: "mtskills",
+              registry: "http://r.npm.sankuai.com",
+            },
+          });
+          yield* nodeB.manager.drain;
+
+          const mtSkill = yield* nodeA.seedSkill({
+            skillId: SkillId.make("mtskills-gated"),
+            name: "mtskills-gated",
+            body: "Meituan source skill shared explicitly",
+            propagation: { mode: "trusted-all" },
+            source: {
+              kind: "mtskills",
+              sourceId: "meituan",
+              locator: "corp/mtskills-gated",
+              requestedSkill: "mtskills-gated",
+              registry: "http://r.npm.sankuai.com",
+            },
+          });
+
+          yield* nodeB.manager.applyRemoteDefinitions({
+            definitions: [mtSkill.definition],
+            sourcePeerEnvironmentId: envA,
+          });
+
+          const sourceOutcome = yield* nodeB.manager.tryMaterializeFromSource({
+            skillId: mtSkill.definition.id,
+            digest: mtSkill.digest,
+          });
+          expect(sourceOutcome).toEqual({
+            materialized: false,
+            reason: "source-unavailable",
+          });
+          expect(upstreamFetchCalls).toBe(0);
+
+          let peerBlobFetches = 0;
+          const services = new Map<EnvironmentId, SkillSyncService.SkillSyncService["Service"]>();
+          const hostToEnv = new Map<string, EnvironmentId>([
+            ["https://env-a.peer", envA],
+            ["https://env-b.peer", envB],
+          ]);
+          const network = makeInMemoryPeerNetwork((id) => services.get(id), hostToEnv, {
+            onBlobGet: () =>
+              Effect.sync(() => {
+                peerBlobFetches += 1;
+                return undefined;
+              }),
+          });
+          const syncA = yield* buildSkillSync(nodeA, makePeerLinksStub([]), network);
+          const syncB = yield* buildSkillSync(
+            nodeB,
+            makePeerLinksStub([
+              { envId: envA, url: "https://env-a.peer", capabilities: { skillSync: true } },
+            ]),
+            network,
+          );
+          services.set(envA, syncA);
+          services.set(envB, syncB);
+
+          yield* syncB.materializeMissingSkills(envA);
+          expect(upstreamFetchCalls).toBe(0);
+          expect(peerBlobFetches).toBe(1);
+          expect((yield* nodeB.syncStore.getInstallation(mtSkill.definition.id))?.status).toBe(
+            "installed",
+          );
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
   );
