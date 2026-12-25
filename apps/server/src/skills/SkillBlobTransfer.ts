@@ -431,11 +431,31 @@ const make = Effect.gen(function* () {
       readonly digest: SkillDigest;
       readonly chunkIndex: number;
     }) {
-      if (!Number.isInteger(input.chunkIndex) || input.chunkIndex < 0) {
+      if (
+        !SAFE_SEGMENT_PATTERN.test(input.skillId) ||
+        !SAFE_SEGMENT_PATTERN.test(input.digest) ||
+        !Number.isInteger(input.chunkIndex) ||
+        input.chunkIndex < 0
+      ) {
         return yield* invalidPackage(
           "readBlobChunk",
-          "Chunk index must be a non-negative integer.",
+          "Skill blob chunk request parameters are invalid.",
         );
+      }
+      const definition = yield* skillManager.getSyncedDefinition(input.skillId);
+      if (definition === null || definition.deleted.value !== null) {
+        return yield* new SkillManagerError({
+          operation: "readBlobChunk",
+          reason: "not-found",
+          diagnostics: "Skill definition is missing or deleted.",
+        });
+      }
+      if (definition.propagation.value.mode === "local-only") {
+        return yield* new SkillManagerError({
+          operation: "readBlobChunk",
+          reason: "conflict",
+          diagnostics: "Local-only skills cannot be exported via blob chunk transfer.",
+        });
       }
       const encoded = yield* encodeBlob({ skillId: input.skillId, digest: input.digest });
       const totalBytes = encoded.byteLength;
@@ -545,8 +565,14 @@ const make = Effect.gen(function* () {
     }) {
       const { transferId, chunk } = input;
       const ttlMs = Math.max(0, input.ttlMs ?? CHUNK_TRANSFER_TTL_MS);
+      if (!SAFE_SEGMENT_PATTERN.test(transferId)) {
+        return yield* invalidPackage("writeBlobChunk", "Invalid transfer identifier.");
+      }
+      const cleanupTransferDir = () =>
+        chunkLock.withPermits(1)(
+          fs.remove(transferDir(transferId), { recursive: true, force: true }).pipe(Effect.ignore),
+        );
       if (
-        !SAFE_SEGMENT_PATTERN.test(transferId) ||
         !SAFE_SEGMENT_PATTERN.test(chunk.skillId) ||
         !SAFE_SEGMENT_PATTERN.test(chunk.digest) ||
         !Number.isInteger(chunk.chunkIndex) ||
@@ -559,15 +585,18 @@ const make = Effect.gen(function* () {
         chunk.totalBytes <= 0 ||
         chunk.totalBytes > SKILL_BLOB_MAX_BYTES
       ) {
+        yield* cleanupTransferDir();
         return yield* invalidPackage("writeBlobChunk", "Skill blob chunk metadata is invalid.");
       }
 
       const chunkBytes = yield* Effect.fromResult(Base64.decode(chunk.dataBase64)).pipe(
+        Effect.tapError(() => cleanupTransferDir()),
         Effect.mapError((cause) =>
           invalidPackage("writeBlobChunk", "Skill blob chunk data is not valid base64.", cause),
         ),
       );
       if (chunkBytes.byteLength === 0 || chunkBytes.byteLength > SKILL_BLOB_CHUNK_BYTES) {
+        yield* cleanupTransferDir();
         return yield* invalidPackage(
           "writeBlobChunk",
           "Skill blob chunk byte size exceeds the 512 KiB limit.",
@@ -610,6 +639,7 @@ const make = Effect.gen(function* () {
           const currentTotalStaged = yield* totalStagedChunkBytesUnlocked();
           const nextTotalStaged = currentTotalStaged - previousChunkSize + chunkBytes.byteLength;
           if (nextTotalStaged > SKILL_BLOB_MAX_BYTES) {
+            yield* fs.remove(dir, { recursive: true, force: true }).pipe(Effect.ignore);
             return yield* invalidPackage(
               "writeBlobChunk",
               "Skill blob chunk staging quota (25 MiB) exceeded.",

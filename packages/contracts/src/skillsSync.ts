@@ -308,11 +308,155 @@ export const SkillBlobChunk = Schema.Struct({
 );
 export type SkillBlobChunk = typeof SkillBlobChunk.Type;
 
-export interface SkillReleaseConflict {
-  readonly skillId: SkillId;
-  readonly winnerDigest: string;
-  readonly loserDigest: string;
-}
+export const SkillSyncedState = Schema.Struct({
+  environmentId: EnvironmentId,
+  definitions: Schema.Array(SkillDefinition),
+  installations: Schema.Array(SkillInstallation),
+  releases: Schema.Array(SkillRelease),
+});
+export type SkillSyncedState = typeof SkillSyncedState.Type;
+
+export const SkillSyncSummaryResult = Schema.Struct({
+  environmentId: EnvironmentId,
+  items: Schema.Array(SkillSyncSummaryItem),
+  skillSyncBridgeOptIn: Schema.Boolean,
+});
+export type SkillSyncSummaryResult = typeof SkillSyncSummaryResult.Type;
+
+export const SkillClientSyncApplyInput = Schema.Struct({
+  definitions: Schema.Array(SkillDefinition),
+  revocations: Schema.optionalKey(Schema.Array(SkillSyncRevocation)),
+  sourceEnvironmentId: Schema.optionalKey(EnvironmentId),
+});
+export type SkillClientSyncApplyInput = typeof SkillClientSyncApplyInput.Type;
+
+export const SkillReleaseConflictSchema = Schema.Struct({
+  skillId: SkillId,
+  winnerDigest: SkillDigest,
+  loserDigest: SkillDigest,
+});
+export type SkillReleaseConflict = typeof SkillReleaseConflictSchema.Type;
+
+export const SkillClientSyncApplyResult = Schema.Struct({
+  changed: SkillSyncPayload,
+  snapshot: SkillSyncPayload,
+  conflicts: Schema.Array(SkillReleaseConflictSchema),
+  revokedSkillIds: Schema.Array(SkillId),
+  clockSkewWarnings: NonNegativeInt,
+});
+export type SkillClientSyncApplyResult = typeof SkillClientSyncApplyResult.Type;
+
+export const SkillUpdatePolicyOrScopeInput = Schema.Struct({
+  skillId: SkillId,
+  policy: Schema.optionalKey(SkillUpdatePolicy),
+  propagation: Schema.optionalKey(SkillPropagationPolicy),
+  scope: Schema.optionalKey(SkillScope),
+  name: Schema.optionalKey(TrimmedNonEmptyString),
+  description: Schema.optionalKey(Schema.String),
+});
+export type SkillUpdatePolicyOrScopeInput = typeof SkillUpdatePolicyOrScopeInput.Type;
+
+export const SkillUpdatePolicyOrScopeResult = Schema.Struct({
+  definition: SkillDefinition,
+  installation: Schema.NullOr(SkillInstallation),
+});
+export type SkillUpdatePolicyOrScopeResult = typeof SkillUpdatePolicyOrScopeResult.Type;
+
+export const SkillConflictResolution = Schema.Union([
+  Schema.Struct({
+    mode: Schema.Literal("accept-remote"),
+    digest: Schema.optionalKey(SkillDigest),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("publish-local"),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("save-as-copy"),
+    newName: Schema.optionalKey(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    mode: Schema.Literal("rollback"),
+    digest: SkillDigest,
+  }),
+]);
+export type SkillConflictResolution = typeof SkillConflictResolution.Type;
+
+export const SkillResolveConflictInput = Schema.Struct({
+  skillId: SkillId,
+  resolution: SkillConflictResolution,
+});
+export type SkillResolveConflictInput = typeof SkillResolveConflictInput.Type;
+
+export const SkillResolveConflictResult = Schema.Struct({
+  definition: SkillDefinition,
+  installation: SkillInstallation,
+  copiedSkillId: Schema.optionalKey(SkillId),
+});
+export type SkillResolveConflictResult = typeof SkillResolveConflictResult.Type;
+
+export const SkillCliExportInput = Schema.Struct({
+  skillId: SkillId,
+  targetId: TrimmedNonEmptyString,
+  enabled: Schema.Boolean,
+  entryName: Schema.optionalKey(
+    TrimmedNonEmptyString.check(Schema.isPattern(SKILL_SAFE_SEGMENT_PATTERN)),
+  ),
+});
+export type SkillCliExportInput = typeof SkillCliExportInput.Type;
+
+export const SkillBlobReadChunkInput = Schema.Struct({
+  skillId: SkillId,
+  digest: SkillDigest,
+  chunkIndex: NonNegativeInt,
+});
+export type SkillBlobReadChunkInput = typeof SkillBlobReadChunkInput.Type;
+
+export const SkillBlobWriteChunkInput = Schema.Struct({
+  transferId: TrimmedNonEmptyString,
+  chunk: SkillBlobChunk,
+});
+export type SkillBlobWriteChunkInput = typeof SkillBlobWriteChunkInput.Type;
+
+export const SkillBlobWriteChunkResult = Schema.Struct({
+  completed: Schema.Boolean,
+  receivedChunks: NonNegativeInt,
+  totalChunks: PositiveInt,
+  installedDigest: Schema.optionalKey(Schema.NullOr(SkillDigest)),
+});
+export type SkillBlobWriteChunkResult = typeof SkillBlobWriteChunkResult.Type;
+
+export const SkillBlobAbortTransferInput = Schema.Struct({
+  transferId: TrimmedNonEmptyString,
+});
+export type SkillBlobAbortTransferInput = typeof SkillBlobAbortTransferInput.Type;
+
+const SKILL_PACKAGE_FILE_MAX_LINES = 2000;
+const SKILL_PACKAGE_FILE_MAX_BYTES = 256 * 1024;
+
+export const SkillReadPackageFileInput = Schema.Struct({
+  skillId: SkillId,
+  digest: Schema.optionalKey(SkillDigest),
+  file: Schema.optionalKey(TrimmedNonEmptyString),
+  startLine: Schema.optionalKey(PositiveInt),
+  maxLines: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: SKILL_PACKAGE_FILE_MAX_LINES })),
+  ),
+  maxBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: SKILL_PACKAGE_FILE_MAX_BYTES })),
+  ),
+});
+export type SkillReadPackageFileInput = typeof SkillReadPackageFileInput.Type;
+
+export const SkillReadPackageFileResult = Schema.Struct({
+  skillId: SkillId,
+  digest: SkillDigest,
+  file: TrimmedNonEmptyString,
+  directory: Schema.String,
+  text: Schema.String,
+  truncated: Schema.Boolean,
+  files: Schema.Array(TrimmedNonEmptyString),
+});
+export type SkillReadPackageFileResult = typeof SkillReadPackageFileResult.Type;
 
 export interface MergeSkillDefinitionsResult {
   readonly merged: ReadonlyArray<SkillDefinition>;

@@ -20,6 +20,7 @@ import {
   type AssetCreateUrlInput,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  SkillManagerError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -274,7 +275,9 @@ import * as ThreadPrediction from "./textGeneration/ThreadPrediction.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
+import * as SkillBlobTransfer from "./skills/SkillBlobTransfer.ts";
 import * as SkillManager from "./skills/SkillManager.ts";
+import * as SkillSyncService from "./skills/SkillSyncService.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
@@ -1385,8 +1388,29 @@ const TAGS_WS_RPC_TAGS = [
   WS_METHODS.tagsDelete,
   WS_METHODS.tagsSetRepositoryTags,
   WS_METHODS.tagsReorder,
+  WS_METHODS.tagsSyncApply,
 ] as const;
-const TagsWsRpcGroup = pickServerWsRpcGroup(TAGS_WS_RPC_TAGS);
+export const TagsWsRpcGroup = pickServerWsRpcGroup(TAGS_WS_RPC_TAGS);
+
+const SKILLS_WS_RPC_TAGS = [
+  WS_METHODS.skillsSubscribe,
+  WS_METHODS.skillsSyncSubscribe,
+  WS_METHODS.skillsSyncSummary,
+  WS_METHODS.skillsSyncApply,
+  WS_METHODS.skillsMutate,
+  WS_METHODS.skillsInspect,
+  WS_METHODS.skillsExport,
+  WS_METHODS.skillsPreviewCopy,
+  WS_METHODS.skillsCopy,
+  WS_METHODS.skillsUpdatePolicyOrScope,
+  WS_METHODS.skillsResolveConflict,
+  WS_METHODS.skillsSetCliExport,
+  WS_METHODS.skillsBlobReadChunk,
+  WS_METHODS.skillsBlobWriteChunk,
+  WS_METHODS.skillsBlobAbortTransfer,
+  WS_METHODS.skillsReadPackageFile,
+] as const;
+export const SkillsWsRpcGroup = pickServerWsRpcGroup(SKILLS_WS_RPC_TAGS);
 
 const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
@@ -1399,6 +1423,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ASSETS_CREATE_URL_WS_RPC_TAGS,
   ...SSH_ENVIRONMENTS_WS_RPC_TAGS,
   ...TAGS_WS_RPC_TAGS,
+  ...SKILLS_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
@@ -1410,7 +1435,8 @@ type ExtractedWsRpcTag =
   | (typeof TERMINAL_WS_RPC_TAGS)[number]
   | (typeof ASSETS_CREATE_URL_WS_RPC_TAGS)[number]
   | (typeof SSH_ENVIRONMENTS_WS_RPC_TAGS)[number]
-  | (typeof TAGS_WS_RPC_TAGS)[number];
+  | (typeof TAGS_WS_RPC_TAGS)[number]
+  | (typeof SKILLS_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
@@ -3603,7 +3629,7 @@ export const layerAssetsCreateUrlWsRpc = (currentSession: EnvironmentAuth.Authen
     }),
   );
 
-const layerTagsWsRpc = TagsWsRpcGroup.toLayer(
+export const layerTagsWsRpc = TagsWsRpcGroup.toLayer(
   Effect.gen(function* () {
     const tagService = yield* TagService.TagService;
     return {
@@ -3613,6 +3639,68 @@ const layerTagsWsRpc = TagsWsRpcGroup.toLayer(
       [WS_METHODS.tagsDelete]: (input) => tagService.delete(input),
       [WS_METHODS.tagsSetRepositoryTags]: (input) => tagService.setRepositoryTags(input),
       [WS_METHODS.tagsReorder]: (input) => tagService.reorder(input),
+      [WS_METHODS.tagsSyncApply]: (input) =>
+        tagService.applyRemoteSync(input.payload, input.sourceEnvironmentId),
+    };
+  }),
+);
+
+export const layerSkillsWsRpc = SkillsWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const skillManager = yield* SkillManager.SkillManager;
+    const skillSyncService = yield* SkillSyncService.SkillSyncService;
+    const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    return {
+      [WS_METHODS.skillsSubscribe]: () => skillManager.changes,
+      [WS_METHODS.skillsSyncSubscribe]: () => skillManager.syncedChanges,
+      [WS_METHODS.skillsSyncSummary]: () =>
+        Effect.all([
+          serverEnvironment.getEnvironmentId,
+          skillManager.syncSummary,
+          serverSettings.getSettings.pipe(
+            Effect.mapError(
+              (cause) =>
+                new SkillManagerError({
+                  operation: "skills.syncSummary",
+                  reason: "io",
+                  cause,
+                }),
+            ),
+          ),
+        ]).pipe(
+          Effect.map(([environmentId, items, settings]) => ({
+            environmentId,
+            items,
+            skillSyncBridgeOptIn: settings.skillSyncBridgeOptIn,
+          })),
+        ),
+      [WS_METHODS.skillsSyncApply]: (input) => skillSyncService.applyClientSync(input),
+      [WS_METHODS.skillsMutate]: (input) => skillManager.mutate(input),
+      [WS_METHODS.skillsInspect]: (input) => skillManager.inspect(input),
+      [WS_METHODS.skillsExport]: (input) => skillManager.exportSkill(input),
+      [WS_METHODS.skillsPreviewCopy]: (input) => skillManager.previewCopy(input),
+      [WS_METHODS.skillsCopy]: (input) => skillManager.copy(input),
+      [WS_METHODS.skillsUpdatePolicyOrScope]: (input) =>
+        skillManager.updateSkillPolicyOrScope(input),
+      [WS_METHODS.skillsResolveConflict]: (input) => skillManager.resolveConflict(input),
+      [WS_METHODS.skillsSetCliExport]: (input) => skillManager.setCliExport(input),
+      [WS_METHODS.skillsBlobReadChunk]: (input) => skillBlobTransfer.readBlobChunk(input),
+      [WS_METHODS.skillsBlobWriteChunk]: (input) =>
+        skillBlobTransfer.writeBlobChunk({ transferId: input.transferId, chunk: input.chunk }).pipe(
+          Effect.map((result) => ({
+            completed: result.completed,
+            receivedChunks: result.receivedChunks,
+            totalChunks: result.totalChunks,
+            ...(result.completed
+              ? { installedDigest: result.importResult.installation?.installedDigest ?? null }
+              : {}),
+          })),
+        ),
+      [WS_METHODS.skillsBlobAbortTransfer]: (input) =>
+        skillBlobTransfer.abortBlobTransfer(input.transferId),
+      [WS_METHODS.skillsReadPackageFile]: (input) => skillManager.readPackageFile(input),
     };
   }),
 );
@@ -3688,6 +3776,7 @@ const layerWsRpc = (
     layerAssetsCreateUrlWsRpc(currentSession),
     layerSshEnvironmentsWsRpc(currentSession),
     layerTagsWsRpc,
+    layerSkillsWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {
         const noiseHttp = makeNoiseHttpBridge(currentSession, router);
@@ -3798,7 +3887,6 @@ const layerWsRpc = (
         const npmRelease = yield* NpmRelease.NpmRelease;
         const config = yield* ServerConfig.ServerConfig;
         const storageCleanup = yield* StorageCleanup.StorageCleanup;
-        const skillManager = yield* SkillManager.SkillManager;
         const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
         const serverSettings = yield* ServerSettings.ServerSettingsService;
         const peerLinks = yield* PeerLinks.PeerLinks;
@@ -5404,12 +5492,6 @@ const layerWsRpc = (
           [WS_METHODS.workItemsCreateMcmPlan]: (input) => deliveryAutomation.createMcmPlan(input),
           [WS_METHODS.providerEndpointValidate]: (input) =>
             providerAuth.validateEndpoint(input, currentSessionId),
-          [WS_METHODS.skillsSubscribe]: () => skillManager.changes,
-          [WS_METHODS.skillsMutate]: (input) => skillManager.mutate(input),
-          [WS_METHODS.skillsInspect]: (input) => skillManager.inspect(input),
-          [WS_METHODS.skillsExport]: (input) => skillManager.exportSkill(input),
-          [WS_METHODS.skillsPreviewCopy]: (input) => skillManager.previewCopy(input),
-          [WS_METHODS.skillsCopy]: (input) => skillManager.copy(input),
           [WS_METHODS.serverNoiseHttp]: noiseHttp.dispatch,
           [WS_METHODS.serverNoiseHttpUpload]: noiseHttp.upload,
           [WS_METHODS.serverGetAgentActivity]: () =>
@@ -5667,6 +5749,8 @@ export const layer = Layer.unwrap(
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const tagService = yield* TagService.TagService;
+    const skillSyncService = yield* SkillSyncService.SkillSyncService;
+    const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
@@ -5696,6 +5780,8 @@ export const layer = Layer.unwrap(
       Layer.succeed(PullRequestReviewGuideService.PullRequestReviewGuideService, reviewGuides),
       Layer.succeed(PeerLinks.PeerLinks, peerLinks),
       Layer.succeed(TagService.TagService, tagService),
+      Layer.succeed(SkillSyncService.SkillSyncService, skillSyncService),
+      Layer.succeed(SkillBlobTransfer.SkillBlobTransfer, skillBlobTransfer),
       Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
       Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
       Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),

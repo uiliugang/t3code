@@ -678,13 +678,17 @@ const make = Effect.gen(function* () {
   ) =>
     writeLock.withPermit(
       Effect.gen(function* () {
-        const local = yield* store.snapshot;
+        const [local, descriptor] = yield* Effect.all([store.snapshot, environment.getDescriptor]);
+        const effectiveSourceEnvironmentId =
+          sourcePeerEnvironmentId === descriptor.environmentId
+            ? undefined
+            : sourcePeerEnvironmentId;
         const { merged, changed } = mergeTagRegistries(local, remote);
         if (!hasChanges(changed)) {
           return { changed, snapshot: local };
         }
         yield* store.applyBatch(changed);
-        yield* publish(merged, changed, sourcePeerEnvironmentId);
+        yield* publish(merged, changed, effectiveSourceEnvironmentId);
         return { changed, snapshot: merged };
       }),
     );

@@ -9,8 +9,10 @@ import {
   SKILL_BLOB_MAX_BYTES,
   SkillDigest,
   SkillId,
+  SkillManagerError,
+  type SkillClientSyncApplyInput,
+  type SkillClientSyncApplyResult,
   type SkillDefinition,
-  type SkillManagerError,
   type SkillPropagationPolicy,
   type SkillSyncPayload,
   type SkillSyncResult,
@@ -237,6 +239,9 @@ export class SkillSyncService extends Context.Service<
       payload: SkillSyncPayload,
       sourceEnvironmentId: EnvironmentId,
     ) => Effect.Effect<SkillSyncResult, EnvironmentHttpForbiddenError | SkillManagerError>;
+    readonly applyClientSync: (
+      input: SkillClientSyncApplyInput,
+    ) => Effect.Effect<SkillClientSyncApplyResult, SkillManagerError>;
     readonly serveBlobForPeer: (
       skillId: SkillId,
       digest: SkillDigest,
@@ -251,6 +256,7 @@ export class SkillSyncService extends Context.Service<
       preferredPeerIds?: ReadonlyArray<EnvironmentId>,
     ) => Effect.Effect<boolean>;
     readonly materializeMissingSkills: (preferredPeerId?: EnvironmentId) => Effect.Effect<void>;
+    readonly scheduleMaterialization: (preferredPeerId?: EnvironmentId) => Effect.Effect<void>;
     readonly drain: Effect.Effect<void>;
     readonly start: Effect.Effect<void, never, Scope.Scope>;
   }
@@ -645,6 +651,40 @@ const make = Effect.gen(function* () {
   const materializationWorker = yield* makeDrainableWorker(
     (preferredPeerId: EnvironmentId | undefined) => materializeMissingSkills(preferredPeerId),
   );
+
+  const scheduleMaterialization: SkillSyncService["Service"]["scheduleMaterialization"] = (
+    preferredPeerId,
+  ) => materializationWorker.enqueue(preferredPeerId);
+
+  const applyClientSync: SkillSyncService["Service"]["applyClientSync"] = Effect.fn(
+    "SkillSyncService.applyClientSync",
+  )(function* (input) {
+    const selfEnvId = yield* environment.getEnvironmentId;
+    if (input.sourceEnvironmentId !== undefined && input.sourceEnvironmentId === selfEnvId) {
+      return yield* new SkillManagerError({
+        operation: "skills.syncApply",
+        reason: "conflict",
+        diagnostics: "Source environment cannot match the target environment for skill sync.",
+      });
+    }
+    const applied = yield* skillManager.applyRemoteDefinitions({
+      definitions: input.definitions,
+      ...(input.revocations !== undefined ? { revocations: input.revocations } : {}),
+      ...(input.sourceEnvironmentId !== undefined
+        ? { sourcePeerEnvironmentId: input.sourceEnvironmentId }
+        : {}),
+    });
+    if (applied.changed.length > 0 || input.definitions.length > 0) {
+      yield* scheduleMaterialization(input.sourceEnvironmentId);
+    }
+    return {
+      changed: { definitions: applied.changed },
+      snapshot: { definitions: applied.merged },
+      conflicts: applied.conflicts,
+      revokedSkillIds: applied.revokedSkillIds,
+      clockSkewWarnings: applied.clockSkewWarnings,
+    } satisfies SkillClientSyncApplyResult;
+  });
 
   const handlePeerSync: SkillSyncService["Service"]["handlePeerSync"] = Effect.fn(
     "SkillSyncService.handlePeerSync",
@@ -1059,9 +1099,11 @@ const make = Effect.gen(function* () {
     syncWithPeer,
     gossip,
     handlePeerSync,
+    applyClientSync,
     serveBlobForPeer,
     fetchBlobFromPeers,
     materializeMissingSkills,
+    scheduleMaterialization,
     drain: materializationWorker.drain,
     start,
   });

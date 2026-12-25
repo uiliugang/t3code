@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  AuthProvidersManageScope,
   EnvironmentHttpApi,
   EnvironmentId,
   IsoDateTime,
@@ -12,6 +13,7 @@ import {
   SKILL_BLOB_MAX_BYTES,
   SkillId,
   TagId,
+  WS_METHODS,
   type ExecutionEnvironmentCapabilities,
   type SkillDefinition,
   type SkillInstallation,
@@ -24,8 +26,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Base64 from "effect/encoding/Base64";
+import * as Hex from "effect/encoding/Hex";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -41,11 +46,15 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as RpcTest from "effect/rpc/RpcTest";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as RpcInstrumentation from "../observability/RpcInstrumentation.ts";
 import * as PeerHttp from "../peer/http.ts";
 import { isPeerRoute, peerRequestHeaders } from "../peer/noiseTrust.ts";
 import * as PeerClientPairing from "../peer/PeerClientPairing.ts";
@@ -53,6 +62,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import { layerEnvironmentAuth } from "../peer/PeerLinks.testkit.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as Ws from "../ws.ts";
 import * as SkillBlobTransfer from "./SkillBlobTransfer.ts";
 import * as SkillHost from "./SkillHost.ts";
 import * as SkillManager from "./SkillManager.ts";
@@ -89,6 +99,7 @@ const makeSkillNode = (
   envId: EnvironmentId,
   options?: {
     readonly meituanIntegrationEnabled?: boolean;
+    readonly skillSyncBridgeOptIn?: boolean;
     readonly packagesWrapper?: (
       real: SkillPackages.SkillPackages["Service"],
     ) => SkillPackages.SkillPackages["Service"];
@@ -115,6 +126,7 @@ const makeSkillNode = (
       makeTestEnvLayer(envId),
       ServerSettings.ServerSettingsService.layerTest({
         meituanIntegrationEnabled: options?.meituanIntegrationEnabled ?? true,
+        skillSyncBridgeOptIn: options?.skillSyncBridgeOptIn ?? false,
       }),
       packagesLayer,
       SkillProjectionRegistry.layer,
@@ -2177,6 +2189,377 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           expect((yield* nodeB.syncStore.getInstallation(mtSkill.definition.id))?.status).toBe(
             "installed",
           );
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+  );
+
+  it.effect(
+    "exposes Client Bridge WS RPCs: syncSubscribe initial+live push, syncSummary, syncApply, local-only/deleted blobReadChunk denial, bounded blobWriteChunk + digest/quota cleanup, abortTransfer, and readPackageFile",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const envA = EnvironmentId.make("env-ws-a");
+          const envB = EnvironmentId.make("env-ws-b");
+          const nodeA = yield* makeSkillNode(envA, { skillSyncBridgeOptIn: true });
+          const nodeB = yield* makeSkillNode(envB, { skillSyncBridgeOptIn: false });
+
+          const dummyHttp = HttpClient.make(() => Effect.die("unexpected peer HTTP in WS test"));
+          const syncA = yield* buildSkillSync(nodeA, makePeerLinksStub([]), dummyHttp);
+          const syncB = yield* buildSkillSync(nodeB, makePeerLinksStub([]), dummyHttp);
+
+          const makeSkillsRpcClient = (
+            node: SkillNode,
+            syncService: SkillSyncService.SkillSyncService["Service"],
+          ) =>
+            RpcTest.makeClient(Ws.SkillsWsRpcGroup).pipe(
+              Effect.provide(
+                Ws.layerSkillsWsRpc.pipe(
+                  Layer.provide(
+                    Layer.mergeAll(
+                      Layer.succeedContext(node.context),
+                      Layer.succeed(SkillSyncService.SkillSyncService, syncService),
+                    ),
+                  ),
+                  Layer.merge(RpcAuthorization.layer([AuthProvidersManageScope])),
+                  Layer.merge(
+                    RpcInstrumentation.makeRpcInstrumentationLayer({
+                      userAgent: undefined,
+                      surface: undefined,
+                    }),
+                  ),
+                ),
+              ),
+            );
+
+          const clientA = yield* makeSkillsRpcClient(nodeA, syncA);
+          const clientB = yield* makeSkillsRpcClient(nodeB, syncB);
+
+          // Seed a local-only skill, a deleted shared skill, and a multi-chunk (> 512 KiB) shared skill on A.
+          const localOnly = yield* nodeA.seedSkill({
+            skillId: SkillId.make("ws-local-only"),
+            name: "ws-local-only",
+            body: "Secret local instructions",
+            propagation: { mode: "local-only", originEnvironmentId: envA },
+          });
+          const deletedSkill = yield* nodeA.seedSkill({
+            skillId: SkillId.make("ws-deleted"),
+            name: "ws-deleted",
+            propagation: { mode: "trusted-all" },
+          });
+          const deleteClock = yield* nodeA.syncStore.advanceClock(envA);
+          yield* nodeA.syncStore.upsertDefinitions([
+            {
+              ...deletedSkill.definition,
+              deleted: {
+                value: IsoDateTime.make("2026-12-25T11:00:00.000Z"),
+                clock: deleteClock,
+              },
+            },
+          ]);
+
+          const largePayload = new Uint8Array(640 * 1024);
+          let prng = 0xabcdef01;
+          for (let i = 0; i < largePayload.length; i += 1) {
+            prng = (Math.imul(prng, 1664525) + 1013904223) >>> 0;
+            largePayload[i] = prng >>> 24;
+          }
+          const shared = yield* nodeA.seedSkill({
+            skillId: SkillId.make("ws-shared-large"),
+            name: "ws-shared-large",
+            body: "Line1\nLine2\nLine3",
+            extraFiles: { "assets/blob.bin": largePayload, "references/guide.md": "Guide text" },
+            propagation: { mode: "trusted-all" },
+          });
+
+          // 1. skills.syncSummary returns environmentId, items, and skillSyncBridgeOptIn.
+          const summaryA = yield* clientA[WS_METHODS.skillsSyncSummary]({});
+          expect(summaryA.environmentId).toBe(envA);
+          expect(summaryA.skillSyncBridgeOptIn).toBe(true);
+          expect(summaryA.items.map((item) => item.skillId)).toContain(shared.definition.id);
+          const summaryB = yield* clientB[WS_METHODS.skillsSyncSummary]({});
+          expect(summaryB.environmentId).toBe(envB);
+          expect(summaryB.skillSyncBridgeOptIn).toBe(false);
+
+          // 2. skills.blobReadChunk rejects local-only, deleted, and unknown skills even with providers:manage.
+          const localOnlyReadErr = yield* Effect.flip(
+            clientA[WS_METHODS.skillsBlobReadChunk]({
+              skillId: localOnly.definition.id,
+              digest: localOnly.digest,
+              chunkIndex: 0,
+            }),
+          );
+          expect(localOnlyReadErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "conflict",
+          });
+
+          const deletedReadErr = yield* Effect.flip(
+            clientA[WS_METHODS.skillsBlobReadChunk]({
+              skillId: deletedSkill.definition.id,
+              digest: deletedSkill.digest,
+              chunkIndex: 0,
+            }),
+          );
+          expect(deletedReadErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "not-found",
+          });
+
+          const unknownReadErr = yield* Effect.flip(
+            clientA[WS_METHODS.skillsBlobReadChunk]({
+              skillId: SkillId.make("ws-missing-skill"),
+              digest: "digest-x",
+              chunkIndex: 0,
+            }),
+          );
+          expect(unknownReadErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "not-found",
+          });
+
+          // Local-only skills CAN still be previewed via skills.readPackageFile, while path traversal is blocked.
+          const localPreview = yield* clientA[WS_METHODS.skillsReadPackageFile]({
+            skillId: localOnly.definition.id,
+            file: "SKILL.md",
+          });
+          expect(localPreview.text).toContain("Secret local instructions");
+          const traversalErr = yield* Effect.flip(
+            clientA[WS_METHODS.skillsReadPackageFile]({
+              skillId: shared.definition.id,
+              file: "../escape.md",
+            }),
+          );
+          expect(traversalErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "invalid-package",
+          });
+
+          // 3. skills.syncSubscribe emits initial snapshot immediately and live updates on subsequent mutations.
+          const subFiber = yield* clientB[WS_METHODS.skillsSyncSubscribe]({}).pipe(
+            Stream.take(2),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+
+          // 4. skills.syncApply rejects self-loop sourceEnvironmentId, merges remote definitions, and pushes live update.
+          const selfLoopErr = yield* Effect.flip(
+            clientB[WS_METHODS.skillsSyncApply]({
+              definitions: [shared.definition],
+              sourceEnvironmentId: envB,
+            }),
+          );
+          expect(selfLoopErr).toMatchObject({ _tag: "SkillManagerError", reason: "conflict" });
+
+          const appliedOnB = yield* clientB[WS_METHODS.skillsSyncApply]({
+            definitions: [shared.definition],
+            sourceEnvironmentId: envA,
+          });
+          yield* syncB.drain;
+          expect(appliedOnB.changed.definitions.map((def) => def.id)).toEqual([
+            shared.definition.id,
+          ]);
+          expect(appliedOnB.snapshot.definitions.map((def) => def.id)).toEqual([
+            shared.definition.id,
+          ]);
+          expect(appliedOnB.conflicts).toEqual([]);
+          expect(appliedOnB.revokedSkillIds).toEqual([]);
+
+          const subFrames = Array.from(yield* Fiber.join(subFiber));
+          expect(subFrames).toHaveLength(2);
+          expect(subFrames[0]?.environmentId).toBe(envB);
+          expect(subFrames[0]?.definitions).toEqual([]);
+          expect(subFrames[1]?.definitions.map((def) => def.id)).toEqual([shared.definition.id]);
+
+          // 5. Multi-chunk 512 KiB blobReadChunk (A) -> blobWriteChunk (B) round-trip installs package on B.
+          const chunk0 = yield* clientA[WS_METHODS.skillsBlobReadChunk]({
+            skillId: shared.definition.id,
+            digest: shared.digest,
+            chunkIndex: 0,
+          });
+          expect(chunk0.totalChunks).toBeGreaterThanOrEqual(2);
+          expect(chunk0.totalBytes).toBeGreaterThan(SKILL_BLOB_CHUNK_BYTES);
+
+          const okTransferId = "ws-transfer-ok";
+          const write0 = yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
+            transferId: okTransferId,
+            chunk: chunk0,
+          });
+          expect(write0).toEqual({
+            completed: false,
+            receivedChunks: 1,
+            totalChunks: chunk0.totalChunks,
+          });
+          for (let index = 1; index < chunk0.totalChunks; index += 1) {
+            const chunk = yield* clientA[WS_METHODS.skillsBlobReadChunk]({
+              skillId: shared.definition.id,
+              digest: shared.digest,
+              chunkIndex: index,
+            });
+            const writeRes = yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
+              transferId: okTransferId,
+              chunk,
+            });
+            if (index === chunk0.totalChunks - 1) {
+              expect(writeRes).toEqual({
+                completed: true,
+                receivedChunks: chunk0.totalChunks,
+                totalChunks: chunk0.totalChunks,
+                installedDigest: shared.digest,
+              });
+            }
+          }
+          expect(
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", okTransferId)),
+          ).toBe(false);
+
+          // 6. Valid archive with wrong expected digest fails SkillPackages.inspect digest verification and cleans staging.
+          const digester = yield* Digest.Digest;
+          const badDigestTransferId = "ws-transfer-bad-digest";
+          const forgedDigest = "forged-digest-mismatch";
+          const forgedBodyBytes = new TextEncoder().encode(
+            "---\nname: ws-shared-large\ndescription: Forged\n---\nBody\n",
+          );
+          const forgedBodySha256 = Hex.encode(
+            yield* digester.digest(Digest.sha256, forgedBodyBytes).pipe(Effect.orDie),
+          );
+          const forgedHeader = JSON.stringify({
+            version: 1,
+            skillId: shared.definition.id,
+            digest: forgedDigest,
+            files: [
+              {
+                path: "SKILL.md",
+                mode: 0o644,
+                size: forgedBodyBytes.byteLength,
+                sha256: forgedBodySha256,
+              },
+            ],
+          });
+          const forgedHeaderBytes = new TextEncoder().encode(forgedHeader);
+          const forgedFramed = new Uint8Array(
+            9 + forgedHeaderBytes.byteLength + forgedBodyBytes.byteLength,
+          );
+          forgedFramed.set([0x54, 0x33, 0x53, 0x42, 1], 0);
+          new DataView(forgedFramed.buffer).setUint32(5, forgedHeaderBytes.byteLength, false);
+          forgedFramed.set(forgedHeaderBytes, 9);
+          forgedFramed.set(forgedBodyBytes, 9 + forgedHeaderBytes.byteLength);
+          const forgedGz = new Uint8Array(yield* Effect.promise(() => gzipAsync(forgedFramed)));
+          const badDigestErr = yield* Effect.flip(
+            clientB[WS_METHODS.skillsBlobWriteChunk]({
+              transferId: badDigestTransferId,
+              chunk: {
+                skillId: shared.definition.id,
+                digest: forgedDigest,
+                chunkIndex: 0,
+                totalChunks: 1,
+                totalBytes: forgedGz.byteLength,
+                dataBase64: Base64.encode(forgedGz),
+              },
+            }),
+          );
+          expect(badDigestErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "invalid-package",
+          });
+          expect(
+            yield* fs.exists(
+              path.join(nodeB.stateDir, "skills", "chunk-staging", badDigestTransferId),
+            ),
+          ).toBe(false);
+          expect(
+            yield* fs.exists(
+              path.join(nodeB.stateDir, "skills", "versions", shared.definition.id, forgedDigest),
+            ),
+          ).toBe(false);
+
+          // 7. Exceeding 25 MiB after chunk 0 was staged rejects and cleans up chunk-staging/<transferId>.
+          const oversizedTransferId = "ws-transfer-oversized";
+          yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
+            transferId: oversizedTransferId,
+            chunk: chunk0,
+          });
+          expect(
+            yield* fs.exists(
+              path.join(nodeB.stateDir, "skills", "chunk-staging", oversizedTransferId),
+            ),
+          ).toBe(true);
+          const oversizedErr = yield* Effect.flip(
+            nodeB.blobTransfer.writeBlobChunk({
+              transferId: oversizedTransferId,
+              chunk: {
+                ...chunk0,
+                chunkIndex: 1,
+                totalBytes: SKILL_BLOB_MAX_BYTES + 1,
+              },
+            }),
+          );
+          expect(oversizedErr.reason).toBe("invalid-package");
+          expect(
+            yield* fs.exists(
+              path.join(nodeB.stateDir, "skills", "chunk-staging", oversizedTransferId),
+            ),
+          ).toBe(false);
+
+          // 8. skills.blobAbortTransfer thoroughly removes an in-progress chunk staging directory.
+          const abortTransferId = "ws-transfer-abort";
+          yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
+            transferId: abortTransferId,
+            chunk: chunk0,
+          });
+          expect(
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", abortTransferId)),
+          ).toBe(true);
+          yield* clientB[WS_METHODS.skillsBlobAbortTransfer]({ transferId: abortTransferId });
+          expect(
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", abortTransferId)),
+          ).toBe(false);
+
+          // 9. skills.updatePolicyOrScope, skills.setCliExport, skills.resolveConflict, and revocation via syncApply.
+          const updated = yield* clientB[WS_METHODS.skillsUpdatePolicyOrScope]({
+            skillId: shared.definition.id,
+            policy: "notify",
+            description: "Updated over WS RPC",
+          });
+          expect(updated.definition.meta.value.policy).toBe("notify");
+          expect(updated.definition.meta.value.description).toBe("Updated over WS RPC");
+
+          const exported = yield* clientB[WS_METHODS.skillsSetCliExport]({
+            skillId: shared.definition.id,
+            targetId: "cli-target",
+            enabled: true,
+          });
+          expect(exported.cliExports.some((entry) => entry.status === "exported")).toBe(true);
+
+          const resolved = yield* clientB[WS_METHODS.skillsResolveConflict]({
+            skillId: shared.definition.id,
+            resolution: { mode: "accept-remote", digest: shared.digest },
+          });
+          expect(resolved.installation.installedDigest).toBe(shared.digest);
+
+          const revokeClock = yield* nodeA.syncStore.advanceClock(envA);
+          const revoked = yield* clientB[WS_METHODS.skillsSyncApply]({
+            definitions: [],
+            revocations: [
+              {
+                skillId: shared.definition.id,
+                clock: {
+                  ...revokeClock,
+                  physicalMs:
+                    Math.max(
+                      updated.definition.propagation.clock.physicalMs,
+                      revokeClock.physicalMs,
+                    ) + 1000,
+                },
+                revokedAt: IsoDateTime.make("2026-12-25T14:00:00.000Z"),
+              },
+            ],
+            sourceEnvironmentId: envA,
+          });
+          expect(revoked.revokedSkillIds).toEqual([shared.definition.id]);
+          expect(revoked.snapshot.definitions).toEqual([]);
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
   );

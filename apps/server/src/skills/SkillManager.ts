@@ -22,6 +22,7 @@ import {
   type SkillBlobManifest,
   type SkillBlobManifestFile,
   type SkillCliExport,
+  type SkillCliExportInput,
   type SkillDefinition,
   type SkillDesiredReleaseChangeKind,
   type SkillDigest,
@@ -35,11 +36,15 @@ import {
   type ManagedSkill,
   type SkillMutation,
   type SkillPropagationPolicy,
+  type SkillReadPackageFileInput,
+  type SkillReadPackageFileResult,
   type SkillReleaseConflict,
-  type SkillScope,
+  type SkillResolveConflictInput,
+  type SkillResolveConflictResult,
   type SkillSnapshot,
   type SkillSource,
   type SkillSourceKind,
+  type SkillSyncedState,
   type SkillSyncPayload,
   type SkillSyncRevocation,
   type SkillSyncSummaryItem,
@@ -50,7 +55,8 @@ import {
   type SkillCopyInput,
   type SkillCopyPreviewInput,
   type SkillCopyPreview,
-  type SkillUpdatePolicy,
+  type SkillUpdatePolicyOrScopeInput,
+  type SkillUpdatePolicyOrScopeResult,
 } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -89,13 +95,6 @@ const encodeRelease = Schema.encodeEffect(releaseCodec);
 const decodeRelease = Schema.decodeUnknownEffect(releaseCodec);
 const textEncoder = new TextEncoder();
 
-export interface SkillSyncedState {
-  readonly environmentId: EnvironmentId;
-  readonly definitions: ReadonlyArray<SkillDefinition>;
-  readonly installations: ReadonlyArray<SkillInstallation>;
-  readonly releases: ReadonlyArray<SkillRelease>;
-}
-
 export interface SkillSyncDeltaEvent {
   readonly changed: SkillSyncPayload;
   readonly previousPropagations?: ReadonlyMap<SkillId, SkillPropagationPolicy> | undefined;
@@ -129,39 +128,6 @@ export interface ApplyRemoteDefinitionsResult {
   readonly clockSkewWarnings: number;
 }
 
-export interface UpdateSkillPolicyOrScopeInput {
-  readonly skillId: SkillId;
-  readonly policy?: SkillUpdatePolicy | undefined;
-  readonly propagation?: SkillPropagationPolicy | undefined;
-  readonly scope?: SkillScope | undefined;
-  readonly name?: string | undefined;
-  readonly description?: string | undefined;
-}
-
-export type SkillConflictResolution =
-  | { readonly mode: "accept-remote"; readonly digest?: SkillDigest | undefined }
-  | { readonly mode: "publish-local" }
-  | { readonly mode: "save-as-copy"; readonly newName?: string | undefined }
-  | { readonly mode: "rollback"; readonly digest: SkillDigest };
-
-export interface ResolveSkillConflictInput {
-  readonly skillId: SkillId;
-  readonly resolution: SkillConflictResolution;
-}
-
-export interface ResolveSkillConflictResult {
-  readonly definition: SkillDefinition;
-  readonly installation: SkillInstallation;
-  readonly copiedSkillId?: SkillId | undefined;
-}
-
-export interface SkillCliExportInput {
-  readonly skillId: SkillId;
-  readonly targetId: string;
-  readonly enabled: boolean;
-  readonly entryName?: string | undefined;
-}
-
 export interface SkillVersionArchiveFile {
   readonly path: string;
   readonly contentsBase64: string;
@@ -192,25 +158,6 @@ export interface ImportVersionArchiveResult {
   readonly release: SkillRelease;
   readonly directory: string;
   readonly installation: SkillInstallation | null;
-}
-
-export interface ReadSkillPackageFileInput {
-  readonly skillId: SkillId;
-  readonly digest?: SkillDigest | undefined;
-  readonly file?: string | undefined;
-  readonly startLine?: number | undefined;
-  readonly maxLines?: number | undefined;
-  readonly maxBytes?: number | undefined;
-}
-
-export interface ReadSkillPackageFileResult {
-  readonly skillId: SkillId;
-  readonly digest: SkillDigest;
-  readonly file: string;
-  readonly directory: string;
-  readonly text: string;
-  readonly truncated: boolean;
-  readonly files: ReadonlyArray<string>;
 }
 // Edited file text can be large; job history and snapshots keep only what identifies the edit.
 const compactJobInput = (input: SkillAction): SkillAction => {
@@ -274,19 +221,20 @@ export class SkillManager extends Context.Service<
     ) => Effect.Effect<SkillCopyPreview, SkillManagerError>;
     readonly copy: (input: SkillCopyInput) => Effect.Effect<void, SkillManagerError>;
     readonly syncSummary: Effect.Effect<ReadonlyArray<SkillSyncSummaryItem>, SkillManagerError>;
+    readonly getSyncedDefinition: (
+      skillId: SkillId,
+    ) => Effect.Effect<SkillDefinition | null, SkillManagerError>;
     readonly listSyncedState: Effect.Effect<SkillSyncedState, SkillManagerError>;
+    readonly syncedChanges: Stream.Stream<SkillSyncedState, SkillManagerError>;
     readonly applyRemoteDefinitions: (
       input: ApplyRemoteDefinitionsInput,
     ) => Effect.Effect<ApplyRemoteDefinitionsResult, SkillManagerError>;
     readonly updateSkillPolicyOrScope: (
-      input: UpdateSkillPolicyOrScopeInput,
-    ) => Effect.Effect<
-      { readonly definition: SkillDefinition; readonly installation: SkillInstallation | null },
-      SkillManagerError
-    >;
+      input: SkillUpdatePolicyOrScopeInput,
+    ) => Effect.Effect<SkillUpdatePolicyOrScopeResult, SkillManagerError>;
     readonly resolveConflict: (
-      input: ResolveSkillConflictInput,
-    ) => Effect.Effect<ResolveSkillConflictResult, SkillManagerError>;
+      input: SkillResolveConflictInput,
+    ) => Effect.Effect<SkillResolveConflictResult, SkillManagerError>;
     readonly setCliExport: (
       input: SkillCliExportInput,
     ) => Effect.Effect<SkillInstallation, SkillManagerError>;
@@ -306,8 +254,8 @@ export class SkillManager extends Context.Service<
       readonly digest: SkillDigest;
     }) => Effect.Effect<TryMaterializeFromSourceResult, SkillManagerError>;
     readonly readPackageFile: (
-      input: ReadSkillPackageFileInput,
-    ) => Effect.Effect<ReadSkillPackageFileResult, SkillManagerError>;
+      input: SkillReadPackageFileInput,
+    ) => Effect.Effect<SkillReadPackageFileResult, SkillManagerError>;
     readonly syncChanges: Stream.Stream<SkillSyncDeltaEvent>;
     readonly tick: Effect.Effect<void>;
     readonly snapshot: Effect.Effect<SkillSnapshot, SkillManagerError>;
@@ -4176,6 +4124,12 @@ const make = Effect.gen(function* () {
     }));
   }).pipe(Effect.withSpan("SkillManager.syncSummary"));
 
+  const getSyncedDefinition = Effect.fn("SkillManager.getSyncedDefinition")(function* (
+    skillId: SkillId,
+  ) {
+    return yield* syncStore.getDefinition(skillId);
+  });
+
   const listSyncedState = Effect.gen(function* () {
     const { definitions, installations } = yield* syncLock.withPermits(1)(
       Effect.gen(function* () {
@@ -4663,7 +4617,7 @@ const make = Effect.gen(function* () {
   );
 
   const updateSkillPolicyOrScope = Effect.fn("SkillManager.updateSkillPolicyOrScope")(
-    function* (input: UpdateSkillPolicyOrScopeInput) {
+    function* (input: SkillUpdatePolicyOrScopeInput) {
       const outcome = yield* syncLock.withPermits(1)(
         Effect.gen(function* () {
           const existing = yield* syncStore.getDefinition(input.skillId);
@@ -4840,7 +4794,7 @@ const make = Effect.gen(function* () {
   });
 
   const resolveConflict = Effect.fn("SkillManager.resolveConflict")(
-    function* (input: ResolveSkillConflictInput) {
+    function* (input: SkillResolveConflictInput) {
       if (!SAFE_SKILL_SEGMENT.test(input.skillId)) {
         return yield* new SkillManagerError({
           operation: "resolveConflict",
@@ -4915,7 +4869,7 @@ const make = Effect.gen(function* () {
                 result: {
                   definition: existingDef,
                   installation: nextInst,
-                } satisfies ResolveSkillConflictResult,
+                } satisfies SkillResolveConflictResult,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5012,7 +4966,7 @@ const make = Effect.gen(function* () {
                 result: {
                   definition: nextDef,
                   installation: nextInst,
-                } satisfies ResolveSkillConflictResult,
+                } satisfies SkillResolveConflictResult,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5150,7 +5104,7 @@ const make = Effect.gen(function* () {
                   definition: existingDef,
                   installation: nextOriginalInst,
                   copiedSkillId,
-                } satisfies ResolveSkillConflictResult,
+                } satisfies SkillResolveConflictResult,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5225,7 +5179,7 @@ const make = Effect.gen(function* () {
                 result: {
                   definition: nextDef,
                   installation: nextInst,
-                } satisfies ResolveSkillConflictResult,
+                } satisfies SkillResolveConflictResult,
                 shouldRefreshDiscovery: touchedDirs.size > 0,
               };
             }
@@ -5922,7 +5876,7 @@ const make = Effect.gen(function* () {
   );
 
   const readPackageFile = Effect.fn("SkillManager.readPackageFile")(
-    function* (input: ReadSkillPackageFileInput) {
+    function* (input: SkillReadPackageFileInput) {
       if (
         !SAFE_SKILL_SEGMENT.test(input.skillId) ||
         (input.digest !== undefined && !SAFE_SKILL_SEGMENT.test(input.digest))
@@ -5987,7 +5941,7 @@ const make = Effect.gen(function* () {
         text: capped.text,
         truncated: rawRead.truncated || capped.truncated,
         files: inspected.files.map((entry) => entry.path),
-      } satisfies ReadSkillPackageFileResult;
+      } satisfies SkillReadPackageFileResult;
     },
     Effect.mapError((cause) =>
       isSkillManagerError(cause)
@@ -5998,7 +5952,9 @@ const make = Effect.gen(function* () {
 
   return SkillManager.of({
     syncSummary,
+    getSyncedDefinition,
     listSyncedState,
+    syncedChanges: SubscriptionRef.changes(revision).pipe(Stream.mapEffect(() => listSyncedState)),
     applyRemoteDefinitions,
     updateSkillPolicyOrScope,
     resolveConflict,
