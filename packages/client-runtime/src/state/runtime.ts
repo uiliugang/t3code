@@ -33,6 +33,7 @@ import {
   type EnvironmentSubscriptionRpcTag,
   type EnvironmentUnaryRpcTag,
   EnvironmentRpcUnavailableError,
+  currentSession,
   isLostTransportCause,
   request,
   requestGuarded,
@@ -1251,7 +1252,13 @@ export function createEnvironmentRpcCommand<
       let started: Started | undefined;
       // Routing requires consent on the origin as well as the actual destination.
       // The transport check below deliberately checks the destination again.
-      return permissions.authorize(registry, environmentId, input).pipe(
+      return (
+        permissions.requiredScopes(input).length === 0
+          ? Effect.void
+          : currentSession().pipe(
+              Effect.andThen(() => permissions.authorize(registry, environmentId, input)),
+            )
+      ).pipe(
         Effect.andThen(() => {
           started = options.onStart?.(target, registry);
           return (
