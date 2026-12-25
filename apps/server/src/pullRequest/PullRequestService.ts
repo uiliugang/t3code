@@ -223,7 +223,10 @@ export class PullRequestService extends Context.Service<
   PullRequestService,
   {
     readonly list: (
-      input: PullRequestListInput,
+      input: PullRequestListInput & {
+        /** Rows may lack mergeability, labels and review requests. Not for use with `filters`. */
+        readonly brief?: boolean;
+      },
       workspaceRoot?: string,
     ) => Effect.Effect<PullRequestListResult, PullRequestError>;
     readonly listStats: (
@@ -2549,7 +2552,9 @@ const make = Effect.gen(function* () {
   );
 
   const listUncached = Effect.fn("PullRequestService.listUncached")(function* (
-    input: PullRequestListInput,
+    input: PullRequestListInput & {
+      readonly brief?: boolean;
+    },
     workspaceRoot?: string,
   ) {
     let expiresAt = Infinity;
@@ -2716,6 +2721,7 @@ const make = Effect.gen(function* () {
           limit,
           query: input.query,
           filters: input.filters,
+          brief: input.brief,
           ...(cursor === undefined
             ? {}
             : {
@@ -2842,6 +2848,7 @@ const make = Effect.gen(function* () {
         limit,
         query: input.query,
         filters: input.filters,
+        brief: input.brief,
         ...(cursor === undefined
           ? {}
           : {
@@ -4851,6 +4858,7 @@ const make = Effect.gen(function* () {
         host,
         limit,
         query,
+        brief,
         cursorEntries,
         workspaceRoot,
       ] = JSON.parse(key) as [
@@ -4863,6 +4871,7 @@ const make = Effect.gen(function* () {
         string | null,
         number | null,
         string | null,
+        boolean,
         ReadonlyArray<[string, string]> | null,
         string | null,
       ];
@@ -4876,8 +4885,9 @@ const make = Effect.gen(function* () {
           ...(host === null ? {} : { host }),
           ...(limit === null ? {} : { limit }),
           ...(query === null ? {} : { query }),
+          brief,
           ...(cursorEntries === null ? {} : { cursors: Object.fromEntries(cursorEntries) }),
-        } as PullRequestListInput,
+        } as Parameters<typeof listUncached>[0],
         workspaceRoot ?? undefined,
       );
     },
@@ -4923,6 +4933,7 @@ const make = Effect.gen(function* () {
         input.host ?? null,
         input.limit ?? null,
         input.query?.normalize("NFC") ?? null,
+        input.brief === true,
         input.cursors === undefined
           ? null
           : Object.entries(input.cursors).toSorted(([left], [right]) => left.localeCompare(right)),
