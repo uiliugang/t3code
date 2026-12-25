@@ -263,4 +263,74 @@ describe("preview stream downloads", () => {
       url: "http://preview.test/api/preview-stream/download?threadId=thread&tabId=tab&id=d1&wsTicket=ticket",
     });
   });
+
+  it("refreshes access instead of opening or reconnecting a socket with an expired ticket", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime("2026-12-25T15:00:00.000Z");
+      const onUnauthorizedInitial = vi.fn();
+      let openedCount = 0;
+      class CountingSocket extends FakeSocket {
+        constructor(url: string) {
+          super(url);
+          openedCount += 1;
+        }
+      }
+      vi.stubGlobal("WebSocket", CountingSocket);
+
+      const expiredClient = createPreviewStreamClient(
+        {
+          ...target,
+          access: {
+            ...target.access,
+            query: { wsTicket: "stale-ticket" },
+            credentials: false,
+            expiresAt: Date.parse("2026-12-25T15:00:20.000Z"),
+          },
+        },
+        {
+          onFrame: vi.fn(),
+          onControl: vi.fn(),
+          onViewport: vi.fn(),
+          onConnectedChange: vi.fn(),
+          onUnauthorized: onUnauthorizedInitial,
+        },
+      );
+      expect(openedCount).toBe(0);
+      expect(onUnauthorizedInitial).toHaveBeenCalledTimes(1);
+      expiredClient.stop();
+
+      const onUnauthorizedReconnect = vi.fn();
+      const liveClient = createPreviewStreamClient(
+        {
+          ...target,
+          access: {
+            ...target.access,
+            query: { wsTicket: "fresh-ticket" },
+            credentials: false,
+            expiresAt: Date.parse("2026-12-25T15:05:00.000Z"),
+          },
+        },
+        {
+          onFrame: vi.fn(),
+          onControl: vi.fn(),
+          onViewport: vi.fn(),
+          onConnectedChange: vi.fn(),
+          onUnauthorized: onUnauthorizedReconnect,
+        },
+      );
+      expect(openedCount).toBe(1);
+      const socket = FakeSocket.current;
+      socket.dispatchEvent(new Event("open"));
+
+      vi.advanceTimersByTime(5 * 60_000 + 1_000);
+      socket.dispatchEvent(Object.assign(new Event("close"), { code: 1006 }));
+      vi.advanceTimersByTime(10_000);
+      expect(openedCount).toBe(1);
+      expect(onUnauthorizedReconnect).toHaveBeenCalledTimes(1);
+      liveClient.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

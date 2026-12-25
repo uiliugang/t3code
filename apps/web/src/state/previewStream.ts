@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { PREVIEW_STREAM_BASE_PATH } from "@t3tools/client-runtime/preview/server-browser-stream";
 import {
   type DeviceHubAccess,
+  isDeviceHubAccessExpired,
   resolveDeviceHubAccess,
 } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -62,7 +63,18 @@ export function readPreviewStreamAccess(
   refresh: boolean,
 ): Promise<DeviceHubAccess | null> {
   const atom = previewStreamAccessAtom(environmentId);
-  if (refresh) appAtomRegistry.refresh(atom);
+  if (refresh) {
+    appAtomRegistry.refresh(atom);
+  } else {
+    const current = appAtomRegistry.get(atom);
+    if (
+      AsyncResult.isSuccess(current) &&
+      !current.waiting &&
+      isDeviceHubAccessExpired(current.value)
+    ) {
+      appAtomRegistry.refresh(atom);
+    }
+  }
   return Effect.runPromise(
     AtomRegistry.getResult(appAtomRegistry, atom, { suspendOnWaiting: true }).pipe(
       Effect.timeout("10 seconds"),

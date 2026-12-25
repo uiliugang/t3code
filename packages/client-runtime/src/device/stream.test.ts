@@ -44,7 +44,7 @@ describe("native device stream transport", () => {
     vi.unstubAllGlobals();
   });
 
-  function setup(platform: "ios" | "android") {
+  function setup(platform: "ios" | "android", expiresAt?: number) {
     vi.useFakeTimers();
     vi.stubGlobal("VideoDecoder", vi.fn());
     vi.stubGlobal("EncodedVideoChunk", vi.fn());
@@ -89,6 +89,7 @@ describe("native device stream transport", () => {
           wsBase: "wss://environment.test/api/device-hub",
           credentials: false,
           query: { wsTicket: "stream-ticket", hostId: "ssh-host" },
+          ...(expiresAt === undefined ? {} : { expiresAt }),
         },
       },
       { getContext: () => null } as unknown as HTMLCanvasElement,
@@ -130,6 +131,25 @@ describe("native device stream transport", () => {
     expect(vi.getTimerCount()).toBe(0);
     client.stop();
   });
+
+  it.each(["ios", "android"] as const)(
+    "renews an expired %s ticket before reconnecting an opened socket",
+    async (platform) => {
+      vi.setSystemTime("2026-12-25T15:00:00.000Z");
+      const { client, opened, events } = setup(platform, Date.parse("2026-12-25T15:05:00.000Z"));
+      client.start();
+      try {
+        const socket = await opened;
+        socket.onopen?.();
+        vi.setSystemTime("2026-12-25T15:05:01.000Z");
+        socket.onclose?.({ code: 1006, reason: "" });
+        expect(events.onUnauthorized).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        client.stop();
+      }
+    },
+  );
 
   it.each(["ios", "android"] as const)(
     "does not renew credentials or reconnect a stopped %s stream",
