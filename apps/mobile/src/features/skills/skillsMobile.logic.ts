@@ -545,23 +545,52 @@ export function resolveLocalOnlyOriginOptions(
   );
 }
 
+export function canSelectLocalOnlyOriginEnvironment(input: {
+  readonly item: MobileSkillItem;
+  readonly environmentId: EnvironmentId;
+  readonly connectedEnvironments: ReadonlyArray<MobileSkillEnvironmentSummary>;
+  readonly writablePolicyEnvIds: ReadonlySet<EnvironmentId>;
+}): boolean {
+  const { item, environmentId, connectedEnvironments, writablePolicyEnvIds } = input;
+  const isOnline = connectedEnvironments.some(
+    (env) => env.environmentId === environmentId && env.connected,
+  );
+  return (
+    isOnline &&
+    writablePolicyEnvIds.has(environmentId) &&
+    (item.definitionEnvironmentIds.has(environmentId) || item.installations.has(environmentId))
+  );
+}
+
 export function resolvePolicyUpdateEnvironmentId(input: {
   readonly item: MobileSkillItem;
   readonly propagationMode: SkillPropagationPolicy["mode"];
   readonly localOnlyOriginEnvId: EnvironmentId | null;
   readonly primaryActionEnvId: EnvironmentId | null;
+  readonly connectedEnvironments: ReadonlyArray<MobileSkillEnvironmentSummary>;
   readonly writablePolicyEnvIds: ReadonlySet<EnvironmentId>;
 }): EnvironmentId | null {
-  const { item, propagationMode, localOnlyOriginEnvId, primaryActionEnvId, writablePolicyEnvIds } =
-    input;
-  if (
-    propagationMode === "local-only" &&
-    localOnlyOriginEnvId !== null &&
-    writablePolicyEnvIds.has(localOnlyOriginEnvId) &&
-    (item.definitionEnvironmentIds.has(localOnlyOriginEnvId) ||
-      item.installations.has(localOnlyOriginEnvId))
-  ) {
-    return localOnlyOriginEnvId;
+  const {
+    item,
+    propagationMode,
+    localOnlyOriginEnvId,
+    primaryActionEnvId,
+    connectedEnvironments,
+    writablePolicyEnvIds,
+  } = input;
+  if (propagationMode === "local-only") {
+    if (
+      localOnlyOriginEnvId !== null &&
+      canSelectLocalOnlyOriginEnvironment({
+        item,
+        environmentId: localOnlyOriginEnvId,
+        connectedEnvironments,
+        writablePolicyEnvIds,
+      })
+    ) {
+      return localOnlyOriginEnvId;
+    }
+    return null;
   }
   return primaryActionEnvId;
 }

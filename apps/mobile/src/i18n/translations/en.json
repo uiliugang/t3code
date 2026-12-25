@@ -438,6 +438,7 @@
   "b379988bb2cf82b0": [["environment"], " (offline)"],
   "4d799f87d4922523": "Select at least one environment for selected-environments propagation.",
   "76dfac72f4af34fc": "Origin environment",
+  "aa3937629d86b71b": "Select an online environment with write access that already has this skill.",
   "c7ec24a2861ad919": "This skill will only remain on the selected environment; copies on other environments will be revoked.",
   "81851c967394f4c3": ["Origin environment: ", ["environment"]],
   "f8b3f2e302dc515d": "Environment scope",

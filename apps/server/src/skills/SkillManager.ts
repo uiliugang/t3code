@@ -535,8 +535,8 @@ const make = Effect.gen(function* () {
         ? { ...entry, exportedDigest: null, status: "disabled" as const }
         : entry,
     );
-    if (!allowExports) return result;
     for (const binding of skill.bindings) {
+      if (!allowExports && binding.status !== "linked") continue;
       const entryName = binding.entryName ?? skill.name;
       const matchIndex = result.findIndex(
         (entry) => entry.targetId === binding.id || entry.directory === binding.directory,
@@ -5034,6 +5034,17 @@ const make = Effect.gen(function* () {
             return yield* new SkillManagerError({
               operation: "updateSkillPolicyOrScope",
               reason: "not-found",
+            });
+          }
+          if (
+            input.propagation?.mode === "local-only" &&
+            input.propagation.originEnvironmentId !== environmentId
+          ) {
+            return yield* new SkillManagerError({
+              operation: "updateSkillPolicyOrScope",
+              reason: "conflict",
+              diagnostics:
+                "Local-only propagation must be written on the skill's origin environment.",
             });
           }
           const clock = yield* syncStore.advanceClock(environmentId);

@@ -50,6 +50,7 @@ import {
 } from "../../state/skills";
 import {
   buildDefaultCopySkillName,
+  canSelectLocalOnlyOriginEnvironment,
   getCliExportBlockReason,
   hasEmptySelectedPropagation,
   mergeEnvironmentChipOptions,
@@ -152,10 +153,20 @@ function SkillScopeSection(props: {
   const initialPropagation = item.definition.propagation.value;
   const initialScope = item.definition.scope.value;
   const initialPolicy = item.definition.meta.value.policy;
+  const isEligibleLocalOnlyOrigin = (envId: EnvironmentId): boolean =>
+    canSelectLocalOnlyOriginEnvironment({
+      item,
+      environmentId: envId,
+      connectedEnvironments,
+      writablePolicyEnvIds: props.writablePolicyEnvIds,
+    });
   const defaultLocalOnlyOriginEnvId =
     initialPropagation.mode === "local-only"
       ? initialPropagation.originEnvironmentId
-      : (item.originEnvironmentId ?? props.primaryActionEnvId);
+      : props.primaryActionEnvId !== null && isEligibleLocalOnlyOrigin(props.primaryActionEnvId)
+        ? props.primaryActionEnvId
+        : (connectedEnvironments.find((env) => isEligibleLocalOnlyOrigin(env.environmentId))
+            ?.environmentId ?? null);
 
   const [propagationMode, setPropagationMode] = useState<SkillPropagationPolicy["mode"]>(
     initialPropagation.mode,
@@ -232,6 +243,15 @@ function SkillScopeSection(props: {
         : null;
 
   const emptySelectedPropagation = hasEmptySelectedPropagation(propagationMode, propagationEnvIds);
+  const saveEnvironmentId = resolvePolicyUpdateEnvironmentId({
+    item,
+    propagationMode,
+    localOnlyOriginEnvId: effectiveLocalOnlyOriginEnvId,
+    primaryActionEnvId: props.primaryActionEnvId,
+    connectedEnvironments,
+    writablePolicyEnvIds: props.writablePolicyEnvIds,
+  });
+  const hasInvalidLocalOnlyOrigin = propagationMode === "local-only" && saveEnvironmentId === null;
 
   const isDirty =
     !propagationDraftEquals(
@@ -264,19 +284,18 @@ function SkillScopeSection(props: {
 
   const handleSave = async () => {
     if (
-      props.primaryActionEnvId === null ||
+      saveEnvironmentId === null ||
       !props.canUpdatePolicy ||
       saving ||
       emptySelectedPropagation
     ) {
       return;
     }
-    const resolvedLocalOnlyOrigin = effectiveLocalOnlyOriginEnvId ?? props.primaryActionEnvId;
     const nextPropagation: SkillPropagationPolicy =
       propagationMode === "local-only"
         ? {
             mode: "local-only",
-            originEnvironmentId: resolvedLocalOnlyOrigin,
+            originEnvironmentId: saveEnvironmentId,
           }
         : propagationMode === "selected-environments"
           ? {
@@ -292,16 +311,6 @@ function SkillScopeSection(props: {
           ? { mode: "all" }
           : { mode: "selected", ids: [...normalizedTagScopeIds] },
     };
-    const saveEnvironmentId = resolvePolicyUpdateEnvironmentId({
-      item,
-      propagationMode,
-      localOnlyOriginEnvId: resolvedLocalOnlyOrigin,
-      primaryActionEnvId: props.primaryActionEnvId,
-      writablePolicyEnvIds: props.writablePolicyEnvIds,
-    });
-    if (saveEnvironmentId === null) {
-      return;
-    }
 
     setSaving(true);
     onFeedbackChange(null);
@@ -402,12 +411,13 @@ function SkillScopeSection(props: {
               <View className="flex-row flex-wrap gap-2">
                 {localOnlyEnvOptions.map((env) => {
                   const selected = effectiveLocalOnlyOriginEnvId === env.environmentId;
+                  const selectable = isEligibleLocalOnlyOrigin(env.environmentId);
                   return (
                     <Chip
                       key={env.environmentId}
                       label={env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
                       selected={selected}
-                      disabled={disabled}
+                      disabled={disabled || !selectable}
                       onPress={() => {
                         onFeedbackChange(null);
                         setLocalOnlyOriginEnvId(env.environmentId);
@@ -416,9 +426,17 @@ function SkillScopeSection(props: {
                   );
                 })}
               </View>
-              <Text className="text-xs text-foreground-muted">
-                {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
-              </Text>
+              {hasInvalidLocalOnlyOrigin ? (
+                <Notice
+                  tone="warning"
+                  icon="exclamationmark.triangle"
+                  message={gt`Select an online environment with write access that already has this skill.`}
+                />
+              ) : (
+                <Text className="text-xs text-foreground-muted">
+                  {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+                </Text>
+              )}
             </View>
           ) : (
             <View className="gap-1 pt-1">
@@ -427,7 +445,13 @@ function SkillScopeSection(props: {
                   {gt`Origin environment: ${{ environment: originEnvName }}`}
                 </Text>
               ) : null}
-              {item.kind === "shared" ? (
+              {hasInvalidLocalOnlyOrigin ? (
+                <Notice
+                  tone="warning"
+                  icon="exclamationmark.triangle"
+                  message={gt`Select an online environment with write access that already has this skill.`}
+                />
+              ) : item.kind === "shared" ? (
                 <Text className="text-xs text-foreground-muted">
                   {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
                 </Text>
@@ -570,7 +594,7 @@ function SkillScopeSection(props: {
             !props.canUpdatePolicy ||
             !isDirty ||
             saving ||
-            props.primaryActionEnvId === null ||
+            saveEnvironmentId === null ||
             emptySelectedPropagation
           }
           onPress={() => void handleSave()}

@@ -4819,4 +4819,44 @@ if (selected === "*" || !selected) {
         expect((yield* manager.listSyncedState).installations).toEqual([]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
+
+  it.effect(
+    "rejects writing a foreign-origin local-only propagation policy on another host (m4)",
+    () =>
+      Effect.gen(function* () {
+        const { source, manager } = yield* harness;
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+        const legacy = (yield* manager.snapshot).skills[0]!;
+        const skillId = SkillSyncStore.legacySkillIdToSkillId(legacy.id);
+        yield* manager.updateSkillPolicyOrScope({
+          skillId,
+          propagation: { mode: "trusted-all" },
+        });
+
+        const rejected = yield* manager
+          .updateSkillPolicyOrScope({
+            skillId,
+            propagation: {
+              mode: "local-only",
+              originEnvironmentId: EnvironmentId.make("env-foreign-offline"),
+            },
+          })
+          .pipe(Effect.result);
+        expect(rejected._tag).toBe("Failure");
+        if (rejected._tag === "Failure") {
+          expect(rejected.failure.reason).toBe("conflict");
+        }
+
+        // Original shared propagation remains intact and was never overwritten.
+        const synced = yield* manager.listSyncedState;
+        expect(synced.definitions[0]?.propagation.value).toEqual({ mode: "trusted-all" });
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 });

@@ -17,6 +17,14 @@ vi.mock("../../state/use-composer-drafts", () => ({
 }));
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "context-id" }));
 vi.mock("../../state/projects", () => ({ projectEnvironment: { readFile: vi.fn() } }));
+vi.mock("../../state/skills", () => ({
+  skillAtoms: {
+    readPackageFile: {
+      label: "read-package-file",
+      run: vi.fn(),
+    },
+  },
+}));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     providersValueAtom: vi.fn(),

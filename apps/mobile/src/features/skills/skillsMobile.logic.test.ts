@@ -879,29 +879,32 @@ describe("skillsMobile.logic", () => {
         propagationMode: "local-only",
         localOnlyOriginEnvId: ENV_LINUX,
         primaryActionEnvId: ENV_MAC,
+        connectedEnvironments: connected,
         writablePolicyEnvIds: new Set([ENV_MAC, ENV_LINUX]),
       }),
     ).toBe(ENV_LINUX);
 
-    // Offline or read-only origin falls back to primaryActionEnvId.
+    // Offline, read-only, or non-holding origin never falls back to another host.
     expect(
       resolvePolicyUpdateEnvironmentId({
         item,
         propagationMode: "local-only",
         localOnlyOriginEnvId: ENV_OFFLINE,
         primaryActionEnvId: ENV_MAC,
-        writablePolicyEnvIds: new Set([ENV_MAC, ENV_LINUX]),
+        connectedEnvironments: connected,
+        writablePolicyEnvIds: new Set([ENV_MAC, ENV_LINUX, ENV_OFFLINE]),
       }),
-    ).toBe(ENV_MAC);
+    ).toBeNull();
     expect(
       resolvePolicyUpdateEnvironmentId({
         item,
         propagationMode: "local-only",
         localOnlyOriginEnvId: ENV_LINUX,
         primaryActionEnvId: ENV_MAC,
+        connectedEnvironments: connected,
         writablePolicyEnvIds: new Set([ENV_MAC]),
       }),
-    ).toBe(ENV_MAC);
+    ).toBeNull();
 
     // Non-local-only modes always keep primaryActionEnvId.
     expect(
@@ -910,6 +913,7 @@ describe("skillsMobile.logic", () => {
         propagationMode: "trusted-all",
         localOnlyOriginEnvId: ENV_LINUX,
         primaryActionEnvId: ENV_MAC,
+        connectedEnvironments: connected,
         writablePolicyEnvIds: new Set([ENV_MAC, ENV_LINUX]),
       }),
     ).toBe(ENV_MAC);

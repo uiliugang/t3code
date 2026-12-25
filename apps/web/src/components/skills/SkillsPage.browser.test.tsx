@@ -1010,7 +1010,8 @@ it("m3 & m4: preserves pending unknown tag chips on save, displays read-only ori
     }),
   );
 
-  // m4: selecting an offline origin environment on a shared skill still submits via online writable primaryActionEnvId.
+  // m4: offline origin environments cannot be selected for local-only so a shared skill is never
+  // written with a foreign originEnvironmentId on another host.
   await userEvent.keyboard("{Escape}");
   await userEvent.click(
     screen.container.querySelector<HTMLElement>('[data-skill-row="shared:sk-healthy"]')!,
@@ -1018,17 +1019,7 @@ it("m3 & m4: preserves pending unknown tag chips on save, displays read-only ori
   await userEvent.click(page.getByRole("button", { name: "Local only" }));
   const offlineOriginRadio = page.getByRole("radio", { name: "Offline Server (offline)" });
   await expect.element(offlineOriginRadio).toBeVisible();
-  await userEvent.click(offlineOriginRadio);
-  await userEvent.click(page.getByRole("button", { name: "Save scope" }));
-  expect(actions.updatePolicyOrScope).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      environmentId: ENV_MAC,
-      input: expect.objectContaining({
-        skillId: healthyDef.id,
-        propagation: { mode: "local-only", originEnvironmentId: ENV_OFFLINE },
-      }),
-    }),
-  );
+  await expect.element(offlineOriginRadio).toBeDisabled();
 
   // m4: existing local-only skill displays its read-only origin environment instead of radio chips.
   await userEvent.keyboard("{Escape}");

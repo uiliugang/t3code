@@ -175,10 +175,20 @@ function SkillScopePropagationSection({
   const initialPropagation = item.definition.propagation.value;
   const initialScope = item.definition.scope.value;
   const initialPolicy = item.definition.meta.value.policy;
+  const connectedEnvIdSet = new Set(
+    connectedEnvironments.filter((env) => env.connected).map((env) => env.environmentId),
+  );
+  const isEligibleLocalOnlyOrigin = (envId: EnvironmentId): boolean =>
+    connectedEnvIdSet.has(envId) &&
+    writablePolicyEnvIds.has(envId) &&
+    (item.definitionEnvironmentIds.has(envId) || item.installations.has(envId));
   const defaultLocalOnlyOriginEnvId =
     initialPropagation.mode === "local-only"
       ? initialPropagation.originEnvironmentId
-      : (item.originEnvironmentId ?? primaryActionEnvId);
+      : primaryActionEnvId !== null && isEligibleLocalOnlyOrigin(primaryActionEnvId)
+        ? primaryActionEnvId
+        : (connectedEnvironments.find((env) => isEligibleLocalOnlyOrigin(env.environmentId))
+            ?.environmentId ?? null);
 
   const [propagationMode, setPropagationMode] = useState<SkillPropagationPolicy["mode"]>(
     initialPropagation.mode,
@@ -261,6 +271,14 @@ function SkillScopePropagationSection({
 
   const hasEmptySelectedPropagation =
     propagationMode === "selected-environments" && propagationEnvIds.length === 0;
+  const saveEnvironmentId =
+    propagationMode === "local-only"
+      ? effectiveLocalOnlyOriginEnvId !== null &&
+        isEligibleLocalOnlyOrigin(effectiveLocalOnlyOriginEnvId)
+        ? effectiveLocalOnlyOriginEnvId
+        : null
+      : primaryActionEnvId;
+  const hasInvalidLocalOnlyOrigin = propagationMode === "local-only" && saveEnvironmentId === null;
 
   const isDirty =
     !propagationDraftEquals(
@@ -280,15 +298,14 @@ function SkillScopePropagationSection({
     policy !== initialPolicy;
 
   const handleSave = async () => {
-    if (primaryActionEnvId === null || !canUpdatePolicy || saving || hasEmptySelectedPropagation) {
+    if (saveEnvironmentId === null || !canUpdatePolicy || saving || hasEmptySelectedPropagation) {
       return;
     }
-    const resolvedLocalOnlyOrigin = effectiveLocalOnlyOriginEnvId ?? primaryActionEnvId;
     const nextPropagation: SkillPropagationPolicy =
       propagationMode === "local-only"
         ? {
             mode: "local-only",
-            originEnvironmentId: resolvedLocalOnlyOrigin,
+            originEnvironmentId: saveEnvironmentId,
           }
         : propagationMode === "selected-environments"
           ? {
@@ -304,13 +321,6 @@ function SkillScopePropagationSection({
           ? { mode: "all" }
           : { mode: "selected", ids: [...normalizedTagScopeIds] },
     };
-    const saveEnvironmentId =
-      propagationMode === "local-only" &&
-      writablePolicyEnvIds.has(resolvedLocalOnlyOrigin) &&
-      (item.definitionEnvironmentIds.has(resolvedLocalOnlyOrigin) ||
-        item.installations.has(resolvedLocalOnlyOrigin))
-        ? resolvedLocalOnlyOrigin
-        : primaryActionEnvId;
 
     setSaving(true);
     const result = await actions.updatePolicyOrScope({
@@ -420,13 +430,14 @@ function SkillScopePropagationSection({
               >
                 {localOnlyEnvOptions.map((env) => {
                   const selected = effectiveLocalOnlyOriginEnvId === env.environmentId;
+                  const selectable = isEligibleLocalOnlyOrigin(env.environmentId);
                   return (
                     <button
                       key={env.environmentId}
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      disabled={!canUpdatePolicy || saving}
+                      disabled={!canUpdatePolicy || saving || !selectable}
                       data-privacy="project"
                       onClick={() => setLocalOnlyOriginEnvId(env.environmentId)}
                       className={cn(
@@ -441,9 +452,15 @@ function SkillScopePropagationSection({
                   );
                 })}
               </div>
-              <p className="text-xs text-muted-foreground">
-                {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
-              </p>
+              {hasInvalidLocalOnlyOrigin ? (
+                <p role="alert" className="text-xs text-warning-foreground">
+                  {gt`Select an online environment with write access that already has this skill.`}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
+                </p>
+              )}
             </div>
           ) : (
             <div className="flex flex-col gap-1 pt-1">
@@ -452,7 +469,11 @@ function SkillScopePropagationSection({
                   {gt`Origin environment: ${{ environment: originEnvName }}`}
                 </p>
               ) : null}
-              {item.kind === "shared" ? (
+              {hasInvalidLocalOnlyOrigin ? (
+                <p role="alert" className="text-xs text-warning-foreground">
+                  {gt`Select an online environment with write access that already has this skill.`}
+                </p>
+              ) : item.kind === "shared" ? (
                 <p className="text-xs text-muted-foreground">
                   {gt`This skill will only remain on the selected environment; copies on other environments will be revoked.`}
                 </p>
@@ -616,7 +637,7 @@ function SkillScopePropagationSection({
             !canUpdatePolicy ||
             !isDirty ||
             saving ||
-            primaryActionEnvId === null ||
+            saveEnvironmentId === null ||
             hasEmptySelectedPropagation
           }
           onClick={() => void handleSave()}
