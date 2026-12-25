@@ -128,9 +128,11 @@ it.effect.each([false, true])("returns freed pages online without losing data (f
       ["DatabaseStorage.reclaim"],
     );
     assert.equal(spans[0]?.attributes.get("db.reclaimed_pages"), 1024);
+    assert.equal(spans[0]?.attributes.get("t3.trace.long_lived"), true);
     yield* reclaim;
     assert.equal(yield* freePages, 0);
     assert.equal(spans[1]?.attributes.get("db.reclaimed_pages"), before - 1024);
+    assert.equal(spans[1]?.attributes.get("t3.trace.long_lived"), true);
     assert.deepEqual(yield* sql`SELECT value FROM retained`, [{ value: "keep" }]);
   }).pipe(Effect.provide(storageLayer(file))),
 );
@@ -274,18 +276,30 @@ it.effect("stops shrinking while the WAL is over its limit, then carries on", ()
       yield* sql`CREATE TABLE discarded (value BLOB)`;
       yield* sql`INSERT INTO discarded VALUES (zeroblob(1048576))`;
       yield* sql`DROP TABLE discarded`;
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
       const reclaim = storage.reclaim.pipe(
         Effect.provideService(Clock.Clock, {
           ...(yield* Clock.Clock),
           sleep: () => Effect.yieldNow,
         }),
+        Effect.withTracer(tracer),
+        Effect.withTracerEnabled(true),
       );
       const before = yield* freePages;
       yield* reclaim;
       assert.equal(before - (yield* freePages), 4);
+      assert.equal(spans[0]?.attributes.get("t3.trace.long_lived"), undefined);
       walBytes = Sqlite.WAL_SIZE_LIMIT_BYTES;
       yield* reclaim;
       assert.equal(yield* freePages, 0);
+      assert.equal(spans[1]?.attributes.get("t3.trace.long_lived"), true);
     }).pipe(
       Effect.provide(
         DatabaseStorage.layer.pipe(

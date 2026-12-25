@@ -155,6 +155,7 @@ const make = Effect.gen(function* () {
   const reclaimPass = Effect.suspend(() => {
     let reclaimed = 0;
     let heldMs = 0;
+    let paced = false;
     // Waiting for the writer is interruptible. Once posted, count the completed write before stopping.
     const reclaimBatch = Effect.fnUntraced(function* (pages: number) {
       const writer = yield* sql.reserve;
@@ -182,7 +183,10 @@ const make = Effect.gen(function* () {
       let walCheckedAt: bigint | undefined;
       while (reclaimed < limit) {
         // Immediately rejoining the writer queue increases foreground write latency.
-        if (reclaimed > 0) yield* Effect.sleep(Math.max(2, heldMs * RECLAIM_REST_FACTOR));
+        if (reclaimed > 0) {
+          paced = true;
+          yield* Effect.sleep(Math.max(2, heldMs * RECLAIM_REST_FACTOR));
+        }
         const now = yield* Clock.monotonicTimeNanos;
         // Giving back a backlog can take hours. Settings shows it shrink.
         if (now - publishedAt >= 60_000_000_000n) {
@@ -202,7 +206,13 @@ const make = Effect.gen(function* () {
       return reclaimed;
     }).pipe(
       Effect.ensuring(
-        Effect.suspend(() => Effect.annotateCurrentSpan("db.reclaimed_pages", reclaimed)),
+        Effect.suspend(() =>
+          Effect.annotateCurrentSpan(
+            paced
+              ? { "db.reclaimed_pages": reclaimed, "t3.trace.long_lived": true }
+              : { "db.reclaimed_pages": reclaimed },
+          ),
+        ),
       ),
       Effect.catch((cause) =>
         Effect.logWarning("Database space reclamation failed", { cause }).pipe(Effect.as(0)),
@@ -223,7 +233,8 @@ const make = Effect.gen(function* () {
     const betweenPages = Effect.gen(function* () {
       const elapsed = (yield* Clock.monotonicTimeNanos) - sliceStarted;
       if (elapsed < 25_000_000n) return;
-      // Keep background maintenance at 10% duty, including pages that exceed the budget.
+      // Keep background maintenance at 10% duty; exclude intentional sleep spans from slow-request diagnostics.
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
       yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
       sliceStarted = yield* Clock.monotonicTimeNanos;
     });
