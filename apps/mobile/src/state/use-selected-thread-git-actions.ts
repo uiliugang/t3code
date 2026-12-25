@@ -21,7 +21,7 @@ import {
   EnvironmentAuthorizationError,
   type GitRunStackedActionResult,
 } from "@t3tools/contracts";
-import { sanitizeFeatureBranchName } from "@t3tools/shared/git";
+import { sanitizeNewRefName } from "@t3tools/shared/git";
 import * as Cause from "effect/Cause";
 import { getMessages, msg, useMessages, type M, mSource } from "gt-react-native";
 
@@ -392,7 +392,7 @@ export function useSelectedThreadGitActions(
             cwd: repositoryTarget === undefined ? project.workspaceRoot : cwd,
             ...(repositoryTarget === undefined ? {} : { repositoryTarget }),
             refName: nextWorktree.baseBranch,
-            newRefName: sanitizeFeatureBranchName(nextWorktree.newBranch),
+            newRefName: sanitizeNewRefName(nextWorktree.newBranch),
             path: null,
           },
         });

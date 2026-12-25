@@ -403,6 +403,7 @@ import { useV2ItemSupport } from "../../state/v2-item-support";
 import {
   fileRoutePathSegments,
   isAbsolutePath,
+  projectPanelPath,
   resolveFileLinkPath,
   resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
@@ -4107,7 +4108,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         navigation.navigate("ThreadFile", {
           environmentId: String(props.environmentId),
           threadId: String(props.threadId),
-          path: fileRoutePathSegments(target),
+          path: fileRoutePathSegments(projectPanelPath(target)),
           ...(presentation.line ? { line: String(presentation.line) } : {}),
         });
       });
@@ -4117,7 +4118,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (presentation.href) {
       if (/^https?:\/\//i.test(presentation.href) && isPdfFile({ name: presentation.href })) {
         openPreview(markdownLinkScope, {
-          file: { kind: "pdf", uri: presentation.href, name: "Document.pdf" },
+          file: { kind: "pdf", uri: presentation.href, name: "Document.pdf", webLink: true },
         });
         return;
       }

@@ -424,7 +424,7 @@ export function fileLinkChecks(markdown: string, fileLink: RegExp): FileLinkChec
   }
   // The host's drive path capability is in which inline code pattern the caller chose.
   const drivePaths = fileLink !== inlineCodeFileLinkRegexFor(false);
-  return { inlineCode, prose: absoluteFilePathMatches(markdown, drivePaths).length > 0 };
+  return { inlineCode, prose: absoluteFilePathMatches(markdown, drivePaths, true).length > 0 };
 }
 
 export function markdownWithInlineFileLinks(
@@ -483,15 +483,15 @@ function transformNativeMarkdown(
     ) {
       const start = node.position.start.offset;
       const raw = source.slice(start, node.position.end.offset);
-      for (const { index, path } of absoluteFilePathMatches(raw, drivePaths)) {
+      for (const { index, path, href } of absoluteFilePathMatches(raw, drivePaths)) {
         // Source offsets stay valid for paths whose own text needs no Markdown decoding. A drive
         // path's `\` is a separator, never an escape.
         if (raw !== node.value && (isWindowsDrivePath(path) ? /&/ : /[\\&]/).test(path)) continue;
-        const escaped = path.replace(/[\\[\]&]/g, "\\$&");
+        const escape = (text: string) => text.replace(/[\\[\]&]/g, "\\$&");
         const edit = {
           start: start + index,
           end: start + index + path.length,
-          content: `[${escaped}](<${escaped}>)`,
+          content: `[${escape(path)}](<${escape(href)}>)`,
         };
         edits.push(edit);
         fileEdits.push(edit);

@@ -32,6 +32,7 @@ import { useOpenPullRequest } from "../../native/useOpenPullRequest";
 import { useMarkdownPreviewStyles } from "../files/FileMarkdownPreview";
 import {
   fileRoutePathSegments,
+  projectPanelPath,
   resolveFileLinkPath,
   resolveWorkspaceRelativeFilePath,
 } from "../files/filePath";
@@ -111,7 +112,7 @@ function QuestionText(props: {
       environmentId: String(props.environmentId),
       threadId: String(props.threadId),
       path: fileRoutePathSegments(
-        resolveWorkspaceRelativeFilePath(props.workspaceRoot, path) ?? path,
+        projectPanelPath(resolveWorkspaceRelativeFilePath(props.workspaceRoot, path) ?? path),
       ),
       ...(link.line ? { line: String(link.line) } : {}),
     });

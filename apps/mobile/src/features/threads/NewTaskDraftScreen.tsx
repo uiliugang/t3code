@@ -362,6 +362,15 @@ export function NewTaskDraftScreen(props: {
     ) {
       return null;
     }
+    // A handed share that another project reserved stays in the inbox and resumes there.
+    if (
+      !requireInitialProject &&
+      share.destination &&
+      (selectedProject.environmentId !== share.destination.environmentId ||
+        selectedProject.id !== share.destination.projectId)
+    ) {
+      return null;
+    }
     return {
       flowKey,
       routeKey: currentRoute.key,
@@ -512,7 +521,8 @@ export function NewTaskDraftScreen(props: {
         return;
       }
 
-      if (projects.length > 0) {
+      // The route screen already waited for a share's environment, so its project is gone.
+      if (projects.length > 0 || props.incomingShareId) {
         // oxlint-disable-next-line react/set-state-in-effect -- Route-driven project resolution starts the return-to-picker flow when no project matches.
         setIsReturningToProjectPicker(true);
       }
