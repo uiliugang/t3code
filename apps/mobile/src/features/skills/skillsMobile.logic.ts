@@ -1,0 +1,510 @@
+import type {
+  LocalOnlySkillEntry,
+  MergedSkillsRegistry,
+} from "@t3tools/client-runtime/state/skills";
+import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
+import {
+  resolveCanonicalTagId,
+  type EnvironmentId,
+  type SkillDefinition,
+  type SkillId,
+  type SkillInstallation,
+  type SkillPropagationPolicy,
+  type SkillRelease,
+  type SkillScope,
+  type TagId,
+} from "@t3tools/contracts";
+import { msg, part, plural } from "gt-react-native";
+
+import type { MessageResolver } from "../../i18n/messages";
+
+export const SKILL_COPY_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+export type MobileSkillItem =
+  | {
+      readonly kind: "shared";
+      readonly key: string;
+      readonly skillId: SkillId;
+      readonly originEnvironmentId: null;
+      readonly definition: SkillDefinition;
+      readonly definitionEnvironmentIds: ReadonlySet<EnvironmentId>;
+      readonly installations: ReadonlyMap<EnvironmentId, SkillInstallation>;
+      readonly latestRelease: SkillRelease | null;
+    }
+  | {
+      readonly kind: "local-only";
+      readonly key: string;
+      readonly skillId: SkillId;
+      readonly originEnvironmentId: EnvironmentId;
+      readonly definition: SkillDefinition;
+      readonly definitionEnvironmentIds: ReadonlySet<EnvironmentId>;
+      readonly installations: ReadonlyMap<EnvironmentId, SkillInstallation>;
+      readonly latestRelease: SkillRelease | null;
+    };
+
+export type MobileSkillBadgeKind =
+  | "version-conflict"
+  | "local-modified"
+  | "failed"
+  | "pending-tags"
+  | "waiting-transfer"
+  | "downloading"
+  | "update-available"
+  | "local-only"
+  | null;
+
+export interface MobileSkillStatusSummary {
+  /** Null when every in-scope installation is healthy and the skill is shared (silent healthy state). */
+  readonly badge: MobileSkillBadgeKind;
+  readonly needsAttention: boolean;
+  readonly conflictCount: number;
+  readonly localModifiedCount: number;
+  readonly failedCount: number;
+  readonly pendingTagsCount: number;
+  readonly waitingTransferCount: number;
+  readonly updateAvailableCount: number;
+  readonly hasCliExport: boolean;
+}
+
+export interface MobileSkillFilters {
+  readonly search: string;
+  readonly environmentId: EnvironmentId | null;
+  readonly tagId: TagId | null;
+  readonly onlyAttention: boolean;
+}
+
+export interface MobileSkillEnvironmentSummary {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly connected: boolean;
+}
+
+export interface MobileEnvironmentChipOption {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly offline: boolean;
+}
+
+export type CliExportBlockReason = "tag-scoped" | "not-in-scope" | "metadata-only" | null;
+
+const compareStrings = (left: string, right: string): number =>
+  left < right ? -1 : left > right ? 1 : 0;
+
+export function shortSkillDigest(digest: string | null | undefined): string {
+  if (!digest) return "-";
+  return digest.slice(0, 8);
+}
+
+export function buildDefaultCopySkillName(rawName: string): string {
+  const sanitized = rawName
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^[^a-zA-Z0-9]+/, "")
+    .replace(/-+$/, "");
+  const base = sanitized.length > 0 ? sanitized.slice(0, 121) : "skill";
+  return `${base}-local`;
+}
+
+export function validateCopySkillName(rawName: string): "empty" | "invalid" | null {
+  const trimmed = rawName.trim();
+  if (trimmed.length === 0) return "empty";
+  return SKILL_COPY_NAME_PATTERN.test(trimmed) ? null : "invalid";
+}
+
+function toLocalOnlyMobileItem(entry: LocalOnlySkillEntry): MobileSkillItem {
+  const installations = new Map<EnvironmentId, SkillInstallation>();
+  if (entry.installation !== null) {
+    installations.set(entry.originEnvironmentId, entry.installation);
+  }
+  return {
+    kind: "local-only",
+    key: `local:${entry.originEnvironmentId}:${entry.skillId}`,
+    skillId: entry.skillId,
+    originEnvironmentId: entry.originEnvironmentId,
+    definition: entry.definition,
+    definitionEnvironmentIds: new Set([entry.originEnvironmentId]),
+    installations,
+    latestRelease: entry.latestRelease,
+  };
+}
+
+export function buildMobileSkillItems(
+  registry: MergedSkillsRegistry,
+): ReadonlyArray<MobileSkillItem> {
+  const items: Array<MobileSkillItem> = [];
+  for (const definition of registry.definitions) {
+    items.push({
+      kind: "shared",
+      key: `shared:${definition.id}`,
+      skillId: definition.id,
+      originEnvironmentId: null,
+      definition,
+      definitionEnvironmentIds:
+        registry.definitionEnvironmentIdsBySkillId.get(definition.id) ?? new Set(),
+      installations: registry.installationsBySkillId.get(definition.id) ?? new Map(),
+      latestRelease: registry.latestReleaseBySkillId.get(definition.id) ?? null,
+    });
+  }
+  for (const localEntry of registry.localOnlySkills) {
+    items.push(toLocalOnlyMobileItem(localEntry));
+  }
+  items.sort((left, right) => {
+    const byName = compareStrings(
+      left.definition.meta.value.name.toLowerCase(),
+      right.definition.meta.value.name.toLowerCase(),
+    );
+    return byName !== 0 ? byName : compareStrings(left.key, right.key);
+  });
+  return items;
+}
+
+export function isCliExportBlockedByTagScope(definition: SkillDefinition): boolean {
+  return definition.scope.value.tags.mode === "selected";
+}
+
+export function getCliExportBlockReason(
+  definition: SkillDefinition,
+  installation: SkillInstallation | undefined,
+): CliExportBlockReason {
+  if (isCliExportBlockedByTagScope(definition)) return "tag-scoped";
+  if (installation?.status === "not-in-scope") return "not-in-scope";
+  if (installation?.status === "metadata-only") return "metadata-only";
+  return null;
+}
+
+export function classifyMobileSkillStatus(item: MobileSkillItem): MobileSkillStatusSummary {
+  let conflictCount = 0;
+  let localModifiedCount = 0;
+  let failedCount = 0;
+  let pendingTagsCount = 0;
+  let waitingTransferCount = 0;
+  let downloadingCount = 0;
+  let updateAvailableCount = 0;
+  let hasCliExport = false;
+
+  for (const installation of item.installations.values()) {
+    switch (installation.status) {
+      case "version-conflict":
+        conflictCount += 1;
+        break;
+      case "local-modified":
+        localModifiedCount += 1;
+        break;
+      case "failed":
+      case "source-unreachable":
+        failedCount += 1;
+        break;
+      case "pending-tags":
+        pendingTagsCount += 1;
+        break;
+      case "waiting-transfer":
+        waitingTransferCount += 1;
+        break;
+      case "downloading":
+        downloadingCount += 1;
+        break;
+      default:
+        break;
+    }
+    if (
+      installation.status === "installed" &&
+      installation.availableUpstreamDigest !== null &&
+      installation.availableUpstreamDigest !== installation.installedDigest
+    ) {
+      updateAvailableCount += 1;
+    }
+    if (installation.cliExports.some((entry) => entry.status === "exported")) {
+      hasCliExport = true;
+    }
+  }
+
+  let badge: MobileSkillBadgeKind = null;
+  if (conflictCount > 0) badge = "version-conflict";
+  else if (localModifiedCount > 0) badge = "local-modified";
+  else if (failedCount > 0) badge = "failed";
+  else if (pendingTagsCount > 0) badge = "pending-tags";
+  else if (waitingTransferCount > 0) badge = "waiting-transfer";
+  else if (downloadingCount > 0) badge = "downloading";
+  else if (updateAvailableCount > 0) badge = "update-available";
+  else if (item.kind === "local-only") badge = "local-only";
+
+  const needsAttention =
+    conflictCount > 0 ||
+    localModifiedCount > 0 ||
+    failedCount > 0 ||
+    pendingTagsCount > 0 ||
+    waitingTransferCount > 0 ||
+    updateAvailableCount > 0;
+
+  return {
+    badge,
+    needsAttention,
+    conflictCount,
+    localModifiedCount,
+    failedCount,
+    pendingTagsCount,
+    waitingTransferCount,
+    updateAvailableCount,
+    hasCliExport,
+  };
+}
+
+export function countAttentionSkills(items: ReadonlyArray<MobileSkillItem>): number {
+  let total = 0;
+  for (const item of items) {
+    if (classifyMobileSkillStatus(item).needsAttention) total += 1;
+  }
+  return total;
+}
+
+export function filterMobileSkillItems(
+  items: ReadonlyArray<MobileSkillItem>,
+  filters: MobileSkillFilters,
+  tagRegistry: Pick<MergedTagRegistry, "tagsById">,
+): ReadonlyArray<MobileSkillItem> {
+  const query = filters.search.trim().toLowerCase();
+  const targetCanonicalTagId =
+    filters.tagId === null
+      ? null
+      : (resolveCanonicalTagId(filters.tagId, tagRegistry.tagsById) ?? filters.tagId);
+
+  return items.filter((item) => {
+    if (filters.onlyAttention && !classifyMobileSkillStatus(item).needsAttention) {
+      return false;
+    }
+    if (filters.environmentId !== null) {
+      if (item.kind === "local-only") {
+        if (item.originEnvironmentId !== filters.environmentId) return false;
+      } else {
+        const envScope = item.definition.scope.value.environments;
+        const inScope = envScope.mode === "all" || envScope.ids.includes(filters.environmentId);
+        if (!inScope && !item.installations.has(filters.environmentId)) {
+          return false;
+        }
+      }
+    }
+    if (targetCanonicalTagId !== null) {
+      const tagScope = item.definition.scope.value.tags;
+      if (tagScope.mode !== "selected") return false;
+      const matchesTag = tagScope.ids.some((rawId) => {
+        const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById) ?? rawId;
+        return canonical === targetCanonicalTagId;
+      });
+      if (!matchesTag) return false;
+    }
+    if (query.length > 0) {
+      const name = item.definition.meta.value.name.toLowerCase();
+      const desc = item.definition.meta.value.description.toLowerCase();
+      const locator = item.definition.meta.value.source.locator.toLowerCase();
+      if (!name.includes(query) && !desc.includes(query) && !locator.includes(query)) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+export function formatMobileScopeSummary(
+  item: MobileSkillItem,
+  options: {
+    readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+    readonly tagRegistry: Pick<MergedTagRegistry, "tagsById" | "activeTagsById">;
+    readonly resolve: MessageResolver;
+  },
+): string {
+  const { environmentLabels, tagRegistry, resolve } = options;
+  const { environments, tags } = item.definition.scope.value;
+
+  let envPart: string;
+  if (item.kind === "local-only") {
+    const envName = environmentLabels.get(item.originEnvironmentId) ?? item.originEnvironmentId;
+    envPart = resolve(msg`Local only · ${{ environment: envName }}`);
+  } else if (environments.mode === "all") {
+    envPart = resolve(msg("All environments"));
+  } else if (environments.ids.length === 0) {
+    envPart = resolve(msg("No environments"));
+  } else if (environments.ids.length === 1) {
+    const onlyId = environments.ids[0]!;
+    envPart = environmentLabels.get(onlyId) ?? onlyId;
+  } else {
+    const count = environments.ids.length;
+    envPart = resolve(
+      msg`${plural({ count }, { one: part`${{ count }} environment`, other: part`${{ count }} environments` })}`,
+    );
+  }
+
+  if (tags.mode === "all") {
+    return envPart;
+  }
+  if (tags.ids.length === 0) {
+    return `${envPart} · ${resolve(msg("No tags"))}`;
+  }
+
+  const tagLabels: Array<string> = [];
+  for (const rawId of tags.ids) {
+    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById);
+    const entity = canonical !== null ? tagRegistry.activeTagsById.get(canonical) : undefined;
+    tagLabels.push(`#${entity?.name ?? rawId}`);
+  }
+  const visibleTags =
+    tagLabels.length <= 2
+      ? tagLabels.join(" ")
+      : `${tagLabels.slice(0, 2).join(" ")} +${tagLabels.length - 2}`;
+  return `${envPart} · ${visibleTags}`;
+}
+
+export function pickPreferredSkillEnvironmentId(
+  item: MobileSkillItem,
+  connectedSkillSyncEnvironmentIds: ReadonlyArray<EnvironmentId>,
+  options?: {
+    readonly writableEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
+    readonly definitionEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
+    readonly requireMaterializedPackage?: boolean | undefined;
+  },
+): EnvironmentId | null {
+  const hasInstalled = (envId: EnvironmentId) => {
+    const inst = item.installations.get(envId);
+    return inst !== undefined && inst.installedDigest !== null;
+  };
+  const hasMaterializedPackage = (envId: EnvironmentId) => {
+    const inst = item.installations.get(envId);
+    return inst !== undefined && (inst.installedDigest !== null || inst.localVersions.length > 0);
+  };
+  if (item.kind === "local-only") {
+    if (!connectedSkillSyncEnvironmentIds.includes(item.originEnvironmentId)) {
+      return null;
+    }
+    if (options?.requireMaterializedPackage === true) {
+      return hasMaterializedPackage(item.originEnvironmentId) ? item.originEnvironmentId : null;
+    }
+    return item.originEnvironmentId;
+  }
+
+  const writable = options?.writableEnvironmentIds;
+  const definitionHolders = options?.definitionEnvironmentIds ?? item.definitionEnvironmentIds;
+  const isWritable = (envId: EnvironmentId) => writable === undefined || writable.has(envId);
+  const holdsSkill = (envId: EnvironmentId) =>
+    definitionHolders.has(envId) || item.installations.has(envId);
+
+  if (options?.requireMaterializedPackage === true) {
+    if (writable !== undefined) {
+      for (const envId of connectedSkillSyncEnvironmentIds) {
+        if (isWritable(envId) && hasInstalled(envId)) {
+          return envId;
+        }
+      }
+      for (const envId of connectedSkillSyncEnvironmentIds) {
+        if (isWritable(envId) && hasMaterializedPackage(envId)) {
+          return envId;
+        }
+      }
+    }
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (hasInstalled(envId)) {
+        return envId;
+      }
+    }
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (hasMaterializedPackage(envId)) {
+        return envId;
+      }
+    }
+    return null;
+  }
+
+  if (writable !== undefined) {
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (isWritable(envId) && hasInstalled(envId)) {
+        return envId;
+      }
+    }
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (isWritable(envId) && holdsSkill(envId)) {
+        return envId;
+      }
+    }
+  }
+  for (const envId of connectedSkillSyncEnvironmentIds) {
+    if (hasInstalled(envId)) {
+      return envId;
+    }
+  }
+  for (const envId of connectedSkillSyncEnvironmentIds) {
+    if (holdsSkill(envId)) {
+      return envId;
+    }
+  }
+  return null;
+}
+
+export function mergeEnvironmentChipOptions(
+  connectedEnvironments: ReadonlyArray<MobileSkillEnvironmentSummary>,
+  extraIds: ReadonlyArray<EnvironmentId>,
+  environmentLabels: ReadonlyMap<EnvironmentId, string> | undefined,
+): ReadonlyArray<MobileEnvironmentChipOption> {
+  const options: Array<MobileEnvironmentChipOption> = [];
+  const seen = new Set<EnvironmentId>();
+  for (const env of connectedEnvironments) {
+    seen.add(env.environmentId);
+    options.push({ environmentId: env.environmentId, label: env.label, offline: false });
+  }
+  for (const envId of extraIds) {
+    if (seen.has(envId)) continue;
+    seen.add(envId);
+    options.push({
+      environmentId: envId,
+      label: environmentLabels?.get(envId) ?? envId,
+      offline: true,
+    });
+  }
+  return options;
+}
+
+export function hasEmptySelectedPropagation(
+  mode: SkillPropagationPolicy["mode"],
+  selectedEnvIds: ReadonlyArray<EnvironmentId>,
+): boolean {
+  return mode === "selected-environments" && selectedEnvIds.length === 0;
+}
+
+export function toggleIdInList<T extends string>(list: ReadonlyArray<T>, value: T): T[] {
+  return list.includes(value) ? list.filter((entry) => entry !== value) : [...list, value];
+}
+
+function sameStringSet(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean {
+  if (left.length !== right.length) return false;
+  const set = new Set(left);
+  return right.every((value) => set.has(value));
+}
+
+export function propagationDraftEquals(
+  saved: SkillPropagationPolicy,
+  mode: SkillPropagationPolicy["mode"],
+  selectedEnvIds: ReadonlyArray<EnvironmentId>,
+  originEnvId: EnvironmentId | null,
+): boolean {
+  if (saved.mode !== mode) return false;
+  if (saved.mode === "local-only") {
+    return originEnvId === null || saved.originEnvironmentId === originEnvId;
+  }
+  if (saved.mode === "selected-environments") {
+    return sameStringSet(saved.environmentIds, selectedEnvIds);
+  }
+  return true;
+}
+
+export function scopeDraftEquals(
+  saved: SkillScope,
+  envMode: "all" | "selected",
+  envIds: ReadonlyArray<EnvironmentId>,
+  tagMode: "all" | "selected",
+  tagIds: ReadonlyArray<TagId>,
+): boolean {
+  const envsEqual =
+    saved.environments.mode === envMode &&
+    (saved.environments.mode === "all" || sameStringSet(saved.environments.ids, envIds));
+  const tagsEqual =
+    saved.tags.mode === tagMode &&
+    (saved.tags.mode === "all" || sameStringSet(saved.tags.ids, tagIds));
+  return envsEqual && tagsEqual;
+}

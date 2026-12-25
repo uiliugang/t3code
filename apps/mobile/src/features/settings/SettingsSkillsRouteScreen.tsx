@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import type { StaticScreenProps } from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react-native";
@@ -61,6 +62,8 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SkillCopySheet } from "./SkillCopySheet";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useEnvironments } from "../../state/environments";
+import { skillSyncEnvironmentIdsAtom } from "../../state/skills";
+import { SkillsScreen } from "../skills/SkillsScreen";
 
 type Mutate = (input: SkillMutation) => Promise<boolean>;
 type Inspect = (input: SkillInspect) => Promise<SkillInspection | null>;
@@ -2204,17 +2207,74 @@ function EnvironmentSkills({ environmentId }: { environmentId: EnvironmentId }) 
     </View>
   );
 }
-export function SettingsSkillsRouteScreen() {
+export type SettingsSkillsRouteParams = {
+  readonly mode?: "workbench" | "legacy";
+  readonly environmentId?: EnvironmentId;
+};
+
+export function SettingsSkillsRouteScreen(props?: {
+  readonly route?: StaticScreenProps<SettingsSkillsRouteParams | undefined>["route"];
+}) {
   const t = useUiTranslation();
+  const gt = useGT();
+  const skillSyncEnvironmentIds = useAtomValue(skillSyncEnvironmentIdsAtom);
+  const hasSkillSync = skillSyncEnvironmentIds.length > 0;
+  const routeMode = props?.route?.params?.mode;
+  const routeEnvironmentId = props?.route?.params?.environmentId ?? null;
+  const [selectedMode, setSelectedMode] = useState<{
+    readonly routeMode: "workbench" | "legacy" | undefined;
+    readonly mode: "workbench" | "legacy";
+  } | null>(null);
+  const effectiveMode =
+    selectedMode !== null && selectedMode.routeMode === routeMode
+      ? selectedMode.mode
+      : routeMode === "legacy"
+        ? "legacy"
+        : "workbench";
+
   const { selectedTargets, availableTargets } = useSettingsEnvironmentFilter();
-  const [environmentId, setEnvironmentId] = useState<EnvironmentId | null>(null);
+  const [environmentId, setEnvironmentId] = useState<EnvironmentId | null>(routeEnvironmentId);
   const environment =
     availableTargets.find((entry) => entry.environmentId === environmentId) ??
     selectedTargets[0] ??
     availableTargets[0];
+
+  if (hasSkillSync && effectiveMode === "workbench") {
+    return (
+      <SkillsScreen
+        initialEnvironmentId={routeEnvironmentId}
+        onOpenLegacyManage={() => setSelectedMode({ routeMode, mode: "legacy" })}
+      />
+    );
+  }
+
   return (
     <>
-      <SettingsScreen title={t("Skill management")}>
+      <SettingsScreen
+        title={t("Skill management")}
+        actions={
+          hasSkillSync
+            ? [
+                {
+                  accessibilityLabel: gt`Cross-environment skills`,
+                  icon: "square.grid.2x2",
+                  onPress: () => setSelectedMode({ routeMode, mode: "workbench" }),
+                },
+              ]
+            : undefined
+        }
+      >
+        {hasSkillSync ? (
+          <View className="flex-row items-center justify-between gap-3 border-b border-border-subtle px-5 py-3">
+            <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
+              {gt`Viewing single-host skill management.`}
+            </Text>
+            <ControlPill
+              label={gt`Cross-environment skills`}
+              onPress={() => setSelectedMode({ routeMode, mode: "workbench" })}
+            />
+          </View>
+        ) : null}
         <View className="border-b border-border-subtle px-5 py-3">
           <Menu
             actions={availableTargets.map((entry) => ({

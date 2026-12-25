@@ -121,6 +121,7 @@ import { SettingsDiagnosticsRouteScreen } from "./features/diagnostics/SettingsD
 import { SettingsProviderAccountsRouteScreen } from "./features/settings/SettingsProviderAccountsRouteScreen";
 import { SettingsVirtualModelRouteScreen } from "./features/settings/SettingsVirtualModelRouteScreen";
 import { SettingsSkillsRouteScreen } from "./features/settings/SettingsSkillsRouteScreen";
+import { SkillsRouteScreen } from "./features/skills/SkillsScreen";
 import { AccountRouteScreen, AccountSheetHost } from "./features/layout/account-presentation";
 import { SettingsAccessRouteScreen } from "./features/settings/access/SettingsAccessRouteScreen";
 import { SettingsPairingLinkRouteScreen } from "./features/settings/access/SettingsPairingLinkRouteScreen";
@@ -219,6 +220,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   Requirements: msg("Requirements board"),
   IssueDetail: msg("Issue details"),
   IssueCreate: msg("New issue"),
+  Skills: msg("Skills"),
   SettingsSkills: msg("Skills"),
   Settings: msg("Settings"),
   SettingsEnvironments: msg("Environments"),
@@ -851,6 +853,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
     BotSupervision: createNativeStackScreen({
       screen: BotSupervisionRouteScreen,
       linking: "bot/supervision/:environmentId?",
+      options: pageRoute(),
+    }),
+    Skills: createNativeStackScreen({
+      screen: SkillsRouteScreen,
+      linking: "skills",
       options: pageRoute(),
     }),
     NewTaskProject: createNativeStackScreen({
