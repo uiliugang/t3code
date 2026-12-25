@@ -65,6 +65,7 @@ const STALE_RUN_SWEEP_INTERVAL: Duration.Input = "5 minutes";
 const ISSUE_TRIAGE_SWEEP_INTERVAL: Duration.Input = "5 minutes";
 const STALE_RUN_THRESHOLD_MS = 20 * 60_000;
 const PR_DISCOVERY_LIMIT = 20;
+const PR_DISCOVERY_PROJECT_CONCURRENCY = 4;
 const MAX_AUTO_ATTACHED_WATCHES = 500;
 /** Every run status for which `!isTerminalRunStatus(status)` holds, so the status index answers the read. */
 const NON_TERMINAL_RUN_STATUSES = [
@@ -755,11 +756,12 @@ const make = Effect.gen(function* () {
       const actionableOrphanPrs: Array<ActionableOrphanPullRequest> = [];
 
       yield* pullRequests.withSharedProjectReads(
-        Effect.forEach(
-          scopedProjects,
-          (project) =>
-            Effect.gen(function* () {
-              const listed = yield* pullRequests
+        Effect.gen(function* () {
+          // Non-batched providers (e.g. CLI-backed repos) otherwise block the sweep serially per project.
+          const listedByProject = yield* Effect.forEach(
+            scopedProjects,
+            (project) =>
+              pullRequests
                 .list(
                   {
                     projectId: project.id,
@@ -769,110 +771,74 @@ const make = Effect.gen(function* () {
                   },
                   project.workspaceRoot,
                 )
-                .pipe(Effect.orElseSucceed(() => null));
-              if (listed === null) return;
+                .pipe(
+                  Effect.orElseSucceed(() => null),
+                  Effect.map((listed) => ({ project, listed })),
+                ),
+            { concurrency: PR_DISCOVERY_PROJECT_CONCURRENCY },
+          );
 
-              for (const pr of listed.entries) {
-                if (pr.state !== "open" || pr.isDraft === true) continue;
-                const prIdentity: PullRequestWatchIdentity = {
-                  host: pr.host,
-                  repository: pr.repository,
-                  number: pr.number,
-                  ...(pr.target === undefined ? {} : { target: pr.target }),
-                };
-                const prKey = threadPullRequestKeyOf(prIdentity);
+          for (const { project, listed } of listedByProject) {
+            if (listed === null) continue;
 
-                // Respect both active watches and ended watches (e.g. after unwatch_pull_request or Stop).
-                const alreadyHandled = activeThreads.some((thread) =>
-                  threadPullRequestsOf(thread).some(
-                    (link) =>
-                      ((link.source !== "stack-dismissed" && link.watch != null) ||
-                        link.endedWatch != null) &&
-                      threadPullRequestKeysEqual(link, pr),
-                  ),
-                );
-                if (alreadyHandled) {
-                  continue;
-                }
-                if (isPullRequestWatched(prIdentity)) {
-                  continue;
-                }
-                if (
-                  stepAAttemptedLinks.some((link) => threadPullRequestKeysEqual(link, prIdentity))
-                ) {
-                  continue;
-                }
+            for (const pr of listed.entries) {
+              if (pr.state !== "open" || pr.isDraft === true) continue;
+              const prIdentity: PullRequestWatchIdentity = {
+                host: pr.host,
+                repository: pr.repository,
+                number: pr.number,
+                ...(pr.target === undefined ? {} : { target: pr.target }),
+              };
+              const prKey = threadPullRequestKeyOf(prIdentity);
 
-                const matchingBranchThread = activeThreads
-                  .filter(
-                    (thread) =>
-                      thread.projectId === project.id &&
-                      thread.branch === pr.headBranch &&
-                      isSupervisedTopLevelThread(thread, settings),
-                  )
-                  .toSorted(
-                    (left, right) =>
-                      (toEpochMillis(right.updatedAt) ?? 0) - (toEpochMillis(left.updatedAt) ?? 0),
-                  )[0];
+              // Respect both active watches and ended watches (e.g. after unwatch_pull_request or Stop).
+              const alreadyHandled = activeThreads.some((thread) =>
+                threadPullRequestsOf(thread).some(
+                  (link) =>
+                    ((link.source !== "stack-dismissed" && link.watch != null) ||
+                      link.endedWatch != null) &&
+                    threadPullRequestKeysEqual(link, pr),
+                ),
+              );
+              if (alreadyHandled) {
+                continue;
+              }
+              if (isPullRequestWatched(prIdentity)) {
+                continue;
+              }
+              if (
+                stepAAttemptedLinks.some((link) => threadPullRequestKeysEqual(link, prIdentity))
+              ) {
+                continue;
+              }
 
-                if (matchingBranchThread !== undefined) {
-                  const endedWatch = threadPullRequestsOf(matchingBranchThread).some(
-                    (link) =>
-                      threadPullRequestKeysEqual(link, prIdentity) &&
-                      (link.endedWatch !== undefined || link.source === "stack-dismissed"),
-                  );
-                  // An explicit unwatch, dismissal, or terminal watch end stays closed;
-                  // auto-discovery must never reopen it and create a wake loop.
-                  if (endedWatch) continue;
-                  const attachKey = `${matchingBranchThread.id}:${prKey}`;
-                  if (autoAttachedWatches.has(attachKey)) continue;
-                  if (!(yield* isSupervisedTargetStillEligible(matchingBranchThread.id))) continue;
-                  yield* pullRequestWatches
-                    .setWatching({
-                      threadId: matchingBranchThread.id,
-                      projectId: project.id,
-                      target: {
-                        url: pr.url,
-                        host: pr.host,
-                        repository: pr.repository,
-                        number: pr.number,
-                        ...(pr.target === undefined ? {} : { target: pr.target }),
-                      },
-                      watching: true,
-                      until: "merged",
-                      skipIfPreviouslyWatched: true,
-                      verifyStillEligible: () =>
-                        isSupervisedTargetStillEligible(matchingBranchThread.id),
-                    })
-                    .pipe(
-                      Effect.tap((result) =>
-                        Effect.sync(() => {
-                          if (result.watching === true) {
-                            rememberAutoAttachedWatch(attachKey);
-                            rememberWatchedPullRequest(prIdentity);
-                          }
-                        }),
-                      ),
-                      Effect.ignore,
-                    );
-                  continue;
-                }
+              const matchingBranchThread = activeThreads
+                .filter(
+                  (thread) =>
+                    thread.projectId === project.id &&
+                    thread.branch === pr.headBranch &&
+                    isSupervisedTopLevelThread(thread, settings),
+                )
+                .toSorted(
+                  (left, right) =>
+                    (toEpochMillis(right.updatedAt) ?? 0) - (toEpochMillis(left.updatedAt) ?? 0),
+                )[0];
 
-                // Single-thread supervision never hijacks unrelated orphan PRs onto the Bot.
-                if (!settings.botGlobalSupervision) continue;
-                const botEndedWatch = threadPullRequestsOf(botShell).some(
+              if (matchingBranchThread !== undefined) {
+                const endedWatch = threadPullRequestsOf(matchingBranchThread).some(
                   (link) =>
                     threadPullRequestKeysEqual(link, prIdentity) &&
                     (link.endedWatch !== undefined || link.source === "stack-dismissed"),
                 );
-                if (botEndedWatch) continue;
-
-                const orphanAttachKey = `${botThreadId}:${prKey}`;
-                if (autoAttachedWatches.has(orphanAttachKey)) continue;
-                if (!(yield* isBotStillSupervisingOrphans(botThreadId))) continue;
-                const attached = yield* pullRequestWatches
+                // An explicit unwatch, dismissal, or terminal watch end stays closed;
+                // auto-discovery must never reopen it and create a wake loop.
+                if (endedWatch) continue;
+                const attachKey = `${matchingBranchThread.id}:${prKey}`;
+                if (autoAttachedWatches.has(attachKey)) continue;
+                if (!(yield* isSupervisedTargetStillEligible(matchingBranchThread.id))) continue;
+                yield* pullRequestWatches
                   .setWatching({
-                    threadId: botThreadId,
+                    threadId: matchingBranchThread.id,
                     projectId: project.id,
                     target: {
                       url: pr.url,
@@ -884,30 +850,72 @@ const make = Effect.gen(function* () {
                     watching: true,
                     until: "merged",
                     skipIfPreviouslyWatched: true,
-                    verifyStillEligible: () => isBotStillSupervisingOrphans(botThreadId),
+                    verifyStillEligible: () =>
+                      isSupervisedTargetStillEligible(matchingBranchThread.id),
                   })
                   .pipe(
                     Effect.tap((result) =>
                       Effect.sync(() => {
                         if (result.watching === true) {
-                          rememberAutoAttachedWatch(orphanAttachKey);
+                          rememberAutoAttachedWatch(attachKey);
                           rememberWatchedPullRequest(prIdentity);
                         }
                       }),
                     ),
-                    Effect.map((result) => result.watching === true),
-                    Effect.orElseSucceed(() => false),
+                    Effect.ignore,
                   );
-                if (!attached) continue;
-
-                const issues = actionableIssuesForPullRequest(pr);
-                if (issues.length > 0) {
-                  actionableOrphanPrs.push({ project, pr, issues });
-                }
+                continue;
               }
-            }),
-          { discard: true },
-        ),
+
+              // Single-thread supervision never hijacks unrelated orphan PRs onto the Bot.
+              if (!settings.botGlobalSupervision) continue;
+              const botEndedWatch = threadPullRequestsOf(botShell).some(
+                (link) =>
+                  threadPullRequestKeysEqual(link, prIdentity) &&
+                  (link.endedWatch !== undefined || link.source === "stack-dismissed"),
+              );
+              if (botEndedWatch) continue;
+
+              const orphanAttachKey = `${botThreadId}:${prKey}`;
+              if (autoAttachedWatches.has(orphanAttachKey)) continue;
+              if (!(yield* isBotStillSupervisingOrphans(botThreadId))) continue;
+              const attached = yield* pullRequestWatches
+                .setWatching({
+                  threadId: botThreadId,
+                  projectId: project.id,
+                  target: {
+                    url: pr.url,
+                    host: pr.host,
+                    repository: pr.repository,
+                    number: pr.number,
+                    ...(pr.target === undefined ? {} : { target: pr.target }),
+                  },
+                  watching: true,
+                  until: "merged",
+                  skipIfPreviouslyWatched: true,
+                  verifyStillEligible: () => isBotStillSupervisingOrphans(botThreadId),
+                })
+                .pipe(
+                  Effect.tap((result) =>
+                    Effect.sync(() => {
+                      if (result.watching === true) {
+                        rememberAutoAttachedWatch(orphanAttachKey);
+                        rememberWatchedPullRequest(prIdentity);
+                      }
+                    }),
+                  ),
+                  Effect.map((result) => result.watching === true),
+                  Effect.orElseSucceed(() => false),
+                );
+              if (!attached) continue;
+
+              const issues = actionableIssuesForPullRequest(pr);
+              if (issues.length > 0) {
+                actionableOrphanPrs.push({ project, pr, issues });
+              }
+            }
+          }
+        }),
       );
 
       if (actionableOrphanPrs.length > 0) {

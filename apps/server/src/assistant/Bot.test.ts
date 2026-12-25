@@ -25228,6 +25228,214 @@ describe("Bot Wave 3 supervision regressions", () => {
   );
 
   it.effect(
+    "lists authored PRs across projects concurrently with bounded parallelism while attaching watches in project order",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bot-pr-parallel-" });
+        const botThreadId = ThreadId.make("bot:pr-parallel");
+        const projectIds = [
+          ProjectId.make("project:parallel-1"),
+          ProjectId.make("project:parallel-2"),
+          ProjectId.make("project:parallel-3"),
+          ProjectId.make("project:parallel-4"),
+          ProjectId.make("project:parallel-5"),
+        ] as const;
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            botThreadId,
+            makeThreadShell({
+              id: botThreadId,
+              projectId: ProjectId.make("project:scratch"),
+              title: "Bot",
+            }),
+          ],
+        ]);
+        const projectShells = projectIds.map(
+          (id, index) =>
+            ({
+              id,
+              title: `Repo ${index + 1}`,
+              workspaceRoot: `/tmp/parallel-repo-${index + 1}`,
+              repositoryIdentity: {
+                provider: "meituan",
+                host: "code.sankuai.com",
+                owner: "acme",
+                name: `repo-${index + 1}`,
+              },
+            }) as unknown as OrchestrationProjectShell,
+        );
+
+        let inFlight = 0;
+        let maxInFlight = 0;
+        const fourStarted = yield* Deferred.make<void>();
+        const releaseFirstWave = yield* Deferred.make<void>();
+        const watchOrder: Array<number> = [];
+        const makeListedPr = (index: number): PullRequestListEntry => ({
+          provider: SourceControlProviderKind.make("meituan"),
+          host: TrimmedNonEmptyString.make("code.sankuai.com"),
+          projectId: projectIds[index]!,
+          projectTitle: TrimmedNonEmptyString.make(`Repo ${index + 1}`),
+          repository: TrimmedNonEmptyString.make(`acme/repo-${index + 1}`),
+          number: PositiveInt.make(800 + index + 1),
+          title: TrimmedNonEmptyString.make(`PR ${index + 1}`),
+          url: TrimmedNonEmptyString.make(
+            `https://code.sankuai.com/acme/repo-${index + 1}/pull/${800 + index + 1}`,
+          ),
+          author: null,
+          headBranch: GitRefName.make(`feat/parallel-${index + 1}`),
+          baseBranch: GitRefName.make("main"),
+          state: "open",
+          isDraft: false,
+          mergeability: "mergeable",
+          additions: NonNegativeInt.make(1),
+          deletions: NonNegativeInt.make(0),
+          createdAt: NOW_ISO,
+          updatedAt: NOW_ISO,
+          viewerReviewRequested: false,
+          labels: [],
+          checksState: "passing",
+        });
+
+        const layer = BotSweeper.layer.pipe(
+          Layer.provide(ServerConfig.ServerConfig.layerTest(baseDir, baseDir)),
+          Layer.provide(
+            Layer.succeed(
+              ManagedProjectFolders.ManagedProjectFolders,
+              ManagedProjectFolders.ManagedProjectFolders.of({
+                namedProjectsRoot: "/projects",
+                scratchRoot: Effect.succeedNone,
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(BotService.BotService, BotService.BotService.of({} as never)),
+          ),
+          Layer.provide(
+            ServerSettings.layerTest({
+              botEnabled: true,
+              botThreadId,
+              botGlobalSupervision: true,
+              botAutoRemediate: true,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              BackgroundPolicy.BackgroundPolicy,
+              BackgroundPolicy.BackgroundPolicy.of({
+                shouldRunHostWork: Effect.succeed(true),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectionStore.ProjectionStoreV2,
+              ProjectionStore.ProjectionStoreV2.of({
+                getThreadShell: (id: ThreadId) => Effect.succeed(shells.get(id) ?? null),
+                getShellSnapshot: () =>
+                  Effect.succeed({
+                    schemaVersion: 1,
+                    snapshotSequence: 1,
+                    threads: [...shells.values()],
+                    archivedThreads: [],
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ProjectService.ProjectService,
+              ProjectService.ProjectService.of({
+                listShells: () => Effect.succeed(projectShells),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestService.PullRequestService,
+              PullRequestService.PullRequestService.of({
+                withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+                list: (input: { readonly projectId?: ProjectId }) =>
+                  Effect.gen(function* () {
+                    const index = projectIds.indexOf(input.projectId!);
+                    inFlight += 1;
+                    maxInFlight = Math.max(maxInFlight, inFlight);
+                    if (inFlight === 4) {
+                      yield* Deferred.succeed(fourStarted, undefined);
+                    }
+                    if (index < 4) {
+                      yield* Deferred.await(releaseFirstWave);
+                    }
+                    return {
+                      viewers: {},
+                      providers: [],
+                      entries: [makeListedPr(index)],
+                      errors: [],
+                      truncated: false,
+                      nextCursors: {},
+                    };
+                  }).pipe(
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        inFlight -= 1;
+                      }),
+                    ),
+                  ),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              PullRequestWatchService.PullRequestWatchService,
+              PullRequestWatchService.PullRequestWatchService.of({
+                setWatching: (
+                  input: Parameters<
+                    PullRequestWatchService.PullRequestWatchService["Service"]["setWatching"]
+                  >[0],
+                ) =>
+                  Effect.sync(() => {
+                    if (input.target.number !== undefined) watchOrder.push(input.target.number);
+                    return { watching: true, wasWatching: false } as never;
+                  }),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              Orchestrator.OrchestratorV2,
+              Orchestrator.OrchestratorV2.of({
+                streamDomainEvents: Stream.empty,
+                dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] } as never),
+              } as never),
+            ),
+          ),
+          Layer.provide(
+            Layer.succeed(
+              ServerEnvironment.ServerEnvironment,
+              ServerEnvironment.ServerEnvironment.of({
+                getEnvironmentId: Effect.succeed(ENV_ID),
+              } as never),
+            ),
+          ),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const sweeper = yield* BotSweeper.BotSweeper;
+          yield* sweeper.start();
+          const tick = yield* TestClock.adjust("10 minutes").pipe(Effect.forkChild);
+          yield* Deferred.await(fourStarted);
+          assert.equal(maxInFlight, 4);
+          yield* Deferred.succeed(releaseFirstWave, undefined);
+          yield* Fiber.join(tick);
+
+          assert.deepEqual(watchOrder, [801, 802, 803, 804, 805]);
+        }).pipe(Effect.provide(layer));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
     "keeps persisted PR fault count and blocker when checks or mergeability fields go missing mid-transition",
     () =>
       Effect.gen(function* () {
