@@ -436,6 +436,46 @@ describe("TraceDiagnostics", () => {
             "rpc.method": "workflows.counts",
           },
         },
+        {
+          name: "McpGateway.restWhenAbandoned",
+          traceId: "trace-mcp-rest",
+          spanId: "span-mcp-rest",
+          startMs: 8_991,
+          durationMs: 7_419_048,
+        },
+        {
+          name: "workflow.agent.settle",
+          traceId: "trace-workflow-settle",
+          spanId: "span-workflow-settle",
+          startMs: 8_992,
+          durationMs: 2_510_090,
+        },
+        {
+          name: "WorkflowAgentThreads.result",
+          traceId: "trace-workflow-result",
+          spanId: "span-workflow-result",
+          startMs: 8_993,
+          durationMs: 2_510_090,
+        },
+        {
+          name: "connectNoise.serveMedia",
+          traceId: "trace-noise-media",
+          spanId: "span-noise-media",
+          startMs: 8_994,
+          durationMs: 1_024_421,
+        },
+        {
+          name: "GET",
+          traceId: "trace-mcp-sse",
+          spanId: "span-mcp-sse",
+          startMs: 8_995,
+          durationMs: 848_768,
+          attributes: {
+            "http.route": "/mcp/up/*",
+            "http.request.method": "GET",
+            "http.response.status_code": 200,
+          },
+        },
       ];
       const diagnostics = aggregateLines([
         ...longLived.map(record),
@@ -461,15 +501,41 @@ describe("TraceDiagnostics", () => {
           startMs: 9_200,
           durationMs: 1_300,
         }),
+        record({
+          name: "POST",
+          traceId: "trace-mcp-post",
+          spanId: "span-mcp-post",
+          startMs: 9_300,
+          durationMs: 1_200,
+          attributes: {
+            "http.route": "/mcp/up/*",
+            "http.request.method": "POST",
+            "http.response.status_code": 200,
+          },
+        }),
+        record({
+          name: "GET",
+          traceId: "trace-mcp-get-error",
+          spanId: "span-mcp-get-error",
+          startMs: 9_400,
+          durationMs: 1_100,
+          attributes: {
+            "http.route": "/mcp/up/*",
+            "http.request.method": "GET",
+            "http.response.status_code": 500,
+          },
+        }),
       ]);
 
-      assert.equal(diagnostics.slowSpanCount, 3);
+      assert.equal(diagnostics.slowSpanCount, 5);
       assert.deepEqual(
         diagnostics.slowestSpans.map((span) => ({ name: span.name, traceId: span.traceId })),
         [
           { name: "tool.exec", traceId: "trace-request" },
           { name: "WechatClient.request", traceId: "trace-wechat-send" },
           { name: "ws.orchestrationV2.subscribeThread", traceId: "trace-subscribe-setup" },
+          { name: "POST", traceId: "trace-mcp-post" },
+          { name: "GET", traceId: "trace-mcp-get-error" },
         ],
       );
       assert.equal(diagnostics.failureCount, 2);
