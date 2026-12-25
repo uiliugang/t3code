@@ -17,6 +17,7 @@ import {
   TurnItemId,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
+  type OrchestrationV2RunStatus,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
@@ -2384,6 +2385,10 @@ const make = Effect.gen(function* () {
     waitTimedOut = false,
     acknowledgeTerminal = false,
     acknowledgementOperation = "task-status-acknowledge",
+    remoteOptions?: {
+      readonly remoteRunStatus?: OrchestrationV2RunStatus | null;
+      readonly skipRemoteRunStatusProbe?: boolean;
+    },
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     yield* requireCapability(scope);
     const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
@@ -2396,7 +2401,7 @@ const make = Effect.gen(function* () {
       return yield* taskNotFound(scope, taskId);
     }
     if (task.childThreadId === null) {
-      return yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal);
+      return yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal, remoteOptions);
     }
     const childControls = yield* threadManagement
       .getThreadRecords(
@@ -2687,10 +2692,18 @@ const make = Effect.gen(function* () {
     task: OrchestrationV2Subagent,
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
+    options?: {
+      readonly remoteRunStatus?: OrchestrationV2RunStatus | null;
+      readonly skipRemoteRunStatusProbe?: boolean;
+    },
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+        ? (options?.remoteRunStatus !== undefined
+            ? options.remoteRunStatus
+            : options?.skipRemoteRunStatusProbe === true
+              ? null
+              : yield* remoteDelegation.runStatus(scope, task)) === "starting"
           ? "starting"
           : "running"
         : task.status === "completed" ||
@@ -2777,7 +2790,9 @@ const make = Effect.gen(function* () {
       const afterSequence = yield* threadManagement
         .getThreadEventSequence(scope.thread.threadId)
         .pipe(Effect.mapError(streamError));
-      const initial = yield* readTask(scope, taskId, false, true);
+      const initial = yield* readTask(scope, taskId, false, true, "task-status-acknowledge", {
+        skipRemoteRunStatusProbe: true,
+      });
       if (endsTaskWait(initial)) {
         return Option.some(initial);
       }
@@ -2811,7 +2826,11 @@ const make = Effect.gen(function* () {
         { concurrency: "unbounded" },
       ).pipe(
         Stream.mapError(streamError),
-        Stream.mapEffect(() => readTask(scope, taskId, false, true)),
+        Stream.mapEffect(() =>
+          readTask(scope, taskId, false, true, "task-status-acknowledge", {
+            skipRemoteRunStatusProbe: true,
+          }),
+        ),
         Stream.filter(endsTaskWait),
         Stream.runHead,
       );
@@ -3636,14 +3655,21 @@ const make = Effect.gen(function* () {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
         // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
+        const { taskId, initialRunStatus } = yield* remoteDelegation.delegate(scope, {
           ...input,
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
-          : readTask(scope, taskId, false, true);
+          : readTask(
+              scope,
+              taskId,
+              false,
+              true,
+              "task-status-acknowledge",
+              initialRunStatus === undefined ? undefined : { remoteRunStatus: initialRunStatus },
+            );
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
       const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
