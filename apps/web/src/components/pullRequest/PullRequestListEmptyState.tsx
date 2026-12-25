@@ -1,6 +1,6 @@
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import { PlusIcon, SearchIcon } from "lucide-react";
 
 import { openCommandPalette } from "../../commandPaletteBus";
@@ -86,6 +86,11 @@ export function PullRequestListEmptyState({
   const t = useUiTranslation();
   const gt = useGT();
   const shownQuery = shortQuery(query);
+  const loadMoreButton = canLoadMore ? (
+    <Button size="sm" variant="outline" disabled={loadingMore} onClick={onLoadMore}>
+      {loadingMore ? t("Loading...") : t("Load more pull requests")}
+    </Button>
+  ) : null;
   if (!hasProjects) {
     return (
       <Empty>
@@ -126,12 +131,20 @@ export function PullRequestListEmptyState({
             })}
           </EmptyTitle>
           <EmptyDescription>
-            {t(
-              "The hosts were searched for it. Try fewer words, or search by number, author or branch.",
+            {canLoadMore ? (
+              <T>
+                Nothing loaded so far matches it. Load more pull requests to search older ones, or
+                try fewer words.
+              </T>
+            ) : (
+              t(
+                "The hosts were searched for it. Try fewer words, or search by number, author or branch.",
+              )
             )}
           </EmptyDescription>
         </EmptyHeader>
         <div className="flex flex-wrap justify-center gap-2">
+          {loadMoreButton}
           <Button size="sm" variant="outline" onClick={onClearQuery}>
             <SearchIcon className="size-3.5" />
             {t("Clear search")}
@@ -159,11 +172,7 @@ export function PullRequestListEmptyState({
         </EmptyDescription>
       </EmptyHeader>
       <div className="flex flex-wrap justify-center gap-2">
-        {canLoadMore ? (
-          <Button size="sm" variant="outline" disabled={loadingMore} onClick={onLoadMore}>
-            {loadingMore ? t("Loading...") : t("Load more pull requests")}
-          </Button>
-        ) : null}
+        {loadMoreButton}
         <Button size="sm" variant="outline" disabled={refreshing} onClick={onRefresh}>
           <RefreshIcon size="sm" refreshing={refreshing} />
           {refreshing ? t("Checking...") : t("Check again")}

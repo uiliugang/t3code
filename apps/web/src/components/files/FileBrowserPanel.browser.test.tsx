@@ -2,6 +2,8 @@ import { EnvironmentId, type ProjectEntry } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { ComposerHandleContext } from "~/composerHandleContext";
+import type { ChatComposerHandle } from "~/components/chat/ChatComposer";
 import { COMPOSER_MENTION_DRAG_TYPE } from "~/components/chat/composerMentionDrag";
 import { isMacPlatform } from "~/lib/utils";
 import { render } from "../../../test/render";
@@ -43,6 +45,17 @@ vi.mock("./useDirectoryEntries", () => ({ useDirectoryEntries: () => directory }
 vi.mock("~/state/queries", () => ({ useProjectPathSearch: () => pathSearch }));
 const downloadFile = vi.fn();
 vi.mock("./useFileDownload", () => ({ useFileDownload: () => downloadFile }));
+const contextMenuChoice = vi.hoisted(() => ({ value: null as string | null }));
+vi.mock("~/localApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/localApi")>();
+  return {
+    ...actual,
+    readLocalApi: () =>
+      contextMenuChoice.value === null
+        ? actual.readLocalApi()
+        : ({ contextMenu: { show: async () => contextMenuChoice.value } } as never),
+  };
+});
 vi.mock("~/hooks/useWorkspaceMutationRefresh", () => ({ useWorkspaceMutationRefresh: () => {} }));
 
 function findTreeRow(path: string): HTMLElement | null {
@@ -61,6 +74,23 @@ function withDirectoryListing(listing: readonly ProjectEntry[]): Disposable {
       directory.ready = true;
     },
   };
+}
+
+function chooseContextMenuItem(id: string): Disposable {
+  contextMenuChoice.value = id;
+  return { [Symbol.dispose]: () => (contextMenuChoice.value = null) };
+}
+
+function openContextMenu(row: HTMLElement) {
+  row.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX: 10,
+      clientY: 10,
+    }),
+  );
 }
 
 describe("FileBrowserPanel", () => {
@@ -100,6 +130,52 @@ describe("FileBrowserPanel", () => {
     // The selection stays put, so reopening the selected file must not depend on a selection change.
     row.click();
     await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledTimes(2));
+  });
+
+  it("opens and mentions a file under a folder literally named ~ as a workspace-relative path", async () => {
+    using _listing = withDirectoryListing([
+      { path: "~", kind: "directory" },
+      { path: "~/notes.txt", kind: "file" },
+    ]);
+    using _choice = chooseContextMenuItem("add-to-chat");
+    const onOpenFile = vi.fn();
+    const insertTextAtEnd = vi.fn<ChatComposerHandle["insertTextAtEnd"]>(() => true);
+    await using _screen = await render(
+      <ComposerHandleContext.Provider
+        value={{
+          current: { insertTextAtEnd } as Partial<ChatComposerHandle> as ChatComposerHandle,
+        }}
+      >
+        <FileBrowserPanel
+          environmentId={EnvironmentId.make("env-files-tilde")}
+          cwd="/repo-tilde"
+          projectName="repo"
+          selectedPath={null}
+          selectedPathRevealId={0}
+          onOpenFile={onOpenFile}
+          workspaceMutationId={null}
+        />
+      </ComposerHandleContext.Provider>,
+    );
+    const search = page.getByRole("searchbox", { name: "Search repo files" });
+    await userEvent.type(search, "notes");
+    await vi.waitFor(() => expect(findTreeRow("~/notes.txt")).not.toBeNull());
+    const row = findTreeRow("~/notes.txt")!;
+    row.click();
+    await vi.waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("./~/notes.txt", "preview"));
+
+    openContextMenu(row);
+    await vi.waitFor(() =>
+      expect(insertTextAtEnd).toHaveBeenCalledWith("[notes.txt](./~/notes.txt) ", {
+        ensureLeadingBoundary: true,
+      }),
+    );
+
+    const dataTransfer = new DataTransfer();
+    row.dispatchEvent(
+      new DragEvent("dragstart", { bubbles: true, cancelable: true, composed: true, dataTransfer }),
+    );
+    expect(dataTransfer.getData(COMPOSER_MENTION_DRAG_TYPE)).toBe("[notes.txt](./~/notes.txt)");
   });
 
   it("Cmd/Ctrl+F focuses the file search on a non-Latin keyboard layout", async () => {

@@ -882,6 +882,17 @@ const rtfCodePageLabel = (codePage: number) =>
     } as Record<number, string>
   )[codePage] ?? `windows-${codePage}`;
 
+// LibreOffice saves ruby text as EQ \\o\\ad(\\s\\up 9(reading),base) with an empty result.
+// Only formatting, escapes and plain \u characters may be in it: breaks, notes and nested fields
+// would change the text around the field. No two alternatives may match the same text, or a field
+// with many formatting words takes exponential time.
+const RTF_FORMAT = String.raw`\\(?:a?[bfi]|a?fs|f?cs|c[bf]|uc|ul[a-z]*|strike|up|dn|super|sub|nosupersub|plain|lang[a-z]*|kerning|expnd(?:tw)?|charscalex|highlight|noproof|rtlch|ltrch|loch|hich|dbch|(?:ins|char|del)?rsid)-?\d*(?![\w-])`;
+const RTF_EMPTY_EQ_FIELD = new RegExp(
+  String.raw`^(?:${RTF_FORMAT}|[\s{}])*EQ (?:${RTF_FORMAT}|\\(?:[\\{}~_-]|'(?!0)|u(?!(?:0*(?:9|1[03]|823[23]|6554[569])|-0*(?:5730[34]|6552[367]))\D)-?0*[1-9]\d{0,4}(?!\d))|[^\\])*\{\\fldrslt(?:${RTF_FORMAT}|\s|\{(?:${RTF_FORMAT}|\s)*\})*\}\s*\}`,
+);
+const RTF_RUBY =
+  /^ *EQ (?=.*\) *$)(?:[^\\]|\\(?!o))*\\o(?:\\a[lcrd])?\(\\s\\up ?\d+\((.+?)\),(.+)\) *$/;
+
 export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
   // Keep byte offsets intact for binary destinations and multibyte code pages.
   const input = new Uint8Array(bytes);
@@ -895,6 +906,8 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
     deleted: false,
     hiddenText: false,
     inTable: false,
+    // Where the html of an open EQ field's code starts.
+    equationStart: undefined as number | undefined,
     pageBreakBefore: false,
     bold: false,
     italic: false,
@@ -1045,7 +1058,13 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
       }
       const parent = stack.pop();
       if (!parent) throw new PreviewError({ code: "rtf-damaged" });
+      const { equationStart } = state;
       state = parent;
+      if (equationStart !== undefined && state.equationStart === undefined) {
+        const ruby = RTF_RUBY.exec(html.slice(equationStart).replaceAll(/<[^>]*>/g, ""));
+        html = html.slice(0, equationStart);
+        if (ruby) run = `<ruby>${ruby[2]}<rt>${ruby[1]}</rt></ruby>`;
+      }
     } else if (char === "\\") {
       const next = source[i];
       if (next === "'") {
@@ -1156,11 +1175,17 @@ export function openRtf(bytes: ArrayBuffer): OfficeWorkerResult {
         // LibreOffice saves a placeholder as a MACROBUTTON field with no result; Word and LibreOffice show its text.
         const button = macroButtonHeader.exec(source.slice(i, i + 4096));
         const field = stack.at(-1);
-        if (button && field && !field.skip && !field.deleted && !field.hiddenText) {
-          startParagraph();
-          decodeBytes();
-          state.skip = false;
-          i += button[0].length;
+        if (field && !field.skip && !field.deleted && !field.hiddenText) {
+          if (button) {
+            startParagraph();
+            decodeBytes();
+            state.skip = false;
+            i += button[0].length;
+          } else if (RTF_EMPTY_EQ_FIELD.test(source.slice(i, i + 4096))) {
+            startParagraph();
+            state.equationStart = html.length;
+            state.skip = false;
+          }
         }
       } else if (
         [

@@ -779,7 +779,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: true });
+    ).toEqual({ pendingKey: hiddenKey, hiddenThread: hidden });
   });
 
   it("keeps the saved project scope on initial mount, in-place send, post-load ancestor resolution, and manual scope selection", () => {
@@ -795,7 +795,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: false });
+    ).toEqual({ pendingKey: hiddenKey, hiddenThread: null });
 
     // Resolving a subagent route to its listed parent after shells load is not a navigation.
     expect(
@@ -809,7 +809,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread: (key) => (key === "environment-test:parent-1" ? hidden : undefined),
       }),
-    ).toEqual({ pendingKey: "environment-test:parent-1", widensScope: false });
+    ).toEqual({ pendingKey: "environment-test:parent-1", hiddenThread: null });
 
     const inPlaceReveal: SidebarRouteReveal = {
       observedKey: "draft:new-thread",
@@ -825,7 +825,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: false });
+    ).toEqual({ pendingKey: hiddenKey, hiddenThread: null });
 
     // A still-pending reveal from an earlier route must not snap a manual filter choice back to all projects.
     const staleReveal: SidebarRouteReveal = {
@@ -844,7 +844,7 @@ describe("resolveSidebarRouteReveal", () => {
         delegatedUnderParent: new Set(),
         findThread,
       }),
-    ).toEqual({ pendingKey: hiddenKey, widensScope: false });
+    ).toEqual({ pendingKey: hiddenKey, hiddenThread: null });
   });
 });
 

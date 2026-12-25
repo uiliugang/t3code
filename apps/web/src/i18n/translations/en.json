@@ -10114,6 +10114,11 @@
   "e9a32d3bc6c4b17d": "Under pace",
   "0424f7ef1bbd30f8": "Limits",
   "4dd4656ecbf1e048": "Set up",
+  "e284d76bb8a2f715": [["used"], " of ", ["max"], " tokens"],
+  "4dfea773d58f15a8": ["Input: ", ["tokens"]],
+  "b0147a5f9ad9ba7e": ["Cached: ", ["tokens"]],
+  "a9de1f058a7e1f55": ["Output: ", ["tokens"]],
+  "b2a0a04b4f8b6bcc": ["Compacts at ", ["tokens"]],
   "95937b8d260b6a03": [["timeLeft"], "% of the window left"],
   "faee49a94a7f52f7": ["Resets in ", ["duration"], " · ", ["time"]],
   "0f31682a17c49180": [["used"], "% used"],
@@ -10585,12 +10590,6 @@
     ["limit"],
     "-attachment limit."
   ],
-  "d9f5bf8eeef91a04": [
-    "Remove ",
-    ["name"],
-    " from the message?\nIt is referenced in your text; removing it also removes every reference."
-  ],
-  "4d88bf4222a02fd6": "Remove this image from the message?\nIt is referenced in your text; removing it also removes every reference.",
   "61f63d3502263578": ["Couldn't bring ", ["name"], " into this message"],
   "57a1ed5a183f619f": [["reason"], " Remove the chip or attach the file again."],
   "da42facd035a4101": "Downloading it from the source failed.",
@@ -12433,6 +12432,7 @@
     }
   ],
   "40aef797726fc7a7": ["Searching every host for “", ["query"], "”"],
+  "9eed6b8050b41f7a": "Nothing loaded so far matches it. Load more pull requests to search older ones, or try fewer words.",
   "904ba7dd648e09c0": "All",
   "497c9e51db9e4bce": "Drafts only",
   "2d1a5f9429b12bf0": "Hide drafts",
@@ -16013,6 +16013,7 @@
       }
     ]
   ],
+  "a799e6d770a336e4": [["size"], " freed"],
   "878dfa56ffa95ed2": ["Increase ", ["label"]],
   "13e7faef464f6529": [
     [
@@ -16039,9 +16040,9 @@
   "a13c935d29f2427f": "Remove worktrees whose pull request is merged and whose commits are included in the default branch.",
   "b07db61c2970af24": "Delete settled subagent worktrees",
   "e264b3ae8ea831ca": "Remove isolated subagent worktrees this many days after both the subagent and its parent task settle. Branches and thread history are kept.",
-  "3a8efe91af5691da": "Includes ignored files, except node_modules.",
-  "57b6da999c6ba69d": "Deletes untracked and ignored files, including .env.",
-  "1076a32182269155": "Keeps edits and untracked files. Deletes ignored files, including .env.",
+  "bcd03e39c08fb78a": "Includes ignored files, except node_modules. Kept worktrees lose only node_modules.",
+  "f34614273868765e": "Deletes untracked and ignored files, including .env. Kept worktrees lose only installed packages and build caches.",
+  "0a01f3b2f73aa22e": "Keeps edits and untracked files. Deletes ignored files, including .env. Kept worktrees lose only installed packages and build caches.",
   "322ac4ef68a717f0": "Mixed across selected machines",
   "0dbc230e5b611b70": "Agents and side chats",
   "686d65b5604bcb71": [
@@ -17113,6 +17114,7 @@
   "05687ad16a38bd2d": "pull request merge squash rebase last selected",
   "a7c420e54506ca34": "Issue trackers",
   "1960fc2260c6be6d": "linear issues tracker team api key connect bind project",
+  "3de25d9875977472": "Source control providers",
   "92a25b63cc3bf98d": "Server environment",
   "21eb8942d936fa12": "Git fetch interval",
   "ae890328c0aa7f00": "automatic remote branch refresh background credentials security keys seconds off",
