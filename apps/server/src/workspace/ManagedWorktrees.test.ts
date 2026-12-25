@@ -2679,7 +2679,7 @@ it.live(
 );
 
 it.live(
-  "scopes registration scans to target repositories with fallback for cross-repo worktrees and full scans for container removal",
+  "scopes registration scans to target repositories with fallback for cross-repo worktrees and safe container pruning",
   () =>
     Effect.gen(function* () {
       const container = "workspace-00000000-0000-4000-8000-000000000005";
@@ -2854,8 +2854,44 @@ it.live(
           deleteIgnoredFiles: true,
         });
         assert.strictEqual(removed?.outcome, "removed");
-        assert.isTrue(recordedCalls.some((call) => call.cwd === unrelatedRepo));
+        assert.isTrue(recordedCalls.some((call) => targetRepos.has(call.cwd)));
+        assert.isFalse(recordedCalls.some((call) => call.cwd === unrelatedRepo));
         assert.isTrue(yield* fs.exists(containerDir));
+
+        // Removing the sole checkout inside a generated workspace container skips unrelated repos
+        // and still prunes the now-empty container directory.
+        const emptyContainerDir = path.join(
+          temp,
+          "worktrees",
+          "workspace-00000000-0000-4000-8000-000000000006",
+        );
+        const soloCheckout = path.join(emptyContainerDir, "solo");
+        yield* fs.makeDirectory(emptyContainerDir, { recursive: true });
+        yield* git.execute({
+          operation: "test",
+          cwd: source,
+          args: ["worktree", "add", "-b", "solo-container", soloCheckout],
+        });
+        const soloId = ThreadId.make("thread-solo-container");
+        yield* persist({
+          ...threadWithoutWorkspace,
+          id: soloId,
+          worktreePath: soloCheckout,
+          branch: "solo-container",
+        });
+        const [soloCandidate] = yield* service.list({
+          threadIds: new Set([soloId]),
+          skipBlockedInspection: true,
+        });
+        recordedCalls.length = 0;
+        const [soloRemoved] = yield* service.remove({
+          targets: [soloCandidate!],
+          deleteIgnoredFiles: true,
+        });
+        assert.strictEqual(soloRemoved?.outcome, "removed", soloRemoved?.detail);
+        assert.isTrue(recordedCalls.some((call) => call.cwd === source));
+        assert.isFalse(recordedCalls.some((call) => call.cwd === unrelatedRepo));
+        assert.isFalse(yield* fs.exists(emptyContainerDir));
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );

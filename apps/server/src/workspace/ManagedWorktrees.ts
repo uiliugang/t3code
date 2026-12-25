@@ -1056,8 +1056,6 @@ const make = Effect.gen(function* () {
       }
       if (hasUnregisteredExistingTarget) {
         yield* scanSources(collectAllRawSources(), scanned);
-      } else {
-        registrationsComplete = false;
       }
     } else {
       yield* scanSources(collectAllRawSources(), scanned);
@@ -1684,11 +1682,7 @@ const make = Effect.gen(function* () {
                           .map((thread) => thread.id),
                       ),
                       targetPaths: current.paths,
-                      ...(current.paths.some((checkout) =>
-                        isGeneratedWorkspaceContainer(path.basename(path.dirname(checkout))),
-                      )
-                        ? {}
-                        : { registrationTargets: current }),
+                      registrationTargets: current,
                     });
                     const checked = yield* inspect(current, checkedContext, {
                       keepWhen: options?.keepWhen,

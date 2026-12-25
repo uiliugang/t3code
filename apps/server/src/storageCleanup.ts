@@ -6501,6 +6501,11 @@ const make = Effect.gen(function* () {
       for (const [commonDir, candidates] of byRepo) {
         yield* Effect.gen(function* () {
           if (!(yield* fs.exists(commonDir).pipe(Effect.orElseSucceed(() => false)))) return;
+          let repoBranches = yield* readRepoBranches(commonDir);
+          const existingCandidates = candidates.filter((candidate) =>
+            repoBranches.has(candidate.branch),
+          );
+          if (existingCandidates.length === 0) return;
           const remote = yield* git
             .resolvePrimaryRemoteName(commonDir)
             .pipe(Effect.orElseSucceed(() => null));
@@ -6522,10 +6527,9 @@ const make = Effect.gen(function* () {
                     }),
                     Effect.orElseSucceed(() => null),
                   );
-          let repoBranches = yield* readRepoBranches(commonDir);
           const prunedPaths = new Set<string>();
           const invalidatedSources = new Set<string>();
-          for (const candidate of candidates) {
+          for (const candidate of existingCandidates) {
             if (remoteDefaultBranch !== null && candidate.branch === remoteDefaultBranch) continue;
             let info = repoBranches.get(candidate.branch);
             if (info === undefined) continue;
