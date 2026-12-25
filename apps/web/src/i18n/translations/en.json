@@ -18713,11 +18713,8 @@
   "3cf2fa389e1d366c": "Filtered by tag",
   "4584144b4bc85b66": "Show tagged only",
   "9694e2d0ecae5b5f": "Show all repositories",
-  "77ffd172e3052421": ["No matching repositories on ", ["environment"], "."],
-  "a8b6c4857761abd4": "No matching repositories.",
   "2b14c69068233450": ["Start in #", ["name"], " (No repo)"],
   "1848ff3b0cb52b7b": "Start without repository",
-  "6ef812dcd1a9fa27": ["Start in ", ["name"]],
   "fbccbec67fc29f23": [
     [
       "count",
@@ -18733,8 +18730,26 @@
   "c9682c56d2284e71": "Current machine first",
   "c0f2e612eabffd79": "Current machine",
   "a65ad03dda72be9a": "All",
+  "9da34002deebdb07": [
+    "No matching repositories on",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "b81fd1ad62b019ae": "No matching repositories.",
   "88f2ab1f71cc4b0d": "Scratch threads are unavailable on the selected environment.",
   "0835c108d19201de": "Run on",
+  "0976b640a7e8201a": [
+    "Start in",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "799e90d6ea80ae77": ", needs you",
   "796823e950369538": ", failed",
   "76c2117d528fbfb4": ", unread",

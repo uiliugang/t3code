@@ -52,7 +52,6 @@ export interface RepositoryScopePickerEnvironment {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly connected: boolean;
-  readonly pinned?: boolean;
   readonly machineKind?: EnvironmentMachineKind;
 }
 
@@ -101,8 +100,15 @@ export function resolvePickerTargetEnvironmentId(input: {
   ) {
     return input.preferredEnvironmentId;
   }
-  for (const envId of intersection) {
-    if (connectedIds.has(envId)) return envId;
+  for (const env of input.environments) {
+    if (env.connected && intersection.has(env.environmentId)) {
+      return env.environmentId;
+    }
+  }
+  for (const env of input.environments) {
+    if (intersection.has(env.environmentId)) {
+      return env.environmentId;
+    }
   }
   return Array.from(intersection)[0] ?? null;
 }
@@ -195,7 +201,7 @@ export function RepositoryScopePickerSheet(props: {
       selectedEntries,
       environmentScope,
       preferredEnvironmentId: props.initialEnvironmentId ?? null,
-      environments: props.environments,
+      environments: orderedEnvironments,
     });
     if (targetEnvironmentId === null) {
       setError(gt`No connected environment is compatible with the selected repositories.`);

@@ -1,4 +1,5 @@
 import "~/index.css";
+import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { deriveMergedTagRegistry } from "@t3tools/client-runtime/state/tags";
 import {
@@ -13,8 +14,12 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { isClientHostEnvironment } from "../state/clientHostEnvironment";
 import { render } from "../../test/render";
-import { RepositoryScopePicker } from "./RepositoryScopePicker";
+import {
+  RepositoryScopePicker,
+  resolvePickerClientHostEnvironmentId,
+} from "./RepositoryScopePicker";
 
 const ENV_A = EnvironmentId.make("env-a");
 const ENV_B = EnvironmentId.make("env-b");
@@ -324,6 +329,386 @@ describe("RepositoryScopePicker", () => {
       selectedProjectIds: null,
       initialScratchTagIds: null,
     });
+    void screen;
+  });
+
+  it("does not label a remote browser primary environment as This machine, but defaults to a client host", async () => {
+    const remotePrimary = new PrimaryConnectionTarget({
+      environmentId: ENV_A,
+      label: "GM5pro",
+      httpBaseUrl: "https://remote.example",
+      wsBaseUrl: "wss://remote.example/ws",
+    });
+    const loopbackPrimary = new PrimaryConnectionTarget({
+      environmentId: ENV_A,
+      label: "GM5pro",
+      httpBaseUrl: "http://127.0.0.1:3773",
+      wsBaseUrl: "ws://127.0.0.1:3773/ws",
+    });
+
+    const remoteCurrentId = resolvePickerClientHostEnvironmentId({
+      localEnvironmentId: ENV_A,
+      isClientHost: isClientHostEnvironment(ENV_A, null, remotePrimary, false),
+    });
+    expect(remoteCurrentId).toBeNull();
+
+    {
+      await using remoteScreen = await render(
+        <RepositoryScopePicker
+          open
+          onOpenChange={() => {}}
+          initialTagFilter={null}
+          currentEnvironmentId={remoteCurrentId}
+          projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+          environmentLabelsById={ENV_LABELS}
+          tagRegistry={tagRegistry}
+          onConfirm={vi.fn()}
+        />,
+      );
+
+      await expect.element(page.getByText("This machine")).not.toBeInTheDocument();
+      await expect
+        .element(page.getByRole("radio", { name: "All environments" }))
+        .toHaveAttribute("aria-checked", "true");
+      void remoteScreen;
+    }
+
+    const localCurrentId = resolvePickerClientHostEnvironmentId({
+      localEnvironmentId: ENV_A,
+      isClientHost: isClientHostEnvironment(ENV_A, null, loopbackPrimary, false),
+    });
+    expect(localCurrentId).toBe(ENV_A);
+
+    await using localScreen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={localCurrentId}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    await expect.element(page.getByText("This machine")).toBeVisible();
+    await expect
+      .element(page.getByRole("radio", { name: /GM5pro/ }))
+      .toHaveAttribute("aria-checked", "true");
+    void localScreen;
+  });
+
+  it("respects excludedEnvironmentIds for default scope and target while letting users expand intentionally", async () => {
+    const envC = EnvironmentId.make("env-c");
+    const scratchB = makeProject({
+      id: ProjectId.make("scratch-b"),
+      environmentId: ENV_B,
+      title: "No project",
+      workspaceRoot: "/scratch-b",
+      isScratch: true,
+    });
+    const repoOnlyC = makeProject({
+      id: ProjectId.make("proj-only-c"),
+      environmentId: envC,
+      title: "only-c",
+      workspaceRoot: "/work/only-c",
+      canonicalKey: "repo:only-c",
+    });
+    const threeLabels = new Map<EnvironmentId, string>([
+      [ENV_A, "GM5pro"],
+      [ENV_B, "GM3Pro"],
+      [envC, "Studio"],
+    ]);
+    const onConfirm = vi.fn();
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        excludedEnvironmentIds={new Set([ENV_A])}
+        projects={[SCRATCH_A, scratchB, REPO_BEIDOU, REPO_ONLY_B, repoOnlyC]}
+        environmentLabelsById={threeLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    // Local ENV_A is excluded in the sidebar: open on "all" showing ENV_B and ENV_C, targeting ENV_B.
+    await expect
+      .element(page.getByRole("radio", { name: "All environments" }))
+      .toHaveAttribute("aria-checked", "true");
+    await expect.element(page.getByText("only-b")).toBeVisible();
+    await expect.element(page.getByText("only-c")).toBeVisible();
+    await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
+    expect(
+      page.getByTestId("repository-picker-target-environment").element().textContent,
+    ).toContain("GM3Pro");
+
+    // Expanding intentionally reveals the excluded environment's repositories.
+    await userEvent.click(page.getByRole("button", { name: "Show all environments" }));
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+
+    await userEvent.click(page.getByRole("button", { name: "Start without repository" }));
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith({
+      projectRef: { environmentId: ENV_A, projectId: SCRATCH_A.id },
+      selectedProjectIds: null,
+      initialScratchTagIds: null,
+    });
+    void screen;
+  });
+
+  it("disables confirmation when all environments are excluded (even with a conflicting initialEnvironmentScope or sole env) until expanded", async () => {
+    const onConfirm = vi.fn();
+    {
+      await using screen = await render(
+        <RepositoryScopePicker
+          open
+          onOpenChange={() => {}}
+          initialTagFilter={TAG_A}
+          initialEnvironmentScope={ENV_A}
+          currentEnvironmentId={ENV_A}
+          excludedEnvironmentIds={new Set([ENV_A, ENV_B])}
+          projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+          environmentLabelsById={ENV_LABELS}
+          tagRegistry={tagRegistry}
+          onConfirm={onConfirm}
+        />,
+      );
+
+      const startBtn = page.getByRole("button", { name: "Start in #Beidou (No repo)" });
+      await expect.element(startBtn).toBeDisabled();
+      await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
+      expect(onConfirm).not.toHaveBeenCalled();
+
+      // Expanding intentionally enables starting on the restored environment.
+      await userEvent.click(page.getByRole("button", { name: "Show all environments" }).first());
+      await expect.element(startBtn).toBeEnabled();
+      await expect.element(page.getByText("beidou-fe")).toBeVisible();
+      await userEvent.click(startBtn);
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith({
+        projectRef: { environmentId: ENV_A, projectId: SCRATCH_A.id },
+        selectedProjectIds: null,
+        initialScratchTagIds: [TAG_A],
+      });
+      void screen;
+    }
+
+    // Sole environment excluded: empty state still offers a recovery action to restore it.
+    const soleConfirm = vi.fn();
+    await using soleScreen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={TAG_A}
+        initialEnvironmentScope={ENV_A}
+        currentEnvironmentId={ENV_A}
+        excludedEnvironmentIds={new Set([ENV_A])}
+        projects={[SCRATCH_A, REPO_BEIDOU]}
+        environmentLabelsById={new Map([[ENV_A, "GM5pro"]])}
+        tagRegistry={tagRegistry}
+        onConfirm={soleConfirm}
+      />,
+    );
+
+    const soleStartBtn = page.getByRole("button", { name: "Start in #Beidou (No repo)" });
+    await expect.element(soleStartBtn).toBeDisabled();
+    await userEvent.click(page.getByRole("button", { name: "Show all environments" }));
+    await expect.element(soleStartBtn).toBeEnabled();
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+    await userEvent.click(soleStartBtn);
+    expect(soleConfirm).toHaveBeenCalledExactlyOnceWith({
+      projectRef: { environmentId: ENV_A, projectId: SCRATCH_A.id },
+      selectedProjectIds: null,
+      initialScratchTagIds: [TAG_A],
+    });
+    void soleScreen;
+  });
+
+  it("masks identifying values in privacy mode across empty states, clones, disabled reasons, and confirm buttons", async () => {
+    const clone1 = makeProject({
+      id: ProjectId.make("dup-1"),
+      environmentId: ENV_A,
+      title: "dup",
+      workspaceRoot: "/work/secret-a/dup",
+      canonicalKey: "repo:dup",
+    });
+    const clone2 = makeProject({
+      id: ProjectId.make("dup-2"),
+      environmentId: ENV_A,
+      title: "dup",
+      workspaceRoot: "/work/secret-b/dup",
+      canonicalKey: "repo:dup",
+    });
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope="all"
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, clone1, clone2, REPO_ONLY_B]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    const dupRow = page.getByRole("option", { name: /secret-a\/dup/ });
+    await expect
+      .element(dupRow.element().querySelector('[data-privacy="project"]') as HTMLElement)
+      .toBeVisible();
+    const disambiguator = Array.from(
+      dupRow.element().querySelectorAll('[data-privacy="project"]'),
+    ).find((el) => el.textContent?.includes("secret-a/dup"));
+    expect(disambiguator).toBeTruthy();
+
+    await userEvent.click(dupRow);
+    await expect
+      .element(page.getByTestId("repository-picker-disabled-reason"))
+      .toHaveAttribute("data-privacy", "project");
+    const confirmBtn = page.getByRole("button", { name: "Start in dup" });
+    expect(confirmBtn.element().querySelector('[data-privacy="project"]')?.textContent).toBe("dup");
+
+    // Empty state on a single environment masks the environment name.
+    await userEvent.click(page.getByRole("radio", { name: /GM3Pro/ }));
+    await userEvent.fill(page.getByRole("textbox", { name: "Search repositories" }), "nomatch-xyz");
+    const emptyMasked = Array.from(document.querySelectorAll('p [data-privacy="project"]')).find(
+      (el) => el.textContent === "GM3Pro",
+    );
+    expect(emptyMasked).toBeTruthy();
+    void screen;
+  });
+
+  it("preserves in-progress search and selection on late environment or sidebar scope changes and resets on reopen", async () => {
+    const onConfirm = vi.fn();
+    const envC = EnvironmentId.make("env-c");
+    const expandedLabels = new Map<EnvironmentId, string>([
+      [ENV_A, "GM5pro"],
+      [ENV_B, "GM3Pro"],
+      [envC, "Studio"],
+    ]);
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope={ENV_B}
+        currentEnvironmentId={null}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    const searchInput = page.getByRole("textbox", { name: "Search repositories" });
+    await userEvent.fill(searchInput, "only-b");
+    await userEvent.click(page.getByRole("option", { name: /only-b/ }));
+
+    // Late discovery sets currentEnvironmentId and transitions sidebar initialEnvironmentScope ENV_B -> null.
+    await screen.rerender(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={expandedLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    await expect.element(searchInput).toHaveValue("only-b");
+    await expect
+      .element(page.getByRole("option", { name: /only-b/ }))
+      .toHaveAttribute("aria-selected", "true");
+    await expect
+      .element(page.getByRole("radio", { name: /GM3Pro/ }))
+      .toHaveAttribute("aria-checked", "true");
+
+    // Close and reopen: picker resets cleanly to currentEnvironmentId.
+    await screen.rerender(
+      <RepositoryScopePicker
+        open={false}
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={expandedLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+    await screen.rerender(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        initialEnvironmentScope={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={expandedLabels}
+        tagRegistry={tagRegistry}
+        onConfirm={onConfirm}
+      />,
+    );
+
+    await expect
+      .element(page.getByRole("textbox", { name: "Search repositories" }))
+      .toHaveValue("");
+    await expect
+      .element(page.getByRole("radio", { name: /GM5pro/ }))
+      .toHaveAttribute("aria-checked", "true");
+    void screen;
+  });
+
+  it("supports keyboard roving tabindex and arrow navigation with wrapping in the environment radio group", async () => {
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={tagRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    const gm5Radio = page.getByRole("radio", { name: /GM5pro/ });
+    const gm3Radio = page.getByRole("radio", { name: /GM3Pro/ });
+    const allRadio = page.getByRole("radio", { name: "All environments" });
+
+    // Only the checked radio is in the tab order.
+    expect(gm5Radio.element().tabIndex).toBe(0);
+    expect(gm3Radio.element().tabIndex).toBe(-1);
+    expect(allRadio.element().tabIndex).toBe(-1);
+
+    (gm5Radio.element() as HTMLElement).focus();
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(gm3Radio).toHaveFocus();
+    await expect.element(gm3Radio).toHaveAttribute("aria-checked", "true");
+
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(allRadio).toHaveFocus();
+    await expect.element(allRadio).toHaveAttribute("aria-checked", "true");
+
+    // ArrowRight wraps back to the first radio; ArrowLeft wraps to the last.
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(gm5Radio).toHaveFocus();
+    await expect.element(gm5Radio).toHaveAttribute("aria-checked", "true");
+
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.element(allRadio).toHaveFocus();
+    await expect.element(allRadio).toHaveAttribute("aria-checked", "true");
     void screen;
   });
 });

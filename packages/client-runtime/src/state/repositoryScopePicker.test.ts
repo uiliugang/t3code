@@ -377,15 +377,13 @@ describe("derivePickerRepositories", () => {
     ]);
     expect(entries[0]?.availableEnvironmentIds).toEqual([envGM5, envGM3]);
 
+    const envThird = EnvironmentId.make("gm4");
     expect(
       orderPickerEnvironments(
-        [
-          { environmentId: envGM3, pinned: false },
-          { environmentId: envGM5, pinned: false },
-        ],
+        [{ environmentId: envGM3 }, { environmentId: envThird }, { environmentId: envGM5 }],
         envGM5,
       ).map((env) => env.environmentId),
-    ).toEqual([envGM5, envGM3]);
+    ).toEqual([envGM5, envGM3, envThird]);
 
     expect(
       resolveInitialPickerEnvironmentScope({

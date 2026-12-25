@@ -50,24 +50,20 @@ export interface PickerRepositoriesInput<TProject extends PickerProject = Picker
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
-export function orderPickerEnvironments<
-  T extends { readonly environmentId: EnvironmentId; readonly pinned?: boolean },
->(
+export function orderPickerEnvironments<T extends { readonly environmentId: EnvironmentId }>(
   environments: ReadonlyArray<T>,
   preferredEnvironmentId: EnvironmentId | null | undefined,
 ): ReadonlyArray<T> {
-  if (environments.length <= 1) return environments;
-  return [...environments].sort((left, right) => {
-    const leftPreferred =
-      preferredEnvironmentId != null && left.environmentId === preferredEnvironmentId;
-    const rightPreferred =
-      preferredEnvironmentId != null && right.environmentId === preferredEnvironmentId;
-    if (leftPreferred !== rightPreferred) return leftPreferred ? -1 : 1;
-    const leftPinned = left.pinned === true;
-    const rightPinned = right.pinned === true;
-    if (leftPinned !== rightPinned) return leftPinned ? -1 : 1;
-    return 0;
-  });
+  if (environments.length <= 1 || preferredEnvironmentId == null) return environments;
+  const preferredIndex = environments.findIndex(
+    (environment) => environment.environmentId === preferredEnvironmentId,
+  );
+  if (preferredIndex <= 0) return environments;
+  return [
+    environments[preferredIndex]!,
+    ...environments.slice(0, preferredIndex),
+    ...environments.slice(preferredIndex + 1),
+  ];
 }
 
 export function resolveInitialPickerEnvironmentScope(input: {
