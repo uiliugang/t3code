@@ -23,7 +23,6 @@ import * as PeerClientPairing from "./PeerClientPairing.ts";
 
 const decodeSourceEnvironmentId = Schema.decodeUnknownOption(EnvironmentId);
 export const PEER_SYNC_SOURCE_HEADER = "x-t3-source-environment-id";
-export const PEER_TAG_SYNC_SOURCE_HEADER = PEER_SYNC_SOURCE_HEADER;
 
 // The response is a credential.
 const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>

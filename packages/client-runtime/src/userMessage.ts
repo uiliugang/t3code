@@ -263,7 +263,7 @@ function startsWithSkillInvocation(text: string, skillName: string): boolean {
   return boundary === undefined || /\s/.test(boundary);
 }
 
-export function stripInvokedSkillWrappers(text: string): string {
+function stripInvokedSkillWrappers(text: string): string {
   if (!/<t3_invoked_skill\s/i.test(text)) return text;
   const spans = findInvokedSkillWrapperSpans(text);
   if (spans.length === 0) return text;

@@ -34,7 +34,7 @@ const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
 
 /** Connected environments advertising cross-environment skill sync. */
-export const skillSyncEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
+const skillSyncEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
   get(connectedEnvironmentIdsAtom).filter(
     (environmentId) =>
       get(serverEnvironment.configValueAtom(environmentId))?.environment.capabilities.skillSync ===
@@ -43,7 +43,7 @@ export const skillSyncEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<Enviro
 ).pipe(Atom.withLabel("web-skill-sync-environment-ids"));
 
 /** Connected environments whose loaded server config lacks `capabilities.skillSync`. */
-export const legacyEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
+const legacyEnvironmentIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> =>
   get(connectedEnvironmentIdsAtom).filter((environmentId) => {
     const config = get(serverEnvironment.configValueAtom(environmentId));
     return config !== null && config.environment.capabilities.skillSync !== true;

@@ -42,22 +42,22 @@ export const SkillClock = Schema.Struct({
 });
 export type SkillClock = typeof SkillClock.Type;
 
-export const LwwField = <Value extends Schema.Top>(value: Value) =>
+const LwwField = <Value extends Schema.Top>(value: Value) =>
   Schema.Struct({
     value,
     clock: SkillClock,
   });
-export interface LwwField<T> {
+interface LwwField<T> {
   readonly value: T;
   readonly clock: SkillClock;
 }
 
-export const ScopeSelection = <Id extends Schema.Top>(id: Id) =>
+const ScopeSelection = <Id extends Schema.Top>(id: Id) =>
   Schema.Union([
     Schema.Struct({ mode: Schema.Literal("all") }),
     Schema.Struct({ mode: Schema.Literal("selected"), ids: Schema.Array(id) }),
   ]);
-export type ScopeSelection<Id extends string> =
+type ScopeSelection<Id extends string> =
   | { readonly mode: "all" }
   | { readonly mode: "selected"; readonly ids: ReadonlyArray<Id> };
 

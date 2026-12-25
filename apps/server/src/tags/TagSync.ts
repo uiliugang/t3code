@@ -18,7 +18,7 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import { PEER_TAG_SYNC_SOURCE_HEADER } from "../peer/http.ts";
+import { PEER_SYNC_SOURCE_HEADER } from "../peer/http.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as TagService from "./TagService.ts";
 
@@ -111,7 +111,7 @@ const make = Effect.gen(function* () {
       const outbound = payload ?? (yield* tagService.snapshot);
       const authHeaders = {
         ...PeerLinks.peerAuthHeaders(resolved),
-        [PEER_TAG_SYNC_SOURCE_HEADER]: self.environmentId,
+        [PEER_SYNC_SOURCE_HEADER]: self.environmentId,
       };
       const client = yield* HttpApiClient.make(PeerTagSyncApi, {
         baseUrl: resolved.url,
