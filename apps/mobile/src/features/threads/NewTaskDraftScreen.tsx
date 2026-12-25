@@ -794,7 +794,7 @@ export function NewTaskDraftScreen(props: {
             ? t("Choose a base branch before creating a worktree.")
             : null
       : t("Wait for shared content to finish importing.");
-  const chooseProject = (initialTagFilter?: TagId) => {
+  const chooseProject = (initialTagFilter?: TagId, expandTags?: boolean) => {
     if (isComposerInteractionLocked) {
       return;
     }
@@ -803,6 +803,7 @@ export function NewTaskDraftScreen(props: {
     navigation.navigate("NewTaskProject", {
       incomingShareId: props.incomingShareId,
       ...(initialTagFilter !== undefined ? { initialTagFilter } : {}),
+      ...(expandTags ? { expandTags: true } : {}),
     });
   };
   const selectedEnvironmentSupportsTags =
@@ -823,6 +824,8 @@ export function NewTaskDraftScreen(props: {
           tagRegistry,
           resolveProjectRepositoryKeys(selectedProject, projects),
         );
+  const scratchOverflowCount = Math.max(0, scratchTags.length - 2);
+  const scratchOverflowText = scratchOverflowCount > 0 ? `+${scratchOverflowCount}` : null;
   const scratchTagControl =
     flow.isScratchDraft &&
     selectedEnvironmentSupportsTags &&
@@ -850,10 +853,21 @@ export function NewTaskDraftScreen(props: {
         icon={scratchTags.length === 0 ? "tag" : undefined}
         label={
           scratchTags.length > 0
-            ? scratchTags.length > 1
-              ? `#${scratchTags[0]!.name} +${scratchTags.length - 1}`
-              : `#${scratchTags[0]!.name}`
+            ? scratchTags
+                .slice(0, 2)
+                .map((tag) => `#${tag.name}`)
+                .join(" · ")
             : gt`Add tag`
+        }
+        suffixWidth={
+          scratchOverflowText ? Math.max(24, scratchOverflowText.length * 10 + 4) : undefined
+        }
+        suffix={
+          scratchOverflowText ? (
+            <Text className="text-xs font-t3-medium text-foreground-muted" numberOfLines={1}>
+              {scratchOverflowText}
+            </Text>
+          ) : undefined
         }
         onPress={() => {
           promptInputRef.current?.blur();
@@ -964,20 +978,41 @@ export function NewTaskDraftScreen(props: {
       </View>
 
       {derivedTags.length > 0 ? (
-        <View className="flex-row flex-wrap items-center justify-center gap-1.5">
-          {derivedTags.map((tag) => (
+        <View className="max-w-full flex-row flex-wrap items-center justify-center gap-1.5">
+          {derivedTags.slice(0, 2).map((tag) => (
             <Pressable
               key={tag.id}
               accessibilityRole="button"
               accessibilityLabel={`#${tag.name}`}
               disabled={isComposerInteractionLocked}
               onPress={() => chooseProject(tag.id)}
-              className="flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-70"
+              className="max-w-full flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-70"
             >
-              <View className={cn("size-2 rounded-full", tagDotClassName(tag.color))} />
-              <Text className="text-xs font-t3-medium text-foreground-muted">#{tag.name}</Text>
+              <View className={cn("size-2 shrink-0 rounded-full", tagDotClassName(tag.color))} />
+              <Text
+                className="shrink text-xs font-t3-medium text-foreground-muted"
+                numberOfLines={1}
+              >
+                #{tag.name}
+              </Text>
             </Pressable>
           ))}
+          {derivedTags.length > 2 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={derivedTags
+                .slice(2)
+                .map((tag) => `#${tag.name}`)
+                .join(", ")}
+              disabled={isComposerInteractionLocked}
+              onPress={() => chooseProject(undefined, true)}
+              className="flex-row items-center rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-70"
+            >
+              <Text className="text-xs font-t3-medium text-foreground-muted">
+                +{derivedTags.length - 2}
+              </Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 

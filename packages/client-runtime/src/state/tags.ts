@@ -210,6 +210,65 @@ export function resolveActiveCanonicalTagFilter(
   return resolveCanonicalTagId(tagId, registry.tagsById);
 }
 
+export interface PartitionFilterTagsInput {
+  readonly tags: ReadonlyArray<TagEntity>;
+  readonly usageCountByTagId?: ReadonlyMap<TagId, number>;
+  readonly activeTagId?: TagId | null;
+  readonly maxVisible?: number;
+}
+
+export interface PartitionedFilterTags {
+  readonly visible: ReadonlyArray<TagEntity>;
+  readonly overflow: ReadonlyArray<TagEntity>;
+}
+
+/**
+ * Splits filter tags into a compact row of common tags (pinned first, then most used across
+ * current repositories, then tag order) plus collapsible overflow tags. If `activeTagId` falls in
+ * overflow, it is promoted into the visible row so the active filter stays immediately visible.
+ */
+export function partitionFilterTags(input: PartitionFilterTagsInput): PartitionedFilterTags {
+  const maxVisible = Math.max(0, input.maxVisible ?? 3);
+  if (input.tags.length === 0) {
+    return { visible: [], overflow: [] };
+  }
+  const usage = input.usageCountByTagId;
+  const ranked = input.tags
+    .map((tag, index) => ({
+      tag,
+      index,
+      pinned: tag.pinnedAt !== null ? 1 : 0,
+      count: usage?.get(tag.id) ?? 0,
+    }))
+    .sort((left, right) => {
+      if (left.pinned !== right.pinned) return right.pinned - left.pinned;
+      if (left.count !== right.count) return right.count - left.count;
+      return left.index - right.index;
+    })
+    .map((entry) => entry.tag);
+
+  if (ranked.length <= maxVisible) {
+    return { visible: ranked, overflow: [] };
+  }
+
+  const visible = ranked.slice(0, maxVisible);
+  const overflow = ranked.slice(maxVisible);
+  if (input.activeTagId != null && maxVisible > 0) {
+    const activeOverflowIndex = overflow.findIndex((tag) => tag.id === input.activeTagId);
+    if (activeOverflowIndex >= 0) {
+      const [activeTag] = overflow.splice(activeOverflowIndex, 1);
+      const displaced = visible.pop();
+      if (activeTag !== undefined) {
+        visible.push(activeTag);
+      }
+      if (displaced !== undefined) {
+        overflow.unshift(displaced);
+      }
+    }
+  }
+  return { visible, overflow };
+}
+
 /**
  * Derive a v4 UUID safely across browser (including plain-HTTP LAN origins where `randomUUID` is
  * absent) and React Native / Hermes (where `globalThis.crypto` may be undefined).

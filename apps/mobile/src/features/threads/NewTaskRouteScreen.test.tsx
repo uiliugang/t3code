@@ -1072,4 +1072,110 @@ it("filters repositories by tag chips, follows route/merge changes, handles empt
   );
   expect(container.querySelector('[aria-label="beidou-fe"]')).toBeNull();
   harness.serverConfigs = undefined;
+
+  // 12. With more than 3 tags, the mobile filter row collapses overflow behind "+N",
+  // expands on tap, and promotes a chosen overflow tag when collapsing back.
+  const tagFront = TagId.make("tag-front");
+  const tagOverflowA = TagId.make("tag-overflow-a");
+  const tagOverflowB = TagId.make("tag-overflow-b");
+  harness.projects = [beidouRepo, t3Repo, scratch];
+  harness.projectScopes = [
+    {
+      key: "scope-beidou",
+      title: "beidou-fe",
+      representative: beidouRepo,
+      projects: [beidouRepo],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+    {
+      key: "scope-t3",
+      title: "t3code",
+      representative: t3Repo,
+      projects: [t3Repo],
+      projectRefs: [],
+      pinned: false,
+      archived: false,
+    },
+  ];
+  harness.tagRegistry = deriveMergedTagRegistry([
+    {
+      tags: (
+        [
+          { id: tagBeidou, name: "Beidou", normalizedName: "beidou", color: "blue", sortOrder: 0 },
+          { id: tagT3, name: "T3code", normalizedName: "t3code", color: "emerald", sortOrder: 1 },
+          {
+            id: tagFront,
+            name: "Frontend",
+            normalizedName: "frontend",
+            color: "violet",
+            sortOrder: 2,
+          },
+          {
+            id: tagOverflowA,
+            name: "OverflowA",
+            normalizedName: "overflowa",
+            color: "amber",
+            sortOrder: 3,
+          },
+          {
+            id: tagOverflowB,
+            name: "OverflowB",
+            normalizedName: "overflowb",
+            color: "rose",
+            sortOrder: 4,
+          },
+        ] as const
+      ).map((tag) => ({
+        ...tag,
+        pinnedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        updatedByEnvironmentId: environmentId,
+        deletedAt: null,
+        mergedIntoTagId: null,
+      })),
+      repositoryTags: [
+        {
+          repositoryKey: `folder:${environmentId}:/repo/beidou-fe`,
+          tagId: tagBeidou,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: `folder:${environmentId}:/repo/beidou-fe`,
+          tagId: tagFront,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: `folder:${environmentId}:/repo/t3code`,
+          tagId: tagFront,
+          updatedAt: now,
+          updatedByEnvironmentId: environmentId,
+          deletedAt: null,
+        },
+      ],
+    },
+  ]);
+  act(() => root.render(<NewTaskRouteScreen route={{ params: undefined } as never} />));
+  expect(findChip("#OverflowB")).toBeUndefined();
+  const moreToggle = container.querySelector<HTMLElement>('[aria-label="More tags"]');
+  if (!moreToggle) throw new Error("Expected mobile +N overflow tag toggle");
+  expect(moreToggle.textContent?.trim()).toBe("+2");
+  await act(async () => moreToggle.click());
+  const overflowChip = findChip("#OverflowB");
+  if (!overflowChip) throw new Error("Expected #OverflowB after expanding");
+  await act(async () => overflowChip.click());
+  expect(findChip("#OverflowB")).not.toBeUndefined();
+  expect(container.querySelector('[aria-label="More tags"]')?.textContent?.trim()).toBe("+2");
+
+  // Opening via derived "+N" with expandTags: true reveals overflow tags immediately.
+  act(() => root.render(<NewTaskRouteScreen route={{ params: { expandTags: true } } as never} />));
+  expect(findChip("#OverflowA")).not.toBeUndefined();
+  expect(findChip("#OverflowB")).not.toBeUndefined();
+  expect(container.querySelector('[aria-label="Show less"]')).not.toBeNull();
 });

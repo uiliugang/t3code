@@ -564,9 +564,12 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
       [unknownRemoteTagId, tagBeidouId, tagT3Id],
     );
   });
-  await expect
-    .element(page.getByRole("button", { name: "#Beidou, #T3code", exact: true }))
-    .toBeVisible();
+  const twoTagsButton = page.getByRole("button", { name: "#Beidou, #T3code", exact: true });
+  await expect.element(twoTagsButton).toBeVisible();
+  // Two selected tags stay fully visible inline without "+1".
+  expect(twoTagsButton.element().textContent).toContain("#Beidou");
+  expect(twoTagsButton.element().textContent).toContain("#T3code");
+  expect(twoTagsButton.element().textContent).not.toContain("+1");
 
   await page.getByRole("button", { name: "Clear tags", exact: true }).click();
   await vi.waitFor(() => {
@@ -653,6 +656,11 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
     .click();
   await expect.element(page.getByRole("option", { name: /bank-api/ })).not.toBeInTheDocument();
 
+  using _resetTagsAfterEmpty = {
+    [Symbol.dispose]: () => {
+      tagRegistryOverride.current = null;
+    },
+  };
   tagRegistryOverride.current = deriveMergedTagRegistry([]);
   await expect
     .element(
@@ -667,6 +675,280 @@ it("supports switching scratch tags, filtering repositories by tag, and opening 
     .click();
   await expect.element(page.getByRole("option", { name: /beidou-fe/ })).toBeVisible();
   await expect.element(page.getByRole("option", { name: /bank-api/ })).toBeVisible();
+
+  // 5. With 5 tags, the filter strip shows only the top 3 common tags plus "+2", expands on click,
+  // promotes a chosen overflow tag into the single row on collapse, and hides inline scratch tags
+  // only when more than 2 tags are selected.
+  const tagFrontId = TagId.make("33333333-3333-4333-8333-333333333333");
+  const tagBankId = TagId.make("44444444-4444-4444-8444-444444444444");
+  const tagEmptyId = TagId.make("55555555-5555-4555-8555-555555555555");
+  tagRegistryOverride.current = deriveMergedTagRegistry([
+    {
+      tags: [
+        {
+          id: tagBeidouId,
+          name: "Beidou",
+          normalizedName: "beidou",
+          color: "blue",
+          sortOrder: 0,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+        {
+          id: tagT3Id,
+          name: "T3code",
+          normalizedName: "t3code",
+          color: "emerald",
+          sortOrder: 1,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+        {
+          id: tagFrontId,
+          name: "Frontend",
+          normalizedName: "frontend",
+          color: "violet",
+          sortOrder: 2,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+        {
+          id: tagBankId,
+          name: "Bank",
+          normalizedName: "bank",
+          color: "amber",
+          sortOrder: 3,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+        {
+          id: tagEmptyId,
+          name: "Empty",
+          normalizedName: "empty",
+          color: "rose",
+          sortOrder: 4,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+      ],
+      repositoryTags: [
+        {
+          repositoryKey: "repo:beidou-fe",
+          tagId: tagBeidouId,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: "repo:beidou-fe",
+          tagId: tagFrontId,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: "repo:bank-api",
+          tagId: tagFrontId,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+        },
+        {
+          repositoryKey: "repo:bank-api",
+          tagId: tagT3Id,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+        },
+      ],
+    },
+  ]);
+
+  const overflowToggle = page.getByTestId("draft-picker-tags-toggle");
+  await expect.element(overflowToggle).toHaveTextContent("+2");
+  await expect
+    .element(page.getByTestId("draft-picker-tag-filters").getByRole("button", { name: "#Empty" }))
+    .not.toBeInTheDocument();
+
+  await overflowToggle.click();
+  await expect.element(overflowToggle).toHaveAttribute("aria-expanded", "true");
+  await page
+    .getByTestId("draft-picker-tag-filters")
+    .getByRole("button", { name: "#Empty", exact: true })
+    .click();
+  // Choosing an overflow tag collapses back and promotes #Empty into the single row.
+  await expect.element(overflowToggle).toHaveAttribute("aria-expanded", "false");
+  await expect
+    .element(
+      page
+        .getByTestId("draft-picker-tag-filters")
+        .getByRole("button", { name: "#Empty", exact: true }),
+    )
+    .toHaveAttribute("aria-pressed", "true");
+
+  // 3 selected scratch tags collapse the 3rd tag into "+1".
+  useComposerDraftStore.getState().setDraftThreadContext(draftId, {
+    initialScratchTagIds: [tagBeidouId, tagT3Id, tagFrontId],
+  });
+  await vi.waitFor(() => {
+    const triggerEl = document.querySelector<HTMLElement>("[data-draft-tag-trigger]");
+    expect(triggerEl?.textContent).toContain("#Beidou");
+    expect(triggerEl?.textContent).toContain("#T3code");
+    expect(triggerEl?.textContent).toContain("+1");
+  });
+
+  // 6. Maximum-length 40-char unbroken tags stay within bounds in the draft heading,
+  // single-row filter bar (including when opening derived "+1" with 0 overflow), and repository rows.
+  await page.getByTestId("draft-picker-tag-filters").getByRole("button", { name: "All" }).click();
+  await page.getByRole("option", { name: /beidou-fe/ }).click();
+  const maxLenTagName = "W".repeat(40);
+  tagRegistryOverride.current = deriveMergedTagRegistry([
+    {
+      tags: (
+        [
+          {
+            id: tagBeidouId,
+            name: maxLenTagName,
+            normalizedName: maxLenTagName.toLowerCase(),
+            color: "blue",
+            sortOrder: 0,
+          },
+          {
+            id: tagT3Id,
+            name: "Observability",
+            normalizedName: "observability",
+            color: "emerald",
+            sortOrder: 1,
+          },
+          {
+            id: tagFrontId,
+            name: "BackendServices",
+            normalizedName: "backendservices",
+            color: "violet",
+            sortOrder: 2,
+          },
+        ] as const
+      ).map((tag) => ({
+        ...tag,
+        pinnedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        updatedByEnvironmentId: ENVIRONMENT_ID,
+        deletedAt: null,
+        mergedIntoTagId: null,
+      })),
+      repositoryTags: [tagBeidouId, tagT3Id, tagFrontId].map((tagId) => ({
+        repositoryKey: "repo:beidou-fe",
+        tagId,
+        updatedAt: now,
+        updatedByEnvironmentId: ENVIRONMENT_ID,
+        deletedAt: null,
+      })),
+    },
+  ]);
+  await vi.waitFor(() => {
+    expect(document.querySelector("[data-draft-derived-tag-overflow]")?.textContent).toBe("+1");
+  });
+  const longDerivedTrigger = document.querySelector<HTMLElement>(
+    `[data-draft-derived-tag="${tagBeidouId}"]`,
+  );
+  if (!longDerivedTrigger) throw new Error("Expected max-length derived tag trigger");
+  const heroContainer = longDerivedTrigger.closest<HTMLElement>("div.mx-auto");
+  if (!heroContainer) throw new Error("Expected draft hero container");
+  const prevHeroWidth = heroContainer.style.width;
+  try {
+    heroContainer.style.width = "260px";
+    expect(longDerivedTrigger.getBoundingClientRect().right).toBeLessThanOrEqual(
+      heroContainer.getBoundingClientRect().right + 1,
+    );
+  } finally {
+    heroContainer.style.width = prevHeroWidth;
+  }
+  await userEvent.click(
+    page.elementLocator(document.querySelector<HTMLElement>("[data-draft-derived-tag-overflow]")!),
+  );
+  await expect
+    .element(
+      page
+        .getByTestId("draft-picker-tag-filters")
+        .getByRole("button", { name: "#BackendServices" }),
+    )
+    .toBeVisible();
+  const filterBarEl = document.querySelector<HTMLElement>(
+    '[data-testid="draft-picker-tag-filters"]',
+  );
+  if (!filterBarEl) throw new Error("Expected filter bar element");
+  const filterBarRect = filterBarEl.getBoundingClientRect();
+  expect(filterBarEl.scrollWidth).toBeLessThanOrEqual(filterBarEl.clientWidth + 1);
+  for (const button of Array.from(filterBarEl.querySelectorAll("button"))) {
+    expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(filterBarRect.right + 1);
+  }
+  const beidouOptionEl = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
+    (option) => option.textContent?.includes("beidou-fe"),
+  );
+  if (!beidouOptionEl) throw new Error("Expected beidou-fe option row");
+  const optionRect = beidouOptionEl.getBoundingClientRect();
+  const maxLenBadgeText = Array.from(beidouOptionEl.querySelectorAll<HTMLElement>("span")).find(
+    (span) => span.textContent === `#${maxLenTagName}`,
+  );
+  if (!maxLenBadgeText) throw new Error("Expected max-length repository tag badge");
+  expect(maxLenBadgeText.getBoundingClientRect().right).toBeLessThanOrEqual(optionRect.right + 1);
+
+  // Unbound maximum-length tag wraps cleanly inside the empty-results message without clipping.
+  tagRegistryOverride.current = deriveMergedTagRegistry([
+    {
+      tags: [
+        {
+          id: tagEmptyId,
+          name: maxLenTagName,
+          normalizedName: maxLenTagName.toLowerCase(),
+          color: "rose",
+          sortOrder: 0,
+          pinnedAt: null,
+          createdAt: now,
+          updatedAt: now,
+          updatedByEnvironmentId: ENVIRONMENT_ID,
+          deletedAt: null,
+          mergedIntoTagId: null,
+        },
+      ],
+      repositoryTags: [],
+    },
+  ]);
+  await page
+    .getByTestId("draft-picker-tag-filters")
+    .getByRole("button", { name: `#${maxLenTagName}` })
+    .click();
+  await vi.waitFor(() => {
+    const emptyEl = document.querySelector<HTMLElement>('[data-slot="combobox-empty"]');
+    expect(emptyEl?.textContent).toContain(`#${maxLenTagName}`);
+    const popupEl = emptyEl?.closest<HTMLElement>('[data-slot="combobox-popup"]');
+    if (!emptyEl || !popupEl) throw new Error("Expected combobox empty state inside popup");
+    expect(emptyEl.scrollWidth).toBeLessThanOrEqual(emptyEl.clientWidth + 1);
+    expect(emptyEl.getBoundingClientRect().right).toBeLessThanOrEqual(
+      popupEl.getBoundingClientRect().right + 1,
+    );
+  });
 });
 
 it("hides scratch tag editing and tagged scratch creation when the scratch environment lacks repositoryTags even with a populated tag registry", async () => {

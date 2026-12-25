@@ -34,6 +34,7 @@ import {
 } from "@t3tools/client-runtime/state/repository-scope-picker";
 import {
   getTagsForRepositoryKeys,
+  partitionFilterTags,
   resolveActiveCanonicalTagFilter,
 } from "@t3tools/client-runtime/state/tags";
 import {
@@ -104,6 +105,7 @@ type NewTaskRouteParams = {
   /** An existing draft whose project is gone; the chosen project takes it over. */
   readonly draftId?: string | string[];
   readonly initialTagFilter?: string | string[];
+  readonly expandTags?: boolean | string | string[];
   readonly prompt?: string | string[];
   readonly repo?: string | string[];
   readonly pr?: string | string[];
@@ -229,6 +231,17 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
   const tagRegistry = useMergedTagRegistry();
   const [searchText, setSearchText] = useState("");
   const [choosingMultiple, setChoosingMultiple] = useState(false);
+  const rawExpandTags = Array.isArray(route.params?.expandTags)
+    ? route.params.expandTags[0]
+    : route.params?.expandTags;
+  const initialExpandTags =
+    rawExpandTags === true || rawExpandTags === "true" || rawExpandTags === "1";
+  const [filterTagsExpanded, setFilterTagsExpanded] = useState(initialExpandTags);
+  const [lastInitialExpandTags, setLastInitialExpandTags] = useState(initialExpandTags);
+  if (initialExpandTags !== lastInitialExpandTags) {
+    setLastInitialExpandTags(initialExpandTags);
+    setFilterTagsExpanded(initialExpandTags);
+  }
   const rawInitialTagFilter = Array.isArray(route.params?.initialTagFilter)
     ? route.params.initialTagFilter[0]
     : route.params?.initialTagFilter;
@@ -361,6 +374,18 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
     const repoKeys = resolveProjectRepositoryKeys(selectionTarget, projectRepositoryLookup);
     scopeTagsByKey.set(scope.key, getTagsForRepositoryKeys(tagRegistry, repoKeys));
     return [normalizedScope];
+  });
+  const tagUsageCountById = new Map<TagId, number>();
+  for (const tags of scopeTagsByKey.values()) {
+    for (const tag of tags) {
+      tagUsageCountById.set(tag.id, (tagUsageCountById.get(tag.id) ?? 0) + 1);
+    }
+  }
+  const partitionedFilterTags = partitionFilterTags({
+    tags: tagRegistry.tags,
+    usageCountByTagId: tagUsageCountById,
+    activeTagId: effectiveTagFilter,
+    maxVisible: 3,
   });
   const listScopes =
     effectiveTagFilter === null
@@ -697,6 +722,7 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
           {tagRegistry.tags.length > 0 || effectiveTagFilter !== null ? (
             <RNScrollView
               horizontal
+              keyboardShouldPersistTaps="handled"
               className="grow-0 shrink-0"
               showsHorizontalScrollIndicator={false}
               contentContainerClassName="flex-row gap-1.5"
@@ -704,7 +730,10 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={{ selected: effectiveTagFilter === null }}
-                onPress={() => setActiveTagFilter(null)}
+                onPress={() => {
+                  setActiveTagFilter(null);
+                  setFilterTagsExpanded(false);
+                }}
                 className={cn(
                   "rounded-full border px-3 py-1.5",
                   effectiveTagFilter === null
@@ -721,14 +750,20 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                   {gt`All`}
                 </Text>
               </Pressable>
-              {tagRegistry.tags.map((tag) => {
+              {(filterTagsExpanded && partitionedFilterTags.overflow.length > 0
+                ? [...partitionedFilterTags.visible, ...partitionedFilterTags.overflow]
+                : partitionedFilterTags.visible
+              ).map((tag) => {
                 const selected = effectiveTagFilter === tag.id;
                 return (
                   <Pressable
                     key={tag.id}
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
-                    onPress={() => setActiveTagFilter(selected ? null : tag.id)}
+                    onPress={() => {
+                      setActiveTagFilter(selected ? null : tag.id);
+                      setFilterTagsExpanded(false);
+                    }}
                     className={cn(
                       "flex-row items-center gap-1.5 rounded-full border px-3 py-1.5",
                       selected ? "border-primary bg-primary" : "border-border bg-grouped-card",
@@ -751,6 +786,21 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                   </Pressable>
                 );
               })}
+              {partitionedFilterTags.overflow.length > 0 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={filterTagsExpanded ? gt`Show less` : gt`More tags`}
+                  accessibilityState={{ expanded: filterTagsExpanded }}
+                  onPress={() => setFilterTagsExpanded((expanded) => !expanded)}
+                  className="rounded-full border border-border bg-grouped-card px-3 py-1.5"
+                >
+                  <Text className="text-xs font-t3-medium text-foreground-muted">
+                    {filterTagsExpanded
+                      ? gt`Show less`
+                      : `+${partitionedFilterTags.overflow.length}`}
+                  </Text>
+                </Pressable>
+              ) : null}
             </RNScrollView>
           ) : null}
           {resolvedInitialTagFilter !== null ? (
@@ -1049,15 +1099,18 @@ export function NewTaskRouteScreen({ route }: StaticScreenProps<NewTaskRoutePara
                             {scopeTags.map((tag) => (
                               <View
                                 key={tag.id}
-                                className="flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5"
+                                className="max-w-full flex-row items-center gap-1 rounded bg-subtle px-1.5 py-0.5"
                               >
                                 <View
                                   className={cn(
-                                    "size-1.5 rounded-full",
+                                    "size-1.5 shrink-0 rounded-full",
                                     tagDotClassName(tag.color),
                                   )}
                                 />
-                                <Text className="text-[11px] text-foreground-muted">
+                                <Text
+                                  className="shrink text-[11px] text-foreground-muted"
+                                  numberOfLines={1}
+                                >
                                   #{tag.name}
                                 </Text>
                               </View>

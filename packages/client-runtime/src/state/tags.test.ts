@@ -47,6 +47,7 @@ import {
   generateTagUuidV4,
   getTagsForRepositoryKey,
   orderTagWriteTargets,
+  partitionFilterTags,
   resolveActiveCanonicalTagIds,
   type TagFanoutTransport,
 } from "./tags.ts";
@@ -833,4 +834,49 @@ describe("createTagFanoutWriter", () => {
         ]);
       }),
   );
+
+  it("partitions filter tags by pinned, usage frequency, and active-tag promotion", () => {
+    const tOrder0 = makeTag({ id: "t-0", name: "Alpha", sortOrder: 0 });
+    const tOrder1 = makeTag({ id: "t-1", name: "Beta", sortOrder: 1 });
+    const tFreq = makeTag({ id: "t-freq", name: "Popular", sortOrder: 2 });
+    const tPinned = makeTag({
+      id: "t-pin",
+      name: "Pinned",
+      sortOrder: 3,
+      pinnedAt: IsoDateTime.make("2026-12-24T01:00:00.000Z"),
+    });
+    const tOverflow = makeTag({ id: "t-empty", name: "Empty", sortOrder: 4 });
+    const allTags = [tOrder0, tOrder1, tFreq, tPinned, tOverflow];
+    const usage = new Map<TagId, number>([
+      [tFreq.id, 5],
+      [tOrder1.id, 2],
+    ]);
+
+    const defaultSplit = partitionFilterTags({
+      tags: allTags,
+      usageCountByTagId: usage,
+      maxVisible: 3,
+    });
+    expect(defaultSplit.visible.map((t) => t.id)).toEqual([tPinned.id, tFreq.id, tOrder1.id]);
+    expect(defaultSplit.overflow.map((t) => t.id)).toEqual([tOrder0.id, tOverflow.id]);
+
+    // Selecting a tag in overflow promotes it into the visible row and displaces the last visible tag.
+    const promotedSplit = partitionFilterTags({
+      tags: allTags,
+      usageCountByTagId: usage,
+      activeTagId: tOverflow.id,
+      maxVisible: 3,
+    });
+    expect(promotedSplit.visible.map((t) => t.id)).toEqual([tPinned.id, tFreq.id, tOverflow.id]);
+    expect(promotedSplit.overflow.map((t) => t.id)).toEqual([tOrder1.id, tOrder0.id]);
+
+    // When total tags <= maxVisible, overflow is empty.
+    const smallSplit = partitionFilterTags({
+      tags: [tOrder0, tOrder1, tFreq],
+      usageCountByTagId: usage,
+      maxVisible: 3,
+    });
+    expect(smallSplit.visible.map((t) => t.id)).toEqual([tFreq.id, tOrder1.id, tOrder0.id]);
+    expect(smallSplit.overflow).toEqual([]);
+  });
 });

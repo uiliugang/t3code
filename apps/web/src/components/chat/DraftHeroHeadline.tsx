@@ -22,10 +22,11 @@ import {
 import {
   compareTags,
   getTagsForRepositoryKeys,
+  partitionFilterTags,
   resolveActiveCanonicalTagFilter,
   resolveActiveCanonicalTagIds,
 } from "@t3tools/client-runtime/state/tags";
-import { CheckIcon, FolderPlusIcon, TagIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, FolderPlusIcon, TagIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 import { T, useGT } from "gt-react";
@@ -107,6 +108,8 @@ const EMPTY_STRING_LIST: readonly string[] = [];
 const EMPTY_TAG_LIST: readonly TagEntity[] = [];
 const EMPTY_PICKER_ENTRY_MAP: ReadonlyMap<string, SidebarProjectPickerEntry> = new Map();
 const EMPTY_ENTRY_TAGS_MAP: ReadonlyMap<string, readonly TagEntity[]> = new Map();
+const MAX_VISIBLE_INLINE_TAGS = 2;
+const MAX_VISIBLE_FILTER_TAGS = 3;
 
 function identityKey(value: string) {
   return value;
@@ -159,6 +162,7 @@ export function DraftHeroHeadline({
   const hasPopupContent = pickerOpen || popupMounted;
   const [pickerQuery, setPickerQuery] = useState("");
   const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(null);
+  const [filterTagsExpanded, setFilterTagsExpanded] = useState(false);
   const [tagPopoverOpen, setTagPopoverOpen] = useState(false);
   const [pendingSelection, setPendingSelection] = useState<{
     environmentId: EnvironmentId;
@@ -173,13 +177,15 @@ export function DraftHeroHeadline({
     setPickerOpen(false);
     setPickerQuery("");
     setActiveTagFilter(null);
+    setFilterTagsExpanded(false);
     setPendingSelection(null);
     setPendingGroupTitle(null);
     combobox.clearHighlight();
   };
-  const openPickerWithTag = (tagId: TagId) => {
+  const openPickerWithTag = (tagId: TagId | null, expandTags = false) => {
     suppressNextChangeRef.current = false;
     setActiveTagFilter(tagId);
+    setFilterTagsExpanded(expandTags);
     setPickerQuery("");
     setPopupMounted(true);
     setPickerOpen(true);
@@ -397,6 +403,25 @@ export function DraftHeroHeadline({
           }),
         )
       : EMPTY_ENTRY_TAGS_MAP;
+
+  const partitionedFilterTags = (() => {
+    if (!hasPopupContent || tagRegistry.tags.length === 0) {
+      return { visible: EMPTY_TAG_LIST, overflow: EMPTY_TAG_LIST };
+    }
+    const usageCountByTagId = new Map<TagId, number>();
+    for (const tags of entryTagsByKey.values()) {
+      for (const tag of tags) {
+        usageCountByTagId.set(tag.id, (usageCountByTagId.get(tag.id) ?? 0) + 1);
+      }
+    }
+    return partitionFilterTags({
+      tags: tagRegistry.tags,
+      usageCountByTagId,
+      activeTagId: resolvedActiveTagFilter,
+      maxVisible: MAX_VISIBLE_FILTER_TAGS,
+    });
+  })();
+  const isFilterTagsExpanded = filterTagsExpanded && partitionedFilterTags.overflow.length > 0;
 
   const scratchTagIds = isScratchDraft
     ? resolveActiveCanonicalTagIds(draftSession?.initialScratchTagIds ?? [], tagRegistry)
@@ -843,7 +868,10 @@ export function DraftHeroHeadline({
         />
         {tagRegistry.tags.length > 0 || resolvedActiveTagFilter !== null ? (
           <div
-            className="flex max-h-20 flex-wrap items-center gap-1 overflow-y-auto border-b border-border/60 px-2 py-1.5"
+            className={cn(
+              "flex items-center gap-1 border-b border-border/60 px-2 py-1.5",
+              isFilterTagsExpanded ? "max-h-28 flex-wrap overflow-y-auto" : "flex-nowrap",
+            )}
             role="group"
             aria-label={gt`Filter by tag`}
             data-testid="draft-picker-tag-filters"
@@ -852,12 +880,19 @@ export function DraftHeroHeadline({
               size="xs-pill"
               variant={resolvedActiveTagFilter === null ? "secondary" : "ghost"}
               aria-pressed={resolvedActiveTagFilter === null}
+              className="shrink-0"
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => setActiveTagFilter(null)}
+              onClick={() => {
+                setActiveTagFilter(null);
+                setFilterTagsExpanded(false);
+              }}
             >
               <T>All</T>
             </Button>
-            {tagRegistry.tags.map((tag) => {
+            {(isFilterTagsExpanded
+              ? [...partitionedFilterTags.visible, ...partitionedFilterTags.overflow]
+              : partitionedFilterTags.visible
+            ).map((tag) => {
               const isSelected = resolvedActiveTagFilter === tag.id;
               return (
                 <Button
@@ -865,8 +900,15 @@ export function DraftHeroHeadline({
                   size="xs-pill"
                   variant={isSelected ? "secondary" : "ghost"}
                   aria-pressed={isSelected}
+                  className={cn(
+                    "max-w-full overflow-hidden",
+                    !isFilterTagsExpanded && "min-w-0 shrink",
+                  )}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => setActiveTagFilter(isSelected ? null : tag.id)}
+                  onClick={() => {
+                    setActiveTagFilter(isSelected ? null : tag.id);
+                    setFilterTagsExpanded(false);
+                  }}
                 >
                   <span
                     aria-hidden
@@ -875,16 +917,42 @@ export function DraftHeroHeadline({
                       projectIconSwatchClassName(tag.color),
                     )}
                   />
-                  #{tag.name}
+                  <span className="truncate">#{tag.name}</span>
                 </Button>
               );
             })}
+            {partitionedFilterTags.overflow.length > 0 ? (
+              <Button
+                size="xs-pill"
+                variant="ghost-muted"
+                data-testid="draft-picker-tags-toggle"
+                aria-expanded={isFilterTagsExpanded}
+                aria-label={isFilterTagsExpanded ? gt`Show less` : gt`More tags`}
+                className={cn("shrink-0", !isFilterTagsExpanded && "ml-auto")}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setFilterTagsExpanded((expanded) => !expanded)}
+              >
+                {isFilterTagsExpanded ? (
+                  <>
+                    <ChevronUpIcon aria-hidden className="size-3" />
+                    <T>Show less</T>
+                  </>
+                ) : (
+                  <>
+                    <span>+{partitionedFilterTags.overflow.length}</span>
+                    <ChevronDownIcon aria-hidden className="size-3" />
+                  </>
+                )}
+              </Button>
+            ) : null}
           </div>
         ) : null}
         <ComboboxEmpty>
-          {activeFilterTag !== null && pickerSearch.length === 0
-            ? gt`No repositories in #${{ name: activeFilterTag.name }}.`
-            : t("No matching projects.")}
+          <span className="block wrap-anywhere">
+            {activeFilterTag !== null && pickerSearch.length === 0
+              ? gt`No repositories in #${{ name: activeFilterTag.name }}.`
+              : t("No matching projects.")}
+          </span>
         </ComboboxEmpty>
         <VirtualizedComboboxList
           items={filteredKeys}
@@ -927,11 +995,11 @@ export function DraftHeroHeadline({
                     <ProjectLabel name={label} project={entry?.group} />
                   </SharedTooltipTrigger>
                   {entryTags.length > 0 ? (
-                    <span className="mt-0.5 flex flex-wrap items-center gap-1">
+                    <span className="mt-0.5 flex min-w-0 max-w-full flex-wrap items-center gap-1">
                       {entryTags.map((tag) => (
                         <span
                           key={tag.id}
-                          className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-2xs leading-none text-muted-foreground"
+                          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-2xs leading-none text-muted-foreground"
                         >
                           <span
                             aria-hidden
@@ -940,7 +1008,7 @@ export function DraftHeroHeadline({
                               projectIconSwatchClassName(tag.color),
                             )}
                           />
-                          #{tag.name}
+                          <span className="truncate">#{tag.name}</span>
                         </span>
                       ))}
                     </span>
@@ -1014,7 +1082,7 @@ export function DraftHeroHeadline({
                   projectIconSwatchClassName(activeFilterTag.color),
                 )}
               />
-              <span className="truncate">
+              <span className="min-w-0 truncate">
                 {gt`Start in #${{ name: activeFilterTag.name }} (No repo)`}
               </span>
             </Button>
@@ -1088,23 +1156,27 @@ export function DraftHeroHeadline({
                   ? scratchTags.map((tag) => `#${tag.name}`).join(", ")
                   : gt`Add tag`
               }
-              className="pointer-events-auto max-w-full"
+              className="pointer-events-auto min-w-0 max-w-full shrink"
             />
           }
         >
           {scratchTags.length > 0 ? (
-            <span className="inline-flex min-w-0 items-center gap-1.5">
-              <span
-                aria-hidden
-                className={cn(
-                  "size-2 shrink-0 rounded-full",
-                  projectIconSwatchClassName(scratchTags[0]!.color),
-                )}
-              />
-              <span className="truncate">#{scratchTags[0]!.name}</span>
-              {scratchTags.length > 1 ? (
+            <span className="inline-flex min-w-0 max-w-full items-center gap-2">
+              {scratchTags.slice(0, MAX_VISIBLE_INLINE_TAGS).map((tag) => (
+                <span key={tag.id} className="inline-flex min-w-0 items-center gap-1.5">
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-2 shrink-0 rounded-full",
+                      projectIconSwatchClassName(tag.color),
+                    )}
+                  />
+                  <span className="truncate">#{tag.name}</span>
+                </span>
+              ))}
+              {scratchTags.length > MAX_VISIBLE_INLINE_TAGS ? (
                 <span className="shrink-0 text-xs text-muted-foreground">
-                  +{scratchTags.length - 1}
+                  +{scratchTags.length - MAX_VISIBLE_INLINE_TAGS}
                 </span>
               ) : null}
             </span>
@@ -1167,20 +1239,20 @@ export function DraftHeroHeadline({
 
   const derivedTagTriggers =
     !isScratchDraft && shouldShowProjectMenu && derivedTags.length > 0 ? (
-      <span className="inline-flex flex-wrap items-center justify-center gap-1.5">
-        {derivedTags.map((tag) => (
+      <span className="inline-flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1.5">
+        {derivedTags.slice(0, MAX_VISIBLE_INLINE_TAGS).map((tag) => (
           <Tooltip key={tag.id}>
             <TooltipTrigger
               render={
                 <InlineButton
                   tone="muted"
                   data-draft-derived-tag={tag.id}
-                  className="pointer-events-auto"
+                  className="pointer-events-auto min-w-0 max-w-full shrink"
                   onClick={() => openPickerWithTag(tag.id)}
                 />
               }
             >
-              <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
                 <span
                   aria-hidden
                   className={cn(
@@ -1188,7 +1260,7 @@ export function DraftHeroHeadline({
                     projectIconSwatchClassName(tag.color),
                   )}
                 />
-                <span>#{tag.name}</span>
+                <span className="truncate">#{tag.name}</span>
               </span>
             </TooltipTrigger>
             <TooltipPopup side="bottom">
@@ -1196,6 +1268,32 @@ export function DraftHeroHeadline({
             </TooltipPopup>
           </Tooltip>
         ))}
+        {derivedTags.length > MAX_VISIBLE_INLINE_TAGS ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <InlineButton
+                  tone="muted"
+                  data-draft-derived-tag-overflow=""
+                  aria-label={derivedTags
+                    .slice(MAX_VISIBLE_INLINE_TAGS)
+                    .map((tag) => `#${tag.name}`)
+                    .join(", ")}
+                  className="pointer-events-auto"
+                  onClick={() => openPickerWithTag(null, true)}
+                />
+              }
+            >
+              <span>+{derivedTags.length - MAX_VISIBLE_INLINE_TAGS}</span>
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">
+              {derivedTags
+                .slice(MAX_VISIBLE_INLINE_TAGS)
+                .map((tag) => `#${tag.name}`)
+                .join(", ")}
+            </TooltipPopup>
+          </Tooltip>
+        ) : null}
       </span>
     ) : null;
 
