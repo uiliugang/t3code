@@ -61,7 +61,13 @@ it("shows every shortcut directly when they fit, overflows excess shortcuts into
   using _cleanup = { [Symbol.dispose]: cleanup };
   // Wide footer: every available shortcut renders directly with no ellipsis button.
   await using wideScreen = await renderFooter("w-64");
-  for (const name of ["Settings", "Pull requests", "Requirements board", "Usage", "Archived"]) {
+  for (const name of [
+    "Settings",
+    "Pull requests",
+    "Requirements & deliveries",
+    "Usage",
+    "Archived",
+  ]) {
     await expect.element(wideScreen.getByRole("button", { name })).toBeVisible();
   }
   expect(
@@ -180,7 +186,7 @@ it("navigates overflow shortcut menu items one row per arrow key", async () => {
 
   const menuItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
   expect(menuItems.map((el) => el.textContent?.trim())).toEqual([
-    "Requirements board",
+    "Requirements & deliveries",
     "Usage",
     "Archived",
   ]);

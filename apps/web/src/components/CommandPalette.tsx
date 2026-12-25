@@ -2132,7 +2132,7 @@ function OpenCommandPaletteDialog(props: {
       "需求",
       "看板",
     ],
-    title: botTarget !== null ? gt`Delivery ledger` : t("Requirements board"),
+    title: gt`Requirements & deliveries`,
     icon: <ClipboardListIcon className={ITEM_ICON_CLASS} />,
     run: async () => {
       const destination = resolveRequirementsDestinationNow({});
@@ -2212,9 +2212,47 @@ function OpenCommandPaletteDialog(props: {
         "哈基米",
       ],
       title: gt`Open ${{ name: botName }}`,
-      icon: <BotPetIcon icon={botTarget.settings.botIcon} iconClassName={ITEM_ICON_CLASS} />,
+      icon: (
+        <BotPetIcon
+          icon={botTarget.settings.botIcon}
+          usePreferredAppearance
+          iconClassName={ITEM_ICON_CLASS}
+        />
+      ),
       run: async () => {
         await navigate({ to: "/bot", search: { env: botTarget.environmentId } });
+      },
+    });
+    actionItems.push({
+      kind: "action",
+      value: "action:bot-review",
+      searchTerms: [
+        botName,
+        "bot",
+        "review",
+        "inbox",
+        "approval",
+        "pending",
+        "decision",
+        "待处理",
+        "审批",
+        "拍板",
+        "逐条处理",
+      ],
+      title: gt`Review ${{ name: botName }} pending decisions`,
+      icon: (
+        <BotPetIcon
+          icon={botTarget.settings.botIcon}
+          visualState="attention"
+          usePreferredAppearance
+          iconClassName={ITEM_ICON_CLASS}
+        />
+      ),
+      run: async () => {
+        await navigate({
+          to: "/bot",
+          search: { env: botTarget.environmentId, view: "review" },
+        });
       },
     });
   }

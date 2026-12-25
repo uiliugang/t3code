@@ -441,6 +441,7 @@ import {
 import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { BotDetailsPanel, type BotDetailsPanelRuntime } from "./bot/BotDetailsPanel";
 import { BotMissionDetailsCard, type BotMissionDetailsState } from "./bot/BotMissionDetailsCard";
+import type { BotPetVisualState } from "./bot/botPetState";
 import { BotQueueDock } from "./bot/BotQueueDock";
 import { resolveBotDetailsVisibility } from "./bot/botDetailsItems";
 import { resolveThreadDetailsVisibility } from "./chat/threadDetailsItems";
@@ -633,6 +634,8 @@ type ChatViewProps =
       botHeaderAddon?: ReactNode | ((controls: BotDetailsPanelControls) => ReactNode);
       botHeaderTrailing?: ReactNode | ((controls: BotDetailsPanelControls) => ReactNode);
       botSubHeader?: ReactNode;
+      botPetVisualState?: BotPetVisualState | undefined;
+      botActiveTaskCount?: number | undefined;
       botDetailsRuntime?: BotDetailsPanelRuntime;
       botMissionDetails?: BotMissionDetailsState;
       botComposerAccessory?: ReactNode;
@@ -651,6 +654,8 @@ type ChatViewProps =
       botHeaderAddon?: never;
       botHeaderTrailing?: never;
       botSubHeader?: never;
+      botPetVisualState?: never;
+      botActiveTaskCount?: never;
       botDetailsRuntime?: never;
       botMissionDetails?: never;
       botComposerAccessory?: never;
@@ -747,6 +752,8 @@ export default function ChatView(props: ChatViewProps) {
     botHeaderAddon,
     botHeaderTrailing,
     botSubHeader,
+    botPetVisualState,
+    botActiveTaskCount,
     botDetailsRuntime,
     botMissionDetails,
     botComposerAccessory,
@@ -1134,7 +1141,7 @@ export default function ChatView(props: ChatViewProps) {
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const [workspaceLayoutElement, setWorkspaceLayoutElement] = useState<HTMLDivElement | null>(null);
-  const threadPanelPopoverAnchorRef = useRef<HTMLElement | null>(null);
+  const threadPanelPopoverAnchorRef = useRef<HTMLDivElement | null>(null);
   const [terminalUiLaunchContext, setTerminalUiLaunchContext] =
     useState<TerminalLaunchContext | null>(null);
   // Overrides chosen before a server thread's first turn; they belong to that thread only.
@@ -4529,7 +4536,10 @@ export default function ChatView(props: ChatViewProps) {
       {rightPanelMaximized ? panelToggleControls : null}
     </WorkspaceTitlebarControls>
   ) : null;
-  const botInboxBadge = botMissionDetails?.runtime.inbox.badge ?? botDetailsRuntime?.inbox.badge;
+  // In the v2 Watching rail (`botMissionDetails`), pending decisions live in `BotPendingSummaryBar`
+  // and `BotReviewView` rather than the Watching drawer, so only legacy `botDetailsRuntime` badges it.
+  const botInboxBadge =
+    botMissionDetails !== undefined ? undefined : botDetailsRuntime?.inbox.badge;
   const botThreadPanelBadge =
     botInboxBadge !== undefined && botInboxBadge.count > 0
       ? {
@@ -4610,106 +4620,109 @@ export default function ChatView(props: ChatViewProps) {
         inert={rightPanelMaximized}
         onMouseUp={preventMiddleClickPasteOutsideEditable}
       >
-        {embedded ? null : (
-          <header
-            ref={threadPanelPopoverAnchorRef}
-            data-chat-header
-            className={cn(
-              "@container/chat-header relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
-              isElectron
-                ? cn(
-                    "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-3 pr-3 sm:pl-5",
-                    reserveTitleBarControlInset &&
-                      headerReservesTitlebarControls &&
-                      "wco:pr-(--workspace-native-controls-inset)",
-                  )
-                : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-(--workspace-gutter-start) pr-3",
-              COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-            )}
-          >
-            {botPage ? (
-              <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-2 overflow-hidden">
-                  <BotPetIcon
-                    icon={settings.botIcon}
-                    status={
-                      activePendingApproval !== null ||
-                      activePendingUserInput !== null ||
-                      activeThreadShell?.hasPendingUserInput === true
-                        ? "attention"
-                        : isWorking
-                          ? "working"
-                          : "idle"
-                    }
-                  />
-                  <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
-                    {botDisplayName}
-                  </h2>
-                  {typeof botHeaderAddon === "function"
-                    ? botHeaderAddon(botDetailsPanelControls)
-                    : botHeaderAddon}
-                </div>
-                <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
-                  {typeof botHeaderTrailing === "function"
-                    ? botHeaderTrailing(botDetailsPanelControls)
-                    : botHeaderTrailing}
-                  {settings.threadPopoutWindowsEnabled && threadPopoutsSupported ? (
-                    <SharedTooltipTrigger
-                      render={<span className="flex shrink-0" />}
-                      label={t("Pop out into window")}
-                      side="bottom"
-                    >
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="shrink-0 [-webkit-app-region:no-drag]"
-                        aria-label={t("Pop out into window")}
-                        onClick={() => {
-                          popOutThread(routeThreadRef, m);
-                        }}
+        <div ref={threadPanelPopoverAnchorRef} className="shrink-0">
+          {embedded ? null : (
+            <header
+              data-chat-header
+              className={cn(
+                "@container/chat-header relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
+                isElectron
+                  ? cn(
+                      "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-3 pr-3 sm:pl-5",
+                      reserveTitleBarControlInset &&
+                        headerReservesTitlebarControls &&
+                        "wco:pr-(--workspace-native-controls-inset)",
+                    )
+                  : "flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 pl-(--workspace-gutter-start) pr-3",
+                COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+              )}
+            >
+              {botPage ? (
+                <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2 overflow-hidden">
+                    <BotPetIcon
+                      icon={settings.botIcon}
+                      visualState={botPetVisualState}
+                      usePreferredAppearance
+                      status={
+                        activePendingApproval !== null ||
+                        activePendingUserInput !== null ||
+                        activeThreadShell?.hasPendingUserInput === true
+                          ? "attention"
+                          : isWorking
+                            ? "working"
+                            : "idle"
+                      }
+                    />
+                    <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">
+                      {botDisplayName}
+                    </h2>
+                    {typeof botHeaderAddon === "function"
+                      ? botHeaderAddon(botDetailsPanelControls)
+                      : botHeaderAddon}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+                    {typeof botHeaderTrailing === "function"
+                      ? botHeaderTrailing(botDetailsPanelControls)
+                      : botHeaderTrailing}
+                    {settings.threadPopoutWindowsEnabled && threadPopoutsSupported ? (
+                      <SharedTooltipTrigger
+                        render={<span className="flex shrink-0" />}
+                        label={t("Pop out into window")}
+                        side="bottom"
                       >
-                        <PictureInPicture2Icon className="size-4" aria-hidden strokeWidth={1.5} />
-                      </Button>
-                    </SharedTooltipTrigger>
-                  ) : null}
-                  {showBotHeaderPanelControls ? botHeaderPanelControls : null}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className="shrink-0 [-webkit-app-region:no-drag]"
+                          aria-label={t("Pop out into window")}
+                          onClick={() => {
+                            popOutThread(routeThreadRef, m);
+                          }}
+                        >
+                          <PictureInPicture2Icon className="size-4" aria-hidden strokeWidth={1.5} />
+                        </Button>
+                      </SharedTooltipTrigger>
+                    ) : null}
+                    {showBotHeaderPanelControls ? botHeaderPanelControls : null}
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <>
-                <ChatHeader
-                  activeThreadEnvironmentId={activeThread.environmentId}
-                  activeThreadId={activeThread.id}
-                  isServerThread={isServerThread}
-                  activeThreadTitle={activeThread.title}
-                  activeThreadLinkOrigin={
-                    activeThreadShell?.linkOrigin == null
-                      ? null
-                      : (delegatedFromEnvironment?.label ?? activeThreadShell.linkOrigin.label)
-                  }
-                  activeProject={isActiveBot ? null : (activeProject ?? null)}
-                  activeProjectNameOverride={
-                    isAdhocGroupDraft ? draftThread?.groupTitle : undefined
-                  }
-                  activeProjectIsGroupOverride={isAdhocGroupDraft}
-                  parentThreadLink={headerParentThreadLink}
-                  onOpenThread={onOpenRelatedThreadStable}
-                  // A pop-out is pinned to its thread, so its project is a label there.
-                  {...(poppedOut
-                    ? {}
-                    : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}
-                  {...(activeDraftLogicalProjectKey
-                    ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
-                    : {})}
-                  {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
-                />
-                {chatHeaderPanelControls}
-              </>
-            )}
-          </header>
-        )}
-        {botSubHeader === null || botSubHeader === undefined ? null : botSubHeader}
+              ) : (
+                <>
+                  <ChatHeader
+                    activeThreadEnvironmentId={activeThread.environmentId}
+                    activeThreadId={activeThread.id}
+                    isServerThread={isServerThread}
+                    activeThreadTitle={activeThread.title}
+                    activeThreadLinkOrigin={
+                      activeThreadShell?.linkOrigin == null
+                        ? null
+                        : (delegatedFromEnvironment?.label ?? activeThreadShell.linkOrigin.label)
+                    }
+                    activeProject={isActiveBot ? null : (activeProject ?? null)}
+                    activeProjectNameOverride={
+                      isAdhocGroupDraft ? draftThread?.groupTitle : undefined
+                    }
+                    activeProjectIsGroupOverride={isAdhocGroupDraft}
+                    parentThreadLink={headerParentThreadLink}
+                    onOpenThread={onOpenRelatedThreadStable}
+                    // A pop-out is pinned to its thread, so its project is a label there.
+                    {...(poppedOut
+                      ? {}
+                      : { onNewThreadInProject: handleNewThreadInActiveProjectStable })}
+                    {...(activeDraftLogicalProjectKey
+                      ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
+                      : {})}
+                    {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+                  />
+                  {chatHeaderPanelControls}
+                </>
+              )}
+            </header>
+          )}
+          {botSubHeader === null || botSubHeader === undefined ? null : botSubHeader}
+        </div>
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
@@ -4924,6 +4937,8 @@ export default function ChatView(props: ChatViewProps) {
                         botName={botDisplayName}
                         botIcon={settings.botIcon}
                         globalSupervision={settings.botGlobalSupervision}
+                        visualState={botPetVisualState}
+                        activeTaskCount={botActiveTaskCount}
                         onSelectPrompt={selectBotEmptyPromptStable}
                       />
                     ) : null

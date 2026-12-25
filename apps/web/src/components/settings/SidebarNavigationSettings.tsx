@@ -6,7 +6,6 @@ import { DEFAULT_BOT_ICON, effectiveBotName } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ChartNoAxesColumnIcon, ChevronDownIcon, ClipboardListIcon } from "lucide-react";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
-import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { resolveBotTarget } from "../../lib/bot";
 import { useServerConfigs } from "../../state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../../state/environments";
@@ -26,7 +25,6 @@ const NAVIGATION_ENTRY_ICONS = {
 
 export function SidebarNavigationSettings() {
   const gt = useGT();
-  const t = useUiTranslation();
   const m = useMessages();
   const setting = useSearchableSetting();
   const [hidden, setHidden] = useHiddenNavigationEntries();
@@ -39,8 +37,7 @@ export function SidebarNavigationSettings() {
     preferredEnvironmentId: primaryEnvironmentId,
   });
   const availableEntries = OPTIONAL_NAVIGATION_ENTRIES.filter(
-    (entry) =>
-      (entry !== "bot" || botTarget !== null) && (entry !== "issues" || botTarget === null),
+    (entry) => entry !== "bot" || botTarget !== null,
   );
   const visibleCount = availableEntries.filter((entry) => !hidden.includes(entry)).length;
   return (
@@ -86,7 +83,7 @@ export function SidebarNavigationSettings() {
                   : NAVIGATION_ENTRY_ICONS[entry];
               const label =
                 entry === "issues"
-                  ? t("Requirements board")
+                  ? gt`Requirements & deliveries`
                   : entry === "bot" && botTarget !== null
                     ? effectiveBotName(botTarget.settings.botName)
                     : m(NAVIGATION_ENTRY_LABELS[entry]);

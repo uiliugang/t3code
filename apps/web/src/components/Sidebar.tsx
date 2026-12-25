@@ -153,6 +153,7 @@ import { resolveProjectRepositoryKey, useMergedTagRegistry, useTagActions } from
 import { RepositoryScopePicker } from "./RepositoryScopePicker";
 import { ScratchThreadTagDialog, TagEditDialog } from "./ScratchThreadTagDialog";
 import { SidebarViewOptionsMenu } from "./sidebar/SidebarViewOptionsMenu";
+import { SidebarBotTopEntry } from "./bot/SidebarBotTopEntry";
 import {
   SidebarTagGroupHeader,
   TAG_GROUP_DROP_PREFIX,
@@ -4066,6 +4067,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     openNewThreadPicker();
   };
 
+  const visibleEnvironmentIds = hasActiveEnvironmentFilter
+    ? selectedEnvironments.map((environment) => environment.environmentId)
+    : null;
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
     (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
@@ -4147,6 +4151,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           </SidebarGroup>
         ) : (
           <SidebarGroup className="flex-1" role="presentation">
+            {!isSearchingThreads ? (
+              <SidebarBotTopEntry
+                isDragging={dragState !== null}
+                preferredEnvironmentId={footerPreferredEnvironmentId}
+                visibleEnvironmentIds={visibleEnvironmentIds}
+              />
+            ) : null}
             {isSearchingThreads ? (
               threadSearchResults.length > 0 ? (
                 <DndContext
@@ -4762,11 +4773,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }}
         isElectron={isElectron}
         preferredEnvironmentId={footerPreferredEnvironmentId}
-        visibleEnvironmentIds={
-          hasActiveEnvironmentFilter
-            ? selectedEnvironments.map((environment) => environment.environmentId)
-            : null
-        }
+        visibleEnvironmentIds={visibleEnvironmentIds}
       />
       <RepositoryScopePicker
         open={repoPickerState.open}

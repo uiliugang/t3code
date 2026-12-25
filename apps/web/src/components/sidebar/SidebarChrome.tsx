@@ -1,10 +1,5 @@
 import { useUiTranslation } from "../../hooks/useUiTranslation";
-import {
-  DEFAULT_BOT_ICON,
-  effectiveBotName,
-  isMeituanServiceEnabled,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { isMeituanServiceEnabled, type EnvironmentId } from "@t3tools/contracts";
 import {
   DndContext,
   PointerSensor,
@@ -46,9 +41,7 @@ import {
   usePrimaryEnvironmentId,
   usePullRequestsSupported,
 } from "../../state/environments";
-import { useServerConfigs, useQuietThreadShells } from "../../state/entities";
-import { resolveBotIndicatorState, resolveBotTarget, summarizeBotStatus } from "../../lib/bot";
-import { BOT_ICON_COMPONENTS } from "../bot/BotPetIcon";
+import { useRequirementsRouteTarget } from "../../lib/requirementsRoute";
 import { prefetchRequirementIssues } from "@t3tools/client-runtime/state/requirement-board";
 import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -56,7 +49,6 @@ import { issueEnvironment } from "../../state/issues";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarShortcut, type SidebarShortcutIndicator } from "./SidebarShortcut";
 import { computeVisibleSidebarShortcutCount, useSidebarPreferences } from "./sidebarPreferences";
-import { useNavigateToMainApp } from "./mainAppLocation";
 import { Menu, MenuTrigger, MenuPopup, MenuItem } from "../ui/menu";
 import { NavigationHistoryControls } from "../NavigationHistoryControls";
 import {
@@ -249,60 +241,28 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
     }),
   );
   const navigate = useNavigate();
-  const navigateToMainApp = useNavigateToMainApp();
   const { isMobile, setOpenMobile } = useSidebarMobile();
-  const pathname = useLocation({ select: (location) => location.pathname });
+  const { pathname, searchStr } = useLocation({
+    select: (location) => ({ pathname: location.pathname, searchStr: location.searchStr }),
+  });
+  const isLedgerRoute =
+    pathname === "/bot" && new URLSearchParams(searchStr).get("view") === "ledger";
+  const resolveRequirementsTarget = useRequirementsRouteTarget();
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
   const pullRequestsSupported = usePullRequestsSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const serverConfigs = useServerConfigs();
-  const visibleThreads = useQuietThreadShells();
   const visibleConnectedEnvironmentIds =
     visibleEnvironmentIds != null
       ? environmentIds.filter((id) => visibleEnvironmentIds.includes(id))
       : environmentIds;
   const effectivePreferredEnvironmentId =
     preferredEnvironmentId ?? preferences.environmentId ?? primaryEnvironmentId;
-  const botTarget =
-    resolveBotTarget({
-      connectedEnvironmentIds: visibleConnectedEnvironmentIds,
-      serverConfigs,
-      preferredEnvironmentId: effectivePreferredEnvironmentId,
-    }) ??
-    (visibleEnvironmentIds != null
-      ? resolveBotTarget({
-          connectedEnvironmentIds: environmentIds,
-          serverConfigs,
-          preferredEnvironmentId: effectivePreferredEnvironmentId,
-        })
-      : null);
-  const botIndicator =
-    botTarget !== null
-      ? resolveBotIndicatorState(
-          summarizeBotStatus({
-            environmentId: botTarget.environmentId,
-            settings: botTarget.settings,
-            threads: visibleThreads,
-          }),
-        )
-      : "idle";
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
     }
-  };
-  const handleBotClick = () => {
-    closeMobileSidebar();
-    if (pathname === "/bot") {
-      void navigateToMainApp();
-      return;
-    }
-    void navigate({
-      to: "/bot",
-      search: botTarget ? { env: botTarget.environmentId } : {},
-    });
   };
   const handlePullRequestsClick = () => {
     closeMobileSidebar();
@@ -323,9 +283,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
     void navigate({ to: "/usage" });
   };
 
-  const BotShortcutIcon = BOT_ICON_COMPONENTS[botTarget?.settings.botIcon ?? DEFAULT_BOT_ICON];
-  const botShortcutIndicator: SidebarShortcutIndicator | undefined =
-    botIndicator === "attention" ? "warning" : botIndicator === "working" ? "primary" : undefined;
   const shortcuts: SidebarShortcutItem[] = [
     {
       id: "settings",
@@ -336,20 +293,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       onClick: handleSettingsClick,
     },
   ];
-  if (
-    botTarget !== null &&
-    botTarget.settings.botEntryPlacement === "sidebar_footer" &&
-    !hiddenEntries.includes("bot")
-  ) {
-    shortcuts.push({
-      id: "bot",
-      icon: <BotShortcutIcon />,
-      label: effectiveBotName(botTarget.settings.botName),
-      current: pathname === "/bot",
-      indicator: botShortcutIndicator,
-      onClick: handleBotClick,
-    });
-  }
+  // The Bot entry now lives pinned at the top of the sidebar thread list (`SidebarBotTopEntry`),
+  // so the utility footer no longer duplicates the Bot icon button.
   if (pullRequestsSupported && !hiddenEntries.includes("pullRequests")) {
     shortcuts.push({
       id: "pullRequests",
@@ -359,21 +304,30 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
       onClick: handlePullRequestsClick,
     });
   }
-  if (!hiddenEntries.includes("issues") && botTarget === null) {
+  if (!hiddenEntries.includes("issues")) {
     shortcuts.push({
       id: "requirements",
       icon: <ClipboardListIcon />,
-      label: t("Requirements board"),
-      current: pathname === "/requirements" || pathname === "/issues",
+      label: gt`Requirements & deliveries`,
+      current: pathname === "/requirements" || pathname === "/issues" || isLedgerRoute,
       onClick: () => {
         closeMobileSidebar();
-        void navigate({ to: "/requirements" });
+        const destination = resolveRequirementsTarget(
+          {},
+          effectivePreferredEnvironmentId,
+          visibleEnvironmentIds,
+        );
+        void navigate(destination);
       },
       onIntent: () => {
+        const prefetchEnvironmentIds =
+          visibleConnectedEnvironmentIds.length > 0
+            ? visibleConnectedEnvironmentIds
+            : environmentIds;
         void prefetchRequirementIssues(
           appAtomRegistry,
           sourceControlEnvironment.issues,
-          environmentIds,
+          prefetchEnvironmentIds,
           undefined,
           (id) =>
             isMeituanServiceEnabled(
