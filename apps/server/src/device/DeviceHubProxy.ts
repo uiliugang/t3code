@@ -116,7 +116,11 @@ const proxyWebSocket = Effect.fn("DeviceHubProxy.proxyWebSocket")(function* (
       const writeToClient = yield* client.writer;
       const writeToUpstream = yield* upstream.writer;
       return yield* Effect.raceFirst(
-        pumpFrames(upstream, writeToClient),
+        pumpFrames(
+          upstream,
+          writeToClient,
+          Effect.annotateCurrentSpan("t3.trace.long_lived", true),
+        ),
         pumpFrames(client, writeToUpstream),
       );
     }),
@@ -129,8 +133,13 @@ const proxyWebSocket = Effect.fn("DeviceHubProxy.proxyWebSocket")(function* (
 
 const pumpFrames =
   /* Frame pumping runs continuously; a span per frame stream adds no diagnostic value. */
-  Effect.fnUntraced(function* (source: Socket.Socket, sink: Socket.Writer) {
+  Effect.fnUntraced(function* (
+    source: Socket.Socket,
+    sink: Socket.Writer,
+    onOpen?: Effect.Effect<void>,
+  ) {
     const { pull } = yield* source.reader;
+    if (onOpen !== undefined) yield* onOpen;
     while (true) {
       yield* sink.writeAll(yield* pull);
     }

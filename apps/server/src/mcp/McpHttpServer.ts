@@ -39,6 +39,7 @@ import { compactAccessibilityTree } from "../preview/SnapshotPipeline.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
+import { NoisePeerLongPoll } from "../peer/noiseTrust.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -1325,7 +1326,13 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
                 "mcp.tool.name": name,
               },
             },
-            () => options.handle(payload),
+            () =>
+              name === "t3_thread_wait"
+                ? Effect.flatMap(NoisePeerLongPoll, (mark) => {
+                    mark?.();
+                    return options.handle(payload);
+                  })
+                : options.handle(payload),
           ),
       });
     }),

@@ -22,6 +22,7 @@ import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 
 const Result = Schema.Struct({ modes: Schema.String });
 const toolkit = Toolkit.make(
@@ -381,5 +382,69 @@ it.effect.each([
     for (const said of failure.says) expect(failed.message).toMatch(said);
     // A lost transport says nothing lasting about the link, so the listing stays clean.
     expect(outcomes).toEqual([]);
+  }),
+);
+
+it.effect("marks only t3_thread_wait calls and their HTTP posts as long polls", () =>
+  Effect.gen(function* () {
+    const { ended, tracer } = makeSpanCollector();
+    const http = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(probeResult, {
+            status: 200,
+            headers: { "content-type": "application/json", "mcp-session-id": "session" },
+          }),
+        ),
+      ),
+    );
+    const box = descriptorOf("environment-box", "Box");
+    const context = yield* Layer.build(
+      PeerMcpClient.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(HttpClient.HttpClient, http),
+            layerHere,
+            layerFixedPeerLink(box),
+          ),
+        ),
+      ),
+    );
+    const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+
+    yield* Effect.gen(function* () {
+      yield* client.call({
+        environmentId: box.environmentId,
+        tool: "t3_thread_wait",
+        arguments: { threadId: "thread-1", timeoutMs: 45_000 },
+        limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+        success: Result,
+      });
+      yield* client.call({
+        environmentId: box.environmentId,
+        tool: "t3_thread_read",
+        arguments: { threadId: "thread-1" },
+        limits: { runtimeMode: "approval-required", interactionMode: "plan" },
+        success: Result,
+      });
+    }).pipe(Effect.withTracer(tracer));
+
+    const openSpans = ended.filter((span) => span.name === "PeerMcpClient.openSession");
+    const callSpans = ended.filter((span) => span.name === "PeerMcpClient.call");
+    const httpSpans = ended.filter((span) => span.kind === "client");
+
+    expect(openSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([undefined]);
+    expect(callSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
+      true,
+      undefined,
+    ]);
+    // Order: initialize (openSession), notifications/initialized (openSession), t3_thread_wait, t3_thread_read.
+    expect(httpSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
+      undefined,
+      undefined,
+      true,
+      undefined,
+    ]);
   }),
 );

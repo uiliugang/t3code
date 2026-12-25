@@ -27,6 +27,9 @@ const PROTOCOL_VERSION = "2025-06-18";
 /** A title can be any length; the header carrying it stays well under HTTP header limits. */
 const SENDER_TITLE_MAX_LENGTH = 200;
 
+/** Tools that intentionally hold their HTTP request open waiting for remote progress. */
+const LONG_POLL_TOOLS: ReadonlySet<string> = new Set(["t3_thread_wait"]);
+
 /** The limits a call carries to the peer: the calling agent's modes here. */
 export interface PeerCallLimits {
   readonly runtimeMode: RuntimeMode;
@@ -299,17 +302,25 @@ const make = Effect.gen(function* () {
             "mcp-protocol-version": PROTOCOL_VERSION,
           },
         );
+      const isLongPoll = LONG_POLL_TOOLS.has(input.tool);
+      const runCall = (sessionId: string) =>
+        isLongPoll
+          ? Effect.annotateSpans(callOnce(sessionId), "t3.trace.long_poll", true)
+          : callOnce(sessionId);
       const existing = (yield* Ref.get(sessions)).get(sessionKey);
       const sessionId = existing ?? (yield* openSession(resolved, limitHeader));
       // The initialized session outlives a tool request, including a long wait or cancellation.
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
-      let response = yield* callOnce(sessionId);
+      if (isLongPoll) {
+        yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+      }
+      let response = yield* runCall(sessionId);
       if (response.status === 404) {
         const renewed = yield* openSession(resolved, limitHeader);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
-        response = yield* callOnce(renewed);
+        response = yield* runCall(renewed);
       }
       if (response.status === 401) {
         return yield* new OrchestratorMcpFailure({

@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Pull from "effect/Pull";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -27,6 +28,7 @@ import {
   HttpClientRequest,
   HttpMethod,
   HttpRouter,
+  type HttpServerError,
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
@@ -35,7 +37,7 @@ import * as Socket from "effect/socket/Socket";
 import { noiseHttpSession } from "../auth/noiseHttp.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import { allowLongUpload } from "../httpResponseErrorGuard.ts";
-import { isPeerRequest, PeerTrust } from "../peer/noiseTrust.ts";
+import { isPeerRequest, NoisePeerLongPoll, PeerTrust } from "../peer/noiseTrust.ts";
 import { requestUrl } from "../requestUrl.ts";
 import * as ServerSshEnvironmentManager from "./ServerSshEnvironmentManager.ts";
 import * as SshBridgeTickets from "./SshBridgeTickets.ts";
@@ -261,6 +263,7 @@ const proxyWebSocket = Effect.fn("SshBridgeProxy.proxyWebSocket")(function* (
   headers: Readonly<Record<string, string>>,
   invalidated: Effect.Effect<void>,
   bridgeId: SshBridgeId,
+  onUpgraded?: () => void,
 ) {
   const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
   const transport = NodeHttpServerRequest.toIncomingMessage(request).socket;
@@ -412,6 +415,8 @@ const proxyWebSocket = Effect.fn("SshBridgeProxy.proxyWebSocket")(function* (
       const client = yield* request.upgrade;
       const clientReader = yield* client.reader;
       const writeToClient = yield* client.writer;
+      onUpgraded?.();
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
       yield* Effect.raceFirst(
         Effect.raceFirst(
           pumpReader(upstreamReader, writeToClient),
@@ -436,6 +441,99 @@ const invalidationResponse = (
       ),
     );
 
+const MAX_MCP_LONG_POLL_INSPECT_BYTES = 64 * 1024;
+
+function isMcpThreadWaitBody(bytes: Uint8Array): boolean {
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    if (typeof parsed !== "object" || parsed === null) return false;
+    const record = parsed as Record<string, unknown>;
+    if (record.method !== "tools/call") return false;
+    const params = record.params;
+    if (typeof params !== "object" || params === null) return false;
+    const paramsRecord = params as Record<string, unknown>;
+    if (paramsRecord.name === "t3_thread_wait") return true;
+    if (
+      paramsRecord.name === "tool_call" &&
+      typeof paramsRecord.arguments === "object" &&
+      paramsRecord.arguments !== null &&
+      !Array.isArray(paramsRecord.arguments)
+    ) {
+      const nestedName = (paramsRecord.arguments as Record<string, unknown>).name;
+      return typeof nestedName === "string" && nestedName.trim() === "t3_thread_wait";
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+type InspectedMcpBody =
+  | { readonly _tag: "buffered"; readonly body: Uint8Array; readonly isLongPoll: boolean }
+  | {
+      readonly _tag: "stream";
+      readonly stream: Stream.Stream<Uint8Array, HttpServerError.HttpServerError>;
+      readonly close: Effect.Effect<void>;
+    };
+
+const concatBytes = (chunks: ReadonlyArray<Uint8Array>, totalBytes: number): Uint8Array => {
+  if (chunks.length === 1) return chunks[0]!;
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+};
+
+const inspectMcpRequestBody =
+  /* Runs directly inside SshBridgeProxy.proxyHttp; a separate body-peek span adds noise. */
+  Effect.fnUntraced(function* (
+    bodyStream: Stream.Stream<Uint8Array, HttpServerError.HttpServerError>,
+    maxBytes: number,
+  ) {
+    const pullScope = yield* Scope.fork(yield* Effect.scope);
+    const closeScope = Scope.close(pullScope, Exit.void);
+    return yield* Effect.gen(function* () {
+      const pull = yield* Stream.toPull(bodyStream).pipe(Scope.provide(pullScope));
+      const prefixChunks: Array<Uint8Array> = [];
+      let totalBytes = 0;
+      while (true) {
+        const exit = yield* Effect.exit(pull);
+        if (Exit.isFailure(exit)) {
+          const done = Pull.filterDone(exit.cause);
+          if (Result.isSuccess(done)) {
+            yield* closeScope;
+            const body = concatBytes(prefixChunks, totalBytes);
+            return {
+              _tag: "buffered" as const,
+              body,
+              isLongPoll: isMcpThreadWaitBody(body),
+            } satisfies InspectedMcpBody;
+          }
+          yield* closeScope;
+          return yield* Effect.failCause(done.failure);
+        }
+        for (const chunk of exit.value) {
+          prefixChunks.push(chunk);
+          totalBytes += chunk.byteLength;
+        }
+        if (totalBytes > maxBytes) {
+          const resumed = Stream.concat(
+            Stream.fromArray(prefixChunks),
+            Stream.fromPull(Effect.succeed(pull)),
+          ).pipe(Stream.ensuring(closeScope));
+          return {
+            _tag: "stream" as const,
+            stream: resumed,
+            close: closeScope,
+          } satisfies InspectedMcpBody;
+        }
+      }
+    }).pipe(Effect.onInterrupt(() => closeScope));
+  });
+
 const proxyHttp = Effect.fn("SshBridgeProxy.proxyHttp")(function* (
   httpClient: HttpClient.HttpClient,
   request: HttpServerRequest.HttpServerRequest,
@@ -443,6 +541,8 @@ const proxyHttp = Effect.fn("SshBridgeProxy.proxyHttp")(function* (
   headers: Readonly<Record<string, string>>,
   invalidated: Effect.Effect<void>,
   bridgeId: SshBridgeId,
+  innerPath: string,
+  onLongPoll?: () => void,
 ) {
   const manager = yield* ServerSshEnvironmentManager.ServerSshEnvironmentManager;
   const method = request.method;
@@ -455,22 +555,63 @@ const proxyHttp = Effect.fn("SshBridgeProxy.proxyHttp")(function* (
       allowLongUpload(incoming);
     }
   }
+  const shouldInspectMcpBody = (() => {
+    if (method !== "POST" || innerPath !== "/mcp") return false;
+    const rawContentLength = request.headers["content-length"];
+    if (rawContentLength === undefined) return true;
+    const contentLength = Number(rawContentLength);
+    return !Number.isFinite(contentLength) || contentLength <= MAX_MCP_LONG_POLL_INSPECT_BYTES;
+  })();
+
+  const setNoisePeerLongPoll = yield* NoisePeerLongPoll;
   const scopedClient = HttpClient.withScope(httpClient);
-  const upstreamRequest = HttpClientRequest.make(method)(upstreamUrl).pipe(
-    HttpClientRequest.setHeaders(headers),
-    method === "GET" || method === "HEAD"
-      ? (self) => self
-      : HttpClientRequest.bodyStream(request.stream, {
-          contentType: request.headers["content-type"],
-        }),
-  );
   // Node's native http.request preserves the forwarded Host header (which Fetch/Undici overwrites)
   // and never follows upstream redirects.
-  const response = yield* Effect.raceFirst(
-    scopedClient.execute(upstreamRequest).pipe(
-      Effect.tapError((error) =>
-        error.reason._tag === "TransportError" ? manager.invalidateTunnel(bridgeId) : Effect.void,
-      ),
+  const forwardRequest = Effect.gen(function* () {
+    let inspected: InspectedMcpBody | null = null;
+    if (shouldInspectMcpBody) {
+      const readBody = yield* inspectMcpRequestBody(
+        request.stream,
+        MAX_MCP_LONG_POLL_INSPECT_BYTES,
+      ).pipe(Effect.result);
+      if (Result.isFailure(readBody)) {
+        return HttpServerResponse.text("Bad Request", { status: 400 });
+      }
+      inspected = readBody.success;
+    }
+    const isMcpLongPoll = inspected?._tag === "buffered" && inspected.isLongPoll;
+    const closeInspectScope = inspected?._tag === "stream" ? inspected.close : Effect.void;
+    const upstreamRequest = HttpClientRequest.make(method)(upstreamUrl).pipe(
+      HttpClientRequest.setHeaders(headers),
+      method === "GET" || method === "HEAD"
+        ? (self) => self
+        : inspected?._tag === "buffered"
+          ? HttpClientRequest.bodyUint8Array(inspected.body, request.headers["content-type"])
+          : HttpClientRequest.bodyStream(
+              inspected?._tag === "stream" ? inspected.stream : request.stream,
+              {
+                contentType: request.headers["content-type"],
+              },
+            ),
+    );
+    if (isMcpLongPoll) {
+      setNoisePeerLongPoll?.(true);
+    }
+    const executeUpstream = scopedClient.execute(upstreamRequest);
+    const upstreamResponse = yield* (
+      isMcpLongPoll
+        ? Effect.annotateSpans(executeUpstream, "t3.trace.long_poll", true)
+        : executeUpstream
+    ).pipe(
+      Effect.tapError((error) => {
+        if (isMcpLongPoll) {
+          setNoisePeerLongPoll?.(false);
+        }
+        return error.reason._tag === "TransportError"
+          ? manager.invalidateTunnel(bridgeId)
+          : Effect.void;
+      }),
+      Effect.onError(() => closeInspectScope),
       Effect.orElseSucceed(() =>
         HttpServerResponse.jsonUnsafe(
           {
@@ -480,11 +621,27 @@ const proxyHttp = Effect.fn("SshBridgeProxy.proxyHttp")(function* (
           { status: 502 },
         ),
       ),
-    ),
+    );
+    if (HttpServerResponse.isHttpServerResponse(upstreamResponse)) {
+      return upstreamResponse;
+    }
+    return { response: upstreamResponse, isMcpLongPoll };
+  });
+
+  const outcome = yield* Effect.raceFirst(
+    forwardRequest,
     invalidated.pipe(Effect.andThen(invalidationResponse(manager, bridgeId))),
   );
-  if (HttpServerResponse.isHttpServerResponse(response)) {
-    return response;
+  if (HttpServerResponse.isHttpServerResponse(outcome)) {
+    setNoisePeerLongPoll?.(false);
+    return outcome;
+  }
+  const { response, isMcpLongPoll } = outcome;
+  if (isMcpLongPoll && response.status === 200) {
+    yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+    onLongPoll?.();
+  } else if (isMcpLongPoll) {
+    setNoisePeerLongPoll?.(false);
   }
   const responseHeaders = filterProxyResponseHeaders(response.headers);
   const trackedBody = Stream.unwrap(
@@ -663,17 +820,40 @@ const makeHandler = Effect.fn("SshBridgeProxy.handle")(function* (
 
   if (upgrade) {
     const wsUrl = `${upstream.wsBaseUrl.replace(/\/+$/u, "")}${parsed.innerPath}${search}`;
-    return yield* proxyWebSocket(request, wsUrl, forwardedHeaders, invalidated, parsed.bridgeId);
+    let upgraded = false;
+    const response = yield* proxyWebSocket(
+      request,
+      wsUrl,
+      forwardedHeaders,
+      invalidated,
+      parsed.bridgeId,
+      () => {
+        upgraded = true;
+      },
+    );
+    if (upgraded) {
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
+    }
+    return response;
   }
   const httpUrl = `${upstream.httpBaseUrl.replace(/\/+$/u, "")}${parsed.innerPath}${search}`;
-  return yield* proxyHttp(
+  let longPoll = false;
+  const response = yield* proxyHttp(
     nodeHttpClient,
     request,
     httpUrl,
     forwardedHeaders,
     invalidated,
     parsed.bridgeId,
+    parsed.innerPath,
+    () => {
+      longPoll = true;
+    },
   );
+  if (longPoll) {
+    yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+  }
+  return response;
 });
 
 export const layer = Layer.unwrap(
