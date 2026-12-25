@@ -2167,6 +2167,126 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
   );
 
   it.effect(
+    "shares repository-wide PR lookup git state across linked worktrees and main checkout while isolating config.worktree",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const mainCwd = yield* makeTempDir("t3code-git-manager-main-");
+        const worktreeA = NodePath.join(yield* makeTempDir("t3code-git-manager-wt-a-"), "repo");
+        const worktreeB = NodePath.join(yield* makeTempDir("t3code-git-manager-wt-b-"), "repo");
+        yield* initRepo(mainCwd);
+        const remoteDir = yield* createBareRemote();
+        yield* runGit(mainCwd, ["remote", "add", "origin", remoteDir]);
+        yield* runGit(mainCwd, ["push", "-u", "origin", "main"]);
+        yield* runGit(mainCwd, ["remote", "set-head", "origin", "main"]);
+        yield* runGit(mainCwd, ["worktree", "add", "-b", "feature/wt-a", worktreeA, "main"]);
+        yield* runGit(mainCwd, ["worktree", "add", "-b", "feature/wt-b", worktreeB, "main"]);
+        yield* runGit(mainCwd, ["push", "-u", "origin", "feature/wt-a"]);
+        yield* runGit(mainCwd, ["push", "-u", "origin", "feature/wt-b"]);
+        yield* runGit(mainCwd, [
+          "remote",
+          "set-url",
+          "origin",
+          "https://github.com/owner/repo.git",
+        ]);
+
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            prListByHeadSelector: {
+              "feature/wt-a": [
+                {
+                  number: 601,
+                  title: "Worktree A PR",
+                  url: "https://github.com/owner/repo/pull/601",
+                  baseRefName: "main",
+                  headRefName: "feature/wt-a",
+                  state: "open" as const,
+                  updatedAt: "2026-04-06T12:00:00Z",
+                },
+              ],
+              "feature/wt-b": [
+                {
+                  number: 602,
+                  title: "Worktree B PR",
+                  url: "https://github.com/owner/repo/pull/602",
+                  baseRefName: "main",
+                  headRefName: "feature/wt-b",
+                  state: "open" as const,
+                  updatedAt: "2026-04-06T12:00:00Z",
+                },
+              ],
+            },
+          },
+        });
+
+        const { tracer, spanCount } = makeRoutineSpanRecorder();
+        const [prA, prB, prMain] = yield* Effect.all(
+          [
+            manager.branchPullRequest({ cwd: worktreeA, branch: "feature/wt-a" }),
+            manager.branchPullRequest({ cwd: worktreeB, branch: "feature/wt-b" }),
+            manager.branchPullRequest({ cwd: mainCwd, branch: "feature/wt-a" }),
+          ],
+          { concurrency: "unbounded" },
+        ).pipe(
+          Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
+          Effect.withTracer(tracer),
+        );
+
+        expect(prA?.number).toBe(601);
+        expect(prB?.number).toBe(602);
+        expect(prMain?.number).toBe(601);
+        expect(spanCount("GitManager.branchPullRequest.remotes")).toBe(1);
+        expect(spanCount("GitManager.branchPullRequest.localBranchRefs")).toBe(1);
+        expect(spanCount("GitVcsDriver.resolveDefaultBranchName")).toBe(1);
+        expect(spanCount("GitManager.readRemoteUrl")).toBe(1);
+
+        // Invalidating from one linked worktree invalidates the shared repository git state for siblings.
+        yield* manager.invalidateStatus(worktreeA);
+        expect(
+          (yield* manager
+            .branchPullRequest({ cwd: worktreeB, branch: "feature/wt-b" })
+            .pipe(
+              Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
+              Effect.withTracer(tracer),
+            ))?.number,
+        ).toBe(602);
+        expect(spanCount("GitManager.branchPullRequest.remotes")).toBe(2);
+        expect(spanCount("GitManager.branchPullRequest.localBranchRefs")).toBe(2);
+
+        // Switching a worktree to an isolated config.worktree scope and invalidating it must still
+        // purge its previous shared commonDir cache so sibling worktrees re-read fresh git state,
+        // and the isolated worktree must not share the freshly repopulated commonDir cache.
+        const wtBGitDir = (yield* runGit(worktreeB, [
+          "rev-parse",
+          "--absolute-git-dir",
+        ])).stdout.trim();
+        yield* fs.writeFileString(NodePath.join(wtBGitDir, "config.worktree"), "");
+        yield* manager.invalidateStatus(worktreeB);
+        expect(
+          (yield* manager
+            .branchPullRequest({ cwd: worktreeA, branch: "feature/wt-a" })
+            .pipe(
+              Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
+              Effect.withTracer(tracer),
+            ))?.number,
+        ).toBe(601);
+        expect(spanCount("GitManager.branchPullRequest.remotes")).toBe(3);
+        expect(spanCount("GitManager.branchPullRequest.localBranchRefs")).toBe(3);
+
+        expect(
+          (yield* manager
+            .branchPullRequest({ cwd: worktreeB, branch: "feature/wt-b" })
+            .pipe(
+              Effect.provideService(GitVcsDriver.BackgroundGitWork, true),
+              Effect.withTracer(tracer),
+            ))?.number,
+        ).toBe(602);
+        expect(spanCount("GitManager.branchPullRequest.remotes")).toBe(4);
+        expect(spanCount("GitManager.branchPullRequest.localBranchRefs")).toBe(4);
+      }),
+  );
+
+  it.effect(
     "branchPullRequest single-flight completes waiting callers when the leader is interrupted",
     () =>
       Effect.gen(function* () {
