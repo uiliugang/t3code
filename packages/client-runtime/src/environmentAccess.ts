@@ -566,19 +566,6 @@ export function togglePairingScopeSelection(
     : next;
 }
 
-/** `pairingScopeWarning` in one line, for a row on a phone. */
-export function pairingScopeHint(scope: AuthGrantScope, resolve: M = mSource): string | undefined {
-  switch (scope) {
-    case AuthTerminalOperateScope:
-      return resolve(msg("Can read and change files"));
-    case AuthRelayConfigureScope:
-    case AuthAccessWriteScope:
-      return resolve(msg("Can let other devices in"));
-    default:
-      return undefined;
-  }
-}
-
 /** What handing out `scope` means beyond its description, for the scopes where that matters. */
 export function pairingScopeWarning(scope: AuthGrantScope, resolve: M = mSource): string | null {
   switch (scope) {

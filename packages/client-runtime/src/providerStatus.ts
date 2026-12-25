@@ -112,17 +112,6 @@ export function getProviderSummary(provider: ServerProvider | undefined, resolve
   };
 }
 
-/** An instance's status under its effective switch, which a project override can move off the snapshot's. */
-export function getProviderInstanceSummary(
-  provider: ServerProvider | undefined,
-  enabled: boolean,
-  resolve: M = mSource,
-) {
-  return enabled
-    ? getProviderSummary(provider && { ...provider, enabled }, resolve)
-    : { headline: resolve(msg({ context: "provider status" })`Disabled`), detail: null };
-}
-
 export function getProviderVersionLabel(version: string | null | undefined) {
   if (!version) return null;
   const antigravity = /^agy_acp_server_(\d{4})(\d{2})(\d{2})_\d+(?:_(\w+))?$/.exec(version);

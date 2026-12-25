@@ -84,20 +84,6 @@ export function unansweredUsageAccessRequests(input: {
   );
 }
 
-/**
- * Whether an environment may still have an agent to ask about, from its settings alone. Only a usage
- * summary names them, which a page that shows none need not load otherwise.
- */
-export const mayAskForUsageAccess = (
-  config: Pick<ServerConfig, "settings" | "providers"> | null,
-): boolean =>
-  config?.providers.some(
-    ({ driver, enabled, instanceId }) =>
-      enabled &&
-      usageAccessReadsSentence(driver) !== null &&
-      config.settings.providerInstances[instanceId]?.usageAccess === undefined,
-  ) ?? false;
-
 /** What usage access lets T3 Code read for an agent, as the short note beside its switch. */
 export function usageAccessReadsLabel(driver: string, resolve: M = mSource): string {
   switch (driver) {

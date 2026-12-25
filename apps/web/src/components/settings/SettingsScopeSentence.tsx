@@ -111,23 +111,26 @@ interface SettingsScopeMenuProps {
 
 function AccessHeaderEnvironmentScopeMenu({
   machine,
+  singleEnvironment,
   className,
   onChange,
 }: {
   readonly machine: string | undefined;
+  readonly singleEnvironment: boolean;
   readonly className?: string | undefined;
   readonly onChange: (next: SettingsScopeSearch) => void;
 }) {
   const requested = machine ? EnvironmentId.make(machine) : null;
   const { candidates, environment } = useAccessEnvironment(requested);
-  if (candidates.length === 0 || environment === null) return null;
+  if (candidates.length === 0 || (singleEnvironment && environment === null)) return null;
+  if (!singleEnvironment && candidates.length < 2) return null;
   return (
     <div className={cn("flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5", className)}>
       <EnvironmentScopeMenu
-        value={{ machine: environment.environmentId }}
+        value={{ machine: singleEnvironment ? environment?.environmentId : machine }}
         groups={[]}
         environments={candidates}
-        singleEnvironment
+        singleEnvironment={singleEnvironment}
         onChange={(next) => onChange({ machine: next.machine })}
       />
     </div>
@@ -158,6 +161,7 @@ export function SettingsScopeSentence({
     return (
       <AccessHeaderEnvironmentScopeMenu
         machine={scope.search.machine}
+        singleEnvironment={pathname === "/settings/connections"}
         className={className}
         onChange={scope.selectScope}
       />

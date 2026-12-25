@@ -31,10 +31,6 @@
       "types": "./src/relativeTime.ts",
       "default": "./src/relativeTime.ts"
     },
-    "./environment-form": {
-      "types": "./src/environmentForm.ts",
-      "default": "./src/environmentForm.ts"
-    },
     "./scoped-switch": {
       "types": "./src/scopedSwitch.ts",
       "default": "./src/scopedSwitch.ts"
@@ -110,10 +106,6 @@
     "./custom-model-editor": {
       "types": "./src/customModelEditor.ts",
       "default": "./src/customModelEditor.ts"
-    },
-    "./grouped-row-drag": {
-      "types": "./src/groupedRowDrag.ts",
-      "default": "./src/groupedRowDrag.ts"
     },
     "./provider-models": {
       "types": "./src/providerModels.ts",

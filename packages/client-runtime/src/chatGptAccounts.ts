@@ -13,24 +13,6 @@ export const savedChatGptAccounts = (
 const isChatGptMethod = ({ id }: Pick<ProviderAuthMethod, "id">): boolean =>
   id === CHATGPT_METHOD || id === OTHER_CHATGPT_ACCOUNT_METHOD || id.startsWith("chatgpt-profile:");
 
-/**
- * The ways to sign in worth choosing between. With saved ChatGPT accounts that is one of them or a
- * different one; without, there is only ChatGPT.
- */
-export function signInChoices(
-  methods: ReadonlyArray<ProviderAuthMethod>,
-): ReadonlyArray<ProviderAuthMethod> {
-  if (!methods.some(({ id }) => id === CHATGPT_METHOD)) return methods;
-  const saved = savedChatGptAccounts(methods);
-  return methods.filter(
-    ({ id }) =>
-      !isChatGptMethod({ id }) ||
-      (saved.length === 0
-        ? id === CHATGPT_METHOD
-        : id === OTHER_CHATGPT_ACCOUNT_METHOD || saved.some((account) => account.id === id)),
-  );
-}
-
 /** Whose sign-in OpenAI's page expects, when the chosen account is known. */
 export function chatGptSignInHint(
   auth: Pick<ProviderAuthState, "phase" | "methods"> | null,
@@ -44,9 +26,6 @@ export function chatGptSignInHint(
     ? msg`Continue as ${{ email }} on OpenAI.`
     : null;
 }
-
-/** The same, in one line. */
-export const CHATGPT_SIGN_OUT_HINT = msg("Disconnect T3 Code in ChatGPT's settings too.");
 
 /** Said after a sign-out that OpenAI did not confirm. */
 export const chatGptSignOutWarning = (

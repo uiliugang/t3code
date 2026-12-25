@@ -1,7 +1,6 @@
 import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from "./state/runtime.ts";
 import type { AtomCommandResult } from "./state/runtime.ts";
-import type { EnvironmentPresentation } from "./connection/presentation.ts";
 import { errorDisplayMessage } from "./errors/index.ts";
 import { msg, part, plural, type M, type Msg } from "gt-i18n";
 
@@ -48,15 +47,6 @@ export interface MatrixRow {
   /** The environments that have it, on or off. */
   readonly added: ReadonlySet<EnvironmentId>;
 }
-
-/** The environments the filter counts, offline ones included and ones switched off left out. */
-export const matrixEnvironmentIds = (
-  presentations: ReadonlyMap<EnvironmentId, EnvironmentPresentation>,
-  selected: ReadonlySet<EnvironmentId> | null,
-): EnvironmentId[] =>
-  [...presentations].flatMap(([id, { entry }]) =>
-    entry.enabled && (selected === null || selected.has(id)) ? [id] : [],
-  );
 
 const NONE: MatrixState = { kind: "none" };
 const OFFLINE: MatrixState = { kind: "offline" };
@@ -189,20 +179,6 @@ export function matrixCount(
   return added.length === 1
     ? added[0]!.label
     : msg`${{ count: added.length }} of ${{ total: online.length }}`;
-}
-
-/** Where a row waits for a sign-in, or null when nowhere does. */
-export function matrixSignInNote(
-  row: Pick<MatrixRow, "states">,
-  online: ReadonlyArray<MatrixEnvironment>,
-): string | Msg | null {
-  const waiting = online.filter((environment) => matrixState(row, environment).kind === "sign-in");
-  if (waiting.length === 0) return null;
-  return online.length === 1
-    ? matrixStateLabel({ kind: "sign-in" })
-    : waiting.length === 1
-      ? msg`Needs sign-in on ${{ environment: waiting[0]!.label }}`
-      : msg`Needs sign-in on ${{ count: waiting.length }} environments`;
 }
 
 /** What a write to several environments left behind. */

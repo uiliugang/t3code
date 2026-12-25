@@ -153,6 +153,10 @@
     },
     "packages/shared": {
       "includeEntryExports": true,
+      // The HTML render generator bundles these entries by path.
+      "entry": [
+        "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage,selection}.js!",
+      ],
       "ignoreIssues": { "src/_generated/noise.{js,d.ts}": ["exports"] },
     },
     "packages/effect-acp": {
