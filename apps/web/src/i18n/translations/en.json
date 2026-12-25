@@ -18725,11 +18725,9 @@
       }
     ]
   ],
-  "cc5d2f5ce8ee576e": "Environment",
-  "48016a821c02bf91": "Remote environment",
-  "c9682c56d2284e71": "Current machine first",
-  "c0f2e612eabffd79": "Current machine",
+  "6439d1a303b789be": "Some environments are hidden by the sidebar filter.",
   "a65ad03dda72be9a": "All",
+  "ace3070cbeb32e31": "Show fewer",
   "9da34002deebdb07": [
     "No matching repositories on",
     " ",

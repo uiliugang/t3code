@@ -1,5 +1,3 @@
-import { Radio as RadioPrimitive } from "@base-ui/react/radio";
-import { RadioGroup as RadioGroupPrimitive } from "@base-ui/react/radio-group";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -19,8 +17,15 @@ import type {
   ScopedProjectRef,
   TagId,
 } from "@t3tools/contracts";
-import { CheckIcon, FolderIcon, LayersIcon, SearchIcon } from "lucide-react";
-import { useState } from "react";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  FolderIcon,
+  LayersIcon,
+  SearchIcon,
+} from "lucide-react";
+import { useRef, useState } from "react";
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 
 import { cn } from "~/lib/utils";
@@ -43,6 +48,14 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectSeparator,
+  SelectTrigger,
+  SelectValue,
+} from "./ui/select";
 
 export interface RepositoryScopePickerSelection {
   readonly projectRef: ScopedProjectRef;
@@ -65,6 +78,7 @@ export interface RepositoryScopePickerProps {
 }
 
 const MAX_INLINE_ENV_BADGES = 2;
+const MAX_COLLAPSED_FILTER_TAGS = 4;
 
 export function resolvePickerClientHostEnvironmentId(input: {
   readonly localEnvironmentId: EnvironmentId | null;
@@ -154,7 +168,7 @@ export function RepositoryScopePicker({
           environmentId: environment.environmentId,
           label: environment.label,
         })),
-    preferredEnvironmentId,
+    currentEnvironmentId,
   );
   const environmentLabelsById =
     environmentLabelsProp ??
@@ -186,6 +200,8 @@ export function RepositoryScopePicker({
   const [ignoreExcludedEnvironments, setIgnoreExcludedEnvironments] = useState(false);
   const [activeTagFilter, setActiveTagFilter] = useState<TagId | null>(initialTagFilter);
   const [showAllRepositories, setShowAllRepositories] = useState(initialTagFilter === null);
+  const [tagsExpanded, setTagsExpanded] = useState(false);
+  const collapsedTagStripRef = useRef<HTMLDivElement>(null);
   const [selectedKeys, setSelectedKeys] = useState<ReadonlyArray<string>>([]);
   const [searchQuery, setSearchQuery] = useState("");
   const [lastOpenKey, setLastOpenKey] = useState<string | null>(null);
@@ -199,6 +215,7 @@ export function RepositoryScopePicker({
       setIgnoreExcludedEnvironments(false);
       setActiveTagFilter(initialTagFilter);
       setShowAllRepositories(initialTagFilter === null);
+      setTagsExpanded(false);
       setSelectedKeys([]);
       setSearchQuery("");
     }
@@ -382,6 +399,24 @@ export function RepositoryScopePicker({
   const targetMachineKind: EnvironmentMachineKind =
     targetEnvId !== null ? (environmentMachinesById.get(targetEnvId) ?? "server") : "server";
 
+  const allFilterTags = tagRegistry.tags;
+  const hasOverflowTags = allFilterTags.length > MAX_COLLAPSED_FILTER_TAGS;
+  const activeFilterTag =
+    activeTagFilter !== null
+      ? (allFilterTags.find((tag) => tag.id === activeTagFilter) ?? null)
+      : null;
+  const visibleFilterTags = tagsExpanded
+    ? allFilterTags
+    : activeFilterTag !== null
+      ? [
+          activeFilterTag,
+          ...allFilterTags
+            .filter((tag) => tag.id !== activeFilterTag.id)
+            .slice(0, MAX_COLLAPSED_FILTER_TAGS - 1),
+        ]
+      : allFilterTags.slice(0, MAX_COLLAPSED_FILTER_TAGS);
+  const hiddenTagCount = allFilterTags.length - visibleFilterTags.length;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-xl">
@@ -396,128 +431,9 @@ export function RepositoryScopePicker({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          <div className="flex flex-col gap-4">
-            {orderedEnvironments.length > 1 ? (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-medium text-muted-foreground">
-                    <T>Environment</T>
-                  </span>
-                  {scopeIsRemote ? (
-                    <span
-                      data-testid="repository-picker-remote-indicator"
-                      className="inline-flex items-center gap-1.5 font-medium text-info-foreground"
-                    >
-                      <span aria-hidden className="size-1.5 rounded-full bg-info" />
-                      <T>Remote environment</T>
-                    </span>
-                  ) : isFilteringExcludedEnvironments ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => handleEnvironmentChange("all")}
-                    >
-                      <T>Show all environments</T>
-                    </Button>
-                  ) : environmentScope === "all" && currentEnvironmentId !== null ? (
-                    <span className="text-muted-foreground">
-                      <T>Current machine first</T>
-                    </span>
-                  ) : currentEnvironmentId !== null && environmentScope === currentEnvironmentId ? (
-                    <span className="text-muted-foreground">
-                      <T>Current machine</T>
-                    </span>
-                  ) : null}
-                </div>
-                <RadioGroupPrimitive
-                  aria-label={gt`Environment filter`}
-                  value={environmentScope}
-                  onValueChange={(value) => {
-                    if (typeof value === "string") {
-                      handleEnvironmentChange(value === "all" ? "all" : (value as EnvironmentId));
-                    }
-                  }}
-                  className="flex flex-row flex-wrap items-center gap-2"
-                >
-                  {orderedEnvironments.map((environment) => {
-                    const selected = environmentScope === environment.environmentId;
-                    const isCurrent =
-                      currentEnvironmentId !== null &&
-                      environment.environmentId === currentEnvironmentId;
-                    const isRemote =
-                      currentEnvironmentId !== null &&
-                      environment.environmentId !== currentEnvironmentId;
-                    const machineKind =
-                      environmentMachinesById.get(environment.environmentId) ?? "server";
-                    return (
-                      <RadioPrimitive.Root
-                        key={environment.environmentId}
-                        value={environment.environmentId}
-                        data-testid="repository-picker-env-option"
-                        data-environment-id={environment.environmentId}
-                        className={cn(
-                          "inline-flex min-h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                          selected
-                            ? isRemote
-                              ? "border-info/50 bg-info/14 text-info-foreground dark:border-info/55 dark:bg-info/22"
-                              : "border-foreground/15 bg-foreground text-background"
-                            : "border-border/80 bg-background/70 text-foreground/85 hover:border-border hover:bg-accent hover:text-foreground",
-                        )}
-                      >
-                        <EnvironmentMachineIcon
-                          aria-hidden
-                          kind={machineKind}
-                          className="size-3.5 shrink-0 opacity-85"
-                        />
-                        <span data-privacy="project" className="max-w-36 truncate">
-                          {environment.label}
-                        </span>
-                        {isCurrent ? (
-                          <span
-                            className={cn(
-                              "rounded px-1.5 py-0.5 text-3xs font-medium leading-none",
-                              selected
-                                ? "bg-background/18 text-background"
-                                : "bg-muted text-muted-foreground",
-                            )}
-                          >
-                            {gt({ context: "current machine badge" })`This machine`}
-                          </span>
-                        ) : null}
-                        {isRemote && selected ? (
-                          <span className="rounded bg-info/18 px-1.5 py-0.5 text-3xs font-medium leading-none text-info-foreground dark:bg-info/25">
-                            {gt({ context: "remote machine badge" })`Remote`}
-                          </span>
-                        ) : null}
-                      </RadioPrimitive.Root>
-                    );
-                  })}
-                  <RadioPrimitive.Root
-                    value="all"
-                    data-testid="repository-picker-env-option"
-                    data-environment-id="all"
-                    onClick={() => {
-                      if (isFilteringExcludedEnvironments) {
-                        handleEnvironmentChange("all");
-                      }
-                    }}
-                    className={cn(
-                      "inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                      environmentScope === "all"
-                        ? "border-foreground/15 bg-foreground text-background"
-                        : "border-border/80 bg-background/70 text-foreground/85 hover:border-border hover:bg-accent hover:text-foreground",
-                    )}
-                  >
-                    <LayersIcon aria-hidden className="size-3.5 shrink-0 opacity-85" />
-                    <span>{gt`All environments`}</span>
-                  </RadioPrimitive.Root>
-                </RadioGroupPrimitive>
-              </div>
-            ) : null}
-
-            <div className="flex flex-col gap-3">
-              <InputGroup className="min-w-0">
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <InputGroup className="min-w-0 flex-1">
                 <InputGroupAddon align="inline-start">
                   <SearchIcon aria-hidden className="size-4 text-muted-foreground" />
                 </InputGroupAddon>
@@ -528,27 +444,174 @@ export function RepositoryScopePicker({
                   aria-label={gt`Search repositories`}
                 />
               </InputGroup>
-
-              {initialTagFilter !== null ? (
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="text-muted-foreground">
-                    {showAllRepositories
-                      ? gt`Showing all repositories`
-                      : activeTag
-                        ? gt`Filtered to #${{ name: activeTag.name }}`
-                        : gt`Filtered by tag`}
-                  </span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setShowAllRepositories((value) => !value)}
+              {orderedEnvironments.length > 1 ? (
+                <Select<string>
+                  value={environmentScope}
+                  onValueChange={(value) => {
+                    if (value === null) return;
+                    handleEnvironmentChange(value === "all" ? "all" : (value as EnvironmentId));
+                  }}
+                >
+                  <SelectTrigger
+                    className="w-full shrink-0 sm:w-auto sm:max-w-44"
+                    aria-label={gt`Environment filter`}
+                    data-testid="repository-picker-env-trigger"
                   >
-                    {showAllRepositories ? gt`Show tagged only` : gt`Show all repositories`}
-                  </Button>
-                </div>
-              ) : tagRegistry.tags.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
+                    <SelectValue>
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {environmentScope === "all" ? (
+                          <LayersIcon
+                            aria-hidden
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                        ) : (
+                          <EnvironmentMachineIcon
+                            aria-hidden
+                            kind={environmentMachinesById.get(environmentScope) ?? "server"}
+                            className={cn(
+                              "size-3.5 shrink-0",
+                              scopeIsRemote ? "text-info-foreground" : "text-muted-foreground",
+                            )}
+                          />
+                        )}
+                        <span
+                          data-privacy={environmentScope === "all" ? undefined : "project"}
+                          className={cn(
+                            "min-w-0 truncate font-medium",
+                            scopeIsRemote && "text-info-foreground",
+                          )}
+                        >
+                          {environmentScope === "all"
+                            ? gt`All environments`
+                            : (environmentLabelsById.get(environmentScope) ?? environmentScope)}
+                        </span>
+                        {currentEnvironmentId !== null &&
+                        environmentScope === currentEnvironmentId ? (
+                          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-3xs font-medium leading-none text-muted-foreground">
+                            {gt({ context: "current machine badge" })`This machine`}
+                          </span>
+                        ) : scopeIsRemote ? (
+                          <span
+                            data-testid="repository-picker-remote-indicator"
+                            className="shrink-0 rounded bg-info/14 px-1.5 py-0.5 text-3xs font-medium leading-none text-info-foreground dark:bg-info/22"
+                          >
+                            {gt({ context: "remote machine badge" })`Remote`}
+                          </span>
+                        ) : null}
+                      </span>
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup
+                    align="end"
+                    alignItemWithTrigger={false}
+                    matchTriggerWidth={false}
+                    className="min-w-44"
+                  >
+                    {orderedEnvironments.map((environment) => {
+                      const isCurrent =
+                        currentEnvironmentId !== null &&
+                        environment.environmentId === currentEnvironmentId;
+                      const isRemote =
+                        currentEnvironmentId !== null &&
+                        environment.environmentId !== currentEnvironmentId;
+                      const machineKind =
+                        environmentMachinesById.get(environment.environmentId) ?? "server";
+                      return (
+                        <SelectItem
+                          key={environment.environmentId}
+                          value={environment.environmentId}
+                          data-testid="repository-picker-env-option"
+                          data-environment-id={environment.environmentId}
+                        >
+                          <span className="flex w-full min-w-0 items-center gap-2">
+                            <EnvironmentMachineIcon
+                              aria-hidden
+                              kind={machineKind}
+                              className={cn(
+                                "size-3.5 shrink-0",
+                                isRemote ? "text-info-foreground" : "text-muted-foreground",
+                              )}
+                            />
+                            <span data-privacy="project" className="min-w-0 flex-1 truncate">
+                              {environment.label}
+                            </span>
+                            {isCurrent ? (
+                              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-3xs font-medium leading-none text-muted-foreground">
+                                {gt({ context: "current machine badge" })`This machine`}
+                              </span>
+                            ) : isRemote ? (
+                              <span className="shrink-0 rounded bg-info/14 px-1.5 py-0.5 text-3xs font-medium leading-none text-info-foreground dark:bg-info/22">
+                                {gt({ context: "remote machine badge" })`Remote`}
+                              </span>
+                            ) : null}
+                          </span>
+                        </SelectItem>
+                      );
+                    })}
+                    <SelectSeparator />
+                    <SelectItem
+                      value="all"
+                      data-testid="repository-picker-env-option"
+                      data-environment-id="all"
+                      onClick={() => {
+                        if (isFilteringExcludedEnvironments) {
+                          handleEnvironmentChange("all");
+                        }
+                      }}
+                    >
+                      <span className="flex w-full min-w-0 items-center gap-2">
+                        <LayersIcon
+                          aria-hidden
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                        <span className="min-w-0 flex-1 truncate">{gt`All environments`}</span>
+                      </span>
+                    </SelectItem>
+                  </SelectPopup>
+                </Select>
+              ) : null}
+            </div>
+
+            {isFilteringExcludedEnvironments && entries.length > 0 ? (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">
+                  <T>Some environments are hidden by the sidebar filter.</T>
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => handleEnvironmentChange("all")}
+                >
+                  <T>Show all environments</T>
+                </Button>
+              </div>
+            ) : null}
+
+            {initialTagFilter !== null ? (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">
+                  {showAllRepositories
+                    ? gt`Showing all repositories`
+                    : activeTag
+                      ? gt`Filtered to #${{ name: activeTag.name }}`
+                      : gt`Filtered by tag`}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setShowAllRepositories((value) => !value)}
+                >
+                  {showAllRepositories ? gt`Show tagged only` : gt`Show all repositories`}
+                </Button>
+              </div>
+            ) : allFilterTags.length > 0 ? (
+              tagsExpanded ? (
+                <div
+                  data-testid="repository-picker-tag-filters"
+                  className="flex max-h-28 flex-wrap items-center gap-1.5 overflow-y-auto pr-1"
+                >
                   <Button
                     type="button"
                     size="xs"
@@ -560,7 +623,7 @@ export function RepositoryScopePicker({
                   >
                     <T>All</T>
                   </Button>
-                  {tagRegistry.tags.map((tag) => (
+                  {visibleFilterTags.map((tag) => (
                     <Button
                       key={tag.id}
                       type="button"
@@ -578,12 +641,90 @@ export function RepositoryScopePicker({
                           projectIconSwatchClassName(tag.color),
                         )}
                       />
-                      #{tag.name}
+                      <span className="max-w-40 truncate">#{tag.name}</span>
                     </Button>
                   ))}
+                  {hasOverflowTags ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      data-testid="repository-picker-tags-toggle"
+                      aria-expanded={true}
+                      onClick={() => setTagsExpanded(false)}
+                    >
+                      <ChevronUpIcon aria-hidden className="size-3" />
+                      <T>Show fewer</T>
+                    </Button>
+                  ) : null}
                 </div>
-              ) : null}
-            </div>
+              ) : (
+                <div
+                  data-testid="repository-picker-tag-filters"
+                  className="flex items-center gap-1"
+                >
+                  <div
+                    ref={collapsedTagStripRef}
+                    className="flex min-w-0 flex-1 flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      className="shrink-0"
+                      variant={activeTagFilter === null ? "secondary" : "ghost"}
+                      onClick={() => {
+                        setActiveTagFilter(null);
+                        setShowAllRepositories(true);
+                        if (collapsedTagStripRef.current) {
+                          collapsedTagStripRef.current.scrollLeft = 0;
+                        }
+                      }}
+                    >
+                      <T>All</T>
+                    </Button>
+                    {visibleFilterTags.map((tag) => (
+                      <Button
+                        key={tag.id}
+                        type="button"
+                        size="xs"
+                        className="shrink-0"
+                        variant={activeTagFilter === tag.id ? "secondary" : "ghost"}
+                        onClick={() => {
+                          setActiveTagFilter(tag.id);
+                          setShowAllRepositories(false);
+                          if (collapsedTagStripRef.current) {
+                            collapsedTagStripRef.current.scrollLeft = 0;
+                          }
+                        }}
+                      >
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "size-2 shrink-0 rounded-full",
+                            projectIconSwatchClassName(tag.color),
+                          )}
+                        />
+                        <span className="max-w-40 truncate">#{tag.name}</span>
+                      </Button>
+                    ))}
+                  </div>
+                  {hasOverflowTags ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      className="shrink-0"
+                      variant="ghost"
+                      data-testid="repository-picker-tags-toggle"
+                      aria-expanded={false}
+                      onClick={() => setTagsExpanded(true)}
+                    >
+                      <span>+{hiddenTagCount}</span>
+                      <ChevronDownIcon aria-hidden className="size-3" />
+                    </Button>
+                  ) : null}
+                </div>
+              )
+            ) : null}
 
             <div
               className="max-h-72 space-y-1 overflow-y-auto rounded-xl border border-border/75 bg-muted/20 p-1.5"

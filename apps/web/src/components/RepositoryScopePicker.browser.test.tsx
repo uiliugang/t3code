@@ -277,7 +277,7 @@ describe("RepositoryScopePicker", () => {
     void screen;
   });
 
-  it("defaults to currentEnvironmentId, sorts current environment first, and switches to remote or all environments", async () => {
+  it("defaults to currentEnvironmentId, sorts current environment first in the dropdown, and switches to remote or all environments", async () => {
     const onConfirm = vi.fn();
     const reversedLabels = new Map<EnvironmentId, string>([
       [ENV_B, "GM3Pro"],
@@ -296,28 +296,32 @@ describe("RepositoryScopePicker", () => {
       />,
     );
 
+    const envTrigger = page.getByTestId("repository-picker-env-trigger");
+    expect(envTrigger.element().textContent).toContain("GM5pro");
+    expect(envTrigger.element().textContent).toContain("This machine");
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+    await expect.element(page.getByText("only-b")).not.toBeInTheDocument();
+
+    // Open dropdown: current environment is first, followed by remote, then All environments.
+    await userEvent.click(envTrigger);
     const envOptions = page.getByTestId("repository-picker-env-option").elements();
     expect(envOptions.map((el) => el.getAttribute("data-environment-id"))).toEqual([
       ENV_A,
       ENV_B,
       "all",
     ]);
-    await expect
-      .element(page.getByRole("radio", { name: /GM5pro/ }))
-      .toHaveAttribute("aria-checked", "true");
-    await expect.element(page.getByText("beidou-fe")).toBeVisible();
-    await expect.element(page.getByText("only-b")).not.toBeInTheDocument();
 
     // Switching to "All environments" puts current-environment repositories above remote-only ones.
-    await userEvent.click(page.getByRole("radio", { name: "All environments" }));
+    await userEvent.click(page.getByTestId("repository-picker-env-option").nth(2));
     const rowsInAll = page.getByTestId("repository-picker-row").elements();
     expect(rowsInAll.map((el) => el.getAttribute("data-repository-key"))).toEqual([
       "repo:beidou-fe",
       "repo:only-b",
     ]);
 
-    // Switching to the remote environment shows the remote indicator and only remote repositories.
-    await userEvent.click(page.getByRole("radio", { name: /GM3Pro/ }));
+    // Switching to the remote environment shows the remote badge and only remote repositories.
+    await userEvent.click(envTrigger);
+    await userEvent.click(page.getByTestId("repository-picker-env-option").nth(1));
     await expect.element(page.getByTestId("repository-picker-remote-indicator")).toBeVisible();
     await expect.element(page.getByText("only-b")).toBeVisible();
     await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
@@ -367,9 +371,9 @@ describe("RepositoryScopePicker", () => {
       );
 
       await expect.element(page.getByText("This machine")).not.toBeInTheDocument();
-      await expect
-        .element(page.getByRole("radio", { name: "All environments" }))
-        .toHaveAttribute("aria-checked", "true");
+      expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+        "All environments",
+      );
       void remoteScreen;
     }
 
@@ -393,9 +397,9 @@ describe("RepositoryScopePicker", () => {
     );
 
     await expect.element(page.getByText("This machine")).toBeVisible();
-    await expect
-      .element(page.getByRole("radio", { name: /GM5pro/ }))
-      .toHaveAttribute("aria-checked", "true");
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM5pro",
+    );
     void localScreen;
   });
 
@@ -416,9 +420,9 @@ describe("RepositoryScopePicker", () => {
       canonicalKey: "repo:only-c",
     });
     const threeLabels = new Map<EnvironmentId, string>([
-      [ENV_A, "GM5pro"],
       [ENV_B, "GM3Pro"],
       [envC, "Studio"],
+      [ENV_A, "GM5pro"],
     ]);
     const onConfirm = vi.fn();
 
@@ -437,9 +441,9 @@ describe("RepositoryScopePicker", () => {
     );
 
     // Local ENV_A is excluded in the sidebar: open on "all" showing ENV_B and ENV_C, targeting ENV_B.
-    await expect
-      .element(page.getByRole("radio", { name: "All environments" }))
-      .toHaveAttribute("aria-checked", "true");
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "All environments",
+    );
     await expect.element(page.getByText("only-b")).toBeVisible();
     await expect.element(page.getByText("only-c")).toBeVisible();
     await expect.element(page.getByText("beidou-fe")).not.toBeInTheDocument();
@@ -447,9 +451,17 @@ describe("RepositoryScopePicker", () => {
       page.getByTestId("repository-picker-target-environment").element().textContent,
     ).toContain("GM3Pro");
 
-    // Expanding intentionally reveals the excluded environment's repositories.
+    // Expanding intentionally reveals the excluded environment's repositories and keeps current machine first in the dropdown.
     await userEvent.click(page.getByRole("button", { name: "Show all environments" }));
     await expect.element(page.getByText("beidou-fe")).toBeVisible();
+    await userEvent.click(page.getByTestId("repository-picker-env-trigger"));
+    expect(
+      page
+        .getByTestId("repository-picker-env-option")
+        .elements()
+        .map((el) => el.getAttribute("data-environment-id")),
+    ).toEqual([ENV_A, ENV_B, envC, "all"]);
+    await userEvent.keyboard("{Escape}");
 
     await userEvent.click(page.getByRole("button", { name: "Start without repository" }));
     expect(onConfirm).toHaveBeenCalledExactlyOnceWith({
@@ -574,7 +586,8 @@ describe("RepositoryScopePicker", () => {
     expect(confirmBtn.element().querySelector('[data-privacy="project"]')?.textContent).toBe("dup");
 
     // Empty state on a single environment masks the environment name.
-    await userEvent.click(page.getByRole("radio", { name: /GM3Pro/ }));
+    await userEvent.click(page.getByTestId("repository-picker-env-trigger"));
+    await userEvent.click(page.getByTestId("repository-picker-env-option").nth(1));
     await userEvent.fill(page.getByRole("textbox", { name: "Search repositories" }), "nomatch-xyz");
     const emptyMasked = Array.from(document.querySelectorAll('p [data-privacy="project"]')).find(
       (el) => el.textContent === "GM3Pro",
@@ -628,9 +641,9 @@ describe("RepositoryScopePicker", () => {
     await expect
       .element(page.getByRole("option", { name: /only-b/ }))
       .toHaveAttribute("aria-selected", "true");
-    await expect
-      .element(page.getByRole("radio", { name: /GM3Pro/ }))
-      .toHaveAttribute("aria-checked", "true");
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM3Pro",
+    );
 
     // Close and reopen: picker resets cleanly to currentEnvironmentId.
     await screen.rerender(
@@ -663,52 +676,160 @@ describe("RepositoryScopePicker", () => {
     await expect
       .element(page.getByRole("textbox", { name: "Search repositories" }))
       .toHaveValue("");
-    await expect
-      .element(page.getByRole("radio", { name: /GM5pro/ }))
-      .toHaveAttribute("aria-checked", "true");
+    expect(page.getByTestId("repository-picker-env-trigger").element().textContent).toContain(
+      "GM5pro",
+    );
     void screen;
   });
 
-  it("supports keyboard roving tabindex and arrow navigation with wrapping in the environment radio group", async () => {
+  it("collapses overflowing tag filters to one row with +N expansion and keeps an active overflow tag within visible bounds when collapsed", async () => {
+    const manyTags: TagEntity[] = Array.from({ length: 10 }, (_, index) => ({
+      id: TagId.make(`00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`),
+      name: index === 8 ? "OverflowActiveTag9" : `LongCategoryNameForTestingWrap${index + 1}`,
+      normalizedName:
+        index === 8 ? "overflowactivetag9" : `longcategorynamefortestingwrap${index + 1}`,
+      color: "blue",
+      sortOrder: index,
+      pinnedAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      updatedByEnvironmentId: ENV_A,
+      deletedAt: null,
+      mergedIntoTagId: null,
+    }));
+    const overflowRegistry = deriveMergedTagRegistry([
+      {
+        tags: manyTags,
+        repositoryTags: [
+          {
+            repositoryKey: "repo:beidou-fe",
+            tagId: manyTags[8]!.id,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
     await using screen = await render(
       <RepositoryScopePicker
         open
         onOpenChange={() => {}}
         initialTagFilter={null}
         currentEnvironmentId={ENV_A}
-        projects={[SCRATCH_A, REPO_BEIDOU, REPO_ONLY_B]}
+        projects={[SCRATCH_A, REPO_BEIDOU]}
         environmentLabelsById={ENV_LABELS}
-        tagRegistry={tagRegistry}
+        tagRegistry={overflowRegistry}
         onConfirm={vi.fn()}
       />,
     );
 
-    const gm5Radio = page.getByRole("radio", { name: /GM5pro/ });
-    const gm3Radio = page.getByRole("radio", { name: /GM3Pro/ });
-    const allRadio = page.getByRole("radio", { name: "All environments" });
+    await expect
+      .element(page.getByRole("button", { name: "#LongCategoryNameForTestingWrap1" }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "#OverflowActiveTag9" }))
+      .not.toBeInTheDocument();
+    const toggleBtn = page.getByTestId("repository-picker-tags-toggle");
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    expect(toggleBtn.element().textContent).toContain("+6");
 
-    // Only the checked radio is in the tab order.
-    expect(gm5Radio.element().tabIndex).toBe(0);
-    expect(gm3Radio.element().tabIndex).toBe(-1);
-    expect(allRadio.element().tabIndex).toBe(-1);
+    // Expand to pick an overflow tag, then collapse and verify it stays inside the visible single-row strip.
+    await userEvent.click(toggleBtn);
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(page.getByRole("button", { name: "#OverflowActiveTag9" }));
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
 
-    (gm5Radio.element() as HTMLElement).focus();
-    await userEvent.keyboard("{ArrowRight}");
-    await expect.element(gm3Radio).toHaveFocus();
-    await expect.element(gm3Radio).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(toggleBtn);
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    const activeTagBtn = page.getByRole("button", { name: "#OverflowActiveTag9" });
+    const allBtn = page.getByRole("button", { name: "All", exact: true });
+    const tagRow = page.getByTestId("repository-picker-tag-filters").element();
+    const scrollStrip = tagRow.firstElementChild as HTMLElement;
+    const stripRect = scrollStrip.getBoundingClientRect();
+    const activeRect = activeTagBtn.element().getBoundingClientRect();
+    const allRect = allBtn.element().getBoundingClientRect();
+    const toggleRect = toggleBtn.element().getBoundingClientRect();
 
-    await userEvent.keyboard("{ArrowRight}");
-    await expect.element(allRadio).toHaveFocus();
-    await expect.element(allRadio).toHaveAttribute("aria-checked", "true");
+    expect(activeRect.left).toBeGreaterThanOrEqual(stripRect.left - 1);
+    expect(activeRect.right).toBeLessThanOrEqual(stripRect.right + 1);
+    expect(Math.abs(toggleRect.top - allRect.top)).toBeLessThan(8);
+    expect(Math.abs(activeRect.top - allRect.top)).toBeLessThan(8);
 
-    // ArrowRight wraps back to the first radio; ArrowLeft wraps to the last.
-    await userEvent.keyboard("{ArrowRight}");
-    await expect.element(gm5Radio).toHaveFocus();
-    await expect.element(gm5Radio).toHaveAttribute("aria-checked", "true");
+    // Expanding and selecting the 4th long tag also promotes it within visible bounds when collapsed.
+    await userEvent.click(toggleBtn);
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(page.getByRole("button", { name: "#LongCategoryNameForTestingWrap4" }));
+    await userEvent.click(toggleBtn);
+    await expect.element(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    const fourthBtn = page.getByRole("button", { name: "#LongCategoryNameForTestingWrap4" });
+    const fourthStrip = page.getByTestId("repository-picker-tag-filters").element()
+      .firstElementChild as HTMLElement;
+    const fourthStripRect = fourthStrip.getBoundingClientRect();
+    const fourthRect = fourthBtn.element().getBoundingClientRect();
+    expect(fourthRect.left).toBeGreaterThanOrEqual(fourthStripRect.left - 1);
+    expect(fourthRect.right).toBeLessThanOrEqual(fourthStripRect.right + 1);
+    void screen;
+  });
 
-    await userEvent.keyboard("{ArrowLeft}");
-    await expect.element(allRadio).toHaveFocus();
-    await expect.element(allRadio).toHaveAttribute("aria-checked", "true");
+  it("promotes and reveals the active tag when four long tags overflow horizontally without a +N toggle", async () => {
+    const fourLongTags: TagEntity[] = Array.from({ length: 4 }, (_, index) => ({
+      id: TagId.make(`00000000-0000-4000-8001-${String(index + 1).padStart(12, "0")}`),
+      name: `LongCategoryNameFourTag${index + 1}`,
+      normalizedName: `longcategorynamefourtag${index + 1}`,
+      color: "blue",
+      sortOrder: index,
+      pinnedAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      updatedByEnvironmentId: ENV_A,
+      deletedAt: null,
+      mergedIntoTagId: null,
+    }));
+    const fourLongRegistry = deriveMergedTagRegistry([
+      {
+        tags: fourLongTags,
+        repositoryTags: [
+          {
+            repositoryKey: "repo:beidou-fe",
+            tagId: fourLongTags[3]!.id,
+            updatedAt: NOW,
+            updatedByEnvironmentId: ENV_A,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    await using screen = await render(
+      <RepositoryScopePicker
+        open
+        onOpenChange={() => {}}
+        initialTagFilter={null}
+        currentEnvironmentId={ENV_A}
+        projects={[SCRATCH_A, REPO_BEIDOU]}
+        environmentLabelsById={ENV_LABELS}
+        tagRegistry={fourLongRegistry}
+        onConfirm={vi.fn()}
+      />,
+    );
+
+    await expect.element(page.getByTestId("repository-picker-tags-toggle")).not.toBeInTheDocument();
+    const strip = page.getByTestId("repository-picker-tag-filters").element()
+      .firstElementChild as HTMLElement;
+    strip.scrollLeft = strip.scrollWidth;
+    await userEvent.click(page.getByRole("button", { name: "#LongCategoryNameFourTag4" }));
+    await expect.element(page.getByText("beidou-fe")).toBeVisible();
+
+    expect(strip.scrollLeft).toBe(0);
+    const activeRect = page
+      .getByRole("button", { name: "#LongCategoryNameFourTag4" })
+      .element()
+      .getBoundingClientRect();
+    const stripRect = strip.getBoundingClientRect();
+    expect(activeRect.left).toBeGreaterThanOrEqual(stripRect.left - 1);
+    expect(activeRect.right).toBeLessThanOrEqual(stripRect.right + 1);
     void screen;
   });
 });
