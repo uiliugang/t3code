@@ -630,6 +630,13 @@ function cgroupHeldMemory(current: string, stat: string): number {
   );
 }
 
+function parseCgroupMemoryLimit(text: string): number {
+  const trimmed = text.trim();
+  if (trimmed === "" || trimmed === "max") return Infinity;
+  const value = Number(trimmed);
+  return Number.isFinite(value) && value >= 0 ? value : Infinity;
+}
+
 const make = Effect.fn("makeHostResources")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const platform = yield* HostProcess.Platform;
@@ -928,6 +935,38 @@ const make = Effect.fn("makeHostResources")(function* () {
     return { disk, disks };
   });
 
+  // Walk the cgroup and its ancestors so unconstrained systemd services still gate on host
+  // MemAvailable, while memory-capped containers or slices gate on their tightest limit.
+  const cgroupMemoryAvailableShare = Effect.fnUntraced(function* (
+    cgroupPath: string,
+    root: string,
+  ) {
+    let lowestShare: number | null = null;
+    let hasLimit = false;
+    for (
+      let currentPath = cgroupPath;
+      currentPath.length >= root.length;
+      currentPath = currentPath.slice(0, currentPath.lastIndexOf("/"))
+    ) {
+      const limit = Math.min(
+        parseCgroupMemoryLimit(yield* readFile(`${currentPath}/memory.high`)),
+        parseCgroupMemoryLimit(yield* readFile(`${currentPath}/memory.max`)),
+      );
+      if (Number.isFinite(limit)) {
+        hasLimit = true;
+        if (limit === 0) return { hasLimit: true, availableShare: 0 };
+        const current = cgroupNumber(yield* readFile(`${currentPath}/memory.current`), /^(\d+)$/m);
+        if (current === null) return { hasLimit: true, availableShare: null };
+        const inactive =
+          cgroupNumber(yield* readFile(`${currentPath}/memory.stat`), /^inactive_file (\d+)$/m) ??
+          0;
+        const share = Math.max(0, limit - Math.max(0, current - inactive)) / limit;
+        lowestShare = lowestShare === null ? share : Math.min(lowestShare, share);
+      }
+      if (currentPath === root || !currentPath.includes("/")) break;
+    }
+    return { hasLimit, availableShare: lowestShare };
+  });
   // Untraced: it runs every few seconds while a client listens.
   const samplePressure = Effect.fnUntraced(function* () {
     const linux = platform === "linux";
@@ -1019,9 +1058,20 @@ const make = Effect.fn("makeHostResources")(function* () {
       disk: disk === null ? counts.disk + 1 : 0,
     }));
     const graded = nextPressureLevels(previous, sample);
+    // Agents also stall on cache reclaim and huge-page compaction with plenty of memory left. Only
+    // room under every limit rules out a shortage: an ancestor's cap can be tighter than the slice's.
+    const stalledWithRoom =
+      graded.memory !== "none" &&
+      agents !== undefined &&
+      sample.agentsMemoryFull !== null &&
+      sample.memoryAvailableShare !== null &&
+      sample.memoryAvailableShare >= SHORT_MEMORY_SHARE &&
+      ((yield* cgroupMemoryAvailableShare(`${CGROUP_ROOT}${agents.slice}`, CGROUP_ROOT))
+        .availableShare ?? 0) >= SHORT_MEMORY_SHARE;
     // A dead sidecar or a vanished mount must not leave a warning up long after it ended.
     const next = {
-      memory: unread.memory >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.memory,
+      memory:
+        stalledWithRoom || unread.memory >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.memory,
       cpu: unread.cpu >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.cpu,
       io: unread.io >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.io,
       disk: unread.disk >= MAX_UNREAD_PRESSURE_SAMPLES ? "none" : graded.disk,

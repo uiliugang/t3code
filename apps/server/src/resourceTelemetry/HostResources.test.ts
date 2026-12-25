@@ -667,6 +667,65 @@ describe("HostResources pressure on Linux", () => {
     ),
   );
 
+  it.effect("reports low memory for stalled agents only when they are close to a limit", () =>
+    Effect.gen(function* () {
+      expect((yield* readPressure).memory).toBe("none");
+      expect((yield* readPressure).memory).toBe("severe");
+      // Room in the agents slice, but not under its parent's tighter cap.
+      expect((yield* readPressure).memory).toBe("severe");
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/proc/meminfo": ["MemTotal: 120000000 kB\nMemAvailable: 88000000 kB\n"],
+          "/sys/fs/cgroup/agents/memory.pressure": ["full avg10=24.76\n"],
+          "/sys/fs/cgroup/agents/memory.high": [`${100 * GiB}\n`],
+          "/sys/fs/cgroup/agents/memory.max": [`${110 * GiB}\n`],
+          "/sys/fs/cgroup/agents/memory.current": [`${99 * GiB}\n`],
+          "/sys/fs/cgroup/agents/memory.stat": [
+            `inactive_file ${75 * GiB}\n`,
+            `inactive_file ${GiB}\n`,
+            `inactive_file ${75 * GiB}\n`,
+          ],
+          "/sys/fs/cgroup/memory.high": ["max\n", "max\n", `${36 * GiB}\n`],
+          "/sys/fs/cgroup/memory.current": [`${35 * GiB}\n`],
+        }),
+      ),
+    ),
+  );
+
+  it.effect("leaves reclaimable file cache and slab out of an agent's memory", () =>
+    Effect.gen(function* () {
+      const pressure = yield* readPressure;
+      expect(pressure.memory).toBe("severe");
+      expect(pressure.heaviestAgents).toHaveLength(1);
+      expect(pressure.heaviestAgents[0]?.memoryBytes).toBeLessThan(GiB);
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/sys/fs/cgroup/agents/memory.pressure": ["full avg10=60.00\n"],
+          [`/sys/fs/cgroup${scope}/memory.current`]: [`${4500 * MiB}\n`],
+          [`/sys/fs/cgroup${scope}/memory.stat`]: [
+            `anon ${180 * MiB}\ninactive_file ${3900 * MiB}\nslab_reclaimable ${370 * MiB}\n`,
+          ],
+        }),
+      ),
+    ),
+  );
+
+  it.effect("keeps an agent's own memory when its cache shrinks between the two reads", () =>
+    Effect.gen(function* () {
+      const pressure = yield* readPressure;
+      expect(pressure.heaviestAgents).toMatchObject([{ memoryBytes: 640 * MiB }]);
+    }).pipe(
+      Effect.provide(
+        pressured({
+          "/sys/fs/cgroup/agents/memory.pressure": ["full avg10=60.00\n"],
+          [`/sys/fs/cgroup${scope}/memory.current`]: [`${700 * MiB}\n`],
+          [`/sys/fs/cgroup${scope}/memory.stat`]: [`anon ${640 * MiB}\nactive_file ${2 * GiB}\n`],
+        }),
+      ),
+    ),
+  );
   // Host I/O PSI counts threads parked on io_uring as stalled while the disk is idle.
   it.effect("grades the agents' I/O pressure, not the host's", () =>
     Effect.gen(function* () {

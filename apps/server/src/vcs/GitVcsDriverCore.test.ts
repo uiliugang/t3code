@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- realpathSync.native resolves Windows 8.3 short names, which the Effect realPath does not.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
@@ -51,6 +52,7 @@ import { isNonRepositoryGitStderr, makeGitVcsDriverCore } from "./GitVcsDriverCo
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
+import { removeWorktreeContents } from "./worktreeContentsWorker.ts";
 
 const encodeGitCommandError = Schema.encodeEffect(Schema.fromJsonString(GitCommandError));
 const decodeVcsRef = Schema.decodeUnknownSync(VcsRef);
@@ -6697,6 +6699,57 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect.each([
+      { scenario: "removes its index lock once another program lets go of it", replaced: false },
+      { scenario: "keeps a lock that replaced its own after a failed removal", replaced: true },
+    ])("$scenario", ({ replaced }) =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const lockPath = path.join(cwd, ".git", "index.lock");
+        yield* fileSystem.utimes(path.join(cwd, "README.md"), 1_000_000_000, 1_000_000_000);
+
+        const nodeFs: typeof NodeFS = NodeModule.createRequire(import.meta.url)("node:fs");
+        const sharingViolation = () =>
+          Object.assign(new Error("sharing violation"), { code: "EPERM" });
+        let retries = 0;
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const { rmSync } = nodeFs;
+            const { rm } = nodeFs.promises;
+            const spies = [
+              vi.spyOn(nodeFs, "rmSync").mockImplementation((file, options) => {
+                if (file !== lockPath) return rmSync(file, options);
+                if (replaced) {
+                  nodeFs.renameSync(lockPath, `${lockPath}.original`);
+                  nodeFs.writeFileSync(lockPath, "another writer");
+                }
+                throw sharingViolation();
+              }),
+              vi.spyOn(nodeFs.promises, "rm").mockImplementation(async (file, options) => {
+                if (file !== lockPath || ++retries > 2) return rm(file, options);
+                throw sharingViolation();
+              }),
+            ];
+            NodeModule.syncBuiltinESMExports();
+            return spies;
+          }),
+          () => TestClock.withLive(driver.statusDetailsLocal(cwd)),
+          (spies) =>
+            Effect.sync(() => {
+              for (const spy of spies) spy.mockRestore();
+              NodeModule.syncBuiltinESMExports();
+            }),
+        );
+
+        assert.equal(retries, replaced ? 0 : 3);
+        assert.equal(yield* fileSystem.exists(lockPath), replaced);
+      }),
+    );
+
     it.effect("reads status and the numstat from the refreshed index", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -9685,6 +9738,47 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }),
     );
 
+    it.effect("keeps a file written again while a failed removal had moved the older copy", () =>
+      Effect.gen(function* () {
+        const pathService = yield* Path.Path;
+        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "busy");
+        const logs = pathService.join(worktreePath, "logs");
+        const log = pathService.join(logs, "dev.log");
+        yield* writeTextFile(worktreePath, "logs/dev.log", "older\n");
+        yield* writeTextFile(worktreePath, "logs/cache/entry", "older\n");
+        yield* writeTextFile(worktreePath, "logs/untouched.log", "older\n");
+        yield* writeTextFile(worktreePath, ".git", "gitdir: elsewhere\n");
+        const outside = yield* makeTmpDir("git-worktree-link-target-");
+        yield* writeTextFile(outside, "entry", "outside\n");
+        const fs = process.getBuiltinModule("node:fs");
+        const rmdirSync = fs.rmdirSync;
+        // A dev server writes its log between the move out of `logs` and the removal of `logs`.
+        const rmdir = vi.spyOn(fs, "rmdirSync").mockImplementation((path, options) => {
+          if (path === logs && !fs.existsSync(log)) {
+            fs.writeFileSync(log, "newer\n");
+            fs.symlinkSync(outside, pathService.join(logs, "cache"), "junction");
+          }
+          rmdirSync(path, options);
+        });
+        yield* Effect.addFinalizer(() => Effect.sync(() => rmdir.mockRestore()));
+
+        assert.throws(
+          () => removeWorktreeContents(worktreePath, { forceMoveTree: true }),
+          /older copies are in/,
+        );
+
+        const read = (...parts: string[]) => fs.readFileSync(pathService.join(...parts), "utf8");
+        assert.equal(fs.readFileSync(log, "utf8"), "newer\n");
+        assert.equal(read(outside, "entry"), "outside\n");
+        assert.equal(read(logs, "untouched.log"), "older\n");
+        assert.equal(read(worktreePath, ".git"), "gitdir: elsewhere\n");
+        const parent = pathService.dirname(worktreePath);
+        const aside = fs.readdirSync(parent).find((name) => name.startsWith("busy.removing-"))!;
+        assert.equal(read(parent, aside, "logs", "dev.log"), "older\n");
+        assert.equal(read(parent, aside, "logs", "cache", "entry"), "older\n");
+      }),
+    );
+
     it.effect("removes a worktree when called from inside it", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -11117,6 +11211,29 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
             "branch.feature/push.t3-merge-base",
           ),
           "release",
+        );
+      }),
+    );
+
+    it.effect("republishes a no-upstream branch that was deleted on the remote", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "-u", "origin", initialBranch]);
+        yield* git(cwd, ["checkout", "--no-track", "-b", "feature/push"]);
+        yield* git(cwd, ["push", "origin", "HEAD:refs/heads/feature/push"]);
+        yield* git(remote, ["--git-dir=.", "branch", "-D", "feature/push"]);
+
+        const pushed = yield* driver.pushCurrentBranch(cwd, null);
+
+        assert.deepInclude(pushed, { status: "pushed", branch: "feature/push" });
+        assert.equal(
+          yield* git(remote, ["--git-dir=.", "rev-parse", "refs/heads/feature/push"]),
+          yield* git(cwd, ["rev-parse", "HEAD"]),
         );
       }),
     );

@@ -73,14 +73,17 @@ const THREAD_ID = ThreadId.make("thread-1");
 
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+  inThread = true,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
-  thread: {
-    threadId: THREAD_ID,
-    providerSessionId: "provider-session-1",
-    providerInstanceId: ProviderInstanceId.make("codex"),
-  },
+  thread: inThread
+    ? {
+        threadId: THREAD_ID,
+        providerSessionId: "provider-session-1",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+      }
+    : undefined,
   client: undefined,
   capabilities: new Set(capabilities),
   issuedAt: 1,
@@ -417,6 +420,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     name: Name,
     params: Parameters<typeof toolkit.handle<Name>>[1],
     capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = ["pull-requests"],
+    inThread = true,
   ) =>
     toolkit.handle(name, params).pipe(
       Stream.unwrap,
@@ -424,7 +428,10 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof PullRequestsToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(
+        McpInvocationContext.McpInvocationContext,
+        invocation(capabilities, inThread),
+      ),
       Effect.provide(layerDependencies),
     );
   return { commands, guideRequests, guideReadCalls, call };
@@ -910,7 +917,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           "started",
         ]);
         expect(result.guides[0]?.detail).toContain("not a recognised pull request URL");
-        expect(result.guides[1]?.detail).toContain("Pass either url");
+        expect(result.guides[1]?.detail).toContain("Pass url, or number and repository");
         expect((yield* Ref.get(harness.guideRequests)).map((ref) => ref.number)).toEqual([5]);
       }),
     );
@@ -1347,6 +1354,32 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           });
           expect(updated[0]?.[PullRequestService.checkoutRoot]).toBe(workspaceRoot);
         }),
+    );
+
+    it.effect("reads the branch PR's guide when the call names none", () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({ thread: branchThread });
+        expect(yield* harness.call("read_pull_request_guide", {})).toMatchObject({
+          repository: "t3tools/t3code",
+          number: 42,
+        });
+
+        const none = yield* makeHarness();
+        expect(yield* none.call("read_pull_request_guide", {}).pipe(Effect.flip)).toMatchObject({
+          _tag: "PullRequestBranchHasNoneError",
+        });
+
+        // Unlinking and starting a run must not guess, and a client outside a thread has no branch.
+        const unlink = yield* harness.call("unlink_pull_request", {}).pipe(Effect.flip);
+        const outside = yield* harness
+          .call("read_pull_request_guide", {}, ["pull-requests"], false)
+          .pipe(Effect.flip);
+        expect(outside.message).toBe(unlink.message);
+        const { guides } = yield* harness.call("write_pull_request_guides", { pullRequests: [{}] });
+        expect(guides).toMatchObject([{ outcome: "failed", detail: unlink.message }]);
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+        expect(yield* Ref.get(harness.guideRequests)).toEqual([]);
+      }),
     );
 
     it.effect("reads the PR this thread opened before status sync reports it", () =>
@@ -2261,20 +2294,22 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
 
     it.effect("replies to and resolves a review thread, and refuses resolving without one", () =>
       Effect.gen(function* () {
-        const calls: Array<string> = [];
+        const calls: Array<object> = [];
         const harness = yield* makeHarness({
           thread: branchThread,
           pullRequests: {
-            replyToThread: (input) => Effect.sync(() => calls.push(`reply ${input.threadId}`)),
-            setThreadResolution: (input) =>
-              input.threadId === "locked-thread"
-                ? Effect.fail(
-                    new PullRequestOperationError({
-                      operation: "setThreadResolution",
-                      detail: "Locked.",
-                    }),
-                  )
-                : Effect.sync(() => void calls.push(`resolve ${input.threadId} ${input.resolved}`)),
+            respondToThread: ({ threadId, body, resolved }) =>
+              Effect.sync(() => {
+                calls.push({ threadId, body, resolved });
+                return threadId === "locked-thread"
+                  ? {
+                      resolutionError: new PullRequestOperationError({
+                        operation: "setThreadResolution",
+                        detail: "Locked.",
+                      }),
+                    }
+                  : {};
+              }),
           },
         });
         const result = yield* harness.call("pull_request_respond", {
@@ -2283,7 +2318,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           resolved: true,
         });
         expect(result).toMatchObject({ replied: true, resolved: true });
-        expect(calls).toEqual(["reply open-thread", "resolve open-thread true"]);
+        expect(calls).toEqual([{ threadId: "open-thread", body: "Fixed.", resolved: true }]);
         const partial = yield* harness
           .call("pull_request_respond", {
             reviewThreadId: "locked-thread",

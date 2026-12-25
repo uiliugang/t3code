@@ -23,6 +23,11 @@ export async function runCliCommand() {
     const makeWritable = args[0] === "--make-writable";
     const targetPath = makeWritable ? args[1]! : args[0]!;
     removeWorktreeContents(targetPath, { makeWritable });
+  } else if (command === "__remove-rebuildable-folders") {
+    const { removeRebuildableFolders } = await import("./vcs/worktreeContentsWorker.ts");
+    const { text } = await import("node:stream/consumers");
+    // A worktree can hold more folders than fit in a Windows command line.
+    removeRebuildableFolders(JSON.parse(await text(process.stdin)) as string[]);
   } else if (command === "__document-text") {
     const { extractDocumentText } = await import("./provider/documentTextWorker.ts");
     try {
