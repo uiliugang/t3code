@@ -25,8 +25,10 @@ import {
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import { type EnvironmentRpcInput, requestGuarded } from "../rpc/client.ts";
@@ -1065,6 +1067,48 @@ export interface ReconcileTagsCommandInput {
   readonly environmentIds?: ReadonlyArray<EnvironmentId>;
 }
 
+const DEFAULT_TAG_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS = 5_000;
+
+const awaitSubscriptionAtomValue = <A, E>(
+  atomRegistry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+  timeoutMs: number,
+): Effect.Effect<A | undefined> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* AtomRegistry.mount(atomRegistry, atom);
+      const initial = atomRegistry.get(atom);
+      if (AsyncResult.isSuccess(initial)) {
+        return initial.value;
+      }
+      if (AsyncResult.isFailure(initial) && !initial.waiting) {
+        return undefined;
+      }
+      const settled = yield* Effect.callback<A | undefined>((resume) => {
+        const current = atomRegistry.get(atom);
+        if (AsyncResult.isSuccess(current)) {
+          resume(Effect.succeed(current.value));
+          return;
+        }
+        if (AsyncResult.isFailure(current) && !current.waiting) {
+          resume(Effect.undefined);
+          return;
+        }
+        const unsubscribe = atomRegistry.subscribe(atom, (next) => {
+          if (AsyncResult.isSuccess(next)) {
+            unsubscribe();
+            resume(Effect.succeed(next.value));
+          } else if (AsyncResult.isFailure(next) && !next.waiting) {
+            unsubscribe();
+            resume(Effect.undefined);
+          }
+        });
+        return Effect.sync(unsubscribe);
+      }).pipe(Effect.timeoutOption(Duration.millis(timeoutMs)));
+      return Option.getOrUndefined(settled);
+    }),
+  );
+
 export interface CreateTagAtomsOptions {
   readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly primaryEnvironmentIdAtom?: Atom.Atom<EnvironmentId | null>;
@@ -1072,6 +1116,7 @@ export interface CreateTagAtomsOptions {
     atomRegistry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
   ) => Pick<ExecutionEnvironmentCapabilities, "repositoryTags"> | undefined;
+  readonly subscriptionFirstFrameTimeoutMs?: number;
   readonly generateUuid?: () => string;
 }
 
@@ -1090,6 +1135,8 @@ export function createTagAtoms<R, E>(
     tag: WS_METHODS.tagsSyncApply,
   });
   const tagSyncPermissions = createCommandPermissions(runtime, WS_METHODS.tagsSyncApply);
+  const firstFrameTimeoutMs =
+    options?.subscriptionFirstFrameTimeoutMs ?? DEFAULT_TAG_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS;
 
   const makeMergedRegistryAtom = (
     connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>,
@@ -1114,6 +1161,16 @@ export function createTagAtoms<R, E>(
     const result = atomRegistry.get(environmentTagsAtom({ environmentId, input: {} }));
     return AsyncResult.isSuccess(result) ? result.value : undefined;
   };
+
+  const awaitEnvironmentSnapshot = (
+    atomRegistry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ): Effect.Effect<TagRegistrySnapshot | undefined> =>
+    awaitSubscriptionAtomValue(
+      atomRegistry,
+      environmentTagsAtom({ environmentId, input: {} }),
+      firstFrameTimeoutMs,
+    );
 
   const readMergedRegistry = (
     atomRegistry: Parameters<typeof withEnvironmentRpcPermissions>[1],
@@ -1268,36 +1325,62 @@ export function createTagAtoms<R, E>(
       ) {
         let environments: Array<ReconcileConnectedTagsEnvironment>;
         if (input?.environments !== undefined) {
-          environments = input.environments.map((env) => ({
-            ...env,
-            snapshot:
-              env.snapshot !== undefined
-                ? env.snapshot
-                : readEnvironmentSnapshot(atomRegistry, env.environmentId),
-          }));
+          environments = yield* Effect.forEach(
+            input.environments,
+            Effect.fnUntraced(function* (env): Effect.fn.Return<ReconcileConnectedTagsEnvironment> {
+              const authorizedWrite = env.hasWritePermission
+                ? yield* tagSyncPermissions.authorize(atomRegistry, env.environmentId).pipe(
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
+                  )
+                : false;
+              const hasWritePermission = env.hasWritePermission && authorizedWrite;
+              const snapshot =
+                env.snapshot !== undefined
+                  ? env.snapshot
+                  : hasWritePermission && env.capabilities?.repositoryTags === true
+                    ? yield* awaitEnvironmentSnapshot(atomRegistry, env.environmentId)
+                    : undefined;
+              return {
+                ...env,
+                hasWritePermission,
+                snapshot,
+              };
+            }),
+            { concurrency: "unbounded" },
+          );
         } else {
-          const envIds =
+          const envIds: ReadonlyArray<EnvironmentId> =
             input?.environmentIds ??
             (options === undefined ? [] : atomRegistry.get(options.connectedEnvironmentIdsAtom));
-          environments = [];
-          for (const environmentId of envIds) {
-            const hasWritePermission = yield* tagSyncPermissions
-              .authorize(atomRegistry, environmentId)
-              .pipe(
-                Effect.as(true),
-                Effect.orElseSucceed(() => false),
-              );
-            const capabilities =
-              options?.getEnvironmentCapabilities !== undefined
-                ? options.getEnvironmentCapabilities(atomRegistry, environmentId)
-                : { repositoryTags: true };
-            environments.push({
-              environmentId,
-              capabilities,
-              hasWritePermission,
-              snapshot: readEnvironmentSnapshot(atomRegistry, environmentId),
-            });
-          }
+          environments = yield* Effect.forEach(
+            envIds,
+            Effect.fnUntraced(function* (
+              environmentId: EnvironmentId,
+            ): Effect.fn.Return<ReconcileConnectedTagsEnvironment> {
+              const hasWritePermission = yield* tagSyncPermissions
+                .authorize(atomRegistry, environmentId)
+                .pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                );
+              const capabilities =
+                options?.getEnvironmentCapabilities !== undefined
+                  ? options.getEnvironmentCapabilities(atomRegistry, environmentId)
+                  : { repositoryTags: true };
+              const snapshot =
+                hasWritePermission && capabilities?.repositoryTags === true
+                  ? yield* awaitEnvironmentSnapshot(atomRegistry, environmentId)
+                  : undefined;
+              return {
+                environmentId,
+                capabilities,
+                hasWritePermission,
+                snapshot,
+              };
+            }),
+            { concurrency: "unbounded" },
+          );
         }
         return yield* reconcileConnectedTags({
           environments,

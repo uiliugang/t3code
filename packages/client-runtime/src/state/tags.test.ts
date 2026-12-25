@@ -1224,6 +1224,69 @@ describe("reconcileConnectedTags", () => {
       );
       assert.equal(denied._tag, "Failure");
       assert.equal(rpcCalls.length, 1);
+
+      // M2: Explicit reconcileTags input claiming hasWritePermission: true on a read-only session is still blocked by authorize().
+      rpcCalls.length = 0;
+      const guestOnlyTag = makeTag({
+        id: "tag-guest-unauthorized",
+        name: "GuestUnauthorized",
+        updatedByEnvironmentId: envRemoteB,
+      });
+      const intercepted = yield* Effect.promise(() =>
+        runAtomCommand(
+          atomRegistry,
+          tagAtoms.reconcileTags,
+          {
+            environments: [
+              {
+                environmentId: envLocal,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: true,
+                snapshot: { tags: [dcimTag], repositoryTags: [] },
+              },
+              {
+                environmentId: envRemoteA,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: true,
+                snapshot: { tags: [], repositoryTags: [] },
+              },
+              {
+                environmentId: envRemoteB,
+                capabilities: { repositoryTags: true },
+                hasWritePermission: true,
+                snapshot: { tags: [guestOnlyTag], repositoryTags: [] },
+              },
+            ],
+          },
+          { reportFailure: false },
+        ),
+      );
+      assert.equal(intercepted._tag, "Success");
+      if (intercepted._tag === "Success") {
+        assert.deepEqual(intercepted.value.skippedEnvironmentIds, [envRemoteB]);
+        assert.deepEqual(intercepted.value.appliedEnvironmentIds, [envRemoteA]);
+        assert.deepEqual(
+          intercepted.value.mergedSnapshot.tags.map((tag) => tag.id),
+          [dcimTag.id],
+        );
+      }
+      assert.equal(rpcCalls.length, 1);
+      assert.equal(rpcCalls[0]?.env, envRemoteA);
+
+      // B2: Without pre-mounting environmentTagsAtom, reconcileTags transiently mounts and awaits the first frame.
+      rpcCalls.length = 0;
+      const unmountedReconcile = yield* Effect.promise(() =>
+        runAtomCommand(atomRegistry, tagAtoms.reconcileTags, undefined, {
+          reportFailure: false,
+        }),
+      );
+      assert.equal(unmountedReconcile._tag, "Success");
+      if (unmountedReconcile._tag === "Success") {
+        assert.deepEqual(unmountedReconcile.value.appliedEnvironmentIds, [envRemoteA]);
+        assert.deepEqual(unmountedReconcile.value.skippedEnvironmentIds, [envRemoteB]);
+      }
+      assert.equal(rpcCalls.length, 1);
+      assert.equal(rpcCalls[0]?.env, envRemoteA);
     }),
   );
 });

@@ -13,8 +13,10 @@ import {
   type TagRegistrySnapshot,
   WS_METHODS,
 } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { currentSession, requestGuarded } from "../rpc/client.ts";
@@ -24,6 +26,7 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
   createRuntimeCommand,
 } from "./runtime.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 import {
   createSkillSyncBridgeCoordinator,
   INITIAL_SKILL_SYNC_BRIDGE_STATUS,
@@ -150,18 +153,23 @@ export function deriveMergedSkillsRegistry(
     { readonly originEnvironmentId: EnvironmentId; readonly definition: SkillDefinition }
   >();
   const installationsBySkillId = new Map<SkillId, Map<EnvironmentId, SkillInstallation>>();
+  const localOnlyInstallationsByEnv = new Map<EnvironmentId, Map<SkillId, SkillInstallation>>();
   const releasesByKey = new Map<string, SkillRelease>();
-  const releasesByEnvAndKey = new Map<EnvironmentId, Map<string, SkillRelease>>();
+  const localOnlyReleasesByEnv = new Map<EnvironmentId, Map<string, SkillRelease>>();
   const releasesBySkillId = new Map<SkillId, Array<SkillRelease>>();
 
   for (const state of states) {
     const sharedFromEnv: Array<SkillDefinition> = [];
+    const sharedSkillIdsInEnv = new Set<SkillId>();
+    const localOnlySkillIdsInEnv = new Set<SkillId>();
+
     for (const definition of state.definitions) {
       if (definition.propagation.value.mode === "local-only") {
         // Reject foreign `local-only` definitions so one environment can never spoof another's.
         if (definition.propagation.value.originEnvironmentId !== state.environmentId) {
           continue;
         }
+        localOnlySkillIdsInEnv.add(definition.id);
         const key = localOnlySkillKey(state.environmentId, definition.id);
         const existing = localOnlyRawByKey.get(key);
         const nextDefinition =
@@ -173,6 +181,7 @@ export function deriveMergedSkillsRegistry(
           definition: nextDefinition,
         });
       } else {
+        sharedSkillIdsInEnv.add(definition.id);
         sharedFromEnv.push(definition);
       }
     }
@@ -188,29 +197,38 @@ export function deriveMergedSkillsRegistry(
       }
     }
 
+    const envLocalOnlyInstallations = new Map<SkillId, SkillInstallation>();
+    localOnlyInstallationsByEnv.set(state.environmentId, envLocalOnlyInstallations);
     for (const installation of state.installations) {
-      let envMap = installationsBySkillId.get(installation.skillId);
-      if (envMap === undefined) {
-        envMap = new Map<EnvironmentId, SkillInstallation>();
-        installationsBySkillId.set(installation.skillId, envMap);
+      if (sharedSkillIdsInEnv.has(installation.skillId)) {
+        let envMap = installationsBySkillId.get(installation.skillId);
+        if (envMap === undefined) {
+          envMap = new Map<EnvironmentId, SkillInstallation>();
+          installationsBySkillId.set(installation.skillId, envMap);
+        }
+        envMap.set(state.environmentId, installation);
+      } else if (localOnlySkillIdsInEnv.has(installation.skillId)) {
+        envLocalOnlyInstallations.set(installation.skillId, installation);
       }
-      envMap.set(state.environmentId, installation);
     }
 
-    const envReleaseMap = new Map<string, SkillRelease>();
-    releasesByEnvAndKey.set(state.environmentId, envReleaseMap);
+    const envLocalOnlyReleases = new Map<string, SkillRelease>();
+    localOnlyReleasesByEnv.set(state.environmentId, envLocalOnlyReleases);
     for (const release of state.releases) {
       const key = skillReleaseKey(release.skillId, release.digest);
-      envReleaseMap.set(key, release);
-      if (!releasesByKey.has(key)) {
-        releasesByKey.set(key, release);
+      if (sharedSkillIdsInEnv.has(release.skillId)) {
+        if (!releasesByKey.has(key)) {
+          releasesByKey.set(key, release);
+        }
+        let list = releasesBySkillId.get(release.skillId);
+        if (list === undefined) {
+          list = [];
+          releasesBySkillId.set(release.skillId, list);
+        }
+        list.push(release);
+      } else if (localOnlySkillIdsInEnv.has(release.skillId)) {
+        envLocalOnlyReleases.set(key, release);
       }
-      let list = releasesBySkillId.get(release.skillId);
-      if (list === undefined) {
-        list = [];
-        releasesBySkillId.set(release.skillId, list);
-      }
-      list.push(release);
     }
   }
 
@@ -266,9 +284,9 @@ export function deriveMergedSkillsRegistry(
 
   for (const [key, item] of localOnlyRawByKey) {
     const envInst =
-      installationsBySkillId.get(item.definition.id)?.get(item.originEnvironmentId) ?? null;
+      localOnlyInstallationsByEnv.get(item.originEnvironmentId)?.get(item.definition.id) ?? null;
     const desiredDigest = item.definition.desiredRelease.value.digest;
-    const envReleases = releasesByEnvAndKey.get(item.originEnvironmentId);
+    const envReleases = localOnlyReleasesByEnv.get(item.originEnvironmentId);
     const latestRelease =
       envReleases?.get(skillReleaseKey(item.definition.id, desiredDigest)) ??
       (envInst?.installedDigest != null
@@ -314,34 +332,39 @@ export function deriveMergedSkillsRegistry(
   let waitingTransferCount = 0;
   let failedCount = 0;
 
+  const countInstallation = (installation: SkillInstallation) => {
+    switch (installation.status) {
+      case "version-conflict":
+        conflictCount += 1;
+        break;
+      case "local-modified":
+        localModifiedCount += 1;
+        break;
+      case "pending-tags":
+        pendingTagsCount += 1;
+        break;
+      case "waiting-transfer":
+        waitingTransferCount += 1;
+        break;
+      case "failed":
+      case "source-unreachable":
+        failedCount += 1;
+        break;
+      default:
+        break;
+    }
+  };
+
   for (const [skillId, envMap] of installationsBySkillId) {
-    for (const [environmentId, installation] of envMap) {
-      const localEntry = localOnlyByKey.get(localOnlySkillKey(environmentId, skillId));
-      const isActive =
-        localEntry !== undefined
-          ? localEntry.definition.deleted.value === null
-          : activeDefinitionsById.has(skillId);
-      if (!isActive) continue;
-      switch (installation.status) {
-        case "version-conflict":
-          conflictCount += 1;
-          break;
-        case "local-modified":
-          localModifiedCount += 1;
-          break;
-        case "pending-tags":
-          pendingTagsCount += 1;
-          break;
-        case "waiting-transfer":
-          waitingTransferCount += 1;
-          break;
-        case "failed":
-        case "source-unreachable":
-          failedCount += 1;
-          break;
-        default:
-          break;
-      }
+    if (!activeDefinitionsById.has(skillId)) continue;
+    for (const installation of envMap.values()) {
+      countInstallation(installation);
+    }
+  }
+
+  for (const localEntry of localOnlySkills) {
+    if (localEntry.installation !== null) {
+      countInstallation(localEntry.installation);
     }
   }
 
@@ -368,6 +391,48 @@ export function deriveMergedSkillsRegistry(
   };
 }
 
+const DEFAULT_SKILL_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS = 5_000;
+
+const awaitSubscriptionAtomValue = <A, E>(
+  atomRegistry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
+  timeoutMs: number,
+): Effect.Effect<A | undefined> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* AtomRegistry.mount(atomRegistry, atom);
+      const initial = atomRegistry.get(atom);
+      if (AsyncResult.isSuccess(initial)) {
+        return initial.value;
+      }
+      if (AsyncResult.isFailure(initial) && !initial.waiting) {
+        return undefined;
+      }
+      const settled = yield* Effect.callback<A | undefined>((resume) => {
+        const current = atomRegistry.get(atom);
+        if (AsyncResult.isSuccess(current)) {
+          resume(Effect.succeed(current.value));
+          return;
+        }
+        if (AsyncResult.isFailure(current) && !current.waiting) {
+          resume(Effect.undefined);
+          return;
+        }
+        const unsubscribe = atomRegistry.subscribe(atom, (next) => {
+          if (AsyncResult.isSuccess(next)) {
+            unsubscribe();
+            resume(Effect.succeed(next.value));
+          } else if (AsyncResult.isFailure(next) && !next.waiting) {
+            unsubscribe();
+            resume(Effect.undefined);
+          }
+        });
+        return Effect.sync(unsubscribe);
+      }).pipe(Effect.timeoutOption(Duration.millis(timeoutMs)));
+      return Option.getOrUndefined(settled);
+    }),
+  );
+
 export interface CreateSkillAtomsOptions {
   readonly skillSyncEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly legacyEnvironmentIdsAtom?: Atom.Atom<ReadonlyArray<EnvironmentId>>;
@@ -384,6 +449,7 @@ export interface CreateSkillAtomsOptions {
     atomRegistry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
   ) => ReadonlySet<EnvironmentId> | ReadonlyArray<EnvironmentId> | undefined;
+  readonly subscriptionFirstFrameTimeoutMs?: number;
   readonly generateUuid?: () => string;
 }
 
@@ -494,6 +560,9 @@ export function createSkillAtoms<R, E>(
 
   const providersManagePermissions = createCommandPermissions(runtime, WS_METHODS.skillsSyncApply);
   const tagWritePermissions = createCommandPermissions(runtime, WS_METHODS.tagsSyncApply);
+  const sessionAtoms = createEnvironmentSessionAtoms(runtime);
+  const firstFrameTimeoutMs =
+    options?.subscriptionFirstFrameTimeoutMs ?? DEFAULT_SKILL_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS;
 
   const updateBridgeOptInRpc = createEnvironmentRpcCommand(runtime, {
     label: "environment-data:skills:set-bridge-opt-in",
@@ -532,6 +601,16 @@ export function createSkillAtoms<R, E>(
     return AsyncResult.isSuccess(result) ? result.value : undefined;
   };
 
+  const awaitSkillState = (
+    atomRegistry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ): Effect.Effect<SkillSyncedState | undefined> =>
+    awaitSubscriptionAtomValue(
+      atomRegistry,
+      environmentSkillSyncAtom({ environmentId, input: {} }),
+      firstFrameTimeoutMs,
+    );
+
   type BridgeReconciliationResult = SkillSyncBridgeReconciliationResult<unknown, unknown>;
   const coordinatorByRegistry = new WeakMap<
     AtomRegistry.AtomRegistry,
@@ -547,13 +626,40 @@ export function createSkillAtoms<R, E>(
     input: ReconcileSkillsNowInput | undefined,
   ) {
     if (input?.environments !== undefined) {
-      return input.environments.map((env) => ({
-        ...env,
-        skillState:
-          env.skillState !== undefined
-            ? env.skillState
-            : readSkillState(atomRegistry, env.environmentId),
-      }));
+      return yield* Effect.forEach(
+        input.environments,
+        Effect.fnUntraced(function* (env) {
+          const [authorizedTagWrite, authorizedSkillManage] = yield* Effect.all([
+            env.hasTagWritePermission
+              ? tagWritePermissions.authorize(atomRegistry, env.environmentId).pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                )
+              : Effect.succeed(false),
+            env.hasSkillManagePermission
+              ? providersManagePermissions.authorize(atomRegistry, env.environmentId).pipe(
+                  Effect.as(true),
+                  Effect.orElseSucceed(() => false),
+                )
+              : Effect.succeed(false),
+          ]);
+          const hasTagWritePermission = env.hasTagWritePermission && authorizedTagWrite;
+          const hasSkillManagePermission = env.hasSkillManagePermission && authorizedSkillManage;
+          const skillState =
+            env.skillState !== undefined
+              ? env.skillState
+              : hasSkillManagePermission && env.capabilities?.skillSync === true
+                ? yield* awaitSkillState(atomRegistry, env.environmentId)
+                : undefined;
+          return {
+            ...env,
+            hasTagWritePermission,
+            hasSkillManagePermission,
+            ...(skillState !== undefined ? { skillState } : {}),
+          };
+        }),
+        { concurrency: "unbounded" },
+      );
     }
 
     const skillSyncIds =
@@ -568,44 +674,58 @@ export function createSkillAtoms<R, E>(
         : Array.from(new Set([...skillSyncIds, ...legacyIds]));
 
     const skillSyncSet = new Set(skillSyncIds);
-    const environments: Array<SkillSyncBridgeEnvironmentInput> = [];
-
-    for (const environmentId of connectedIds) {
-      const [hasTagWritePermission, hasSkillManagePermission] = yield* Effect.all([
-        tagWritePermissions.authorize(atomRegistry, environmentId).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        ),
-        providersManagePermissions.authorize(atomRegistry, environmentId).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        ),
-      ]);
-      const resolvedCaps = options?.getEnvironmentCapabilities?.(atomRegistry, environmentId);
-      const capabilities: Pick<ExecutionEnvironmentCapabilities, "repositoryTags" | "skillSync"> =
-        resolvedCaps ?? {
-          skillSync: skillSyncSet.has(environmentId),
-          ...(options?.getTagSnapshot !== undefined ? { repositoryTags: true } : {}),
-        };
-      const tagSnapshot = options?.getTagSnapshot?.(atomRegistry, environmentId);
-      const trustedPeerEnvironmentIds = options?.getTrustedPeerEnvironmentIds?.(
-        atomRegistry,
-        environmentId,
-      );
-      environments.push({
-        environmentId,
-        capabilities,
-        hasTagWritePermission,
-        hasSkillManagePermission,
-        ...(trustedPeerEnvironmentIds !== undefined ? { trustedPeerEnvironmentIds } : {}),
-        ...(tagSnapshot !== undefined ? { tagSnapshot } : {}),
-        ...(capabilities.skillSync === true
-          ? { skillState: readSkillState(atomRegistry, environmentId) }
-          : {}),
-      });
-    }
-
-    return environments;
+    return yield* Effect.forEach(
+      connectedIds,
+      Effect.fnUntraced(
+        function* (environmentId): Effect.fn.Return<SkillSyncBridgeEnvironmentInput> {
+          const [hasTagWritePermission, hasSkillManagePermission] = yield* Effect.all([
+            tagWritePermissions.authorize(atomRegistry, environmentId).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            ),
+            providersManagePermissions.authorize(atomRegistry, environmentId).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            ),
+          ]);
+          const resolvedCaps =
+            options?.getEnvironmentCapabilities !== undefined
+              ? options.getEnvironmentCapabilities(atomRegistry, environmentId)
+              : atomRegistry.get(sessionAtoms.initialConfigValueAtom(environmentId))?.environment
+                  .capabilities;
+          const capabilities: Pick<
+            ExecutionEnvironmentCapabilities,
+            "repositoryTags" | "skillSync"
+          > = {
+            skillSync:
+              resolvedCaps !== undefined
+                ? resolvedCaps.skillSync === true
+                : options?.getEnvironmentCapabilities === undefined &&
+                  skillSyncSet.has(environmentId),
+            repositoryTags: resolvedCaps?.repositoryTags === true,
+          };
+          const tagSnapshot = options?.getTagSnapshot?.(atomRegistry, environmentId);
+          const trustedPeerEnvironmentIds = options?.getTrustedPeerEnvironmentIds?.(
+            atomRegistry,
+            environmentId,
+          );
+          const skillState =
+            hasSkillManagePermission && capabilities.skillSync === true
+              ? yield* awaitSkillState(atomRegistry, environmentId)
+              : undefined;
+          return {
+            environmentId,
+            capabilities,
+            hasTagWritePermission,
+            hasSkillManagePermission,
+            ...(trustedPeerEnvironmentIds !== undefined ? { trustedPeerEnvironmentIds } : {}),
+            ...(tagSnapshot !== undefined ? { tagSnapshot } : {}),
+            ...(skillState !== undefined ? { skillState } : {}),
+          };
+        },
+      ),
+      { concurrency: "unbounded" },
+    );
   });
 
   const getCoordinator = (atomRegistry: AtomRegistry.AtomRegistry) => {
@@ -651,7 +771,9 @@ export function createSkillAtoms<R, E>(
     label: "skills:reconcile-now",
     execute: (input: ReconcileSkillsNowInput | undefined, atomRegistry) =>
       Effect.suspend(() => {
-        pendingInputByRegistry.set(atomRegistry, input);
+        if (input !== undefined) {
+          pendingInputByRegistry.set(atomRegistry, input);
+        }
         return getCoordinator(atomRegistry).trigger();
       }),
   });

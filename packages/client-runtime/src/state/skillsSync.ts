@@ -6,6 +6,7 @@ import {
   IsoDateTime,
   maxSkillDefinitionClock,
   mergeSkillDefinitions,
+  SKILL_BLOB_MAX_BYTES,
   SKILL_BLOB_MAX_CHUNKS,
   type SkillBlobAbortTransferInput,
   type SkillBlobChunk,
@@ -14,11 +15,13 @@ import {
   type SkillBlobWriteChunkResult,
   type SkillClientSyncApplyInput,
   type SkillClientSyncApplyResult,
+  type SkillClock,
   type SkillDefinition,
   type SkillDigest,
   type SkillId,
   type SkillInstallation,
   SkillManagerError,
+  type SkillPropagationPolicy,
   type SkillSyncedState,
   type SkillSyncRevocation,
   type SkillSyncSummaryItem,
@@ -217,29 +220,112 @@ function isTargetPeerTrustedForSource(
   source: SkillSyncBridgeEnvironmentInput,
   target: SkillSyncBridgeEnvironmentInput,
 ): boolean {
-  if (
-    source.trustedPeerEnvironmentIds !== undefined ||
-    target.trustedPeerEnvironmentIds !== undefined
-  ) {
-    return (
-      hasPeerLinkTo(source, target.environmentId) || hasPeerLinkTo(target, source.environmentId)
-    );
+  if (target.trustedPeerEnvironmentIds !== undefined) {
+    return hasPeerLinkTo(target, source.environmentId);
   }
   return target.peerTrusted === true && source.peerTrusted !== false;
 }
 
-function summaryItemsSignature(items: ReadonlyArray<SkillSyncSummaryItem>): string {
-  const sorted = [...items].sort((left, right) => compareStrings(left.skillId, right.skillId));
-  return JSON.stringify(
-    sorted.map((item) => [
-      item.skillId,
-      item.maxClock.physicalMs,
-      item.maxClock.logical,
-      item.maxClock.environmentId,
-      item.desiredDigest,
-      item.deletedAt,
-    ]),
+interface WinningPropagation {
+  readonly policy: SkillPropagationPolicy;
+  readonly clock: SkillClock;
+  readonly sourceEnvironmentId: EnvironmentId;
+}
+
+function isOwnLocalOnlyDefinition(
+  definition: SkillDefinition,
+  environmentId: EnvironmentId,
+): boolean {
+  return (
+    definition.propagation.value.mode === "local-only" &&
+    definition.propagation.value.originEnvironmentId === environmentId
   );
+}
+
+function isExcludedByPropagationPolicy(
+  policy: SkillPropagationPolicy,
+  environmentId: EnvironmentId,
+): boolean {
+  if (policy.mode === "local-only") {
+    return policy.originEnvironmentId !== environmentId;
+  }
+  if (policy.mode === "selected-environments") {
+    return !policy.environmentIds.includes(environmentId);
+  }
+  return false;
+}
+
+function propagationStrictness(policy: SkillPropagationPolicy): number {
+  switch (policy.mode) {
+    case "local-only":
+      return 2;
+    case "selected-environments":
+      return 1;
+    case "trusted-all":
+      return 0;
+  }
+}
+
+function computeWinningPropagations(
+  environments: ReadonlyArray<SkillSyncBridgeEnvironmentInput>,
+  definitionsByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<SkillDefinition>>,
+): Map<SkillId, WinningPropagation> {
+  const winning = new Map<SkillId, WinningPropagation>();
+  for (const env of environments) {
+    for (const def of definitionsByEnv.get(env.environmentId) ?? []) {
+      if (
+        def.propagation.value.mode === "local-only" &&
+        def.propagation.value.originEnvironmentId !== env.environmentId
+      ) {
+        continue;
+      }
+      const current = winning.get(def.id);
+      if (current === undefined) {
+        winning.set(def.id, {
+          policy: def.propagation.value,
+          clock: def.propagation.clock,
+          sourceEnvironmentId: env.environmentId,
+        });
+        continue;
+      }
+      const clockCmp = compareSkillClocks(def.propagation.clock, current.clock);
+      if (clockCmp > 0) {
+        winning.set(def.id, {
+          policy: def.propagation.value,
+          clock: def.propagation.clock,
+          sourceEnvironmentId: env.environmentId,
+        });
+        continue;
+      }
+      if (clockCmp === 0) {
+        const nextStrictness = propagationStrictness(def.propagation.value);
+        const currentStrictness = propagationStrictness(current.policy);
+        if (
+          nextStrictness > currentStrictness ||
+          (nextStrictness === currentStrictness &&
+            isExcludedByPropagationPolicy(current.policy, current.sourceEnvironmentId) &&
+            !isExcludedByPropagationPolicy(def.propagation.value, env.environmentId))
+        ) {
+          winning.set(def.id, {
+            policy: def.propagation.value,
+            clock: def.propagation.clock,
+            sourceEnvironmentId: env.environmentId,
+          });
+        }
+      }
+    }
+  }
+  return winning;
+}
+
+function isExcludedByWinningPropagation(
+  winning: WinningPropagation | undefined,
+  def: SkillDefinition,
+  environmentId: EnvironmentId,
+): boolean {
+  if (winning === undefined) return false;
+  if (!isExcludedByPropagationPolicy(winning.policy, environmentId)) return false;
+  return compareSkillClocks(winning.clock, def.propagation.clock) >= 0;
 }
 
 function installationHoldsDigest(
@@ -255,20 +341,32 @@ function isInEnvironmentScope(definition: SkillDefinition, environmentId: Enviro
   return scope.mode === "all" || scope.ids.includes(environmentId);
 }
 
-function isPolicyRevokedForSource(
-  targetDef: SkillDefinition,
-  sourceDef: SkillDefinition,
-  sourceEnvironmentId: EnvironmentId,
+function definitionCovers(
+  candidate: SkillDefinition | undefined,
+  expected: SkillDefinition,
 ): boolean {
-  if (compareSkillClocks(targetDef.propagation.clock, sourceDef.propagation.clock) <= 0) {
+  if (candidate === undefined) return false;
+  return mergeSkillDefinitions([candidate], [expected]).changed.length === 0;
+}
+
+function definitionNeedsBlobTransfer(
+  def: SkillDefinition,
+  inst: SkillInstallation | undefined,
+  targetEnvId: EnvironmentId,
+): boolean {
+  if (def.deleted.value !== null) return false;
+  if (def.propagation.value.mode === "local-only") return false;
+  if (!isInEnvironmentScope(def, targetEnvId)) return false;
+  const desiredDigest = def.desiredRelease.value.digest;
+  if (inst === undefined) return true;
+  if (
+    inst.status === "not-in-scope" ||
+    inst.status === "metadata-only" ||
+    inst.status === "downloading"
+  ) {
     return false;
   }
-  const policy = targetDef.propagation.value;
-  if (policy.mode === "local-only") return true;
-  if (policy.mode === "selected-environments") {
-    return !policy.environmentIds.includes(sourceEnvironmentId);
-  }
-  return false;
+  return !installationHoldsDigest(inst, desiredDigest);
 }
 
 function hasPendingBlobTransferForEnvironment(
@@ -276,25 +374,25 @@ function hasPendingBlobTransferForEnvironment(
   definitions: ReadonlyArray<SkillDefinition>,
   installations: ReadonlyArray<SkillInstallation>,
   bridgeOptedIn: boolean,
-  allHealthyEnvs: ReadonlyArray<SkillSyncBridgeEnvironmentInput>,
+  allReadyEnvs: ReadonlyArray<SkillSyncBridgeEnvironmentInput>,
+  winningPropagationBySkillId: ReadonlyMap<SkillId, WinningPropagation>,
 ): boolean {
-  const defById = new Map<SkillId, SkillDefinition>();
+  const instBySkillId = new Map<SkillId, SkillInstallation>(
+    installations.map((inst) => [inst.skillId, inst] as const),
+  );
   for (const def of definitions) {
-    defById.set(def.id, def);
-  }
-  for (const inst of installations) {
-    if (inst.status === "not-in-scope" || inst.status === "metadata-only") continue;
-    const def = defById.get(inst.skillId);
-    if (def === undefined) continue;
-    if (def.deleted.value !== null || def.propagation.value.mode === "local-only") continue;
-    if (!isInEnvironmentScope(def, environment.environmentId)) continue;
-    const desiredDigest = def.desiredRelease.value.digest;
-    const needsBlob =
-      (inst.status === "waiting-transfer" && !installationHoldsDigest(inst, desiredDigest)) ||
-      ((inst.status === "local-modified" || inst.status === "version-conflict") &&
-        !installationHoldsDigest(inst, desiredDigest));
-    if (!needsBlob) continue;
-    const allowedBySomeSource = allHealthyEnvs.some(
+    if (
+      isExcludedByWinningPropagation(
+        winningPropagationBySkillId.get(def.id),
+        def,
+        environment.environmentId,
+      )
+    ) {
+      continue;
+    }
+    const inst = instBySkillId.get(def.id);
+    if (!definitionNeedsBlobTransfer(def, inst, environment.environmentId)) continue;
+    const allowedBySomeSource = allReadyEnvs.some(
       (candidate) =>
         candidate.environmentId !== environment.environmentId &&
         isEnvironmentAllowedByPropagation(def.propagation.value, environment.environmentId, {
@@ -307,6 +405,138 @@ function hasPendingBlobTransferForEnvironment(
   return false;
 }
 
+function computeForwardDeltaDefinitions(input: {
+  readonly sourceEnv: SkillSyncBridgeEnvironmentInput;
+  readonly targetEnv: SkillSyncBridgeEnvironmentInput;
+  readonly targetBridgeOptedIn: boolean;
+  readonly sourceDefs: ReadonlyArray<SkillDefinition>;
+  readonly targetDefs: ReadonlyArray<SkillDefinition>;
+  readonly targetSummaryMap: ReadonlyMap<SkillId, SkillSyncSummaryItem>;
+  readonly winningPropagationBySkillId: ReadonlyMap<SkillId, WinningPropagation>;
+  readonly revokedClockByEnvAndSkill: ReadonlyMap<EnvironmentId, ReadonlyMap<SkillId, SkillClock>>;
+}): ReadonlyArray<SkillDefinition> {
+  const targetTrust = {
+    peerTrusted: isTargetPeerTrustedForSource(input.sourceEnv, input.targetEnv),
+    bridgeOptedIn: input.targetBridgeOptedIn,
+  } as const;
+  const targetDefById = new Map(input.targetDefs.map((def) => [def.id, def] as const));
+  const sourceRevoked = input.revokedClockByEnvAndSkill.get(input.sourceEnv.environmentId);
+  const targetRevoked = input.revokedClockByEnvAndSkill.get(input.targetEnv.environmentId);
+
+  const sourceAllowedForTarget: Array<SkillDefinition> = [];
+  for (const def of input.sourceDefs) {
+    if (def.propagation.value.mode === "local-only") continue;
+    const winning = input.winningPropagationBySkillId.get(def.id);
+    if (
+      isExcludedByWinningPropagation(winning, def, input.sourceEnv.environmentId) ||
+      isExcludedByWinningPropagation(winning, def, input.targetEnv.environmentId)
+    ) {
+      continue;
+    }
+    const sourceRevClock = sourceRevoked?.get(def.id);
+    if (
+      sourceRevClock !== undefined &&
+      compareSkillClocks(sourceRevClock, def.propagation.clock) >= 0
+    ) {
+      continue;
+    }
+    const targetRevClock = targetRevoked?.get(def.id);
+    if (
+      targetRevClock !== undefined &&
+      compareSkillClocks(targetRevClock, def.propagation.clock) >= 0
+    ) {
+      continue;
+    }
+    const targetDef = targetDefById.get(def.id);
+    if (
+      targetDef !== undefined &&
+      isOwnLocalOnlyDefinition(targetDef, input.targetEnv.environmentId)
+    ) {
+      continue;
+    }
+    if (def.deleted.value !== null) {
+      if (targetDef !== undefined || input.targetSummaryMap.has(def.id)) {
+        sourceAllowedForTarget.push(def);
+      }
+      continue;
+    }
+    if (
+      isEnvironmentAllowedByPropagation(
+        def.propagation.value,
+        input.targetEnv.environmentId,
+        targetTrust,
+      )
+    ) {
+      sourceAllowedForTarget.push(def);
+    }
+  }
+
+  if (sourceAllowedForTarget.length === 0) return [];
+
+  const targetSharedDefs = input.targetDefs.filter(
+    (def) => def.propagation.value.mode !== "local-only",
+  );
+  const mergeOutcome = mergeSkillDefinitions(targetSharedDefs, sourceAllowedForTarget);
+  const changedIds = new Set<SkillId>(mergeOutcome.changed.map((def) => def.id));
+
+  const deltaDefinitions: Array<SkillDefinition> = [];
+  for (const sourceDef of sourceAllowedForTarget) {
+    if (changedIds.has(sourceDef.id)) {
+      deltaDefinitions.push(sourceDef);
+    }
+  }
+  return deltaDefinitions;
+}
+
+function pickBlobSourceEnvironment(input: {
+  readonly def: SkillDefinition;
+  readonly digest: SkillDigest;
+  readonly targetEnv: SkillSyncBridgeEnvironmentInput;
+  readonly targetBridgeOptedIn: boolean;
+  readonly readyEnvs: ReadonlyArray<SkillSyncBridgeEnvironmentInput>;
+  readonly definitionsByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<SkillDefinition>>;
+  readonly installationsByEnv: ReadonlyMap<EnvironmentId, ReadonlyArray<SkillInstallation>>;
+}): SkillSyncBridgeEnvironmentInput | null {
+  for (const candidate of input.readyEnvs) {
+    if (candidate.environmentId === input.targetEnv.environmentId) continue;
+    const candidateTrust = {
+      peerTrusted: isTargetPeerTrustedForSource(candidate, input.targetEnv),
+      bridgeOptedIn: input.targetBridgeOptedIn,
+    } as const;
+    if (
+      !isEnvironmentAllowedByPropagation(
+        input.def.propagation.value,
+        input.targetEnv.environmentId,
+        candidateTrust,
+      )
+    ) {
+      continue;
+    }
+    const candidateDef = (input.definitionsByEnv.get(candidate.environmentId) ?? []).find(
+      (entry) => entry.id === input.def.id,
+    );
+    if (
+      candidateDef !== undefined &&
+      (candidateDef.deleted.value !== null ||
+        candidateDef.propagation.value.mode === "local-only" ||
+        !isEnvironmentAllowedByPropagation(
+          candidateDef.propagation.value,
+          input.targetEnv.environmentId,
+          candidateTrust,
+        ))
+    ) {
+      continue;
+    }
+    const candidateInst = (input.installationsByEnv.get(candidate.environmentId) ?? []).find(
+      (entry) => entry.skillId === input.def.id,
+    );
+    if (installationHoldsDigest(candidateInst, input.digest)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function applyRemoteResultToLocalDefinitions(
   current: ReadonlyArray<SkillDefinition>,
   sentDefinitions: ReadonlyArray<SkillDefinition>,
@@ -316,6 +546,10 @@ function applyRemoteResultToLocalDefinitions(
   const rejectedForSource = new Set<SkillId>(
     (result.snapshot.revocations ?? []).map((rev) => rev.skillId),
   );
+  const returnedChangedIds = new Set<SkillId>(result.changed.definitions.map((def) => def.id));
+  const returnedSnapshotIds = new Set<SkillId>(result.snapshot.definitions.map((def) => def.id));
+  const currentIds = new Set<SkillId>(current.map((def) => def.id));
+
   const localOnly: Array<SkillDefinition> = [];
   const shared: Array<SkillDefinition> = [];
   for (const def of current) {
@@ -327,13 +561,26 @@ function applyRemoteResultToLocalDefinitions(
     }
   }
   const localOnlyIds = new Set(localOnly.map((def) => def.id));
-  const acceptedSent = sentDefinitions.filter(
-    (def) =>
-      !revoked.has(def.id) &&
-      !rejectedForSource.has(def.id) &&
-      !localOnlyIds.has(def.id) &&
-      def.propagation.value.mode !== "local-only",
-  );
+  const acceptedSent: Array<SkillDefinition> = [];
+  for (const def of sentDefinitions) {
+    if (
+      revoked.has(def.id) ||
+      rejectedForSource.has(def.id) ||
+      localOnlyIds.has(def.id) ||
+      def.propagation.value.mode === "local-only"
+    ) {
+      continue;
+    }
+    if (
+      def.propagation.value.mode === "trusted-all" &&
+      !returnedChangedIds.has(def.id) &&
+      !returnedSnapshotIds.has(def.id) &&
+      !currentIds.has(def.id)
+    ) {
+      continue;
+    }
+    acceptedSent.push(def);
+  }
   const incoming = [
     ...acceptedSent,
     ...result.changed.definitions,
@@ -576,6 +823,7 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
       return yield* finalize(false);
     }
 
+    const readyEnvs: Array<SkillSyncBridgeEnvironmentInput> = [];
     const definitionsByEnv = new Map<EnvironmentId, ReadonlyArray<SkillDefinition>>();
     const installationsByEnv = new Map<EnvironmentId, ReadonlyArray<SkillInstallation>>();
     for (const env of healthyEnvs) {
@@ -585,35 +833,21 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
           : input.getSkillState !== undefined
             ? yield* input.getSkillState(env.environmentId)
             : undefined;
-      definitionsByEnv.set(env.environmentId, loadedState?.definitions ?? []);
-      installationsByEnv.set(env.environmentId, loadedState?.installations ?? []);
+      if (loadedState === undefined) {
+        pendingEnvironmentSet.add(env.environmentId);
+        continue;
+      }
+      readyEnvs.push(env);
+      definitionsByEnv.set(env.environmentId, loadedState.definitions);
+      installationsByEnv.set(env.environmentId, loadedState.installations);
     }
 
-    const firstSignature = summaryItemsSignature(
-      summaryByEnv.get(healthyEnvs[0]!.environmentId)!.items,
-    );
-    const allSummariesIdentical = healthyEnvs.every(
-      (env) => summaryItemsSignature(summaryByEnv.get(env.environmentId)!.items) === firstSignature,
-    );
-    const anyPendingBlobTransfer = healthyEnvs.some((env) =>
-      hasPendingBlobTransferForEnvironment(
-        env,
-        definitionsByEnv.get(env.environmentId) ?? [],
-        installationsByEnv.get(env.environmentId) ?? [],
-        summaryByEnv.get(env.environmentId)!.skillSyncBridgeOptIn,
-        healthyEnvs,
-      ),
-    );
-
-    if (allSummariesIdentical && !anyPendingBlobTransfer) {
-      return yield* finalize(true);
+    if (readyEnvs.length < 2) {
+      return yield* finalize(false);
     }
 
-    // Stage 3: Delta metadata reconciliation and symmetric offline revocation replay.
-    const newlyAppliedSkillIdsByEnv = new Map<EnvironmentId, Set<SkillId>>();
-    const touchedEnvIds = new Set<EnvironmentId>();
     const summaryItemsByEnv = new Map<EnvironmentId, Map<SkillId, SkillSyncSummaryItem>>();
-    for (const env of healthyEnvs) {
+    for (const env of readyEnvs) {
       const itemMap = new Map<SkillId, SkillSyncSummaryItem>();
       for (const item of summaryByEnv.get(env.environmentId)!.items) {
         itemMap.set(item.skillId, item);
@@ -621,211 +855,389 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
       summaryItemsByEnv.set(env.environmentId, itemMap);
     }
 
-    if (!allSummariesIdentical) {
-      for (const sourceEnv of healthyEnvs) {
-        const sourceSummary = summaryByEnv.get(sourceEnv.environmentId)!;
-        for (const targetEnv of healthyEnvs) {
-          if (sourceEnv.environmentId === targetEnv.environmentId) continue;
+    let winningPropagationBySkillId = computeWinningPropagations(readyEnvs, definitionsByEnv);
+    const revokedClockByEnvAndSkill = new Map<EnvironmentId, Map<SkillId, SkillClock>>();
+
+    const hasProactiveRevocations = readyEnvs.some((env) =>
+      (definitionsByEnv.get(env.environmentId) ?? []).some(
+        (def) =>
+          !isOwnLocalOnlyDefinition(def, env.environmentId) &&
+          isExcludedByWinningPropagation(
+            winningPropagationBySkillId.get(def.id),
+            def,
+            env.environmentId,
+          ),
+      ),
+    );
+    const hasForwardMetadataDelta =
+      !hasProactiveRevocations &&
+      readyEnvs.some((sourceEnv) =>
+        readyEnvs.some((targetEnv) => {
+          if (sourceEnv.environmentId === targetEnv.environmentId) return false;
           const targetSummary = summaryByEnv.get(targetEnv.environmentId)!;
-          const targetTrust = {
-            peerTrusted: isTargetPeerTrustedForSource(sourceEnv, targetEnv),
-            bridgeOptedIn: targetSummary.skillSyncBridgeOptIn,
-          } as const;
+          return (
+            computeForwardDeltaDefinitions({
+              sourceEnv,
+              targetEnv,
+              targetBridgeOptedIn: targetSummary.skillSyncBridgeOptIn,
+              sourceDefs: definitionsByEnv.get(sourceEnv.environmentId) ?? [],
+              targetDefs: definitionsByEnv.get(targetEnv.environmentId) ?? [],
+              targetSummaryMap: summaryItemsByEnv.get(targetEnv.environmentId)!,
+              winningPropagationBySkillId,
+              revokedClockByEnvAndSkill,
+            }).length > 0
+          );
+        }),
+      );
+    const anyPendingBlobTransfer = readyEnvs.some((env) =>
+      hasPendingBlobTransferForEnvironment(
+        env,
+        definitionsByEnv.get(env.environmentId) ?? [],
+        installationsByEnv.get(env.environmentId) ?? [],
+        summaryByEnv.get(env.environmentId)!.skillSyncBridgeOptIn,
+        readyEnvs,
+        winningPropagationBySkillId,
+      ),
+    );
 
-          const sourceDefs = definitionsByEnv.get(sourceEnv.environmentId) ?? [];
-          const targetDefs = definitionsByEnv.get(targetEnv.environmentId) ?? [];
-          const targetDefById = new Map(targetDefs.map((def) => [def.id, def] as const));
-          const targetSummaryMap = summaryItemsByEnv.get(targetEnv.environmentId)!;
+    if (!hasProactiveRevocations && !hasForwardMetadataDelta && !anyPendingBlobTransfer) {
+      return yield* finalize(pendingEnvironmentSet.size === 0);
+    }
 
-          const sourceAllowedForTarget: Array<SkillDefinition> = [];
-          for (const def of sourceDefs) {
-            if (def.propagation.value.mode === "local-only") continue;
-            if (def.deleted.value !== null) {
-              if (targetDefById.has(def.id) || targetSummaryMap.has(def.id)) {
-                sourceAllowedForTarget.push(def);
-              }
-              continue;
-            }
+    // Stage 3: Global winning-propagation revocations first, then forward delta sync and replay.
+    const touchedEnvIds = new Set<EnvironmentId>();
+
+    const recordRevokedClock = (envId: EnvironmentId, skillId: SkillId, clock: SkillClock) => {
+      let map = revokedClockByEnvAndSkill.get(envId);
+      if (map === undefined) {
+        map = new Map<SkillId, SkillClock>();
+        revokedClockByEnvAndSkill.set(envId, map);
+      }
+      const existing = map.get(skillId);
+      if (existing === undefined || compareSkillClocks(clock, existing) > 0) {
+        map.set(skillId, clock);
+      }
+    };
+
+    const isRevokedForEnv = (
+      envId: EnvironmentId,
+      skillId: SkillId,
+      clock: SkillClock,
+    ): boolean => {
+      const existing = revokedClockByEnvAndSkill.get(envId)?.get(skillId);
+      return existing !== undefined && compareSkillClocks(existing, clock) >= 0;
+    };
+
+    const applyRevocationsToEnvironment = Effect.fn("skillsSync.applyRevocationsToEnvironment")(
+      function* (
+        targetEnvId: EnvironmentId,
+        revocations: ReadonlyArray<SkillSyncRevocation>,
+        originEnvId: EnvironmentId | undefined,
+      ) {
+        const toSend = revocations.filter(
+          (rev) => !isRevokedForEnv(targetEnvId, rev.skillId, rev.clock),
+        );
+        if (toSend.length === 0) return;
+
+        const effectiveSourceEnvId =
+          originEnvId !== undefined && originEnvId !== targetEnvId ? originEnvId : undefined;
+        const sourceSummary =
+          effectiveSourceEnvId !== undefined ? summaryByEnv.get(effectiveSourceEnvId) : undefined;
+        const replayResult = yield* input.transport
+          .syncApply(targetEnvId, {
+            definitions: [],
+            revocations: toSend,
+            ...(effectiveSourceEnvId !== undefined
+              ? {
+                  sourceEnvironmentId: effectiveSourceEnvId,
+                  ...(sourceSummary !== undefined
+                    ? { sourceBridgeOptedIn: sourceSummary.skillSyncBridgeOptIn }
+                    : {}),
+                }
+              : {}),
+          })
+          .pipe(
+            Effect.matchEffect({
+              onFailure: (error) => {
+                pendingEnvironmentSet.add(targetEnvId);
+                return recordFailure({
+                  stage: "revocation-replay",
+                  environmentId: targetEnvId,
+                  error,
+                }).pipe(Effect.as(null));
+              },
+              onSuccess: (value) => Effect.succeed(value),
+            }),
+          );
+
+        if (replayResult === null) return;
+
+        appliedEnvironmentSet.add(targetEnvId);
+        touchedEnvIds.add(targetEnvId);
+        for (const rev of toSend) {
+          recordRevokedClock(targetEnvId, rev.skillId, rev.clock);
+        }
+        replayedRevocations.push({
+          sourceEnvironmentId: targetEnvId,
+          targetEnvironmentId: effectiveSourceEnvId ?? targetEnvId,
+          revocations: toSend,
+        });
+
+        const updatedDefs = removeRevokedDefinitions(
+          definitionsByEnv.get(targetEnvId) ?? [],
+          toSend,
+          replayResult.revokedSkillIds,
+        );
+        definitionsByEnv.set(targetEnvId, updatedDefs);
+        const removedIds = new Set<SkillId>([
+          ...replayResult.revokedSkillIds,
+          ...toSend.map((rev) => rev.skillId),
+        ]);
+        const remainingDefIds = new Set(updatedDefs.map((def) => def.id));
+        installationsByEnv.set(
+          targetEnvId,
+          (installationsByEnv.get(targetEnvId) ?? []).filter(
+            (inst) => !removedIds.has(inst.skillId) || remainingDefIds.has(inst.skillId),
+          ),
+        );
+        const updatedSummary = new Map(summaryItemsByEnv.get(targetEnvId)!);
+        for (const removedId of removedIds) {
+          if (!remainingDefIds.has(removedId)) {
+            updatedSummary.delete(removedId);
+          }
+        }
+        summaryItemsByEnv.set(targetEnvId, updatedSummary);
+      },
+    );
+
+    // Phase 3.1: Apply authoritative policy revocations across all environments before any push.
+    if (hasProactiveRevocations) {
+      const revokedAt = yield* nowIso;
+      for (const targetEnv of readyEnvs) {
+        const revocationsByOrigin = new Map<
+          EnvironmentId | undefined,
+          Array<SkillSyncRevocation>
+        >();
+        for (const def of definitionsByEnv.get(targetEnv.environmentId) ?? []) {
+          if (isOwnLocalOnlyDefinition(def, targetEnv.environmentId)) continue;
+          const winning = winningPropagationBySkillId.get(def.id);
+          if (!isExcludedByWinningPropagation(winning, def, targetEnv.environmentId)) continue;
+          const originKey =
+            winning!.sourceEnvironmentId !== targetEnv.environmentId
+              ? winning!.sourceEnvironmentId
+              : undefined;
+          let group = revocationsByOrigin.get(originKey);
+          if (group === undefined) {
+            group = [];
+            revocationsByOrigin.set(originKey, group);
+          }
+          group.push({
+            skillId: def.id,
+            clock: winning!.clock,
+            revokedAt,
+          });
+        }
+        for (const [originEnvId, groupRevocations] of revocationsByOrigin) {
+          yield* applyRevocationsToEnvironment(
+            targetEnv.environmentId,
+            groupRevocations,
+            originEnvId,
+          );
+        }
+      }
+    }
+
+    // Phase 3.2: Forward delta pushes guarded by global winning policy and revocation table.
+    for (const sourceEnv of readyEnvs) {
+      const sourceSummary = summaryByEnv.get(sourceEnv.environmentId)!;
+      for (const targetEnv of readyEnvs) {
+        if (sourceEnv.environmentId === targetEnv.environmentId) continue;
+        const targetSummary = summaryByEnv.get(targetEnv.environmentId)!;
+        const sourceDefs = definitionsByEnv.get(sourceEnv.environmentId) ?? [];
+        const targetDefs = definitionsByEnv.get(targetEnv.environmentId) ?? [];
+        const targetSummaryMap = summaryItemsByEnv.get(targetEnv.environmentId)!;
+
+        const deltaDefinitions = computeForwardDeltaDefinitions({
+          sourceEnv,
+          targetEnv,
+          targetBridgeOptedIn: targetSummary.skillSyncBridgeOptIn,
+          sourceDefs,
+          targetDefs,
+          targetSummaryMap,
+          winningPropagationBySkillId,
+          revokedClockByEnvAndSkill,
+        });
+
+        if (deltaDefinitions.length === 0) continue;
+
+        const applyResult = yield* input.transport
+          .syncApply(targetEnv.environmentId, {
+            definitions: deltaDefinitions,
+            sourceEnvironmentId: sourceEnv.environmentId,
+            sourceBridgeOptedIn: sourceSummary.skillSyncBridgeOptIn,
+          })
+          .pipe(
+            Effect.matchEffect({
+              onFailure: (error) => {
+                pendingEnvironmentSet.add(targetEnv.environmentId);
+                return recordFailure({
+                  stage: "apply",
+                  environmentId: targetEnv.environmentId,
+                  error,
+                }).pipe(Effect.as(null));
+              },
+              onSuccess: (value) => Effect.succeed(value),
+            }),
+          );
+
+        if (applyResult === null) continue;
+
+        appliedEnvironmentSet.add(targetEnv.environmentId);
+        touchedEnvIds.add(targetEnv.environmentId);
+
+        const updatedTargetDefs = applyRemoteResultToLocalDefinitions(
+          targetDefs,
+          deltaDefinitions,
+          applyResult,
+        );
+        definitionsByEnv.set(targetEnv.environmentId, updatedTargetDefs);
+        winningPropagationBySkillId = computeWinningPropagations(readyEnvs, definitionsByEnv);
+
+        const updatedTargetSummary = new Map<SkillId, SkillSyncSummaryItem>(targetSummaryMap);
+        for (const item of toSummaryItems(updatedTargetDefs)) {
+          updatedTargetSummary.set(item.skillId, item);
+        }
+        for (const revokedId of applyResult.revokedSkillIds) {
+          updatedTargetSummary.delete(revokedId);
+        }
+        summaryItemsByEnv.set(targetEnv.environmentId, updatedTargetSummary);
+
+        const updatedTargetDefById = new Map(
+          updatedTargetDefs.map((entry) => [entry.id, entry] as const),
+        );
+        installationsByEnv.set(
+          targetEnv.environmentId,
+          (installationsByEnv.get(targetEnv.environmentId) ?? []).filter((inst) => {
+            const updated = updatedTargetDefById.get(inst.skillId);
+            if (updated === undefined) return false;
             if (
-              isEnvironmentAllowedByPropagation(
-                def.propagation.value,
-                targetEnv.environmentId,
-                targetTrust,
-              )
+              inst.status === "not-in-scope" &&
+              isInEnvironmentScope(updated, targetEnv.environmentId)
             ) {
-              sourceAllowedForTarget.push(def);
+              return false;
             }
+            return true;
+          }),
+        );
+
+        const returnedRevocations = applyResult.snapshot.revocations;
+        if (returnedRevocations !== undefined && returnedRevocations.length > 0) {
+          yield* applyRevocationsToEnvironment(
+            sourceEnv.environmentId,
+            returnedRevocations,
+            targetEnv.environmentId,
+          );
+          for (const rev of returnedRevocations) {
+            recordRevokedClock(sourceEnv.environmentId, rev.skillId, rev.clock);
           }
 
-          if (sourceAllowedForTarget.length === 0) continue;
-
-          const targetSharedDefs = targetDefs.filter(
-            (def) => def.propagation.value.mode !== "local-only",
+          const targetDefAfterById = new Map(
+            (definitionsByEnv.get(targetEnv.environmentId) ?? []).map(
+              (entry) => [entry.id, entry] as const,
+            ),
           );
-          const mergeOutcome = mergeSkillDefinitions(targetSharedDefs, sourceAllowedForTarget);
-          const changedIds = new Set<SkillId>(mergeOutcome.changed.map((def) => def.id));
-
-          const deltaDefinitions: Array<SkillDefinition> = [];
-          for (const sourceDef of sourceAllowedForTarget) {
-            const targetDef = targetDefById.get(sourceDef.id);
-            if (targetDef === undefined) {
-              const targetItem = targetSummaryMap.get(sourceDef.id);
+          for (const otherEnv of readyEnvs) {
+            if (
+              otherEnv.environmentId === targetEnv.environmentId ||
+              otherEnv.environmentId === sourceEnv.environmentId
+            ) {
+              continue;
+            }
+            const otherDefs = definitionsByEnv.get(otherEnv.environmentId) ?? [];
+            const otherDefById = new Map(otherDefs.map((entry) => [entry.id, entry] as const));
+            const revocationsForOther: Array<SkillSyncRevocation> = [];
+            for (const rev of returnedRevocations) {
+              const otherDef = otherDefById.get(rev.skillId);
               if (
-                targetItem !== undefined &&
-                compareSkillClocks(maxSkillDefinitionClock(sourceDef), targetItem.maxClock) <= 0 &&
-                sourceDef.desiredRelease.value.digest === targetItem.desiredDigest &&
-                sourceDef.deleted.value === targetItem.deletedAt
+                otherDef === undefined ||
+                isOwnLocalOnlyDefinition(otherDef, otherEnv.environmentId)
               ) {
                 continue;
               }
-              deltaDefinitions.push(sourceDef);
-              continue;
-            }
-            if (
-              changedIds.has(sourceDef.id) ||
-              isPolicyRevokedForSource(targetDef, sourceDef, sourceEnv.environmentId)
-            ) {
-              deltaDefinitions.push(sourceDef);
-            }
-          }
-
-          if (deltaDefinitions.length === 0) continue;
-
-          const applyResult = yield* input.transport
-            .syncApply(targetEnv.environmentId, {
-              definitions: deltaDefinitions,
-              sourceEnvironmentId: sourceEnv.environmentId,
-              sourceBridgeOptedIn: sourceSummary.skillSyncBridgeOptIn,
-            })
-            .pipe(
-              Effect.matchEffect({
-                onFailure: (error) => {
-                  pendingEnvironmentSet.add(targetEnv.environmentId);
-                  return recordFailure({
-                    stage: "apply",
-                    environmentId: targetEnv.environmentId,
-                    error,
-                  }).pipe(Effect.as(null));
-                },
-                onSuccess: (value) => Effect.succeed(value),
-              }),
-            );
-
-          if (applyResult === null) continue;
-
-          appliedEnvironmentSet.add(targetEnv.environmentId);
-          touchedEnvIds.add(targetEnv.environmentId);
-
-          const updatedTargetDefs = applyRemoteResultToLocalDefinitions(
-            targetDefs,
-            deltaDefinitions,
-            applyResult,
-          );
-          definitionsByEnv.set(targetEnv.environmentId, updatedTargetDefs);
-
-          const updatedTargetSummary = new Map<SkillId, SkillSyncSummaryItem>(targetSummaryMap);
-          for (const item of toSummaryItems(updatedTargetDefs)) {
-            updatedTargetSummary.set(item.skillId, item);
-          }
-          for (const revokedId of applyResult.revokedSkillIds) {
-            updatedTargetSummary.delete(revokedId);
-          }
-          summaryItemsByEnv.set(targetEnv.environmentId, updatedTargetSummary);
-
-          let newlyApplied = newlyAppliedSkillIdsByEnv.get(targetEnv.environmentId);
-          if (newlyApplied === undefined) {
-            newlyApplied = new Set<SkillId>();
-            newlyAppliedSkillIdsByEnv.set(targetEnv.environmentId, newlyApplied);
-          }
-          for (const def of applyResult.changed.definitions) {
-            newlyApplied.add(def.id);
-          }
-          for (const def of deltaDefinitions) {
-            if (
-              updatedTargetDefs.some(
-                (entry) =>
-                  entry.id === def.id &&
-                  entry.deleted.value === null &&
-                  entry.propagation.value.mode !== "local-only",
-              )
-            ) {
-              newlyApplied.add(def.id);
-            }
-          }
-
-          const returnedRevocations = applyResult.snapshot.revocations;
-          if (returnedRevocations !== undefined && returnedRevocations.length > 0) {
-            const replayResult = yield* input.transport
-              .syncApply(sourceEnv.environmentId, {
-                definitions: [],
-                revocations: returnedRevocations,
-                sourceEnvironmentId: targetEnv.environmentId,
-                sourceBridgeOptedIn: targetSummary.skillSyncBridgeOptIn,
-              })
-              .pipe(
-                Effect.matchEffect({
-                  onFailure: (error) => {
-                    pendingEnvironmentSet.add(sourceEnv.environmentId);
-                    return recordFailure({
-                      stage: "revocation-replay",
-                      environmentId: sourceEnv.environmentId,
-                      error,
-                    }).pipe(Effect.as(null));
-                  },
-                  onSuccess: (value) => Effect.succeed(value),
-                }),
-              );
-
-            if (replayResult !== null) {
-              touchedEnvIds.add(sourceEnv.environmentId);
-              replayedRevocations.push({
-                sourceEnvironmentId: sourceEnv.environmentId,
-                targetEnvironmentId: targetEnv.environmentId,
-                revocations: returnedRevocations,
-              });
-              const updatedSourceDefs = removeRevokedDefinitions(
-                definitionsByEnv.get(sourceEnv.environmentId) ?? [],
-                returnedRevocations,
-                replayResult.revokedSkillIds,
-              );
-              definitionsByEnv.set(sourceEnv.environmentId, updatedSourceDefs);
-              const removedSourceIds = new Set<SkillId>([
-                ...replayResult.revokedSkillIds,
-                ...returnedRevocations.map((rev) => rev.skillId),
-              ]);
-              const remainingSourceDefs = new Set(updatedSourceDefs.map((def) => def.id));
-              installationsByEnv.set(
-                sourceEnv.environmentId,
-                (installationsByEnv.get(sourceEnv.environmentId) ?? []).filter(
-                  (inst) =>
-                    !removedSourceIds.has(inst.skillId) || remainingSourceDefs.has(inst.skillId),
-                ),
-              );
-              const updatedSourceSummary = new Map(summaryItemsByEnv.get(sourceEnv.environmentId)!);
-              for (const removedId of removedSourceIds) {
-                if (!remainingSourceDefs.has(removedId)) {
-                  updatedSourceSummary.delete(removedId);
-                }
+              const targetKnownDef = targetDefAfterById.get(rev.skillId);
+              if (
+                targetKnownDef !== undefined &&
+                !isExcludedByPropagationPolicy(
+                  targetKnownDef.propagation.value,
+                  otherEnv.environmentId,
+                )
+              ) {
+                continue;
               }
-              summaryItemsByEnv.set(sourceEnv.environmentId, updatedSourceSummary);
+              const clockCmp = compareSkillClocks(rev.clock, otherDef.propagation.clock);
+              if (
+                clockCmp > 0 ||
+                (clockCmp === 0 &&
+                  targetKnownDef !== undefined &&
+                  isExcludedByPropagationPolicy(
+                    targetKnownDef.propagation.value,
+                    otherEnv.environmentId,
+                  ))
+              ) {
+                revocationsForOther.push(rev);
+              }
             }
-          }
-        }
-      }
-
-      if (input.getSkillState !== undefined && touchedEnvIds.size > 0) {
-        for (const envId of touchedEnvIds) {
-          const refreshed = yield* input.getSkillState(envId);
-          if (refreshed !== undefined) {
-            definitionsByEnv.set(envId, refreshed.definitions);
-            installationsByEnv.set(envId, refreshed.installations);
+            if (revocationsForOther.length > 0) {
+              yield* applyRevocationsToEnvironment(
+                otherEnv.environmentId,
+                revocationsForOther,
+                targetEnv.environmentId,
+              );
+              for (const rev of revocationsForOther) {
+                recordRevokedClock(otherEnv.environmentId, rev.skillId, rev.clock);
+              }
+            }
           }
         }
       }
     }
 
+    // Retain Stage 3 authoritative definitions and only merge installations from snapshots that caught up.
+    if (touchedEnvIds.size > 0) {
+      for (const envId of touchedEnvIds) {
+        const authDefs = definitionsByEnv.get(envId) ?? [];
+        const authDefById = new Map(authDefs.map((def) => [def.id, def] as const));
+        const mergedInstById = new Map<SkillId, SkillInstallation>();
+        for (const inst of installationsByEnv.get(envId) ?? []) {
+          if (authDefById.has(inst.skillId)) {
+            mergedInstById.set(inst.skillId, inst);
+          }
+        }
+        if (input.getSkillState !== undefined) {
+          const refreshed = yield* input.getSkillState(envId);
+          if (refreshed !== undefined) {
+            const refreshedDefById = new Map(
+              refreshed.definitions.map((def) => [def.id, def] as const),
+            );
+            const refreshedInstById = new Map(
+              refreshed.installations.map((inst) => [inst.skillId, inst] as const),
+            );
+            for (const [skillId, authDef] of authDefById) {
+              const refreshedDef = refreshedDefById.get(skillId);
+              if (!definitionCovers(refreshedDef, authDef)) continue;
+              const refreshedInst = refreshedInstById.get(skillId);
+              if (refreshedInst !== undefined) {
+                mergedInstById.set(skillId, refreshedInst);
+              }
+            }
+          }
+        }
+        installationsByEnv.set(envId, Array.from(mergedInstById.values()));
+      }
+    }
+
     // Stage 4: Strict-serial (concurrency = 1) 512 KiB bounded chunked blob relay.
-    for (const targetEnv of healthyEnvs) {
+    for (const targetEnv of readyEnvs) {
       const targetSummary = summaryByEnv.get(targetEnv.environmentId)!;
       const targetDefs = [...(definitionsByEnv.get(targetEnv.environmentId) ?? [])].sort(
         (left, right) => compareStrings(left.id, right.id),
@@ -834,37 +1246,28 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
       const instBySkillId = new Map<SkillId, SkillInstallation>(
         targetInstallations.map((inst) => [inst.skillId, inst] as const),
       );
-      const newlyApplied = newlyAppliedSkillIdsByEnv.get(targetEnv.environmentId);
 
       for (const def of targetDefs) {
-        if (def.deleted.value !== null) continue;
-        if (def.propagation.value.mode === "local-only") continue;
-        if (!isInEnvironmentScope(def, targetEnv.environmentId)) continue;
-
-        const digest = def.desiredRelease.value.digest;
-        const inst = instBySkillId.get(def.id);
-        if (inst !== undefined) {
-          if (inst.status === "not-in-scope" || inst.status === "metadata-only") continue;
+        if (
+          isExcludedByWinningPropagation(
+            winningPropagationBySkillId.get(def.id),
+            def,
+            targetEnv.environmentId,
+          ) ||
+          isRevokedForEnv(targetEnv.environmentId, def.id, def.propagation.clock)
+        ) {
+          continue;
         }
 
-        const needsTransfer =
-          inst !== undefined
-            ? (inst.status === "waiting-transfer" && !installationHoldsDigest(inst, digest)) ||
-              ((inst.status === "local-modified" || inst.status === "version-conflict") &&
-                !installationHoldsDigest(inst, digest)) ||
-              (newlyApplied?.has(def.id) === true &&
-                !installationHoldsDigest(inst, digest) &&
-                inst.status !== "pending-tags" &&
-                inst.status !== "downloading")
-            : newlyApplied?.has(def.id) === true;
+        const inst = instBySkillId.get(def.id);
+        if (!definitionNeedsBlobTransfer(def, inst, targetEnv.environmentId)) continue;
 
-        if (!needsTransfer) continue;
-
+        const digest = def.desiredRelease.value.digest;
         const targetPolicyAllowsAnySource =
           def.propagation.value.mode === "selected-environments"
             ? def.propagation.value.environmentIds.includes(targetEnv.environmentId)
             : targetSummary.skillSyncBridgeOptIn ||
-              healthyEnvs.some(
+              readyEnvs.some(
                 (candidate) =>
                   candidate.environmentId !== targetEnv.environmentId &&
                   isTargetPeerTrustedForSource(candidate, targetEnv),
@@ -872,40 +1275,15 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
 
         if (!targetPolicyAllowsAnySource) continue;
 
-        let selectedSource: SkillSyncBridgeEnvironmentInput | null = null;
-        for (const candidate of healthyEnvs) {
-          if (candidate.environmentId === targetEnv.environmentId) continue;
-          const candidateTrust = {
-            peerTrusted: isTargetPeerTrustedForSource(candidate, targetEnv),
-            bridgeOptedIn: targetSummary.skillSyncBridgeOptIn,
-          } as const;
-          if (
-            !isEnvironmentAllowedByPropagation(
-              def.propagation.value,
-              targetEnv.environmentId,
-              candidateTrust,
-            )
-          ) {
-            continue;
-          }
-          const candidateDef = (definitionsByEnv.get(candidate.environmentId) ?? []).find(
-            (entry) => entry.id === def.id,
-          );
-          if (
-            candidateDef !== undefined &&
-            (candidateDef.deleted.value !== null ||
-              candidateDef.propagation.value.mode === "local-only")
-          ) {
-            continue;
-          }
-          const candidateInst = (installationsByEnv.get(candidate.environmentId) ?? []).find(
-            (entry) => entry.skillId === def.id,
-          );
-          if (installationHoldsDigest(candidateInst, digest)) {
-            selectedSource = candidate;
-            break;
-          }
-        }
+        const selectedSource = pickBlobSourceEnvironment({
+          def,
+          digest,
+          targetEnv,
+          targetBridgeOptedIn: targetSummary.skillSyncBridgeOptIn,
+          readyEnvs,
+          definitionsByEnv,
+          installationsByEnv,
+        });
 
         if (selectedSource === null) {
           pendingTransfers.push({
@@ -926,21 +1304,25 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
         const targetEnvId = targetEnv.environmentId;
         let transferStartedOnTarget = false;
         let transferCompleted = false;
+        let transferAborted = false;
         let totalChunks = 1;
         let expectedTotalBytes: number | null = null;
 
-        const abortTargetTransfer = () =>
-          transferStartedOnTarget && !transferCompleted
-            ? input.transport.blobAbortTransfer(targetEnvId, { transferId }).pipe(
-                Effect.catch((abortError) =>
-                  Effect.logWarning("Failed to abort incomplete skill blob transfer.", {
-                    targetEnvironmentId: targetEnvId,
-                    transferId,
-                    error: abortError,
-                  }),
-                ),
-              )
-            : Effect.void;
+        const abortTargetTransfer = () => {
+          if (transferAborted || !transferStartedOnTarget || transferCompleted) {
+            return Effect.void;
+          }
+          transferAborted = true;
+          return input.transport.blobAbortTransfer(targetEnvId, { transferId }).pipe(
+            Effect.catchCause((abortCause) =>
+              Effect.logWarning("Failed to abort incomplete skill blob transfer.", {
+                targetEnvironmentId: targetEnvId,
+                transferId,
+                cause: abortCause,
+              }),
+            ),
+          );
+        };
 
         const transferOutcome = yield* Effect.gen(function* () {
           // Strict serial loop (concurrency = 1): each chunk is read, written, and dropped immediately.
@@ -954,12 +1336,15 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
               if (
                 !Number.isInteger(chunk.totalChunks) ||
                 chunk.totalChunks < 1 ||
-                chunk.totalChunks > SKILL_BLOB_MAX_CHUNKS
+                chunk.totalChunks > SKILL_BLOB_MAX_CHUNKS ||
+                !Number.isInteger(chunk.totalBytes) ||
+                chunk.totalBytes < 1 ||
+                chunk.totalBytes > SKILL_BLOB_MAX_BYTES
               ) {
                 return yield* new SkillManagerError({
                   operation: "skills.blobTransfer",
                   reason: "invalid-package",
-                  diagnostics: "Skill blob chunk count is out of bounds.",
+                  diagnostics: "Skill blob chunk header is out of bounds.",
                 });
               }
               totalChunks = chunk.totalChunks;
@@ -994,6 +1379,14 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
               chunk,
             });
             if (writeResult.completed) {
+              if (chunkIndex < totalChunks - 1) {
+                return yield* new SkillManagerError({
+                  operation: "skills.blobTransfer",
+                  reason: "invalid-package",
+                  diagnostics:
+                    "Target environment reported transfer completion before final chunk.",
+                });
+              }
               transferCompleted = true;
             }
             publishStatus({
@@ -1017,21 +1410,16 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
           }
           return true as const;
         }).pipe(
-          Effect.onInterrupt(() => abortTargetTransfer()),
+          Effect.onError(() => abortTargetTransfer()),
           Effect.matchEffect({
             onFailure: (error) =>
-              abortTargetTransfer().pipe(
-                Effect.andThen(
-                  recordFailure({
-                    stage: "blob-transfer",
-                    environmentId: targetEnvId,
-                    skillId: def.id,
-                    digest,
-                    error: error as ESkill,
-                  }),
-                ),
-                Effect.as(false as const),
-              ),
+              recordFailure({
+                stage: "blob-transfer",
+                environmentId: targetEnvId,
+                skillId: def.id,
+                digest,
+                error: error as ESkill,
+              }).pipe(Effect.as(false as const)),
             onSuccess: () => Effect.succeed(true as const),
           }),
         );
@@ -1087,12 +1475,14 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
                 ...existingInst,
                 installedDigest:
                   existingInst.status === "local-modified" ||
-                  existingInst.status === "version-conflict"
+                  existingInst.status === "version-conflict" ||
+                  existingInst.status === "pending-tags"
                     ? existingInst.installedDigest
                     : digest,
                 status:
                   existingInst.status === "local-modified" ||
-                  existingInst.status === "version-conflict"
+                  existingInst.status === "version-conflict" ||
+                  existingInst.status === "pending-tags"
                     ? existingInst.status
                     : "installed",
                 localVersions: nextLocalVersions,
@@ -1104,7 +1494,7 @@ export const runSkillSyncBridgeReconciliation = Effect.fn(
 
     return yield* finalize(false);
   }).pipe(
-    Effect.onInterrupt(() =>
+    Effect.onError(() =>
       Effect.sync(() => {
         publishStatus({ running: false, activeTransfer: null });
       }),
@@ -1152,6 +1542,7 @@ export function createSkillSyncBridgeCoordinator<TResult, ERun = never>(
         });
       }
     },
+    Effect.interruptible,
     Effect.onInterrupt((interruptors) =>
       Effect.sync(() => {
         const exit = Exit.failCause(Cause.interrupt(interruptors.values().next().value));

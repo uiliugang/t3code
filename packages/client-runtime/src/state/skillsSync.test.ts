@@ -11,6 +11,7 @@ import {
   ProjectIconColor,
   resolveActiveRepositoryBindings,
   SKILL_BLOB_CHUNK_BYTES,
+  SKILL_BLOB_MAX_BYTES,
   SkillDigest,
   SkillId,
   SkillManagerError,
@@ -30,13 +31,17 @@ import {
   type TagRegistrySnapshot,
 } from "@t3tools/contracts";
 import { resolveEffectiveSkills, type LocalSkillPackage } from "@t3tools/shared/effectiveSkills";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect } from "vite-plus/test";
 
@@ -730,6 +735,12 @@ describe("runSkillSyncBridgeReconciliation", () => {
                     status: "installed",
                     installedDigest: "d-selected-b",
                   }),
+                  makeInstallation({
+                    skillId: selectedForCOnlyDef.id,
+                    environmentId: envCoreA,
+                    status: "installed",
+                    installedDigest: "d-selected-c",
+                  }),
                   // Core A has metadata for offlineSourceDef, but does NOT hold its package digest locally.
                   makeInstallation({
                     skillId: offlineSourceDef.id,
@@ -1104,6 +1115,1241 @@ describe("runSkillSyncBridgeReconciliation", () => {
     const id = generateSkillTransferId(() => "../bad/seg:ment?123");
     expect(id).toMatch(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/);
   });
+
+  it.effect(
+    "B1: 3-node offline revocation converges in one pass without resurrection or blob transfer for local-only and selected-environments",
+    () =>
+      Effect.gen(function* () {
+        const localOnlyTightenedId = SkillId.make("sk-tightened-local");
+        const selectedTightenedId = SkillId.make("sk-tightened-selected");
+
+        const staleLocalA = makeDefinition({
+          id: localOnlyTightenedId,
+          digest: "d-t1",
+          propagation: { mode: "trusted-all" },
+          clockMs: 1_766_600_010_000,
+          updatedBy: envCoreA,
+        });
+        const staleSelectedA = makeDefinition({
+          id: selectedTightenedId,
+          digest: "d-t2",
+          propagation: { mode: "trusted-all" },
+          clockMs: 1_766_600_010_000,
+          updatedBy: envCoreA,
+        });
+        const tightenedLocalC = makeDefinition({
+          id: localOnlyTightenedId,
+          digest: "d-t1",
+          propagation: { mode: "local-only", originEnvironmentId: envEdgeC },
+          clockMs: 1_766_600_020_000,
+          updatedBy: envEdgeC,
+        });
+        const tightenedSelectedC = makeDefinition({
+          id: selectedTightenedId,
+          digest: "d-t2",
+          propagation: { mode: "selected-environments", environmentIds: [envEdgeC] },
+          clockMs: 1_766_600_020_000,
+          updatedBy: envEdgeC,
+        });
+
+        const stores = new Map<EnvironmentId, SkillSyncedState>([
+          [
+            envCoreA,
+            {
+              environmentId: envCoreA,
+              definitions: [staleLocalA, staleSelectedA],
+              installations: [
+                makeInstallation({
+                  skillId: localOnlyTightenedId,
+                  environmentId: envCoreA,
+                  status: "installed",
+                  installedDigest: "d-t1",
+                }),
+                makeInstallation({
+                  skillId: selectedTightenedId,
+                  environmentId: envCoreA,
+                  status: "installed",
+                  installedDigest: "d-t2",
+                }),
+              ],
+              releases: [],
+            },
+          ],
+          [
+            envEdgeB,
+            {
+              environmentId: envEdgeB,
+              definitions: [staleLocalA, staleSelectedA],
+              installations: [
+                makeInstallation({
+                  skillId: localOnlyTightenedId,
+                  environmentId: envEdgeB,
+                  status: "installed",
+                  installedDigest: "d-t1",
+                }),
+                makeInstallation({
+                  skillId: selectedTightenedId,
+                  environmentId: envEdgeB,
+                  status: "installed",
+                  installedDigest: "d-t2",
+                }),
+              ],
+              releases: [],
+            },
+          ],
+          [
+            envEdgeC,
+            {
+              environmentId: envEdgeC,
+              definitions: [tightenedLocalC, tightenedSelectedC],
+              installations: [
+                makeInstallation({
+                  skillId: localOnlyTightenedId,
+                  environmentId: envEdgeC,
+                  status: "installed",
+                  installedDigest: "d-t1",
+                }),
+                makeInstallation({
+                  skillId: selectedTightenedId,
+                  environmentId: envEdgeC,
+                  status: "installed",
+                  installedDigest: "d-t2",
+                }),
+              ],
+              releases: [],
+            },
+          ],
+        ]);
+
+        const applyCalls: Array<{
+          readonly envId: EnvironmentId;
+          readonly defIds: ReadonlyArray<SkillId>;
+          readonly revokedIds: ReadonlyArray<SkillId>;
+          readonly hasLocalOnlyOutbound: boolean;
+        }> = [];
+        let blobRpcCount = 0;
+
+        const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+          tagSyncApply: (_envId, input) =>
+            Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+          syncSummary: (envId) =>
+            Effect.sync(() => {
+              const state = stores.get(envId)!;
+              return {
+                environmentId: envId,
+                items: state.definitions
+                  .filter((def) => def.propagation.value.mode !== "local-only")
+                  .map((def) => ({
+                    skillId: def.id,
+                    maxClock: maxSkillDefinitionClock(def),
+                    desiredDigest: def.desiredRelease.value.digest,
+                    deletedAt: def.deleted.value,
+                  })),
+                skillSyncBridgeOptIn: true,
+              };
+            }),
+          syncApply: (envId, input) =>
+            Effect.sync(() => {
+              applyCalls.push({
+                envId,
+                defIds: input.definitions.map((d) => d.id),
+                revokedIds: (input.revocations ?? []).map((r) => r.skillId),
+                hasLocalOnlyOutbound: input.definitions.some(
+                  (d) => d.propagation.value.mode === "local-only",
+                ),
+              });
+              const current = stores.get(envId)!;
+              const revokedSet = new Set((input.revocations ?? []).map((r) => r.skillId));
+              const remainingDefs = current.definitions.filter((d) => !revokedSet.has(d.id));
+              const merged = mergeSkillDefinitions(remainingDefs, input.definitions);
+              const remainingIds = new Set(merged.merged.map((d) => d.id));
+              stores.set(envId, {
+                ...current,
+                definitions: merged.merged,
+                installations: current.installations.filter((i) => remainingIds.has(i.skillId)),
+              });
+              return {
+                changed: { definitions: merged.changed },
+                snapshot: { definitions: merged.merged },
+                conflicts: merged.conflicts,
+                revokedSkillIds: Array.from(revokedSet),
+                clockSkewWarnings: 0,
+              };
+            }),
+          blobReadChunk: () => {
+            blobRpcCount += 1;
+            return Effect.die(new Error("blobReadChunk must not run"));
+          },
+          blobWriteChunk: () => {
+            blobRpcCount += 1;
+            return Effect.die(new Error("blobWriteChunk must not run"));
+          },
+          blobAbortTransfer: () => Effect.void,
+        };
+
+        const makeEnvInputs = () =>
+          [envCoreA, envEdgeB, envEdgeC].map((envId) => ({
+            environmentId: envId,
+            capabilities: { repositoryTags: true, skillSync: true },
+            hasTagWritePermission: true,
+            hasSkillManagePermission: true,
+            tagSnapshot: { tags: [], repositoryTags: [] },
+            skillState: stores.get(envId),
+          }));
+
+        const pass1 = yield* runSkillSyncBridgeReconciliation({
+          environments: makeEnvInputs(),
+          transport,
+          now: () => FIXED_TIME,
+        });
+
+        assert.equal(pass1.shortCircuited, false);
+        assert.equal(blobRpcCount, 0);
+        assert.deepEqual(stores.get(envCoreA)?.definitions, []);
+        assert.deepEqual(stores.get(envEdgeB)?.definitions, []);
+        assert.deepEqual(
+          stores.get(envEdgeC)?.definitions.map((d) => d.id),
+          [localOnlyTightenedId, selectedTightenedId],
+        );
+        // Zero forward definition pushes and zero local-only leakage.
+        assert.isTrue(applyCalls.every((call) => call.defIds.length === 0));
+        assert.isTrue(applyCalls.every((call) => !call.hasLocalOnlyOutbound));
+        assert.deepEqual(
+          applyCalls.map((call) => ({ envId: call.envId, revokedIds: call.revokedIds })),
+          [
+            { envId: envCoreA, revokedIds: [localOnlyTightenedId, selectedTightenedId] },
+            { envId: envEdgeB, revokedIds: [localOnlyTightenedId, selectedTightenedId] },
+          ],
+        );
+
+        // Second pass converges with zero apply/blob RPCs.
+        applyCalls.length = 0;
+        const pass2 = yield* runSkillSyncBridgeReconciliation({
+          environments: makeEnvInputs(),
+          transport,
+          now: () => FIXED_TIME,
+        });
+        assert.equal(pass2.shortCircuited, true);
+        assert.equal(applyCalls.length, 0);
+        assert.equal(blobRpcCount, 0);
+      }),
+  );
+
+  it.effect(
+    "B1: replays server-returned snapshot.revocations to all stale environments in 3-node topology without resurrection",
+    () =>
+      Effect.gen(function* () {
+        const revokedId = SkillId.make("sk-server-revoked");
+        const staleDef = makeDefinition({
+          id: revokedId,
+          digest: "d-srv-rev",
+          propagation: { mode: "trusted-all" },
+          clockMs: 1_766_600_010_000,
+          updatedBy: envCoreA,
+        });
+        const serverRevocation: SkillSyncRevocation = {
+          skillId: revokedId,
+          clock: makeClock(1_766_600_020_000, envEdgeC),
+          revokedAt: FIXED_TIME,
+        };
+
+        const stores = new Map<EnvironmentId, SkillSyncedState>([
+          [
+            envCoreA,
+            {
+              environmentId: envCoreA,
+              definitions: [staleDef],
+              installations: [
+                makeInstallation({
+                  skillId: revokedId,
+                  environmentId: envCoreA,
+                  status: "installed",
+                  installedDigest: "d-srv-rev",
+                }),
+              ],
+              releases: [],
+            },
+          ],
+          [
+            envEdgeB,
+            {
+              environmentId: envEdgeB,
+              definitions: [staleDef],
+              installations: [
+                makeInstallation({
+                  skillId: revokedId,
+                  environmentId: envEdgeB,
+                  status: "installed",
+                  installedDigest: "d-srv-rev",
+                }),
+              ],
+              releases: [],
+            },
+          ],
+          [
+            envEdgeC,
+            {
+              // Client memory for C does not expose the tightened local-only def; C's server returns snapshot.revocations on syncApply.
+              environmentId: envEdgeC,
+              definitions: [],
+              installations: [],
+              releases: [],
+            },
+          ],
+        ]);
+
+        const forwardPushTargets: Array<EnvironmentId> = [];
+        const revokedTargets: Array<EnvironmentId> = [];
+        const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+          tagSyncApply: (_envId, input) =>
+            Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+          syncSummary: (envId) =>
+            Effect.sync(() => ({
+              environmentId: envId,
+              items: stores.get(envId)!.definitions.map((d) => ({
+                skillId: d.id,
+                maxClock: maxSkillDefinitionClock(d),
+                desiredDigest: d.desiredRelease.value.digest,
+                deletedAt: d.deleted.value,
+              })),
+              skillSyncBridgeOptIn: true,
+            })),
+          syncApply: (envId, input) =>
+            Effect.sync(() => {
+              if (envId === envEdgeC && input.definitions.some((d) => d.id === revokedId)) {
+                forwardPushTargets.push(envId);
+                return {
+                  changed: { definitions: [] },
+                  snapshot: { definitions: [], revocations: [serverRevocation] },
+                  conflicts: [],
+                  revokedSkillIds: [],
+                  clockSkewWarnings: 0,
+                };
+              }
+              if ((input.revocations?.length ?? 0) > 0) {
+                revokedTargets.push(envId);
+                const current = stores.get(envId)!;
+                const revokedSet = new Set(input.revocations!.map((r) => r.skillId));
+                stores.set(envId, {
+                  ...current,
+                  definitions: current.definitions.filter((d) => !revokedSet.has(d.id)),
+                  installations: current.installations.filter((i) => !revokedSet.has(i.skillId)),
+                });
+                return {
+                  changed: { definitions: [] },
+                  snapshot: { definitions: [] },
+                  conflicts: [],
+                  revokedSkillIds: Array.from(revokedSet),
+                  clockSkewWarnings: 0,
+                };
+              }
+              forwardPushTargets.push(envId);
+              return {
+                changed: { definitions: input.definitions },
+                snapshot: { definitions: input.definitions },
+                conflicts: [],
+                revokedSkillIds: [],
+                clockSkewWarnings: 0,
+              };
+            }),
+          blobReadChunk: () => Effect.die(new Error("no blob read expected")),
+          blobWriteChunk: () => Effect.die(new Error("no blob write expected")),
+          blobAbortTransfer: () => Effect.void,
+        };
+
+        const result = yield* runSkillSyncBridgeReconciliation({
+          environments: [envCoreA, envEdgeB, envEdgeC].map((envId) => ({
+            environmentId: envId,
+            capabilities: { repositoryTags: true, skillSync: true },
+            hasTagWritePermission: true,
+            hasSkillManagePermission: true,
+            tagSnapshot: { tags: [], repositoryTags: [] },
+            skillState: stores.get(envId),
+          })),
+          transport,
+          now: () => FIXED_TIME,
+        });
+
+        // A pushed once to C; C returned revocation -> replayed immediately to BOTH A and B; B never pushed back to A or C.
+        assert.deepEqual(forwardPushTargets, [envEdgeC]);
+        assert.deepEqual(revokedTargets, [envCoreA, envEdgeB]);
+        assert.deepEqual(stores.get(envCoreA)?.definitions, []);
+        assert.deepEqual(stores.get(envEdgeB)?.definitions, []);
+        assert.equal(result.replayedRevocations.length, 2);
+      }),
+  );
+
+  it.effect(
+    "B2: retains Stage 3 definitions when async getSkillState lags behind, relaying new blobs without resurrecting revoked skills",
+    () =>
+      Effect.gen(function* () {
+        const newSkillId = SkillId.make("sk-new-async");
+        const revokedSkillId = SkillId.make("sk-revoked-async");
+        const newDef = makeDefinition({
+          id: newSkillId,
+          digest: "d-new-async",
+          propagation: { mode: "trusted-all" },
+          clockMs: 1_766_600_020_000,
+          updatedBy: envCoreA,
+        });
+        const tightenedOnA = makeDefinition({
+          id: revokedSkillId,
+          digest: "d-rev-async",
+          propagation: { mode: "local-only", originEnvironmentId: envCoreA },
+          clockMs: 1_766_600_020_000,
+          updatedBy: envCoreA,
+        });
+        const staleOnB = makeDefinition({
+          id: revokedSkillId,
+          digest: "d-rev-async",
+          propagation: { mode: "trusted-all" },
+          clockMs: 1_766_600_010_000,
+          updatedBy: envCoreA,
+        });
+
+        const stateA: SkillSyncedState = {
+          environmentId: envCoreA,
+          definitions: [newDef, tightenedOnA],
+          installations: [
+            makeInstallation({
+              skillId: newSkillId,
+              environmentId: envCoreA,
+              status: "installed",
+              installedDigest: "d-new-async",
+            }),
+            makeInstallation({
+              skillId: revokedSkillId,
+              environmentId: envCoreA,
+              status: "installed",
+              installedDigest: "d-rev-async",
+            }),
+          ],
+          releases: [],
+        };
+        // Stale snapshot on B that intentionally never updates during this reconciliation pass.
+        const staleStateB: SkillSyncedState = {
+          environmentId: envEdgeB,
+          definitions: [staleOnB],
+          installations: [
+            makeInstallation({
+              skillId: revokedSkillId,
+              environmentId: envEdgeB,
+              status: "installed",
+              installedDigest: "d-rev-async",
+            }),
+          ],
+          releases: [],
+        };
+
+        const transferred: Array<SkillId> = [];
+        const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+          tagSyncApply: (_envId, input) =>
+            Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+          syncSummary: (envId) =>
+            Effect.succeed({
+              environmentId: envId,
+              items:
+                envId === envCoreA
+                  ? [
+                      {
+                        skillId: newSkillId,
+                        maxClock: maxSkillDefinitionClock(newDef),
+                        desiredDigest: SkillDigest.make("d-new-async"),
+                        deletedAt: null,
+                      },
+                    ]
+                  : [
+                      {
+                        skillId: revokedSkillId,
+                        maxClock: maxSkillDefinitionClock(staleOnB),
+                        desiredDigest: SkillDigest.make("d-rev-async"),
+                        deletedAt: null,
+                      },
+                    ],
+              skillSyncBridgeOptIn: true,
+            }),
+          syncApply: (_envId, input) =>
+            Effect.succeed({
+              changed: { definitions: input.definitions },
+              snapshot: { definitions: input.definitions },
+              conflicts: [],
+              revokedSkillIds: (input.revocations ?? []).map((r) => r.skillId),
+              clockSkewWarnings: 0,
+            }),
+          blobReadChunk: (_envId, input) =>
+            Effect.succeed({
+              skillId: input.skillId,
+              digest: input.digest,
+              chunkIndex: 0,
+              totalChunks: 1,
+              totalBytes: 32,
+              dataBase64: "QUFB",
+            }),
+          blobWriteChunk: (_envId, input) =>
+            Effect.sync(() => {
+              transferred.push(input.chunk.skillId);
+              return {
+                completed: true,
+                receivedChunks: 1,
+                totalChunks: 1,
+                installedDigest: input.chunk.digest,
+              };
+            }),
+          blobAbortTransfer: () => Effect.void,
+        };
+
+        const result = yield* runSkillSyncBridgeReconciliation({
+          environments: [
+            {
+              environmentId: envCoreA,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: stateA,
+            },
+            {
+              environmentId: envEdgeB,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: staleStateB,
+            },
+          ],
+          transport,
+          // Simulate subscription lag: getSkillState keeps returning the stale pre-sync snapshot for B.
+          getSkillState: (envId) => Effect.succeed(envId === envCoreA ? stateA : staleStateB),
+          now: () => FIXED_TIME,
+        });
+
+        assert.deepEqual(transferred, [newSkillId]);
+        assert.equal(result.completedTransfers.length, 1);
+        assert.equal(result.completedTransfers[0]?.skillId, newSkillId);
+        assert.equal(result.replayedRevocations.length, 1);
+        assert.deepEqual(
+          result.replayedRevocations[0]?.revocations.map((r) => r.skillId),
+          [revokedSkillId],
+        );
+      }),
+  );
+
+  it.effect(
+    "M1: syncs scope changes even when maxClock/desiredDigest match, and revokes stale shared skill when non-peer source opted out and tightened to local-only",
+    () =>
+      Effect.gen(function* () {
+        const tagId = TagId.make("tag-prod");
+        // (a) Same maxClock (100 via desiredRelease) and same desiredDigest, but A updated scope at clock 90 vs B at clock 50.
+        const scopeDefA = makeDefinition({
+          id: "sk-scope-diff",
+          digest: "d-same",
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "selected", ids: [tagId] } },
+          desiredClock: makeClock(1_766_600_100_000, envCoreA),
+          metaClock: makeClock(1_766_600_050_000, envCoreA),
+          propagationClock: makeClock(1_766_600_050_000, envCoreA),
+          scopeClock: makeClock(1_766_600_090_000, envCoreA),
+          deletedClock: makeClock(1_766_600_050_000, envCoreA),
+        });
+        const scopeDefB = makeDefinition({
+          id: "sk-scope-diff",
+          digest: "d-same",
+          propagation: { mode: "trusted-all" },
+          scope: { environments: { mode: "all" }, tags: { mode: "all" } },
+          desiredClock: makeClock(1_766_600_100_000, envCoreA),
+          metaClock: makeClock(1_766_600_050_000, envCoreA),
+          propagationClock: makeClock(1_766_600_050_000, envCoreA),
+          scopeClock: makeClock(1_766_600_050_000, envCoreA),
+          deletedClock: makeClock(1_766_600_050_000, envCoreA),
+        });
+
+        // (b) Non-peer A has skillSyncBridgeOptIn: false and tightened `sk-optout-revoked` to local-only(A)@20; B holds trusted-all@10.
+        const localOnlyOnOptOutA = makeDefinition({
+          id: "sk-optout-revoked",
+          digest: "d-optout",
+          propagation: { mode: "local-only", originEnvironmentId: envCoreA },
+          clockMs: 1_766_600_020_000,
+          updatedBy: envCoreA,
+        });
+        const staleOnB = makeDefinition({
+          id: "sk-optout-revoked",
+          digest: "d-optout",
+          propagation: { mode: "trusted-all" },
+          clockMs: 1_766_600_010_000,
+          updatedBy: envCoreA,
+        });
+
+        const stores = new Map<EnvironmentId, SkillSyncedState>([
+          [
+            envCoreA,
+            {
+              environmentId: envCoreA,
+              definitions: [scopeDefA, localOnlyOnOptOutA],
+              installations: [
+                makeInstallation({
+                  skillId: scopeDefA.id,
+                  environmentId: envCoreA,
+                  status: "installed",
+                  installedDigest: "d-same",
+                }),
+                makeInstallation({
+                  skillId: localOnlyOnOptOutA.id,
+                  environmentId: envCoreA,
+                  status: "installed",
+                  installedDigest: "d-optout",
+                }),
+              ],
+              releases: [],
+            },
+          ],
+          [
+            envEdgeB,
+            {
+              environmentId: envEdgeB,
+              definitions: [scopeDefB, staleOnB],
+              installations: [
+                makeInstallation({
+                  skillId: scopeDefB.id,
+                  environmentId: envEdgeB,
+                  status: "installed",
+                  installedDigest: "d-same",
+                }),
+                makeInstallation({
+                  skillId: staleOnB.id,
+                  environmentId: envEdgeB,
+                  status: "installed",
+                  installedDigest: "d-optout",
+                }),
+              ],
+              releases: [],
+            },
+          ],
+        ]);
+
+        const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+          tagSyncApply: (_envId, input) =>
+            Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+          syncSummary: (envId) =>
+            Effect.sync(() => ({
+              environmentId: envId,
+              items: stores
+                .get(envId)!
+                .definitions.filter((d) => d.propagation.value.mode !== "local-only")
+                .map((d) => ({
+                  skillId: d.id,
+                  maxClock: maxSkillDefinitionClock(d),
+                  desiredDigest: d.desiredRelease.value.digest,
+                  deletedAt: d.deleted.value,
+                })),
+              // A explicitly disabled bridge opt-in; B opted in.
+              skillSyncBridgeOptIn: envId === envEdgeB,
+            })),
+          syncApply: (envId, input) =>
+            Effect.sync(() => {
+              const current = stores.get(envId)!;
+              const revokedSet = new Set((input.revocations ?? []).map((r) => r.skillId));
+              const remaining = current.definitions.filter((d) => !revokedSet.has(d.id));
+              const merged = mergeSkillDefinitions(remaining, input.definitions);
+              const remainingIds = new Set(merged.merged.map((d) => d.id));
+              stores.set(envId, {
+                ...current,
+                definitions: merged.merged,
+                installations: current.installations.filter((i) => remainingIds.has(i.skillId)),
+              });
+              return {
+                changed: { definitions: merged.changed },
+                snapshot: { definitions: merged.merged },
+                conflicts: merged.conflicts,
+                revokedSkillIds: Array.from(revokedSet),
+                clockSkewWarnings: 0,
+              };
+            }),
+          blobReadChunk: () => Effect.die(new Error("no blob read expected")),
+          blobWriteChunk: () => Effect.die(new Error("no blob write expected")),
+          blobAbortTransfer: () => Effect.void,
+        };
+
+        const pass1 = yield* runSkillSyncBridgeReconciliation({
+          environments: [
+            {
+              environmentId: envCoreA,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              peerTrusted: false,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: stores.get(envCoreA),
+            },
+            {
+              environmentId: envEdgeB,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              peerTrusted: false,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: stores.get(envEdgeB),
+            },
+          ],
+          transport,
+          now: () => FIXED_TIME,
+        });
+
+        assert.equal(pass1.shortCircuited, false);
+        // (a) Scope change landed on B despite identical maxClock/desiredDigest.
+        const bScopeDef = stores.get(envEdgeB)?.definitions.find((d) => d.id === scopeDefA.id);
+        assert.deepEqual(bScopeDef?.scope.value.tags, { mode: "selected", ids: [tagId] });
+        // (b) Stale shared skill on B was revoked even though A had skillSyncBridgeOptIn: false.
+        assert.equal(
+          stores.get(envEdgeB)?.definitions.some((d) => d.id === staleOnB.id),
+          false,
+        );
+
+        // Next pass short-circuits cleanly.
+        const pass2 = yield* runSkillSyncBridgeReconciliation({
+          environments: [
+            {
+              environmentId: envCoreA,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              peerTrusted: false,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: stores.get(envCoreA),
+            },
+            {
+              environmentId: envEdgeB,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              peerTrusted: false,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: stores.get(envEdgeB),
+            },
+          ],
+          transport,
+          now: () => FIXED_TIME,
+        });
+        assert.equal(pass2.shortCircuited, true);
+      }),
+  );
+
+  it.effect(
+    "M2: ignores one-way source peer links and avoids Stage 4 blob relay when target declines a trusted-all definition",
+    () =>
+      Effect.gen(function* () {
+        const trustedDef = makeDefinition({
+          id: "sk-oneway-peer",
+          digest: "d-oneway",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envCoreA,
+        });
+        const appliedToB: Array<SkillId> = [];
+        let blobOps = 0;
+
+        const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+          tagSyncApply: (_envId, input) =>
+            Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+          syncSummary: (envId) =>
+            Effect.succeed({
+              environmentId: envId,
+              items:
+                envId === envCoreA
+                  ? [
+                      {
+                        skillId: trustedDef.id,
+                        maxClock: maxSkillDefinitionClock(trustedDef),
+                        desiredDigest: SkillDigest.make("d-oneway"),
+                        deletedAt: null,
+                      },
+                    ]
+                  : [],
+              // B has NOT opted into client bridge.
+              skillSyncBridgeOptIn: false,
+            }),
+          syncApply: (envId, input) =>
+            Effect.sync(() => {
+              if (envId === envEdgeB) {
+                appliedToB.push(...input.definitions.map((d) => d.id));
+              }
+              return {
+                changed: { definitions: [] },
+                snapshot: { definitions: [] },
+                conflicts: [],
+                revokedSkillIds: [],
+                clockSkewWarnings: 0,
+              };
+            }),
+          blobReadChunk: () => {
+            blobOps += 1;
+            return Effect.die(new Error("blobReadChunk should not run"));
+          },
+          blobWriteChunk: () => {
+            blobOps += 1;
+            return Effect.die(new Error("blobWriteChunk should not run"));
+          },
+          blobAbortTransfer: () => Effect.void,
+        };
+
+        // 1. Source A has one-way peer link to B, but target B does NOT list A in trustedPeerEnvironmentIds.
+        const oneWayResult = yield* runSkillSyncBridgeReconciliation({
+          environments: [
+            {
+              environmentId: envCoreA,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              trustedPeerEnvironmentIds: [envEdgeB],
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: {
+                environmentId: envCoreA,
+                definitions: [trustedDef],
+                installations: [
+                  makeInstallation({
+                    skillId: trustedDef.id,
+                    environmentId: envCoreA,
+                    status: "installed",
+                    installedDigest: "d-oneway",
+                  }),
+                ],
+                releases: [],
+              },
+            },
+            {
+              environmentId: envEdgeB,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              trustedPeerEnvironmentIds: [],
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: {
+                environmentId: envEdgeB,
+                definitions: [],
+                installations: [],
+                releases: [],
+              },
+            },
+          ],
+          transport,
+          now: () => FIXED_TIME,
+        });
+
+        assert.equal(oneWayResult.shortCircuited, true);
+        assert.deepEqual(appliedToB, []);
+        assert.equal(blobOps, 0);
+
+        // 2. Even when B lists A as trusted peer, if B's syncApply rejects trusted-all (returns empty changed & snapshot), Stage 4 does NOT transfer chunks.
+        const rejectedResult = yield* runSkillSyncBridgeReconciliation({
+          environments: [
+            {
+              environmentId: envCoreA,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              trustedPeerEnvironmentIds: [envEdgeB],
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: {
+                environmentId: envCoreA,
+                definitions: [trustedDef],
+                installations: [
+                  makeInstallation({
+                    skillId: trustedDef.id,
+                    environmentId: envCoreA,
+                    status: "installed",
+                    installedDigest: "d-oneway",
+                  }),
+                ],
+                releases: [],
+              },
+            },
+            {
+              environmentId: envEdgeB,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              trustedPeerEnvironmentIds: [envCoreA],
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: {
+                environmentId: envEdgeB,
+                definitions: [],
+                installations: [],
+                releases: [],
+              },
+            },
+          ],
+          transport,
+          now: () => FIXED_TIME,
+        });
+
+        assert.deepEqual(appliedToB, [trustedDef.id]);
+        assert.equal(blobOps, 0);
+        assert.deepEqual(rejectedResult.completedTransfers, []);
+      }),
+  );
+
+  it.effect("M4: aborts staged transfer and resets status on chunk defect", () =>
+    Effect.gen(function* () {
+      const def = makeDefinition({
+        id: "sk-defect",
+        digest: "d-defect",
+        propagation: { mode: "trusted-all" },
+        updatedBy: envCoreA,
+      });
+      const aborted: Array<{ readonly envId: EnvironmentId; readonly transferId: string }> = [];
+      const statuses: Array<SkillSyncBridgeStatus> = [];
+      let seenTransferId: string | null = null;
+
+      const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+        tagSyncApply: (_envId, input) =>
+          Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+        syncSummary: (envId) =>
+          Effect.succeed({
+            environmentId: envId,
+            items: [
+              {
+                skillId: def.id,
+                maxClock: maxSkillDefinitionClock(def),
+                desiredDigest: SkillDigest.make("d-defect"),
+                deletedAt: null,
+              },
+            ],
+            skillSyncBridgeOptIn: true,
+          }),
+        syncApply: (_envId, input) =>
+          Effect.succeed({
+            changed: { definitions: input.definitions },
+            snapshot: { definitions: input.definitions },
+            conflicts: [],
+            revokedSkillIds: [],
+            clockSkewWarnings: 0,
+          }),
+        blobReadChunk: (_envId, input) =>
+          Effect.succeed({
+            skillId: input.skillId,
+            digest: input.digest,
+            chunkIndex: input.chunkIndex,
+            totalChunks: 3,
+            totalBytes: SKILL_BLOB_CHUNK_BYTES * 2 + 16,
+            dataBase64: "QUFB",
+          }),
+        blobWriteChunk: (_envId, input) => {
+          seenTransferId = input.transferId;
+          if (input.chunk.chunkIndex === 1) {
+            return Effect.die(new Error("unexpected chunk write defect"));
+          }
+          return Effect.succeed({
+            completed: false,
+            receivedChunks: 1,
+            totalChunks: 3,
+          });
+        },
+        blobAbortTransfer: (envId, input) =>
+          Effect.sync(() => {
+            aborted.push({ envId, transferId: input.transferId });
+          }),
+      };
+
+      const exit = yield* Effect.exit(
+        runSkillSyncBridgeReconciliation({
+          environments: [
+            {
+              environmentId: envCoreA,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: {
+                environmentId: envCoreA,
+                definitions: [def],
+                installations: [
+                  makeInstallation({
+                    skillId: def.id,
+                    environmentId: envCoreA,
+                    status: "installed",
+                    installedDigest: "d-defect",
+                  }),
+                ],
+                releases: [],
+              },
+            },
+            {
+              environmentId: envEdgeB,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: {
+                environmentId: envEdgeB,
+                definitions: [def],
+                installations: [
+                  makeInstallation({
+                    skillId: def.id,
+                    environmentId: envEdgeB,
+                    status: "waiting-transfer",
+                    installedDigest: null,
+                    localVersions: [],
+                  }),
+                ],
+                releases: [],
+              },
+            },
+          ],
+          transport,
+          onStatusChange: (status) => {
+            statuses.push(status);
+          },
+          now: () => FIXED_TIME,
+        }),
+      );
+
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) {
+        assert.isTrue(Cause.hasDies(exit.cause));
+      }
+      assert.equal(aborted.length, 1);
+      assert.equal(aborted[0]?.envId, envEdgeB);
+      assert.equal(aborted[0]?.transferId, seenTransferId);
+      const lastStatus = statuses[statuses.length - 1];
+      assert.equal(lastStatus?.running, false);
+      assert.equal(lastStatus?.activeTransfer, null);
+    }),
+  );
+
+  it.effect(
+    "m1: validates chunk0 totalBytes, aborts premature completion, filters candidate propagation, and relays missing-row and pending-tags blobs",
+    () =>
+      Effect.gen(function* () {
+        const missingRowDef = makeDefinition({
+          id: "sk-missing-row",
+          digest: "d-miss",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envCoreA,
+        });
+        const pendingTagsDef = makeDefinition({
+          id: "sk-pending-tags",
+          digest: "d-ptags",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envCoreA,
+        });
+        const badBytesDef = makeDefinition({
+          id: "sk-bad-bytes",
+          digest: "d-bad-bytes",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envCoreA,
+        });
+        const earlyCompleteDef = makeDefinition({
+          id: "sk-early-done",
+          digest: "d-early",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envCoreA,
+        });
+        const candidateRestrictedOnA = makeDefinition({
+          id: "sk-candidate-restricted",
+          digest: "d-cand-rest",
+          propagation: { mode: "selected-environments", environmentIds: [envCoreA] },
+          clockMs: 1_766_600_010_000,
+          updatedBy: envCoreA,
+        });
+        const candidateAllowedOnB = makeDefinition({
+          id: "sk-candidate-restricted",
+          digest: "d-cand-rest",
+          propagation: { mode: "selected-environments", environmentIds: [envEdgeB] },
+          clockMs: 1_766_600_010_000,
+          updatedBy: envEdgeB,
+        });
+
+        const readChunks: Array<string> = [];
+        const aborted: Array<string> = [];
+        const completedSkillIds: Array<SkillId> = [];
+
+        const transport: SkillSyncBridgeTransport<SkillManagerError> = {
+          tagSyncApply: (_envId, input) =>
+            Effect.succeed({ changed: input.payload, snapshot: input.payload }),
+          syncSummary: (envId) =>
+            Effect.succeed({
+              environmentId: envId,
+              items: [
+                missingRowDef,
+                pendingTagsDef,
+                badBytesDef,
+                earlyCompleteDef,
+                envId === envCoreA ? candidateRestrictedOnA : candidateAllowedOnB,
+              ].map((d) => ({
+                skillId: d.id,
+                maxClock: maxSkillDefinitionClock(d),
+                desiredDigest: d.desiredRelease.value.digest,
+                deletedAt: null,
+              })),
+              skillSyncBridgeOptIn: true,
+            }),
+          syncApply: (_envId, input) =>
+            Effect.succeed({
+              changed: { definitions: input.definitions },
+              snapshot: { definitions: input.definitions },
+              conflicts: [],
+              revokedSkillIds: [],
+              clockSkewWarnings: 0,
+            }),
+          blobReadChunk: (_envId, input) =>
+            Effect.sync(() => {
+              readChunks.push(`${input.skillId}:${input.chunkIndex}`);
+              if (input.skillId === badBytesDef.id) {
+                return {
+                  skillId: input.skillId,
+                  digest: input.digest,
+                  chunkIndex: 0,
+                  totalChunks: 1,
+                  totalBytes: SKILL_BLOB_MAX_BYTES + 1,
+                  dataBase64: "QQ==",
+                };
+              }
+              if (input.skillId === earlyCompleteDef.id) {
+                return {
+                  skillId: input.skillId,
+                  digest: input.digest,
+                  chunkIndex: input.chunkIndex,
+                  totalChunks: 3,
+                  totalBytes: SKILL_BLOB_CHUNK_BYTES * 2 + 8,
+                  dataBase64: "QQ==",
+                };
+              }
+              return {
+                skillId: input.skillId,
+                digest: input.digest,
+                chunkIndex: 0,
+                totalChunks: 1,
+                totalBytes: 16,
+                dataBase64: "QQ==",
+              };
+            }),
+          blobWriteChunk: (_envId, input) =>
+            Effect.sync(() => {
+              if (input.chunk.skillId === earlyCompleteDef.id) {
+                // Premature completion on chunk 0 of 3.
+                return { completed: true, receivedChunks: 1, totalChunks: 3 };
+              }
+              completedSkillIds.push(input.chunk.skillId);
+              return {
+                completed: true,
+                receivedChunks: 1,
+                totalChunks: 1,
+                installedDigest: input.chunk.digest,
+              };
+            }),
+          blobAbortTransfer: (_envId, input) =>
+            Effect.sync(() => {
+              aborted.push(input.transferId);
+            }),
+        };
+
+        const result = yield* runSkillSyncBridgeReconciliation({
+          environments: [
+            {
+              environmentId: envCoreA,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: {
+                environmentId: envCoreA,
+                definitions: [
+                  missingRowDef,
+                  pendingTagsDef,
+                  badBytesDef,
+                  earlyCompleteDef,
+                  candidateRestrictedOnA,
+                ],
+                installations: [
+                  missingRowDef,
+                  pendingTagsDef,
+                  badBytesDef,
+                  earlyCompleteDef,
+                  candidateRestrictedOnA,
+                ].map((d) =>
+                  makeInstallation({
+                    skillId: d.id,
+                    environmentId: envCoreA,
+                    status: "installed",
+                    installedDigest: d.desiredRelease.value.digest,
+                  }),
+                ),
+                releases: [],
+              },
+            },
+            {
+              environmentId: envEdgeB,
+              capabilities: { repositoryTags: true, skillSync: true },
+              hasTagWritePermission: true,
+              hasSkillManagePermission: true,
+              tagSnapshot: { tags: [], repositoryTags: [] },
+              skillState: {
+                environmentId: envEdgeB,
+                // Identical definitions on B: Stage 2 must NOT short-circuit because missingRowDef has no installation row and pendingTagsDef is missing its digest!
+                definitions: [
+                  missingRowDef,
+                  pendingTagsDef,
+                  badBytesDef,
+                  earlyCompleteDef,
+                  candidateAllowedOnB,
+                ],
+                installations: [
+                  makeInstallation({
+                    skillId: pendingTagsDef.id,
+                    environmentId: envEdgeB,
+                    status: "pending-tags",
+                    installedDigest: null,
+                    localVersions: [],
+                  }),
+                  makeInstallation({
+                    skillId: badBytesDef.id,
+                    environmentId: envEdgeB,
+                    status: "waiting-transfer",
+                    installedDigest: null,
+                    localVersions: [],
+                  }),
+                  makeInstallation({
+                    skillId: earlyCompleteDef.id,
+                    environmentId: envEdgeB,
+                    status: "waiting-transfer",
+                    installedDigest: null,
+                    localVersions: [],
+                  }),
+                  makeInstallation({
+                    skillId: candidateAllowedOnB.id,
+                    environmentId: envEdgeB,
+                    status: "waiting-transfer",
+                    installedDigest: null,
+                    localVersions: [],
+                  }),
+                ],
+                releases: [],
+              },
+            },
+          ],
+          transport,
+          onError: () => Effect.void,
+          now: () => FIXED_TIME,
+        });
+
+        assert.equal(result.shortCircuited, false);
+        assert.deepEqual(completedSkillIds.sort(), [missingRowDef.id, pendingTagsDef.id].sort());
+        // Candidate A's own propagation excludes B -> A must not serve chunks for candidateAllowedOnB.
+        assert.isFalse(readChunks.some((entry) => entry.startsWith(`${candidateAllowedOnB.id}:`)));
+        // Premature completion stopped immediately after chunk 0 (never read chunk 1 or 2) and aborted transfer.
+        assert.deepEqual(
+          readChunks.filter((entry) => entry.startsWith(`${earlyCompleteDef.id}:`)),
+          [`${earlyCompleteDef.id}:0`],
+        );
+        assert.equal(aborted.length, 1);
+        assert.isTrue(
+          result.failures.some((f) => f.stage === "blob-transfer" && f.skillId === badBytesDef.id),
+        );
+        assert.isTrue(
+          result.failures.some(
+            (f) => f.stage === "blob-transfer" && f.skillId === earlyCompleteDef.id,
+          ),
+        );
+      }),
+  );
 });
 
 describe("deriveMergedSkillsRegistry", () => {
@@ -1230,7 +2476,7 @@ describe("deriveMergedSkillsRegistry", () => {
 
     const stateB: SkillSyncedState = {
       environmentId: envEdgeB,
-      definitions: [sharedNewer, localOnB, spoofedLocal],
+      definitions: [sharedNewer, localOnB, spoofedLocal, waitingSkill, failedSkill],
       installations: [
         makeInstallation({
           skillId: "shared-skill",
@@ -1308,6 +2554,161 @@ describe("deriveMergedSkillsRegistry", () => {
     expect(merged.pendingTagsCount).toBe(1);
     expect(merged.waitingTransferCount).toBe(1);
     expect(merged.failedCount).toBe(1);
+  });
+
+  it("M3: strictly isolates local-only installations and releases from shared tables during tightening transitions and rejects spoofed foreign local-only", () => {
+    const transitionLocalOnA = makeDefinition({
+      id: "transition-skill",
+      name: "Transition Local A",
+      digest: "d-trans-local",
+      propagation: { mode: "local-only", originEnvironmentId: envCoreA },
+      clockMs: 1_766_600_020_000,
+      updatedBy: envCoreA,
+    });
+    const transitionSharedOnB = makeDefinition({
+      id: "transition-skill",
+      name: "Transition Shared B",
+      digest: "d-trans-shared",
+      propagation: { mode: "trusted-all" },
+      clockMs: 1_766_600_010_000,
+      updatedBy: envCoreA,
+    });
+    const legitSharedOnA = makeDefinition({
+      id: "shared-victim",
+      name: "Legit Shared",
+      digest: "d-legit",
+      propagation: { mode: "trusted-all" },
+      clockMs: 1_766_600_010_000,
+      updatedBy: envCoreA,
+    });
+    const spoofedForeignOnB = makeDefinition({
+      id: "shared-victim",
+      name: "Spoofed Foreign",
+      digest: "d-spoof-victim",
+      propagation: { mode: "local-only", originEnvironmentId: envCoreA },
+      clockMs: 1_766_600_090_000,
+      updatedBy: envEdgeB,
+    });
+    const spoofedOnlyOnB = makeDefinition({
+      id: "spoofed-only",
+      name: "Spoofed Only",
+      digest: "d-spoof-only",
+      propagation: { mode: "local-only", originEnvironmentId: envCoreA },
+      clockMs: 1_766_600_090_000,
+      updatedBy: envEdgeB,
+    });
+
+    const merged = deriveMergedSkillsRegistry([
+      {
+        environmentId: envCoreA,
+        definitions: [transitionLocalOnA, legitSharedOnA],
+        installations: [
+          makeInstallation({
+            skillId: "transition-skill",
+            environmentId: envCoreA,
+            status: "local-modified",
+            installedDigest: "d-trans-local",
+          }),
+          makeInstallation({
+            skillId: "shared-victim",
+            environmentId: envCoreA,
+            status: "installed",
+            installedDigest: "d-legit",
+          }),
+        ],
+        releases: [
+          makeRelease({
+            skillId: "transition-skill",
+            digest: "d-trans-local",
+            name: "Transition Local A",
+          }),
+          makeRelease({
+            skillId: "shared-victim",
+            digest: "d-legit",
+            name: "Legit Shared",
+          }),
+        ],
+      },
+      {
+        environmentId: envEdgeB,
+        definitions: [transitionSharedOnB, spoofedForeignOnB, spoofedOnlyOnB],
+        installations: [
+          makeInstallation({
+            skillId: "transition-skill",
+            environmentId: envEdgeB,
+            status: "installed",
+            installedDigest: "d-trans-shared",
+          }),
+          makeInstallation({
+            skillId: "shared-victim",
+            environmentId: envEdgeB,
+            status: "failed",
+            installedDigest: "d-spoof-victim",
+          }),
+          makeInstallation({
+            skillId: "spoofed-only",
+            environmentId: envEdgeB,
+            status: "failed",
+            installedDigest: "d-spoof-only",
+          }),
+        ],
+        releases: [
+          makeRelease({
+            skillId: "transition-skill",
+            digest: "d-trans-shared",
+            name: "Transition Shared B",
+          }),
+          makeRelease({
+            skillId: "shared-victim",
+            digest: "d-spoof-victim",
+            name: "Spoofed Foreign",
+          }),
+          makeRelease({
+            skillId: "spoofed-only",
+            digest: "d-spoof-only",
+            name: "Spoofed Only",
+          }),
+        ],
+      },
+    ]);
+
+    // Shared installation matrix for `transition-skill` has ONLY envEdgeB (never envCoreA's local-only installation).
+    expect(
+      Array.from(merged.installationsBySkillId.get(SkillId.make("transition-skill"))?.keys() ?? []),
+    ).toEqual([envEdgeB]);
+    expect(
+      merged.releasesByKey.has(
+        skillReleaseKey(SkillId.make("transition-skill"), SkillDigest.make("d-trans-local")),
+      ),
+    ).toBe(false);
+    expect(merged.latestReleaseBySkillId.get(SkillId.make("transition-skill"))?.digest).toBe(
+      "d-trans-shared",
+    );
+
+    // Local-only entry on envCoreA strictly reads its private installation & release.
+    const localEntry = merged.localOnlyByKey.get(
+      localOnlySkillKey(envCoreA, SkillId.make("transition-skill")),
+    );
+    expect(localEntry?.installation?.status).toBe("local-modified");
+    expect(localEntry?.latestRelease?.digest).toBe("d-trans-local");
+
+    // Spoofed foreign local-only definitions, installations, and releases never pollute shared maps or anomaly counts.
+    expect(
+      Array.from(merged.installationsBySkillId.get(SkillId.make("shared-victim"))?.keys() ?? []),
+    ).toEqual([envCoreA]);
+    expect(merged.installationsBySkillId.has(SkillId.make("spoofed-only"))).toBe(false);
+    expect(
+      merged.releasesByKey.has(
+        skillReleaseKey(SkillId.make("shared-victim"), SkillDigest.make("d-spoof-victim")),
+      ),
+    ).toBe(false);
+    expect(
+      merged.releasesByKey.has(
+        skillReleaseKey(SkillId.make("spoofed-only"), SkillDigest.make("d-spoof-only")),
+      ),
+    ).toBe(false);
+    expect(merged.localModifiedCount).toBe(1);
+    expect(merged.failedCount).toBe(0);
   });
 });
 
@@ -1398,6 +2799,7 @@ describe("createSkillSyncBridgeCoordinator & createSkillAtoms", () => {
           environmentId: EnvironmentId,
           permissions: ReadonlyArray<string>,
           syncedState: SkillSyncedState | null,
+          capabilities: { readonly skillSync?: boolean; readonly repositoryTags?: boolean } = {},
         ) =>
           Effect.gen(function* () {
             const session = yield* SubscriptionRef.make(
@@ -1407,6 +2809,12 @@ describe("createSkillSyncBridgeCoordinator & createSkillAtoms", () => {
                   authenticated: true,
                   permissions,
                 },
+                initialConfig: Effect.succeed({
+                  environment: {
+                    environmentId,
+                    capabilities,
+                  },
+                }),
                 client: {
                   [WS_METHODS.skillsSyncSubscribe]: () =>
                     syncedState === null ? Stream.empty : Stream.succeed(syncedState),
@@ -1456,10 +2864,23 @@ describe("createSkillSyncBridgeCoordinator & createSkillAtoms", () => {
               envCoreA,
               [AuthProvidersManageScope, AuthOrchestrationOperateScope],
               stateA,
+              { skillSync: true, repositoryTags: true },
             ),
           ],
-          [envReadOnly, yield* makeSupervisor(envReadOnly, [AuthSettingsWriteScope], null)],
-          [envLegacy, yield* makeSupervisor(envLegacy, [AuthProvidersManageScope], null)],
+          [
+            envReadOnly,
+            yield* makeSupervisor(envReadOnly, [AuthSettingsWriteScope], null, {
+              skillSync: true,
+              repositoryTags: true,
+            }),
+          ],
+          [
+            envLegacy,
+            yield* makeSupervisor(envLegacy, [AuthProvidersManageScope], null, {
+              skillSync: false,
+              repositoryTags: false,
+            }),
+          ],
         ]);
         const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
           environmentId,
@@ -1548,6 +2969,552 @@ describe("createSkillSyncBridgeCoordinator & createSkillAtoms", () => {
             assert.isTrue(registry.activeDefinitionsById.has(dcimDef.id));
           }),
         );
+      }),
+  );
+
+  it.effect(
+    "B2 & M2: createSkillAtoms awaits unmounted subscriptions, marks timed-out streams pending, intersects permissions on explicit input, and fails closed on missing capabilities",
+    () =>
+      Effect.gen(function* () {
+        const sharedDef = makeDefinition({
+          id: "sk-unmounted-sync",
+          digest: "d-unmounted",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envCoreA,
+        });
+        const guestDef = makeDefinition({
+          id: "sk-guest-blocked",
+          digest: "d-guest-blocked",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envReadOnly,
+        });
+
+        const stateA: SkillSyncedState = {
+          environmentId: envCoreA,
+          definitions: [sharedDef],
+          installations: [
+            makeInstallation({
+              skillId: sharedDef.id,
+              environmentId: envCoreA,
+              status: "installed",
+              installedDigest: "d-unmounted",
+            }),
+          ],
+          releases: [],
+        };
+        const stateB: SkillSyncedState = {
+          environmentId: envEdgeB,
+          definitions: [],
+          installations: [],
+          releases: [],
+        };
+
+        const appliedByEnv = new Map<EnvironmentId, Array<SkillId>>();
+        const tagAppliedByEnv: Array<EnvironmentId> = [];
+        const makeSupervisor = (
+          environmentId: EnvironmentId,
+          permissions: ReadonlyArray<string>,
+          subscribeStream: () => Stream.Stream<SkillSyncedState>,
+          options?: {
+            readonly summaryItems?: ReadonlyArray<{
+              readonly skillId: SkillId;
+              readonly maxClock: SkillClock;
+              readonly desiredDigest: SkillDigest;
+              readonly deletedAt: IsoDateTime | null;
+            }>;
+            readonly initialConfigCapabilities?: {
+              readonly skillSync?: boolean;
+              readonly repositoryTags?: boolean;
+            };
+          },
+        ) =>
+          Effect.gen(function* () {
+            const session = yield* SubscriptionRef.make(
+              Option.some({
+                transport: "noise",
+                authSessionState: {
+                  authenticated: true,
+                  permissions,
+                },
+                initialConfig:
+                  options?.initialConfigCapabilities !== undefined
+                    ? Effect.succeed({
+                        environment: {
+                          environmentId,
+                          capabilities: options.initialConfigCapabilities,
+                        },
+                      })
+                    : Effect.fail(
+                        new SkillManagerError({
+                          operation: "initialConfig",
+                          reason: "io",
+                          diagnostics: "no initial config",
+                        }),
+                      ),
+                client: {
+                  [WS_METHODS.tagsSyncApply]: (input: { readonly payload: TagRegistrySnapshot }) =>
+                    Effect.sync(() => {
+                      tagAppliedByEnv.push(environmentId);
+                      return { changed: input.payload, snapshot: input.payload };
+                    }),
+                  [WS_METHODS.skillsSyncSubscribe]: () => subscribeStream(),
+                  [WS_METHODS.skillsSyncSummary]: () =>
+                    Effect.succeed({
+                      environmentId,
+                      items: options?.summaryItems ?? [],
+                      skillSyncBridgeOptIn: true,
+                    }),
+                  [WS_METHODS.skillsSyncApply]: (input: {
+                    readonly definitions: ReadonlyArray<SkillDefinition>;
+                  }) =>
+                    Effect.sync(() => {
+                      const list = appliedByEnv.get(environmentId) ?? [];
+                      list.push(...input.definitions.map((d) => d.id));
+                      appliedByEnv.set(environmentId, list);
+                      return {
+                        changed: { definitions: input.definitions },
+                        snapshot: { definitions: input.definitions },
+                        conflicts: [],
+                        revokedSkillIds: [],
+                        clockSkewWarnings: 0,
+                      };
+                    }),
+                  [WS_METHODS.skillsBlobReadChunk]: (input: {
+                    readonly skillId: SkillId;
+                    readonly digest: SkillDigest;
+                  }) =>
+                    Effect.succeed({
+                      skillId: input.skillId,
+                      digest: input.digest,
+                      chunkIndex: 0,
+                      totalChunks: 1,
+                      totalBytes: 8,
+                      dataBase64: "QQ==",
+                    }),
+                  [WS_METHODS.skillsBlobWriteChunk]: (input: { readonly chunk: SkillBlobChunk }) =>
+                    Effect.succeed({
+                      completed: true,
+                      receivedChunks: 1,
+                      totalChunks: 1,
+                      installedDigest: input.chunk.digest,
+                    }),
+                  [WS_METHODS.skillsBlobAbortTransfer]: () => Effect.void,
+                },
+              } as unknown as RpcSession.RpcSession),
+            );
+            return EnvironmentSupervisor.EnvironmentSupervisor.of({
+              target: new PrimaryConnectionTarget({
+                environmentId,
+                label: environmentId,
+                httpBaseUrl: "https://skills.example.test",
+                wsBaseUrl: "wss://skills.example.test",
+              }),
+              state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+                ...AVAILABLE_CONNECTION_STATE,
+                desired: true,
+                network: "online",
+                phase: "connected",
+                attempt: 1,
+                generation: 1,
+              }),
+              session,
+              prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+                Option.some({ transport: "noise" } as unknown as PreparedConnection),
+              ),
+              connect: Effect.void,
+              disconnect: Effect.void,
+              retryNow: Effect.void,
+            } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+          });
+
+        const subscribedA = yield* Deferred.make<void>();
+        const releaseA = yield* Deferred.make<SkillSyncedState>();
+        const subscribedB = yield* Deferred.make<void>();
+        const releaseB = yield* Deferred.make<SkillSyncedState>();
+        const subscribedC = yield* Deferred.make<void>();
+
+        const supervisors = new Map([
+          [
+            envCoreA,
+            yield* makeSupervisor(
+              envCoreA,
+              [AuthProvidersManageScope, AuthOrchestrationOperateScope],
+              () =>
+                Stream.fromEffect(
+                  Deferred.succeed(subscribedA, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseA)),
+                  ),
+                ),
+              {
+                summaryItems: [
+                  {
+                    skillId: sharedDef.id,
+                    maxClock: maxSkillDefinitionClock(sharedDef),
+                    desiredDigest: SkillDigest.make("d-unmounted"),
+                    deletedAt: null,
+                  },
+                ],
+                // Deliberately omit initialConfigCapabilities on A to verify fail-closed repositoryTags: false.
+              },
+            ),
+          ],
+          [
+            envEdgeB,
+            yield* makeSupervisor(
+              envEdgeB,
+              [AuthProvidersManageScope, AuthOrchestrationOperateScope],
+              () =>
+                Stream.fromEffect(
+                  Deferred.succeed(subscribedB, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseB)),
+                  ),
+                ),
+              {
+                initialConfigCapabilities: { skillSync: true, repositoryTags: false },
+              },
+            ),
+          ],
+          [
+            envEdgeC,
+            yield* makeSupervisor(
+              envEdgeC,
+              [AuthProvidersManageScope, AuthOrchestrationOperateScope],
+              // Never emits a frame -> must time out and enter pendingEnvironmentIds.
+              () =>
+                Stream.fromEffect(
+                  Deferred.succeed(subscribedC, undefined).pipe(Effect.andThen(Effect.never)),
+                ),
+              {
+                summaryItems: [
+                  {
+                    skillId: SkillId.make("sk-stalled-on-c"),
+                    maxClock: makeClock(1_766_600_050_000, envEdgeC),
+                    desiredDigest: SkillDigest.make("d-stalled"),
+                    deletedAt: null,
+                  },
+                ],
+                initialConfigCapabilities: { skillSync: true, repositoryTags: false },
+              },
+            ),
+          ],
+          [
+            envReadOnly,
+            yield* makeSupervisor(
+              envReadOnly,
+              // No manage or operate scopes at all.
+              [],
+              () => Stream.empty,
+              { initialConfigCapabilities: { skillSync: true, repositoryTags: true } },
+            ),
+          ],
+        ]);
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+          environmentId,
+          effect,
+        ) =>
+          Effect.provideService(
+            effect,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisors.get(environmentId)!,
+          );
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          environmentId,
+          stream,
+        ) =>
+          Stream.provideService(
+            stream,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisors.get(environmentId)!,
+          );
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          followStream,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        const atomRegistry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => atomRegistry.dispose()));
+
+        const runtime = Atom.runtime(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+        );
+        const sampleTag = makeTag({ id: "tag-cap-check", name: "CapCheck" });
+        const skillAtoms = createSkillAtoms(runtime, {
+          skillSyncEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
+            envCoreA,
+            envEdgeB,
+            envEdgeC,
+          ]),
+          connectedEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
+            envCoreA,
+            envEdgeB,
+            envEdgeC,
+          ]),
+          getTagSnapshot: (_reg, envId) =>
+            envId === envCoreA
+              ? { tags: [sampleTag], repositoryTags: [] }
+              : { tags: [], repositoryTags: [] },
+          subscriptionFirstFrameTimeoutMs: 40,
+        });
+
+        // 1. Without mounting mergedSkillsRegistryAtom, reconcileNow awaits first frames for A & B,
+        //    reconciles sharedDef to B, marks stalled C pending, and fails closed on repositoryTags!
+        const reconcileFiber = yield* Effect.forkChild(
+          skillAtoms.reconcileNow.run(atomRegistry, undefined),
+        );
+        yield* Deferred.await(subscribedA);
+        yield* Deferred.await(subscribedB);
+        yield* Deferred.await(subscribedC);
+        yield* Deferred.succeed(releaseA, stateA);
+        yield* Deferred.succeed(releaseB, stateB);
+        yield* TestClock.adjust(Duration.millis(50));
+        const defaultPass = yield* Fiber.join(reconcileFiber);
+        assert.deepEqual(appliedByEnv.get(envEdgeB), [sharedDef.id]);
+        assert.deepEqual(defaultPass.pendingEnvironmentIds, [envEdgeC]);
+        // Neither A (missing initialConfig) nor B (repositoryTags: false) ran tags.syncApply.
+        assert.deepEqual(tagAppliedByEnv, []);
+        assert.equal(defaultPass.environmentReports.get(envCoreA)?.eligibleForTagSync, false);
+        assert.equal(defaultPass.environmentReports.get(envEdgeB)?.eligibleForTagSync, false);
+
+        // 2. Explicit input.environments claiming permissions for read-only env MUST still be intersected with authorize().
+        appliedByEnv.clear();
+        const explicitPass = yield* Effect.promise(() =>
+          runAtomCommand(
+            atomRegistry,
+            skillAtoms.reconcileNow,
+            {
+              environments: [
+                {
+                  environmentId: envCoreA,
+                  capabilities: { repositoryTags: true, skillSync: true },
+                  hasTagWritePermission: true,
+                  hasSkillManagePermission: true,
+                  tagSnapshot: { tags: [], repositoryTags: [] },
+                  skillState: stateA,
+                },
+                {
+                  environmentId: envEdgeB,
+                  capabilities: { repositoryTags: true, skillSync: true },
+                  hasTagWritePermission: true,
+                  hasSkillManagePermission: true,
+                  tagSnapshot: { tags: [], repositoryTags: [] },
+                  skillState: stateB,
+                },
+                {
+                  environmentId: envReadOnly,
+                  capabilities: { repositoryTags: true, skillSync: true },
+                  // Caller falsely claims permissions for a read-only session.
+                  hasTagWritePermission: true,
+                  hasSkillManagePermission: true,
+                  tagSnapshot: {
+                    tags: [makeTag({ id: "t-guest-leak", name: "Guest" })],
+                    repositoryTags: [],
+                  },
+                  skillState: {
+                    environmentId: envReadOnly,
+                    definitions: [guestDef],
+                    installations: [
+                      makeInstallation({
+                        skillId: guestDef.id,
+                        environmentId: envReadOnly,
+                        status: "installed",
+                        installedDigest: "d-guest-blocked",
+                      }),
+                    ],
+                    releases: [],
+                  },
+                },
+              ],
+            },
+            { reportFailure: false },
+          ),
+        );
+        assert.equal(explicitPass._tag, "Success");
+        if (explicitPass._tag === "Success") {
+          assert.equal(
+            explicitPass.value.environmentReports.get(envReadOnly)?.eligibleForSkillSync,
+            false,
+          );
+          assert.equal(
+            explicitPass.value.environmentReports.get(envReadOnly)?.eligibleForTagSync,
+            false,
+          );
+          assert.deepEqual(appliedByEnv.get(envReadOnly), undefined);
+          // Guest skill never leaked into B.
+          assert.deepEqual(appliedByEnv.get(envEdgeB), [sharedDef.id]);
+        }
+
+        // 3. m1: A subsequent no-arg reconcileNow(undefined) while a run is in-flight does not clobber a queued explicit environments input.
+        const gateStart = yield* Deferred.make<void>();
+        const gateRelease = yield* Deferred.make<void>();
+        const queuedDef = makeDefinition({
+          id: "sk-queued-explicit",
+          digest: "d-queued",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envCoreA,
+        });
+        const gatedSupervisors = new Map([
+          [
+            envCoreA,
+            yield* makeSupervisor(
+              envCoreA,
+              [AuthProvidersManageScope, AuthOrchestrationOperateScope],
+              () =>
+                Stream.fromEffect(
+                  Deferred.succeed(gateStart, undefined).pipe(
+                    Effect.andThen(Deferred.await(gateRelease)),
+                    Effect.as(stateA),
+                  ),
+                ),
+              {
+                summaryItems: [
+                  {
+                    skillId: queuedDef.id,
+                    maxClock: maxSkillDefinitionClock(queuedDef),
+                    desiredDigest: SkillDigest.make("d-queued"),
+                    deletedAt: null,
+                  },
+                ],
+                initialConfigCapabilities: { skillSync: true, repositoryTags: true },
+              },
+            ),
+          ],
+          [
+            envEdgeB,
+            yield* makeSupervisor(
+              envEdgeB,
+              [AuthProvidersManageScope, AuthOrchestrationOperateScope],
+              () => Stream.succeed(stateB),
+              {
+                initialConfigCapabilities: { skillSync: true, repositoryTags: true },
+              },
+            ),
+          ],
+        ]);
+        const gatedRun: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+          environmentId,
+          effect,
+        ) =>
+          Effect.provideService(
+            effect,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            gatedSupervisors.get(environmentId)!,
+          );
+        const gatedFollowStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] =
+          (environmentId, stream) =>
+            Stream.provideService(
+              stream,
+              EnvironmentSupervisor.EnvironmentSupervisor,
+              gatedSupervisors.get(environmentId)!,
+            );
+        const gatedRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run: gatedRun,
+          followStream: gatedFollowStream,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        const gatedRuntime = Atom.runtime(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, gatedRegistry),
+        );
+        const gatedAtomRegistry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => gatedAtomRegistry.dispose()));
+        const gatedSkillAtoms = createSkillAtoms(gatedRuntime, {
+          skillSyncEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
+            envCoreA,
+            envEdgeB,
+          ]),
+          connectedEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
+            envCoreA,
+            envEdgeB,
+          ]),
+          getTagSnapshot: (_reg, envId) =>
+            envId === envCoreA
+              ? { tags: [sampleTag], repositoryTags: [] }
+              : { tags: [], repositoryTags: [] },
+        });
+
+        appliedByEnv.clear();
+        tagAppliedByEnv.length = 0;
+        const firstRunFiber = yield* Effect.forkChild(
+          gatedSkillAtoms.reconcileNow.run(gatedAtomRegistry, undefined),
+        );
+        yield* Deferred.await(gateStart);
+
+        // Queue an explicit environments input while run 1 is in-flight, then fire a no-arg trigger behind it.
+        const secondRunFiber = yield* Effect.forkChild(
+          gatedSkillAtoms.reconcileNow.run(gatedAtomRegistry, {
+            environments: [
+              {
+                environmentId: envCoreA,
+                capabilities: { repositoryTags: true, skillSync: true },
+                hasTagWritePermission: true,
+                hasSkillManagePermission: true,
+                tagSnapshot: { tags: [], repositoryTags: [] },
+                skillState: {
+                  environmentId: envCoreA,
+                  definitions: [queuedDef],
+                  installations: [
+                    makeInstallation({
+                      skillId: queuedDef.id,
+                      environmentId: envCoreA,
+                      status: "installed",
+                      installedDigest: "d-queued",
+                    }),
+                  ],
+                  releases: [],
+                },
+              },
+              {
+                environmentId: envEdgeB,
+                capabilities: { repositoryTags: true, skillSync: true },
+                hasTagWritePermission: true,
+                hasSkillManagePermission: true,
+                tagSnapshot: { tags: [], repositoryTags: [] },
+                skillState: stateB,
+              },
+            ],
+          }),
+          { startImmediately: true },
+        );
+        const thirdRunFiber = yield* Effect.forkChild(
+          gatedSkillAtoms.reconcileNow.run(gatedAtomRegistry, undefined),
+          { startImmediately: true },
+        );
+
+        yield* Deferred.succeed(gateRelease, undefined);
+        const [firstOut, secondOut, thirdOut] = yield* Effect.all([
+          Fiber.join(firstRunFiber),
+          Fiber.join(secondRunFiber),
+          Fiber.join(thirdRunFiber),
+        ]);
+        // M2: initialConfigValueAtom advertised repositoryTags: true on both A & B so run 1 reconciled tags to B.
+        assert.deepEqual(firstOut.tagResult.appliedEnvironmentIds, [envEdgeB]);
+        assert.deepEqual(tagAppliedByEnv, [envEdgeB]);
+        // m1: Run 2 preserved the explicit queuedDef input instead of being clobbered by run 3's undefined input.
+        assert.equal(secondOut, thirdOut);
+        assert.isTrue((appliedByEnv.get(envEdgeB) ?? []).includes(queuedDef.id));
+      }),
+  );
+
+  it.effect(
+    "M4: coordinator detached worker remains interruptible and completes pending callers cleanly when interrupted",
+    () =>
+      Effect.gen(function* () {
+        const workerStarted = yield* Deferred.make<Fiber.Fiber<unknown, unknown>>();
+        const coordinator = createSkillSyncBridgeCoordinator(() =>
+          Effect.gen(function* () {
+            const currentFiber = Fiber.getCurrent()!;
+            yield* Deferred.succeed(workerStarted, currentFiber);
+            return yield* Effect.never;
+          }),
+        );
+
+        const triggerFiber = yield* Effect.forkChild(coordinator.trigger());
+        const workerFiber = yield* Deferred.await(workerStarted);
+        assert.equal(coordinator.isRunning(), true);
+
+        // Interrupting the detached worker must succeed promptly (would deadlock if worker inherited uninterruptible).
+        yield* Fiber.interrupt(workerFiber);
+        const triggerExit = yield* Fiber.await(triggerFiber);
+        assert.isTrue(Exit.isFailure(triggerExit));
+        assert.equal(coordinator.isRunning(), false);
       }),
   );
 });
