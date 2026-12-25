@@ -13471,8 +13471,6 @@
   "923433741e1c10a2": "Connected",
   "4c036a30f07c7caf": ["Last connected at ", ["time"]],
   "3590f38baae16865": "Not connected yet.",
-  "a23b92692940232f": "It disconnects now and needs a new pairing link to connect again.",
-  "ba804d5da65a41af": "It disconnects now. If it is another device, it has to be approved here before it can connect again.",
   "482ac93c8b53e590": "The session you're using now stays.",
   "5fd60ee78c90ba20": "Its other sessions here end too.",
   "b8e807658f728d5b": "Its other sessions here can end too.",

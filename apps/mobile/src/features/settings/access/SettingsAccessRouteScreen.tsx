@@ -214,7 +214,12 @@ function EnvironmentAccess({
   const confirmRevokeClient = (session: AccessClientSession) =>
     void Dialog.confirm({
       title: gt`Revoke ${{ name: clientSessionName(session) }}?`,
-      message: revokeClientConsequence(session, access.approvalRequired, messages),
+      message: revokeClientConsequence(
+        session,
+        access.deviceKey,
+        access.approvalRequired,
+        messages,
+      ),
       confirmText: gt`Revoke`,
       destructive: true,
       onConfirm: () =>

@@ -1686,6 +1686,15 @@ const make = Effect.gen(function* () {
   // Remembers folders that had to stay, so the hourly sweep does not walk them again until the
   // thread is used. A manual run always looks.
   const keptRebuildable = new Map<string, string>();
+  const KEPT_REBUILDABLE_MAX_ENTRIES = 1_024;
+  const rememberKeptRebuildable = (key: string, fingerprint: string) => {
+    if (keptRebuildable.has(key)) keptRebuildable.delete(key);
+    else if (keptRebuildable.size >= KEPT_REBUILDABLE_MAX_ENTRIES) {
+      const oldest = keptRebuildable.keys().next().value;
+      if (oldest !== undefined) keptRebuildable.delete(oldest);
+    }
+    keptRebuildable.set(key, fingerprint);
+  };
   /** The rebuildable folders worth deleting, and the space they free as far as it was measured. */
   const measureRebuildable = Effect.fn("StorageCleanup.measureRebuildable")(function* (
     root: string,
@@ -1709,7 +1718,7 @@ const make = Effect.gen(function* () {
         bytes >= REBUILDABLE_MIN_BYTES ||
         (yield* Effect.filter(group, holdsCutDelete)).length > 0;
       if (!worthIt || reason !== null) {
-        keptRebuildable.set(group[0]!, fingerprint);
+        rememberKeptRebuildable(group[0]!, fingerprint);
         continue;
       }
       chosen.folders.push(...group);

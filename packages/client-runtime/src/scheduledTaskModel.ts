@@ -13,6 +13,7 @@ import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
 } from "@t3tools/shared/projectSettings";
+import { resolveVirtualModel } from "@t3tools/shared/virtualModels";
 
 export type ScheduledTaskModelSource = {
   readonly settings: ServerSettings;
@@ -50,10 +51,13 @@ export function scheduledTaskDefaultModel(
   const hiddenModels = (provider: ServerProvider) =>
     new Set(settings.providerModelPreferences?.[provider.instanceId]?.hiddenModels ?? []);
 
-  const configured = resolveProjectSettings(settings, projectId, project).settings
-    .defaultModelSelection;
+  const scoped = resolveProjectSettings(settings, projectId, project).settings;
   let hiddenDefaultInstanceId: ModelSelection["instanceId"] | null = null;
-  for (const selection of [configured, settings.defaultModelSelection]) {
+  for (const selection of [
+    resolveVirtualModel(scoped, scoped.defaultModelSelection),
+    resolveVirtualModel(settings, settings.defaultModelSelection),
+  ]) {
+    if (selection?.virtualModelId) return null;
     if (!selection) continue;
     const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
     if (!provider || !runnable(provider)) continue;

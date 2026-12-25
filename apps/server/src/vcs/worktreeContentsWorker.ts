@@ -142,6 +142,15 @@ function prepareTreeRemovableSync(
  * file inside `node_modules` one by one; Windows moves files into a sibling folder so any
  * mid-flight failure can move them back.
  */
+function removeAside(fs: typeof NodeFS, aside: string) {
+  try {
+    fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+  } catch {
+    makeTreeWritableSync(fs, aside);
+    fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 export function removeWorktreeContents(
   worktreePath: string,
   options?: {
@@ -151,14 +160,6 @@ export function removeWorktreeContents(
   },
 ) {
   const fs = options?.fs ?? unpatchedFs();
-  const removeAside = (aside: string) => {
-    try {
-      fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
-    } catch {
-      makeTreeWritableSync(fs, aside);
-      fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
-    }
-  };
   if (NodePath.sep === "/" && options?.forceMoveTree !== true) {
     const restore = prepareTreeRemovableSync(fs, worktreePath, Boolean(options?.makeWritable));
     let aside: string | undefined;
@@ -175,7 +176,7 @@ export function removeWorktreeContents(
       restore();
       throw cause;
     }
-    removeAside(aside);
+    removeAside(fs, aside);
     return;
   }
   // Links move as links, so nothing outside the tree is followed. `from` goes only once empty.
@@ -230,7 +231,7 @@ export function removeWorktreeContents(
   }
   // A link into the worktree, such as a junction Next.js keeps in `.next`, now points nowhere.
   for (const link of movedLinks) fs.unlinkSync(link);
-  removeAside(aside);
+  removeAside(fs, aside);
 }
 
 /**
@@ -289,7 +290,7 @@ export function removeRebuildableFolders(folders: ReadonlyArray<string>) {
   for (const link of links) fs.unlinkSync(link);
   for (const [index, folder] of folders.entries()) {
     const aside = asides[index]!;
-    fs.rmSync(aside, { recursive: true, force: true, maxRetries: 3 });
+    removeAside(fs, aside);
     if (fs.existsSync(aside)) throw new Error(`'${aside}' is still there after deleting it`);
     // Anything written since the move is not what was measured, so it stays with its folder.
     const rest = fs.readdirSync(folder).map((name) => NodePath.join(folder, name));

@@ -357,47 +357,13 @@ export function revokesConnectDevices(
   );
 }
 
-/**
- * Shown before a revoke, which ends every session of the client's device key when it has one.
- * Supports both the legacy 3-arg signature `(session, approvalRequired, resolve)` and the 4-arg
- * `(session, deviceKey, approvalRequired, resolve)` signature.
- */
-export function revokeClientConsequence(
-  session: Pick<AccessClientSession, "subject">,
-  approvalRequired: boolean | undefined,
-  resolve?: M,
-): string;
+/** Shown before a revoke, which ends every session of the client's device key when it has one. */
 export function revokeClientConsequence(
   session: Pick<AccessClientSession, "subject" | "method" | "proofKeyThumbprint">,
   deviceKey: string | null,
   approvalRequired: boolean | undefined,
-  resolve?: M,
-): string;
-export function revokeClientConsequence(
-  session: Pick<AccessClientSession, "subject"> &
-    Partial<Pick<AccessClientSession, "method" | "proofKeyThumbprint">>,
-  deviceKeyOrApproval: string | null | boolean | undefined,
-  approvalOrResolve?: boolean | undefined | M,
-  maybeResolve?: M,
+  resolve: M = mSource,
 ): string {
-  const isFourArg = typeof deviceKeyOrApproval === "string" || deviceKeyOrApproval === null;
-  if (!isFourArg) {
-    const approvalRequired = deviceKeyOrApproval;
-    const resolve = typeof approvalOrResolve === "function" ? approvalOrResolve : mSource;
-    if (!isConnectClientSession(session)) {
-      return resolve(msg("It disconnects now and needs a new pairing link to connect again."));
-    }
-    return approvalRequired === true
-      ? resolve(
-          msg(
-            "It disconnects now. If it is another device, it has to be approved here before it can connect again.",
-          ),
-        )
-      : connectDeviceReturnsWarning(resolve);
-  }
-  const deviceKey = deviceKeyOrApproval;
-  const approvalRequired = typeof approvalOrResolve === "boolean" ? approvalOrResolve : undefined;
-  const resolve = maybeResolve ?? mSource;
   const { proofKeyThumbprint } = session;
   // The host never ends the asking session. It keeps this device's others too, but only when the
   // asking one is signed with the same key.

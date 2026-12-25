@@ -1,5 +1,6 @@
 import { canSignOutOfAcpAgent } from "@t3tools/client-runtime/acp-sessions";
 import type { ProvidersEnvironment } from "@t3tools/client-runtime/providers-matrix";
+import { usageAccessReadsSentence } from "@t3tools/client-runtime/state/usage-access";
 import { useNavigation, usePreventRemove } from "@react-navigation/native";
 import { ProviderDraftGuard, useProviderDraftGuard } from "./ProviderDraftGuard";
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
@@ -732,7 +733,8 @@ function ProviderSummary({
   const hasCodexSettings =
     provider.driver === "codex" && environment.serverConfig.environment.capabilities?.codexByok;
   const hasNativeSessions = provider.nativeSessions?.canList === true;
-  const hasSettings = hasCodexSettings || hasNativeSessions;
+  const hasUsageAccess = usageAccessReadsSentence(provider.driver) !== null;
+  const hasSettings = hasCodexSettings || hasNativeSessions || hasUsageAccess;
   const email = provider.auth.status === "authenticated" ? provider.auth.email?.trim() : undefined;
   const providerName = PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver;
   const name = provider.displayName ?? providerName;

@@ -1023,25 +1023,25 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError(toIssueError("detail")));
     } else {
       const issueKey = detailCacheKey(project, input.key);
-      const wholeEntry = new DetailRead(
-        issueKey,
-        snapshot.credentialFingerprint,
-        false,
-        snapshot.read.pipe(Effect.mapError(toIssueError("detail"))),
-      );
-      // A whole detail already here serves a brief one too.
-      const useWhole = !brief || (yield* Cache.has(details, wholeEntry));
-      trackerDetail = yield* Cache.get(
-        details,
-        useWhole
-          ? wholeEntry
-          : new DetailRead(
+      const lookup = snapshot.read.pipe(Effect.mapError(toIssueError("detail")));
+      // A whole detail already here serves a brief one too; probe without populating the whole key.
+      const cachedWhole = brief
+        ? yield* Cache.getOption(
+            details,
+            new DetailRead(
               issueKey,
               snapshot.credentialFingerprint,
-              true,
-              snapshot.read.pipe(Effect.mapError(toIssueError("detail"))),
+              false,
+              Effect.die("brief probe must not populate whole detail cache"),
             ),
-      );
+          )
+        : Option.none();
+      trackerDetail = Option.isSome(cachedWhole)
+        ? cachedWhole.value
+        : yield* Cache.get(
+            details,
+            new DetailRead(issueKey, snapshot.credentialFingerprint, brief, lookup),
+          );
     }
     const detail = toDetail(project, trackerDetail);
     if (isMeituan && Option.isSome(meituanCache)) {

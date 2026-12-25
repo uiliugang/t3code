@@ -12671,4 +12671,26 @@ describe("worktrees kept for local changes", () => {
       }),
     ),
   );
+
+  it.live(
+    "deletes rebuildable folders containing nested read-only subdirectories without leaving .removing-* behind",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, worktree } = yield* installedFixture();
+          const readOnlySubdir = `${worktree}/target/cache/readonly-subdir`;
+          yield* fs.makeDirectory(readOnlySubdir, { recursive: true });
+          yield* fs.writeFileString(`${readOnlySubdir}/artifact.bin`, "cached\n");
+          yield* fs.chmod(readOnlySubdir, 0o555);
+
+          const report = yield* service.runNow.pipe(
+            Effect.ensuring(fs.chmod(readOnlySubdir, 0o755).pipe(Effect.ignore)),
+          );
+
+          expect(report.entries[0]?.bytesFreed ?? 0).toBeGreaterThan(0);
+          expect(yield* fs.exists(`${worktree}/target`)).toBe(false);
+          expect(yield* fs.exists(`${worktree}/node_modules`)).toBe(false);
+        }),
+      ),
+  );
 });
