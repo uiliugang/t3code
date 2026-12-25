@@ -93,22 +93,16 @@ export function isProjectPullRequest(
   project: OrchestrationProjectShell,
   target: { readonly host: string; readonly repository: string },
 ): boolean {
-  const candidates =
-    project.repositoryIdentity?.origin === undefined
-      ? [project]
-      : [project, projectForPullRequestListing(project)];
-  return candidates.some((candidate) => {
-    const own = pullRequestSyncKey(
-      { projectId: candidate.id, host: target.host, repository: target.repository, number: 1 },
-      candidate.repositoryIdentity,
-    );
-    return (
-      own !== null &&
-      ownPullRequestRepositories(candidate.repositoryIdentity).some(
-        ({ key }) => own.host === key.host && own.repository === key.repository,
-      )
-    );
-  });
+  const own = pullRequestSyncKey(
+    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
+    project.repositoryIdentity,
+  );
+  return (
+    own !== null &&
+    ownPullRequestRepositories(project.repositoryIdentity).some(
+      ({ key }) => own.host === key.host && own.repository === key.repository,
+    )
+  );
 }
 
 const listingProvider = Symbol.for("@t3tools/pullRequest/listingProvider");

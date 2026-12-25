@@ -982,6 +982,7 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
                 remoteUrl: "https://gitlab.test/t3tools/t3code.git",
               },
               provider: SourceControlProviderKind.make("gitlab"),
+              displayName: "t3tools/t3code",
             }),
             workspaceRoot,
           },
@@ -991,16 +992,27 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           number: 7,
         });
         expect(result.url).toBe("https://gitlab.test/t3tools/t3code/-/merge_requests/7");
-        const readCalls = yield* Ref.get(harness.guideReadCalls);
-        expect(readCalls[0]?.reference[PullRequestService.checkoutRoot]).toBe(workspaceRoot);
+        const oldGuides = yield* harness.call("write_pull_request_guides", {
+          pullRequests: [{ repository: "t3tools/t3code", number: 7 }],
+        });
+        expect(oldGuides.guides).toMatchObject([{ number: 7, outcome: "started" }]);
 
         // Explicitly targeting the moved project's current repository must not carry the old checkoutRoot.
+        const movedRead = yield* harness.call("read_pull_request_guide", {
+          url: "https://github.com/t3tools/t3code/pull/9",
+        });
+        expect(movedRead.url).toBe("https://github.com/t3tools/t3code/pull/9");
         const movedGuides = yield* harness.call("write_pull_request_guides", {
           pullRequests: [{ url: "https://github.com/t3tools/t3code/pull/9" }],
         });
         expect(movedGuides.guides).toMatchObject([{ number: 9, outcome: "started" }]);
+
+        const readCalls = yield* Ref.get(harness.guideReadCalls);
+        expect(readCalls[0]?.reference[PullRequestService.checkoutRoot]).toBe(workspaceRoot);
+        expect(readCalls[1]?.reference[PullRequestService.checkoutRoot]).toBeUndefined();
         const writeCalls = yield* Ref.get(harness.guideRequests);
-        expect(writeCalls[0]?.[PullRequestService.checkoutRoot]).toBeUndefined();
+        expect(writeCalls[0]?.[PullRequestService.checkoutRoot]).toBe(workspaceRoot);
+        expect(writeCalls[1]?.[PullRequestService.checkoutRoot]).toBeUndefined();
       }),
     );
 
@@ -1008,21 +1020,22 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       "resolves explicit host and repository on a cross-host self-hosted fork guide lookup",
       () =>
         Effect.gen(function* () {
+          const rawCrossFork = makeProject({
+            canonicalKey: "gitlab.com/team/project",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "git@gitlab.com:team/project.git",
+            },
+            provider: SourceControlProviderKind.make("gitlab"),
+            origin: {
+              canonicalKey: "code.example.test/contributor/project",
+              remoteUrl: "git@code.example.test:contributor/project.git",
+              displayName: "contributor/project",
+            },
+          });
           const crossFork = withListingProvider(
-            makeProject({
-              canonicalKey: "gitlab.com/team/project",
-              locator: {
-                source: "git-remote",
-                remoteName: "upstream",
-                remoteUrl: "git@gitlab.com:team/project.git",
-              },
-              provider: SourceControlProviderKind.make("gitlab"),
-              origin: {
-                canonicalKey: "code.example.test/contributor/project",
-                remoteUrl: "git@code.example.test:contributor/project.git",
-                displayName: "contributor/project",
-              },
-            }),
+            rawCrossFork,
             SourceControlProviderKind.make("github"),
           );
           const harness = yield* makeHarness({ project: crossFork });
@@ -1032,20 +1045,55 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             number: 42,
           });
           expect(read.url).toBe("https://code.example.test/contributor/project/pull/42");
-          const generated = yield* harness.call("write_pull_request_guides", {
+
+          // A direct checkout of the target repo must win over a cross-host fork listed ahead of it.
+          const directProjectId = ProjectId.make("project-direct");
+          const directCheckout: OrchestrationProjectShell = {
+            ...makeProject({
+              canonicalKey: "code.example.test/contributor/project",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "git@code.example.test:contributor/project.git",
+              },
+              provider: SourceControlProviderKind.make("github"),
+              displayName: "contributor/project",
+            }),
+            id: directProjectId,
+            workspaceRoot: "/workspace/direct",
+          };
+          const otherProject: OrchestrationProjectShell = {
+            ...makeProject(),
+            id: ProjectId.make("project-other"),
+            workspaceRoot: "/workspace/other",
+          };
+          const forkWithDirect = yield* makeHarness({
+            project: crossFork,
+            projects: [rawCrossFork, directCheckout],
+          });
+          const generatedFromFork = yield* forkWithDirect.call("write_pull_request_guides", {
             pullRequests: [
               { host: "code.example.test", repository: "contributor/project", number: 42 },
             ],
           });
-          expect(generated.guides).toMatchObject([
-            {
-              host: "code.example.test",
-              repository: "contributor/project",
-              number: 42,
-              url: "https://code.example.test/contributor/project/pull/42",
-              outcome: "started",
-            },
-          ]);
+          expect(generatedFromFork.guides).toMatchObject([{ number: 42, outcome: "started" }]);
+          expect((yield* Ref.get(forkWithDirect.guideRequests))[0]?.projectId).toBe(
+            directProjectId,
+          );
+
+          const otherCaller = yield* makeHarness({
+            project: otherProject,
+            projects: [rawCrossFork, directCheckout, otherProject],
+          });
+          const readFromOther = yield* otherCaller.call("read_pull_request_guide", {
+            host: "code.example.test",
+            repository: "contributor/project",
+            number: 42,
+          });
+          expect(readFromOther.url).toBe("https://code.example.test/contributor/project/pull/42");
+          expect((yield* Ref.get(otherCaller.guideReadCalls))[0]?.reference.projectId).toBe(
+            directProjectId,
+          );
         }),
     );
   });
