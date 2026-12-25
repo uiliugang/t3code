@@ -203,6 +203,79 @@ const isSettled = (result: AsyncResult.AsyncResult<unknown, unknown>) =>
   !AsyncResult.isInitial(result) && !result.waiting;
 
 const KEEP_URL_MIN_LIFE_MS = 5 * 60_000;
+const ASSET_NOT_FOUND_BACKOFF_INITIAL_MS = 15_000;
+const ASSET_NOT_FOUND_BACKOFF_MAX_MS = 5 * 60_000;
+const MAX_NOT_FOUND_BACKOFF_ENTRIES = 512;
+
+interface NotFoundBackoffEntry {
+  readonly failures: number;
+  readonly nextAllowedAt: number;
+  readonly lastResult?: AsyncResult.Failure<unknown, unknown>;
+}
+
+function assetResourceKey(environmentId: EnvironmentId, resource: AssetResource): string {
+  return JSON.stringify([environmentId, resource]);
+}
+
+function nextNotFoundBackoffDelayMs(failures: number): number {
+  return Math.min(
+    ASSET_NOT_FOUND_BACKOFF_MAX_MS,
+    ASSET_NOT_FOUND_BACKOFF_INITIAL_MS * 2 ** Math.max(0, failures - 1),
+  );
+}
+
+function isAssetNotFoundCause(cause: Cause.Cause<unknown>): boolean {
+  return cause.reasons.some(
+    (reason) =>
+      Cause.isFailReason(reason) &&
+      typeof reason.error === "object" &&
+      reason.error !== null &&
+      "_tag" in reason.error &&
+      reason.error._tag === "AssetWorkspaceAssetNotFoundError",
+  );
+}
+
+function isAssetNotFoundResult<A>(
+  result: AsyncResult.AsyncResult<A, unknown>,
+): result is AsyncResult.Failure<A, unknown> {
+  return result._tag === "Failure" && isAssetNotFoundCause(result.cause);
+}
+
+function extractManualRefreshTag(revision: string | null | undefined): string | null {
+  if (!revision) return null;
+  const marker = revision.lastIndexOf("refresh:");
+  if (marker === -1) return null;
+  if (marker > 0 && revision[marker - 1] !== ":") return null;
+  return revision.slice(marker);
+}
+
+function isExplicitRefreshRevision(
+  previousRevision: string | null | undefined,
+  nextRevision: string | null,
+): boolean {
+  const nextTag = extractManualRefreshTag(nextRevision);
+  return nextTag !== null && nextTag !== extractManualRefreshTag(previousRevision);
+}
+
+function setBoundedBackoffEntry(
+  map: Map<string, NotFoundBackoffEntry>,
+  key: string,
+  entry: NotFoundBackoffEntry,
+  currentTime: number,
+) {
+  if (!map.has(key) && map.size >= MAX_NOT_FOUND_BACKOFF_ENTRIES) {
+    for (const [candidateKey, candidate] of map) {
+      if (candidate.nextAllowedAt <= currentTime) {
+        map.delete(candidateKey);
+      }
+    }
+    if (map.size >= MAX_NOT_FOUND_BACKOFF_ENTRIES) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
+    }
+  }
+  map.set(key, entry);
+}
 
 /**
  * A re-mint signs a new URL even when the file is unchanged, and a new URL reloads the image.
@@ -228,10 +301,9 @@ function keepUnchangedFile(
 }
 
 /**
- * The URL is minted per resource and shared across revisions, so reading a
- * different revision (even an earlier one after a revert) re-mints it. An
- * in-flight mint is shared only on first read; after an edit the server must
- * re-read the file, so the re-mint waits for that mint to settle.
+ * Shares one minted URL across revisions and re-mints when the revision changes.
+ * Missing assets back off exponentially across automatic workspace mutations;
+ * explicit refresh revisions bypass the cooldown.
  */
 export function makeRevisionedAssetUrlFamily(
   createUrl: (
@@ -249,6 +321,7 @@ export function makeRevisionedAssetUrlFamily(
     AtomRegistry.AtomRegistry,
     Map<string, AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>>
   >();
+  const notFoundUnder = new WeakMap<AtomRegistry.AtomRegistry, Map<string, NotFoundBackoffEntry>>();
   const family = Atom.family((key: string) => {
     const [environmentId, resource, revision] = parseRevisionedAssetUrlKey(key);
     const resourceKey = JSON.stringify([environmentId, resource]);
@@ -261,13 +334,51 @@ export function makeRevisionedAssetUrlFamily(
           minted = new Map();
           mintedUnder.set(get.registry, minted);
         }
+        let notFoundByResource = notFoundUnder.get(get.registry);
+        if (notFoundByResource === undefined) {
+          notFoundByResource = new Map();
+          notFoundUnder.set(get.registry, notFoundByResource);
+        }
+        const observeResult = (value: AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>) => {
+          if (!isSettled(value)) return;
+          if (!isAssetNotFoundResult(value)) {
+            notFoundByResource.delete(resourceKey);
+            return;
+          }
+          const existing = notFoundByResource.get(resourceKey);
+          if (existing?.lastResult === value) return;
+          const currentTime = now();
+          const failures = (existing?.failures ?? 0) + 1;
+          setBoundedBackoffEntry(
+            notFoundByResource,
+            resourceKey,
+            {
+              failures,
+              nextAllowedAt: currentTime + nextNotFoundBackoffDelayMs(failures),
+              lastResult: value,
+            },
+            currentTime,
+          );
+        };
+        const previousRevision = minted.get(resourceKey);
         const firstRead = !minted.has(resourceKey);
-        let pending = minted.get(resourceKey) !== revision;
+        const explicitRefresh = isExplicitRefreshRevision(previousRevision, revision);
+        let pending = previousRevision !== revision;
         const current = get.once(query);
+        observeResult(current);
+        const shouldRefresh = (value: AsyncResult.AsyncResult<AssetCreateUrlResult, unknown>) => {
+          if (explicitRefresh) {
+            notFoundByResource.delete(resourceKey);
+            return true;
+          }
+          if (!isAssetNotFoundResult(value)) return true;
+          const backoff = notFoundByResource.get(resourceKey);
+          return backoff === undefined || now() >= backoff.nextAllowedAt;
+        };
         if (pending && (firstRead || isSettled(current))) {
           pending = false;
           minted.set(resourceKey, revision);
-          if (isSettled(current)) get.refresh(query);
+          if (isSettled(current) && shouldRefresh(current)) get.refresh(query);
         }
         let shownByResource = shownUnder.get(get.registry);
         if (shownByResource === undefined) {
@@ -281,11 +392,12 @@ export function makeRevisionedAssetUrlFamily(
           return shown;
         };
         get.subscribe(query, (value) => {
+          observeResult(value);
           get.setSelf(show(value));
           if (!pending || !isSettled(value)) return;
           pending = false;
           minted.set(resourceKey, revision);
-          get.refresh(query);
+          if (shouldRefresh(value)) get.refresh(query);
         });
         return show(get.once(query));
       },
@@ -306,6 +418,7 @@ type LocalMediaEnvironment = {
 export function createAssetEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,
   localMediaEnvironment?: Atom.Atom<LocalMediaEnvironment | null>,
+  now: () => number = Date.now,
 ) {
   const remoteMediaFallbackSignal = localMediaEnvironment
     ? Atom.family((environmentId: EnvironmentId) =>
@@ -498,7 +611,20 @@ export function createAssetEnvironmentAtoms<R, E>(
       ),
     );
   });
-  const execute = Effect.fn("assets.createUrl", { attributes: routineSpan })(function* (
+  const notFoundBackoff = new WeakMap<
+    AtomRegistry.AtomRegistry,
+    Map<string, NotFoundBackoffEntry>
+  >();
+  const getBackoffMap = (atomRegistry: AtomRegistry.AtomRegistry) => {
+    let map = notFoundBackoff.get(atomRegistry);
+    if (map === undefined) {
+      map = new Map();
+      notFoundBackoff.set(atomRegistry, map);
+    }
+    return map;
+  };
+  const executeCore = Effect.fnUntraced(function* (
+    atomRegistry: AtomRegistry.AtomRegistry,
     input: AssetCreateUrlInput,
   ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
@@ -508,9 +634,7 @@ export function createAssetEnvironmentAtoms<R, E>(
     const resource = input.resource;
     const prepared = yield* SubscriptionRef.get(supervisor.prepared);
     if (Option.isSome(prepared) && prepared.value.transport === "noise") return yield* error;
-    const local = localMediaEnvironment
-      ? (yield* AtomRegistry.AtomRegistry).get(localMediaEnvironment)
-      : null;
+    const local = localMediaEnvironment ? atomRegistry.get(localMediaEnvironment) : null;
     if (
       !local ||
       local.environmentId === supervisor.target.environmentId ||
@@ -532,6 +656,36 @@ export function createAssetEnvironmentAtoms<R, E>(
       .pipe(Effect.catchCause((cause) => Effect.failCause(Cause.map(cause, () => error))));
     return { ...asset, relativeUrl: new URL(asset.relativeUrl, local.httpBaseUrl).href };
   });
+  const execute = Effect.fn("assets.createUrl", { attributes: routineSpan })(function* (
+    input: AssetCreateUrlInput,
+  ) {
+    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+    const atomRegistry = yield* AtomRegistry.AtomRegistry;
+    const backoffKey = assetResourceKey(supervisor.target.environmentId, input.resource);
+    const exit = yield* executeCore(atomRegistry, input).pipe(Effect.exit);
+    if (Exit.isSuccess(exit)) {
+      notFoundBackoff.get(atomRegistry)?.delete(backoffKey);
+      return exit.value;
+    }
+    if (isAssetNotFoundCause(exit.cause)) {
+      const map = getBackoffMap(atomRegistry);
+      const existing = map.get(backoffKey);
+      const failures = (existing?.failures ?? 0) + 1;
+      const currentTime = now();
+      setBoundedBackoffEntry(
+        map,
+        backoffKey,
+        {
+          failures,
+          nextAllowedAt: currentTime + nextNotFoundBackoffDelayMs(failures),
+        },
+        currentTime,
+      );
+    } else if (!Cause.hasInterruptsOnly(exit.cause)) {
+      notFoundBackoff.get(atomRegistry)?.delete(backoffKey);
+    }
+    return yield* Effect.failCause(exit.cause);
+  });
   const createUrl = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:assets:create-url",
     execute,
@@ -539,6 +693,13 @@ export function createAssetEnvironmentAtoms<R, E>(
     staleTimeMs: ASSET_URL_REFRESH_INTERVAL_MS,
     idleTtlMs: ASSET_URL_IDLE_TTL_MS,
     refreshIntervalMs: ASSET_URL_REFRESH_INTERVAL_MS,
+    isFailureStale: ({ environmentId, input }, result, atomRegistry) => {
+      if (!isAssetNotFoundResult(result)) return true;
+      const entry = notFoundBackoff
+        .get(atomRegistry)
+        ?.get(assetResourceKey(environmentId, input.resource));
+      return entry === undefined || now() >= entry.nextAllowedAt;
+    },
     refreshTrigger: ({ environmentId, input }) =>
       remoteMediaFallbackSignal && input.resource._tag === "media-file" && !input.resource.hostOnly
         ? remoteMediaFallbackSignal(environmentId)
