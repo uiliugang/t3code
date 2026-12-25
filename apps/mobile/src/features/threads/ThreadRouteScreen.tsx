@@ -1093,6 +1093,32 @@ function ThreadRouteContent(
         )}
       </InspectorSheetContext.Consumer>
     ) : null;
+  const openPreviewAsMain = (target: ThreadInspectorTarget) => {
+    if (target.type !== "thread") return;
+    selectDetail({
+      name: "Thread",
+      params: {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+      },
+    });
+  };
+  const swapPreviewWithMain = (target: ThreadInspectorTarget) => {
+    if (target.type !== "thread" || environmentIdRaw === null || threadId === null) return;
+    if (target.environmentId === environmentIdRaw && target.threadId === threadId) return;
+    selectDetail({
+      name: "Thread",
+      params: {
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+        inspector: {
+          type: "thread",
+          environmentId: environmentIdRaw,
+          threadId,
+        },
+      },
+    });
+  };
   const renderPreviewInspector = () =>
     previewTarget ? (
       <ThreadInspectorPreviewWhileVisible
@@ -1100,6 +1126,15 @@ function ThreadRouteContent(
         onBack={previewTarget.fromAgents ? handleOpenAgentsInspector : undefined}
         renderThread={(screen) => <ThreadRouteScreen {...screen} />}
         onClose={toggleAuxiliaryPane}
+        onSwapWithMain={
+          previewTarget.type === "thread" &&
+          environmentIdRaw !== null &&
+          threadId !== null &&
+          (previewTarget.environmentId !== environmentIdRaw || previewTarget.threadId !== threadId)
+            ? swapPreviewWithMain
+            : undefined
+        }
+        onOpenAsMain={previewTarget.type === "thread" ? openPreviewAsMain : undefined}
         onOpen={(inspector) => {
           if (
             inspector.type === "thread" &&

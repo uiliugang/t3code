@@ -189,7 +189,9 @@ export function restoreFocusOnThreadEnter(
     return (
       surface?.kind === "thread" &&
       surface.threadId === sideChatId &&
-      !isThreadPoppedOut(scopeThreadRef(threadRef.environmentId, surface.threadId))
+      !isThreadPoppedOut(
+        scopeThreadRef(surface.environmentId ?? threadRef.environmentId, surface.threadId),
+      )
     );
   };
   const remember = () => {

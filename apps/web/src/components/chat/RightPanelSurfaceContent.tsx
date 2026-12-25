@@ -120,6 +120,9 @@ export function RightPanelSurfaceContent(props: {
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly onBackToSubagents?: (() => void) | undefined;
+  readonly onSwapWithMainView?:
+    | ((surface: Extract<RightPanelSurface, { kind: "thread" }>) => void)
+    | undefined;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
     | undefined;
@@ -321,10 +324,16 @@ export function RightPanelSurfaceContent(props: {
         <SideThreadPane
           key={surface.id}
           parentRef={threadRef}
+          {...(surface.environmentId === undefined
+            ? {}
+            : { threadEnvironmentId: surface.environmentId })}
           surface={surface}
           parentPanel={props.sideChatParentPanel}
           onClose={() => onCloseSurface(surface)}
           onBackToSubagents={props.onBackToSubagents}
+          onSwapWithMainView={
+            props.onSwapWithMainView ? () => props.onSwapWithMainView?.(surface) : undefined
+          }
           onOpenInMainView={
             props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
           }

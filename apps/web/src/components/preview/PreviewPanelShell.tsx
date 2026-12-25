@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
   type CSSProperties,
@@ -15,10 +16,18 @@ import {
 import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth";
 import { canReturnFocusTo, workspaceAreaProps } from "../../lib/workspaceFocus";
 import { cn } from "~/lib/utils";
+import { threadContextDropTargetProps, useThreadContextDrop } from "../chat/threadContextDrag";
+import type { ThreadContextDropRef } from "../chat/threadContextDrop.logic";
 
 import { RightPanelResizeHandle } from "./RightPanelResizeHandle";
 
 export type PreviewPanelMode = "inline" | "sheet" | "sidebar" | "embedded";
+
+export interface PreviewPanelThreadDropTarget {
+  readonly environmentId: EnvironmentId;
+  readonly targetKey: string;
+  readonly onDrop: (refs: ReadonlyArray<ThreadContextDropRef>) => void;
+}
 
 interface PreviewPanelShellProps {
   workspaceArea?: boolean;
@@ -33,6 +42,8 @@ interface PreviewPanelShellProps {
   /** Use a distinct key per surface to keep remembered widths independent. */
   widthStorageKey?: string;
   defaultWidth?: number;
+  /** Allows dropping sidebar threads onto an open inline panel to open them as peer tabs. */
+  threadDropTarget?: PreviewPanelThreadDropTarget | undefined;
   onMouseDown?: MouseEventHandler<HTMLDivElement>;
   onMouseUp?: MouseEventHandler<HTMLDivElement>;
   children: ReactNode;
@@ -94,6 +105,17 @@ function PreviewPanelShellFrame(
   const focusOrigin = useRef<HTMLElement | null>(null);
   const lastBlurred = useRef<EventTarget | null>(null);
   const pressedToggle = useRef<HTMLElement | null>(null);
+  const threadDropTarget = props.threadDropTarget;
+  const threadDropEnabled = isInline && open && threadDropTarget !== undefined;
+  useThreadContextDrop(
+    hostRef,
+    threadDropTarget?.environmentId ?? ("" as EnvironmentId),
+    threadDropEnabled ? threadDropTarget.targetKey : "",
+    (refs, isActive) => {
+      if (!threadDropEnabled || !isActive()) return;
+      threadDropTarget.onDrop(refs);
+    },
+  );
   const { width, minWidth, maxWidth, setWidth, handlers, observeRow, resetWidth } =
     props.inlineSize;
   // Width animates only for an open or close. Any other width change disables
@@ -185,6 +207,7 @@ function PreviewPanelShellFrame(
           to instanceof HTMLElement && to.matches("[data-right-panel-toggle]:active") ? to : null;
       }}
       {...(props.workspaceArea ? panelArea : {})}
+      {...(threadDropEnabled ? threadContextDropTargetProps() : {})}
       data-workspace-focus-key={props.workspaceFocusKey}
       data-workspace-unavailable={collapsible && !open ? "true" : undefined}
       onMouseDown={props.onMouseDown}
@@ -197,6 +220,8 @@ function PreviewPanelShellFrame(
               "flex-1"
             : "shrink-0 border-l border-border"
           : "w-full",
+        threadDropEnabled &&
+          "data-[thread-context-over=true]:border-l-primary/70 data-[thread-context-over=true]:after:pointer-events-none data-[thread-context-over=true]:after:absolute data-[thread-context-over=true]:after:inset-0 data-[thread-context-over=true]:after:z-30 data-[thread-context-over=true]:after:content-[''] data-[thread-context-over=true]:after:ring-1 data-[thread-context-over=true]:after:ring-inset data-[thread-context-over=true]:after:ring-primary/70",
         collapsible &&
           "[[data-panel-animations=true]_&]:transition-[width] [[data-panel-animations=true]_&]:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:ease-out",
         collapsible && open && "[[data-panel-animations=true]_&]:starting:w-0!",

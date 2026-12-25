@@ -675,11 +675,22 @@ describe("buildSidebarThreadMenuItems", () => {
       canOperate: false,
       canTriage: true,
       branch: "main",
+      canOpenInRightPanel: true,
       canShareWithGuest: true,
       canContinueElsewhere: true,
       canMoveWorkspace: true,
       confirmsDelete: true,
     });
+    expect(items.find((item) => item.id === "open-in-right-panel")).toMatchObject({
+      id: "open-in-right-panel",
+      label: "Open in right panel",
+    });
+    expect(items.find((item) => item.id === "open-in-right-panel")?.disabled).toBeFalsy();
+    expect(
+      buildSidebarThreadMenuItems({ ...baseState, confirmsDelete: false }).some(
+        (item) => item.id === "open-in-right-panel",
+      ),
+    ).toBe(false);
     const disabled = (list: ReadonlyArray<ContextMenuItem>): string[] =>
       list.flatMap((item) => [
         ...(item.disabled ? [item.id] : []),

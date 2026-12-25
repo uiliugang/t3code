@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { useClosedViewStore } from "./closedViewStore";
 import {
+  decodeThreadSurface,
   hostRightPanel,
   isPreviewFileSurface,
   migratePersistedRightPanelState,
@@ -17,6 +18,7 @@ import {
   selectThreadRightPanelState,
   showPanelOnPage,
   startPanelOpen,
+  unhostRightPanel,
   useRightPanelStore,
 } from "./rightPanelStore";
 
@@ -470,9 +472,109 @@ describe("rightPanelStore", () => {
     store.open(refA, "diff");
     store.openThread(refA, child);
     store.openThread(refA, refA.threadId);
+    store.openThread(refA, refA.threadId, refA.environmentId);
     const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
     expect(panel.surfaces.map((surface) => surface.id)).toEqual(["thread:child", "diff"]);
+    expect(panel.surfaces[0]).toEqual({ id: "thread:child", kind: "thread", threadId: child });
     expect(panel.activeSurfaceId).toBe("thread:child");
+  });
+
+  it("opens same-environment threads without environmentId and cross-environment threads with encoded environmentId", () => {
+    const store = useRightPanelStore.getState();
+    const sameEnvPeer = ThreadId.make("peer-same");
+    const remoteEnv = EnvironmentId.make("env:remote/2");
+    const remotePeer = ThreadId.make("peer-remote");
+
+    // Passing the same environmentId preserves the legacy id and omits environmentId.
+    store.openThread(refA, sameEnvPeer, refA.environmentId);
+    // Cross-environment peer threads encode environmentId and allow matching threadIds on another machine.
+    store.openThread(refA, remotePeer, remoteEnv);
+    store.openThread(refA, refA.threadId, remoteEnv);
+
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(panel.surfaces).toEqual([
+      { id: "thread:peer-same", kind: "thread", threadId: sameEnvPeer },
+      {
+        id: "thread:env%3Aremote%2F2:peer-remote",
+        kind: "thread",
+        threadId: remotePeer,
+        environmentId: remoteEnv,
+      },
+      {
+        id: `thread:env%3Aremote%2F2:${refA.threadId}`,
+        kind: "thread",
+        threadId: refA.threadId,
+        environmentId: remoteEnv,
+      },
+    ]);
+    expect(panel.activeSurfaceId).toBe(`thread:env%3Aremote%2F2:${refA.threadId}`);
+  });
+
+  it("releases a hosted thread before opening its former host on it during a swap", () => {
+    const store = useRightPanelStore.getState();
+    const unhost = hostRightPanel(refB, refA);
+    try {
+      // While hosted by refA, trying to open refA on refB is ignored as a self-open on host refA.
+      store.openThread(refB, refA.threadId, refA.environmentId);
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).surfaces,
+      ).toEqual([]);
+
+      unhostRightPanel(refB, refA);
+      store.openThread(refB, refA.threadId, refA.environmentId);
+      expect(
+        selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refB),
+      ).toEqual({
+        id: `thread:${refA.threadId}`,
+        kind: "thread",
+        threadId: refA.threadId,
+      });
+    } finally {
+      unhost();
+    }
+  });
+
+  it("decodes and migrates same-environment and cross-environment thread surfaces", () => {
+    expect(decodeThreadSurface({ kind: "thread", threadId: "t1" })).toEqual({
+      id: "thread:t1",
+      kind: "thread",
+      threadId: ThreadId.make("t1"),
+    });
+    expect(
+      decodeThreadSurface({ kind: "thread", threadId: "t1", environmentId: "env:remote" }),
+    ).toEqual({
+      id: "thread:env%3Aremote:t1",
+      kind: "thread",
+      threadId: ThreadId.make("t1"),
+      environmentId: EnvironmentId.make("env:remote"),
+    });
+    expect(decodeThreadSurface({ kind: "thread", threadId: "t1", environmentId: "" })).toBeNull();
+    expect(decodeThreadSurface({ kind: "thread", threadId: "t1", environmentId: 42 })).toBeNull();
+
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "thread:env%3Aremote:peer-1",
+          surfaces: [
+            { id: "thread:stale", kind: "thread", threadId: "peer-1", environmentId: "env:remote" },
+            { id: "thread:bad-env", kind: "thread", threadId: "peer-2", environmentId: "" },
+          ],
+        },
+      },
+    });
+    expect(selectThreadRightPanelState(migrated.byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "thread:env%3Aremote:peer-1",
+      surfaces: [
+        {
+          id: "thread:env%3Aremote:peer-1",
+          kind: "thread",
+          threadId: ThreadId.make("peer-1"),
+          environmentId: EnvironmentId.make("env:remote"),
+        },
+      ],
+    });
   });
 
   // regression: #56014 a starting subagent switched an active side chat to the Subagents tab

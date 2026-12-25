@@ -599,7 +599,8 @@ function AdaptiveWorkspaceLayoutContent(
   function handleSelectDetail(detail: WorkspaceDetail, sheet?: WorkspaceDetailSheet) {
     threadSelectionDeferral.run(() => {
       if (Platform.OS === "android") Keyboard.dismiss();
-      setFileInspectorPreferredVisible(false);
+      const opensWithInspector = detail.name === "Thread" && detail.params?.inspector !== undefined;
+      setFileInspectorPreferredVisible(opensWithInspector);
       setInspectorSheetRoute(null);
       if (layout.variant === "medium") setPrimarySidebarVisible(false);
       workspace?.dispatch({ type: "select", tab: workspaceTabOf(detail.name) });

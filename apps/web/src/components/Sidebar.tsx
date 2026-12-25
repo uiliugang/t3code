@@ -235,6 +235,7 @@ import {
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
+import { useRightPanelStore } from "../rightPanelStore";
 import { popOutThread } from "../threadPopoutActions";
 import {
   applySidebarThreadDrop,
@@ -2097,6 +2098,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
       return;
     }
+    if (
+      event.altKey &&
+      routeThreadRef !== null &&
+      threadKey !== routeThreadKey &&
+      !isThreadPoppedOut(routeThreadRef)
+    ) {
+      event.preventDefault();
+      useRightPanelStore
+        .getState()
+        .openThread(routeThreadRef, threadRef.threadId, threadRef.environmentId);
+      if (isMobile) setOpenMobile(false);
+      return;
+    }
     // macOS keeps counting quick clicks across rows, so only the open row's trailing click is a double-click.
     if (routeThreadKey === threadKey) {
       if (isTrailingDoubleClick(event.detail)) return;
@@ -3610,6 +3624,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             : null;
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const canOpenInRightPanel =
+          routeThreadRef !== null &&
+          threadKey !== routeThreadKey &&
+          !isThreadPoppedOut(routeThreadRef);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
@@ -3639,6 +3657,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.isScratch ===
                     true && (thread.workspace?.bindings.length ?? 0) === 0,
                 canRename: !fromSearch,
+                canOpenInRightPanel,
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
                 isPoppedOut: wasPoppedOut,
@@ -3707,6 +3726,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             void cancelAutoMerge(threadRef, armed);
             return;
           }
+          case "open-in-right-panel":
+            if (
+              routeThreadRef !== null &&
+              threadKey !== routeThreadKey &&
+              !isThreadPoppedOut(routeThreadRef)
+            ) {
+              useRightPanelStore
+                .getState()
+                .openThread(routeThreadRef, threadRef.threadId, threadRef.environmentId);
+              if (isMobile) setOpenMobile(false);
+            }
+            return;
           case "popout":
             if (wasPoppedOut) closeThreadPopout(threadRef);
             else popOutThread(threadRef, m);

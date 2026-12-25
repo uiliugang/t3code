@@ -8,6 +8,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import type { RightPanelSurface } from "~/rightPanelStore";
 import { act, render } from "../../test/render";
+import { dropThreadContext, threadContextDropTargetProps } from "./chat/threadContextDrag";
 import { RightPanelTabs, type RightPanelTabsProps } from "./RightPanelTabs";
 import { subscribePreviewAction } from "./preview/previewActionBus";
 
@@ -20,6 +21,8 @@ vi.mock(import("../localApi"), async (original) => ({
 }));
 
 const SIDE_CHAT_TITLE = "مراجعة صفحة الإعدادات قبل إطلاق النسخة الجديدة (v2)";
+const REMOTE_PEER_TITLE = "Subagent: keep raw peer title";
+const SUBAGENT_RAW_TITLE = "Subagent: Researcher";
 vi.mock(import("../state/threads"), async (original) => {
   const { Atom: EffectAtom } = await import("effect/reactivity");
   const sideChatShellAtom = EffectAtom.make(() => ({
@@ -27,12 +30,37 @@ vi.mock(import("../state/threads"), async (original) => {
     lineage: { sideChat: true },
     runtime: null,
   }));
+  const remotePeerShellAtom = EffectAtom.make(() => ({
+    title: REMOTE_PEER_TITLE,
+    lineage: { parentThreadId: null, relationshipToParent: null, sideChat: false },
+    source: {
+      lineage: { parentThreadId: null, relationshipToParent: null, sideChat: false },
+    },
+    runtime: null,
+  }));
+  const subagentShellAtom = EffectAtom.make(() => ({
+    title: SUBAGENT_RAW_TITLE,
+    lineage: { parentThreadId: "main-1", relationshipToParent: "subagent", sideChat: false },
+    source: {
+      lineage: { parentThreadId: "main-1", relationshipToParent: "subagent", sideChat: false },
+    },
+    runtime: null,
+  }));
   const emptyShellAtom = EffectAtom.make(null);
   return {
     ...(await original()),
     environmentThreadShells: {
-      quietThreadShellAtom: (ref: { readonly threadId: string }) =>
-        ref.threadId === "side-chat-1" ? sideChatShellAtom : emptyShellAtom,
+      quietThreadShellAtom: (ref: {
+        readonly environmentId: string;
+        readonly threadId: string;
+      }) => {
+        if (ref.threadId === "side-chat-1") return sideChatShellAtom;
+        if (ref.environmentId === "environment-remote" && ref.threadId === "peer-1") {
+          return remotePeerShellAtom;
+        }
+        if (ref.threadId === "subagent-1") return subagentShellAtom;
+        return emptyShellAtom;
+      },
     } as never,
   };
 });
@@ -379,6 +407,140 @@ describe("side chat tab", () => {
     expect(tooltipTitle.element().closest("button")).toBeNull();
     expect(tooltipTitle.element().getAttribute("dir")).toBe("rtl");
     expect(tooltipTitle.element().getAttribute("data-privacy")).toBe("title");
+  });
+
+  it("renders peer-thread titles raw across environments, strips subagent prefixes only on subagents, and offers swap only on thread tabs", async () => {
+    showContextMenu.mockReset();
+    const remotePeer: RightPanelSurface = {
+      id: "thread:environment-remote:peer-1",
+      kind: "thread",
+      environmentId: EnvironmentId.make("environment-remote"),
+      threadId: ThreadId.make("peer-1"),
+    };
+    const subagent: RightPanelSurface = {
+      id: "thread:subagent-1",
+      kind: "thread",
+      threadId: ThreadId.make("subagent-1"),
+    };
+    const linked: RightPanelSurface = {
+      id: "linked-thread:environment-local:env-linked:remote-1",
+      kind: "linked-thread",
+      viaEnvironmentId: EnvironmentId.make("environment-local"),
+      environmentId: EnvironmentId.make("env-linked"),
+      threadId: ThreadId.make("remote-1"),
+      label: "vm-1",
+      title: "Linked thread",
+    };
+    const onSwapWithMainView = vi.fn();
+    const onOpenInMainView = vi.fn();
+    await using screen = await render(
+      <RightPanelTabs
+        {...(panel(remotePeer).props as RightPanelTabsProps)}
+        surfaces={[remotePeer, subagent, linked]}
+        activeSurfaceId={remotePeer.id}
+        onSwapWithMainView={onSwapWithMainView}
+        onOpenInMainView={onOpenInMainView}
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    await expect.element(screen.getByRole("tab", { name: REMOTE_PEER_TITLE })).toBeVisible();
+    await expect.element(screen.getByRole("tab", { name: "Researcher" })).toBeVisible();
+
+    showContextMenu.mockResolvedValueOnce("swap-with-main-view");
+    await act(async () => {
+      screen
+        .getByRole("button", { name: REMOTE_PEER_TITLE })
+        .element()
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(onSwapWithMainView).toHaveBeenCalledWith(remotePeer);
+    });
+    const peerItems = showContextMenu.mock.calls[0]?.[0] as Array<{ id: string; label: string }>;
+    expect(peerItems).toContainEqual({ id: "swap-with-main-view", label: "Swap with main view" });
+
+    showContextMenu.mockResolvedValueOnce(null);
+    await act(async () => {
+      screen
+        .getByRole("button", { name: "Linked thread" })
+        .element()
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(showContextMenu).toHaveBeenCalledTimes(2);
+    });
+    const linkedItems = showContextMenu.mock.calls[1]?.[0] as Array<{ id: string; label: string }>;
+    expect(linkedItems.some((item) => item.id === "swap-with-main-view")).toBe(false);
+    expect(linkedItems).toContainEqual({ id: "open-in-main-view", label: "Open in main view" });
+  });
+
+  it("accepts sidebar thread drops on the inline panel without intercepting inner composer drop targets", async () => {
+    const onDropThreads = vi.fn();
+    const onComposerDrop = vi.fn();
+    const dropped = [
+      {
+        environmentId: EnvironmentId.make("environment-remote"),
+        threadId: ThreadId.make("peer-1"),
+        title: REMOTE_PEER_TITLE,
+      },
+    ];
+    await using screen = await render(
+      <div style={{ width: 600, height: 400 }}>
+        <RightPanelTabs
+          {...(panel(DIFF_SURFACE).props as RightPanelTabsProps)}
+          open
+          surfaces={[DIFF_SURFACE]}
+          activeSurfaceId={DIFF_SURFACE.id}
+          onDropThreads={onDropThreads}
+        >
+          <div data-testid="panel-body" className="flex h-full flex-col">
+            <div data-testid="panel-area" className="h-24 w-full" />
+            <div
+              data-testid="inner-composer"
+              {...threadContextDropTargetProps()}
+              ref={(node) => {
+                if (!node) return;
+                const listener = (event: Event) => {
+                  onComposerDrop((event as CustomEvent).detail);
+                };
+                node.addEventListener("t3-thread-context-drop", listener);
+                return () => node.removeEventListener("t3-thread-context-drop", listener);
+              }}
+              className="h-24 w-full"
+            />
+          </div>
+        </RightPanelTabs>
+      </div>,
+    );
+
+    const panelRect = screen.getByTestId("panel-area").element().getBoundingClientRect();
+    await act(() => {
+      expect(
+        dropThreadContext(
+          { x: panelRect.left + panelRect.width / 2, y: panelRect.top + panelRect.height / 2 },
+          dropped,
+        ),
+      ).toBe(true);
+    });
+    expect(onDropThreads).toHaveBeenCalledWith(dropped);
+    expect(onComposerDrop).not.toHaveBeenCalled();
+
+    const composerRect = screen.getByTestId("inner-composer").element().getBoundingClientRect();
+    await act(() => {
+      expect(
+        dropThreadContext(
+          {
+            x: composerRect.left + composerRect.width / 2,
+            y: composerRect.top + composerRect.height / 2,
+          },
+          dropped,
+        ),
+      ).toBe(true);
+    });
+    expect(onComposerDrop).toHaveBeenCalledWith(dropped);
+    expect(onDropThreads).toHaveBeenCalledTimes(1);
   });
 });
 

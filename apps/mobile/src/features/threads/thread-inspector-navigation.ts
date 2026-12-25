@@ -1,9 +1,16 @@
-import { StackActions, useNavigation, type NavigationState } from "@react-navigation/native";
+import {
+  StackActions,
+  useNavigation,
+  useNavigationState,
+  type NavigationState,
+} from "@react-navigation/native";
 import { createContext, use } from "react";
 
 import { resolveMobileSideThreadPresentation } from "@t3tools/client-runtime/side-thread";
 
+import { usePaneRole } from "../../components/ui/Pane";
 import { useWorkspacePaneState } from "../layout/AdaptiveWorkspaceLayout";
+import { workspaceRoutesOf } from "../layout/workspace-overlay-routes";
 
 export type ThreadInspectorMode = "route" | "git" | "files" | "agents" | "preview";
 
@@ -48,6 +55,96 @@ export function useOpenThreadInspector() {
       );
     }
     return true;
+  };
+}
+
+export interface MainThreadRouteTarget {
+  readonly environmentId: string;
+  readonly threadId: string;
+}
+
+/**
+ * The live thread currently shown in the workspace's main column, or null when the main column
+ * shows a draft, list, or another screen.
+ */
+export function activeMainThreadRoute(
+  state:
+    | {
+        readonly index?: number | undefined;
+        readonly routes: ReadonlyArray<{ readonly name: string; readonly params?: object }>;
+      }
+    | undefined,
+): MainThreadRouteTarget | null {
+  if (!state) return null;
+  const liveRoutes =
+    state.index === undefined ? state.routes : state.routes.slice(0, state.index + 1);
+  const topWorkspace = workspaceRoutesOf(liveRoutes).workspace.at(-1);
+  if (topWorkspace?.name !== "Thread") return null;
+  const params = topWorkspace.params as
+    | {
+        readonly environmentId?: unknown;
+        readonly threadId?: unknown;
+        readonly draft?: unknown;
+      }
+    | undefined;
+  if (
+    !params ||
+    params.draft !== undefined ||
+    typeof params.environmentId !== "string" ||
+    params.environmentId.length === 0 ||
+    typeof params.threadId !== "string" ||
+    params.threadId.length === 0
+  ) {
+    return null;
+  }
+  return { environmentId: params.environmentId, threadId: params.threadId };
+}
+
+function activeMainThreadRouteKey(
+  state:
+    | {
+        readonly index?: number | undefined;
+        readonly routes: ReadonlyArray<{ readonly name: string; readonly params?: object }>;
+      }
+    | undefined,
+): string | null {
+  const target = activeMainThreadRoute(state);
+  return target === null ? null : `${target.environmentId}\0${target.threadId}`;
+}
+
+export interface OpenThreadBesideMain {
+  readonly canOpen: (thread: MainThreadRouteTarget) => boolean;
+  readonly open: (thread: MainThreadRouteTarget) => boolean;
+}
+
+/**
+ * Opens a sidebar thread in the current main thread's inspector column when this list renders in
+ * the sidebar pane beside a live thread and the inspector column is available.
+ */
+export function useOpenThreadBesideMain(): OpenThreadBesideMain | null {
+  const paneRole = usePaneRole();
+  const { fileInspector } = useWorkspacePaneState();
+  const openInspector = useOpenThreadInspector();
+  const mainThreadKey = useNavigationState(activeMainThreadRouteKey);
+  if (paneRole !== "sidebar" || !fileInspector.supported || mainThreadKey === null) {
+    return null;
+  }
+  const separator = mainThreadKey.indexOf("\0");
+  const mainThread: MainThreadRouteTarget = {
+    environmentId: mainThreadKey.slice(0, separator),
+    threadId: mainThreadKey.slice(separator + 1),
+  };
+  const canOpen = (target: MainThreadRouteTarget) =>
+    target.environmentId !== mainThread.environmentId || target.threadId !== mainThread.threadId;
+  return {
+    canOpen,
+    open: (target) =>
+      canOpen(target) &&
+      openInspector(mainThread, {
+        type: "thread",
+        environmentId: target.environmentId,
+        threadId: target.threadId,
+      }),
   };
 }
 

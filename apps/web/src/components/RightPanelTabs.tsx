@@ -10,6 +10,7 @@ import type { MessageResolver } from "../i18n/messages";
 import { issueReferenceCompatible } from "@t3tools/client-runtime/issue-links";
 import { changeRequestWebTarget } from "@t3tools/client-runtime/change-request-links";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { sidePaneRoleOf, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import {
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
@@ -57,6 +58,7 @@ import {
   FileDiff,
   Files,
   Globe2,
+  MessageSquare,
   MessagesSquare,
   Plus,
   TerminalSquare,
@@ -124,6 +126,7 @@ import { useEnvironmentQuery } from "~/state/query";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";
+import type { ThreadContextDropRef } from "./chat/threadContextDrop.logic";
 import { FaviconImage } from "./preview/PreviewFaviconIcon";
 import { previewBridge } from "./preview/previewBridge";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -168,6 +171,10 @@ export interface RightPanelTabsProps {
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseSelectedSurfaces: (surfaces: readonly RightPanelSurface[]) => void;
+  /** Swaps a thread tab with the thread currently shown in the main view. */
+  onSwapWithMainView?:
+    | ((surface: Extract<RightPanelSurface, { kind: "thread" }>) => void)
+    | undefined;
   /** Moves a subagent, side chat or linked thread tab to the main screen. */
   onOpenInMainView?: (
     surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>,
@@ -179,6 +186,8 @@ export interface RightPanelTabsProps {
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
   onCloseAllSurfaces: () => void;
   onMoveSurfaces?: (surfaceIds: readonly string[], targetId: string) => void;
+  /** Opens threads dropped from the sidebar onto an open inline panel as peer tabs. */
+  onDropThreads?: ((refs: ReadonlyArray<ThreadContextDropRef>) => void) | undefined;
   onCopyFilePath: (relativePath: string) => void;
   onDuplicateBrowser?: (surface: RightPanelSurface) => void;
   onAddBrowser: () => void;
@@ -265,6 +274,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
 } as const;
 
 type TabContextMenuAction =
+  | "swap-with-main-view"
   | "open-in-main-view"
   | "move-to-drawer"
   | "keep-open"
@@ -819,7 +829,12 @@ function SurfaceIcon({
     case "work-item":
       return <ClipboardList className="size-3 shrink-0" />;
     case "thread":
-      return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
+      return (
+        <SideChatTabIcon
+          environmentId={surface.environmentId ?? environmentId}
+          threadId={surface.threadId}
+        />
+      );
     case "linked-thread":
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
@@ -854,16 +869,17 @@ function sideChatTabState(shell: EnvironmentThreadShell | null) {
 }
 
 const NO_THREAD_SHELL = Atom.make<EnvironmentThreadShell | null>(null);
-const selectIsSubagentTab = (shell: EnvironmentThreadShell | null) =>
-  shell !== null && shell.lineage.sideChat !== true;
-const selectSideChatTabTitle = (shell: EnvironmentThreadShell | null) =>
-  shell === null
-    ? null
-    : shell.lineage.sideChat === true
-      ? shell.title
-      : formatSubagentDisplayTitle(shell.title);
+const selectThreadTabRole = (shell: EnvironmentThreadShell | null) =>
+  shell === null ? null : sidePaneRoleOf(shell.source ?? shell);
+const selectSideChatTabTitle = (shell: EnvironmentThreadShell | null) => {
+  if (shell === null) return null;
+  const kind = sideThreadKindOf(shell.source ?? shell);
+  return kind === "subagent" || kind === "provider-subagent"
+    ? formatSubagentDisplayTitle(shell.title)
+    : shell.title;
+};
 
-// Static dots: a side chat or subagent tab can stay open for a whole run.
+// Static dots: a side chat, subagent, or peer thread tab can stay open for a whole run.
 function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId: ThreadId }) {
   const shellAtom =
     props.environmentId === null
@@ -872,8 +888,13 @@ function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId:
           scopeThreadRef(props.environmentId, props.threadId),
         );
   const state = useAtomValue(shellAtom, sideChatTabState);
-  const isSubagent = useAtomValue(shellAtom, selectIsSubagentTab);
-  const Icon = isSubagent ? Bot : MessagesSquare;
+  const role = useAtomValue(shellAtom, selectThreadTabRole);
+  const Icon =
+    role === "subagent" || role === "provider-subagent"
+      ? Bot
+      : role === "side-chat"
+        ? MessagesSquare
+        : MessageSquare;
   return (
     <>
       <Icon className="size-3 shrink-0" />
@@ -1149,10 +1170,12 @@ function RightPanelTab(
       strip.style.removeProperty("--selected-tab-drag-transform");
     };
   }, [groupTranslation, tabListRef]);
+  const threadEnvironmentId =
+    surface.kind === "thread" ? (surface.environmentId ?? props.environmentId) : null;
   const sideChatShellAtom =
-    surface.kind === "thread" && props.environmentId !== null
+    surface.kind === "thread" && threadEnvironmentId !== null
       ? environmentThreadShells.quietThreadShellAtom(
-          scopeThreadRef(props.environmentId, surface.threadId),
+          scopeThreadRef(threadEnvironmentId, surface.threadId),
         )
       : NO_THREAD_SHELL;
   const sideChatTitle = useAtomValue(sideChatShellAtom, selectSideChatTabTitle);
@@ -1575,6 +1598,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     if (surfaceIndex < 0) return;
 
     const items: ContextMenuItem<TabContextMenuAction>[] = [];
+    if (surface.kind === "thread" && props.onSwapWithMainView) {
+      items.push({ id: "swap-with-main-view", label: gt`Swap with main view` });
+    }
     if ((surface.kind === "thread" || surface.kind === "linked-thread") && props.onOpenInMainView) {
       items.push({ id: "open-in-main-view", label: gt`Open in main view` });
     }
@@ -1636,6 +1662,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       contextMenuSourceOf(event),
     );
     switch (action) {
+      case "swap-with-main-view":
+        if (surface.kind === "thread") {
+          props.onSwapWithMainView?.(surface);
+        }
+        break;
       case "open-in-main-view":
         if (surface.kind === "thread" || surface.kind === "linked-thread") {
           props.onOpenInMainView?.(surface);
@@ -1799,6 +1830,15 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       {...(props.widthStorageKey !== undefined ? { widthStorageKey: props.widthStorageKey } : {})}
       {...(props.defaultWidth !== undefined ? { defaultWidth: props.defaultWidth } : {})}
       {...(props.inlineSize ? { inlineSize: props.inlineSize } : {})}
+      {...(props.onDropThreads && props.environmentId !== null
+        ? {
+            threadDropTarget: {
+              environmentId: props.environmentId,
+              targetKey: props.selectionScope ?? props.environmentId,
+              onDrop: props.onDropThreads,
+            },
+          }
+        : {})}
       onMouseDown={preventThumbButtonFocus}
       onMouseUp={(event) =>
         takeThumbButtonNavigation(

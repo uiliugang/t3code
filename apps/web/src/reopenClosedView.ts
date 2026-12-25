@@ -164,7 +164,7 @@ function reopenPanelTab(
       panels.openWorkItem(ref, surface);
       break;
     case "thread":
-      panels.openThread(ref, surface.threadId);
+      panels.openThread(ref, surface.threadId, surface.environmentId);
       break;
     case "linked-thread":
       panels.openLinkedThread(ref, surface);

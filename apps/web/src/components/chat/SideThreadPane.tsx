@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+import { sidePaneRoleOf } from "@t3tools/client-runtime/side-thread";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { selectLatestSubagentsByChildThread } from "@t3tools/client-runtime/state/thread-relationships";
 import {
@@ -24,9 +24,11 @@ import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { T, useGT, useMessages } from "gt-react";
 import {
   ArrowLeftIcon,
+  ArrowLeftRightIcon,
   ArrowUpRightIcon,
   GitForkIcon,
   LockKeyholeIcon,
+  MessageSquareIcon,
   SquareIcon,
   Trash2Icon,
   XIcon,
@@ -91,6 +93,7 @@ export function SubagentPaneHeader(props: {
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
   readonly onBackToSubagents?: (() => void) | undefined;
+  readonly onSwapWithMainView?: (() => void) | undefined;
   readonly onOpenInMainView?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
 }) {
@@ -122,6 +125,22 @@ export function SubagentPaneHeader(props: {
         {props.title}
       </h2>
       {props.trailing}
+      {props.onSwapWithMainView ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              variant="ghost-muted"
+              size="icon-xs"
+              aria-label={gt`Swap with main view`}
+              onClick={props.onSwapWithMainView}
+            >
+              <ArrowLeftRightIcon />
+            </Button>
+          }
+          label={gt`Swap with main view`}
+          side="bottom"
+        />
+      ) : null}
       {props.onOpenInMainView ? (
         <SharedTooltipTrigger
           render={
@@ -161,8 +180,8 @@ function keepFocusInPane(chat: HTMLDivElement) {
 }
 
 /**
- * A side chat or a subagent as a tab: the thread's own chat, which decides its bottom, the
- * composer or the read-only bar, as it does on the main screen.
+ * A side chat, subagent, or peer thread as a tab: the thread's own chat, which decides its bottom,
+ * the composer or the read-only bar, as it does on the main screen.
  */
 export default function SideThreadPane(props: {
   /** The thread whose panel shows the tab. */
@@ -173,6 +192,7 @@ export default function SideThreadPane(props: {
   readonly parentPanel: SideChatParentPanel;
   readonly onClose: () => void;
   readonly onBackToSubagents?: (() => void) | undefined;
+  readonly onSwapWithMainView?: (() => void) | undefined;
   readonly onOpenInMainView?: (() => void) | undefined;
 }) {
   const { parentRef, surface } = props;
@@ -221,28 +241,29 @@ export default function SideThreadPane(props: {
     unlistedDetail.error,
   );
   const projection = useQuietThreadProjection(threadRef)?.projection;
-  const providers = useEnvironmentProviders().get(parentRef.environmentId);
+  const providers = useEnvironmentProviders().get(threadEnvironmentId);
   const thread = shell ?? projection?.thread ?? null;
   // `EnvironmentThreadShell` omits `creationSource`; read the underlying wire shell or projection thread.
   const threadMeta = shell?.source ?? projection?.thread ?? null;
   const ownerParentId = thread?.lineage.parentThreadId ?? null;
+  const sameEnvironmentAsParent = threadEnvironmentId === parentRef.environmentId;
   const ownerParentRef =
     ownerParentId !== null && ownerParentId !== threadId
-      ? scopeThreadRef(parentRef.environmentId, ownerParentId)
+      ? scopeThreadRef(threadEnvironmentId, ownerParentId)
       : parentRef;
   const ownerParentProjection = useQuietThreadProjection(ownerParentRef)?.projection;
-  // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
-  const liveKind = sideThreadKindOf(threadMeta);
+  const livePaneRole = sidePaneRoleOf(threadMeta);
   // A deleted thread takes its data with it, so the tab remembers what it showed.
-  const [shownKind, setShownKind] = useState(liveKind);
-  if (liveKind !== null && liveKind !== shownKind) setShownKind(liveKind);
-  const kind = liveKind ?? shownKind ?? "subagent";
-  const isSideChat = kind === "side-chat";
+  const [shownPaneRole, setShownPaneRole] = useState(livePaneRole);
+  if (livePaneRole !== null && livePaneRole !== shownPaneRole) setShownPaneRole(livePaneRole);
+  const paneRole = livePaneRole ?? shownPaneRole;
+  const isSideChat = paneRole === "side-chat";
+  const isPeerThread = paneRole === "peer-thread";
   // A focused pane stays focusable when its chat comes back, or focus would drop to the page then.
   const [paneFocused, setPaneFocused] = useState(false);
   const canOperate = useEnvironmentScope(threadEnvironmentId, AuthOrchestrationOperateScope);
   const canOperateWorkflow = useAtomValue(
-    orchestrationEnvironment.stopWorkflow.permissionAtom(parentRef.environmentId),
+    orchestrationEnvironment.stopWorkflow.permissionAtom(threadEnvironmentId),
   );
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
@@ -377,15 +398,20 @@ export default function SideThreadPane(props: {
     }
   };
 
-  const matchedSubagent = isSideChat
-    ? undefined
-    : selectLatestSubagentsByChildThread(ownerParentProjection?.subagents ?? []).get(threadId);
+  const matchedSubagent =
+    isSideChat || isPeerThread || (!sameEnvironmentAsParent && ownerParentId === null)
+      ? undefined
+      : selectLatestSubagentsByChildThread(ownerParentProjection?.subagents ?? []).get(threadId);
+  const isSubagent =
+    paneRole === "subagent" ||
+    paneRole === "provider-subagent" ||
+    (paneRole === null && matchedSubagent !== undefined);
   const timingSource = shell?.source ?? projectionToTimingSource(projection);
   const reconciledSubagent =
     matchedSubagent === undefined
       ? null
       : reconcileProjectedSubagentWithShell(matchedSubagent, timingSource);
-  const subagentStatus = isSideChat
+  const subagentStatus = !isSubagent
     ? null
     : reconciledSubagent !== null
       ? normalizeSubagentStatus(reconciledSubagent.status)
@@ -396,13 +422,36 @@ export default function SideThreadPane(props: {
           )
         : null;
   const subagentRunning = subagentStatus !== null && isOrchestrationV2WorkActive(subagentStatus);
+  const peerNeedsAttention =
+    isPeerThread &&
+    shell !== null &&
+    (shell.hasPendingApprovals ||
+      shell.pendingSubagentRequest === "approval" ||
+      shell.hasPendingUserInput ||
+      shell.pendingSubagentRequest === "user_input");
+  const peerStatus = !isPeerThread
+    ? null
+    : peerNeedsAttention
+      ? "attention"
+      : shell?.blockedOnThreadWait === true
+        ? "waiting"
+        : timingSource !== null
+          ? normalizeSubagentStatus(
+              timingSource.activityRunStatus ??
+                (timingSource.status === "queued" ? "pending" : timingSource.status),
+            )
+          : null;
+  const peerShowStatusLabel =
+    peerStatus === "attention" ||
+    peerStatus === "waiting" ||
+    (peerStatus !== null && isOrchestrationV2WorkActive(peerStatus));
   const subagentProviderInstanceId =
     thread?.modelSelection.instanceId ?? matchedSubagent?.providerInstanceId;
   const subagentProvider = providers?.find(
     (entry) => entry.instanceId === subagentProviderInstanceId,
   );
   const subagentDriver = subagentProvider?.driver ?? matchedSubagent?.driver;
-  const stopTarget = isSideChat
+  const stopTarget = !isSubagent
     ? null
     : resolvePanelSubagentStopTarget({
         subagent: matchedSubagent,
@@ -419,10 +468,10 @@ export default function SideThreadPane(props: {
     const result =
       stopTarget.kind === "workflow"
         ? await stopWorkflowCommand({
-            environmentId: parentRef.environmentId,
+            environmentId: threadEnvironmentId,
             input: stopTarget.input,
           })
-        : await interruptTurn({ environmentId: parentRef.environmentId, input: stopTarget.input });
+        : await interruptTurn({ environmentId: threadEnvironmentId, input: stopTarget.input });
     setStopping(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       toastManager.add({
@@ -454,6 +503,7 @@ export default function SideThreadPane(props: {
     subagentTiming !== null && deriveSubagentElapsedMs(subagentTiming, 0) !== null;
 
   const subagentTitle = thread === null ? gt`Subagent` : formatSubagentDisplayTitle(thread.title);
+  const peerTitle = thread?.title ?? gt`Thread`;
 
   return (
     <div
@@ -548,7 +598,31 @@ export default function SideThreadPane(props: {
             </Button>
           </div>
         </div>
-      ) : (
+      ) : isPeerThread ? (
+        <SubagentPaneHeader
+          title={peerTitle}
+          onSwapWithMainView={thread !== null && !poppedOut ? props.onSwapWithMainView : undefined}
+          onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
+          onClose={props.onClose}
+          leading={
+            <ThreadRelationshipIcon
+              driver={subagentDriver}
+              provider={subagentProvider}
+              status={peerStatus}
+              fallbackIcon={MessageSquareIcon}
+            />
+          }
+          trailing={
+            peerShowStatusLabel && peerStatus !== null ? (
+              <span className="flex shrink-0 items-center gap-1 text-2xs tabular-nums text-muted-foreground">
+                <span className={peerStatus === "attention" ? "text-warning" : "text-info"}>
+                  {threadRelationshipStatusLabel(peerStatus, m)}
+                </span>
+              </span>
+            ) : null
+          }
+        />
+      ) : isSubagent ? (
         <SubagentPaneHeader
           title={subagentTitle}
           onBackToSubagents={props.onBackToSubagents}
@@ -617,6 +691,12 @@ export default function SideThreadPane(props: {
               ) : null}
             </>
           }
+        />
+      ) : (
+        <SubagentPaneHeader
+          title={gt`Thread`}
+          onClose={props.onClose}
+          leading={<MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />}
         />
       )}
       {renderState === "missing" ? (

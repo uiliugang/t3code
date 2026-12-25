@@ -107,6 +107,7 @@ import {
   ThreadListWorkingShelfHeader,
 } from "./thread-list-items";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
+import { useOpenThreadBesideMain } from "./thread-inspector-navigation";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
 import { showMoreOlderSettled } from "../../state/olderSettledShelf";
@@ -562,6 +563,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     onOpenThreadPullRequests(thread, pr);
     openSwipeableRef.current?.close();
   };
+  const openThreadBesideMain = useOpenThreadBesideMain();
+  const handleOpenInSidePanel = (thread: EnvironmentThreadShell) => {
+    openSwipeableRef.current?.close();
+    openThreadBesideMain?.open({
+      environmentId: String(thread.environmentId),
+      threadId: String(thread.id),
+    });
+  };
   const handleScrollBeginDrag = () => {
     openSwipeableRef.current?.close();
   };
@@ -582,6 +591,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     snoozeMenuLocale,
     activeNewTask,
     selectedThreadKey: selectedThreadKey ?? "",
+    canOpenInSidePanel: openThreadBesideMain !== null,
     selectionMode,
     selectedThreadKeys,
     preferredFolderProjectKey,
@@ -746,6 +756,14 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             }
             fullSwipeWidth={props.width - 20}
             onSelectThread={handleSelectThread}
+            onOpenInSidePanel={
+              openThreadBesideMain?.canOpen({
+                environmentId: String(thread.environmentId),
+                threadId: String(thread.id),
+              })
+                ? handleOpenInSidePanel
+                : undefined
+            }
             onOpenThreadPullRequests={handleOpenThreadPullRequests}
             onDeleteThread={confirmDeleteThread}
             onArchiveThread={archiveThread}

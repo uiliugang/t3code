@@ -298,8 +298,9 @@ export function resolveActiveReferenceCopyTarget(
         break;
       }
       case "thread": {
-        if (input.panelEnvironmentId) {
-          const ref = scopeThreadRef(input.panelEnvironmentId, activeSurface.threadId);
+        const targetEnvironmentId = activeSurface.environmentId ?? input.panelEnvironmentId;
+        if (targetEnvironmentId) {
+          const ref = scopeThreadRef(targetEnvironmentId, activeSurface.threadId);
           return threadCopyTarget(
             threadChipCopyTarget(ref, input.sideThreadTitle ?? "", input.hostedAppUrl, resolve),
             resolve,

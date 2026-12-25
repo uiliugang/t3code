@@ -428,7 +428,10 @@ import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
-import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
+import {
+  useOpenSurfaceInMainView,
+  useSwapSurfaceWithMainView,
+} from "../hooks/useOpenSurfaceInMainView";
 import { useRemoteOpenState } from "~/remoteOpen";
 import { shouldShowOpenInPicker } from "./chat/OpenInPicker.logic";
 import { useOpenFavoriteEditorShortcut } from "./chat/OpenInPickerShortcut";
@@ -520,6 +523,7 @@ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
+import type { ThreadContextDropRef } from "./chat/threadContextDrop.logic";
 import type { RightPanelTabsHandle } from "./RightPanelTabs";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
@@ -3815,6 +3819,20 @@ export default function ChatView(props: ChatViewProps) {
     sideChat.openDraft(formatAssistantCitationForComposer(citation)),
   );
   const openSurfaceInMainView = useOpenSurfaceInMainView(activeThreadRef);
+  const swapSurfaceWithMainView = useSwapSurfaceWithMainView(
+    isServerThread ? activeThreadRef : null,
+  );
+  const openDroppedThreadsInRightPanelStable = useStableCallback(
+    (refs: ReadonlyArray<ThreadContextDropRef>) => {
+      if (!activeThreadRef || poppedOut) return;
+      const hostKey = scopedThreadKey(activeThreadRef);
+      const store = useRightPanelStore.getState();
+      for (const ref of refs) {
+        if (scopedThreadKey(ref) === hostKey) continue;
+        store.openThread(activeThreadRef, ref.threadId, ref.environmentId);
+      }
+    },
+  );
   const sendSideChatStable = useStableCallback(sideChat.open);
   const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
     useTimelineRewind({
@@ -4374,6 +4392,7 @@ export default function ChatView(props: ChatViewProps) {
       onCloseSurface={closeRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
       onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
+      onSwapWithMainView={isServerThread ? swapSurfaceWithMainView : undefined}
       onOpenInMainView={openSurfaceInMainView}
       terminal={{
         launchContext: activeTerminalLaunchContext ?? null,
@@ -5608,6 +5627,7 @@ export default function ChatView(props: ChatViewProps) {
           onKeepFile={keepFileSurfaceStable}
           onCloseSurface={closeRightPanelSurfaceStable}
           onCloseSelectedSurfaces={closeSelectedRightPanelSurfaces}
+          onSwapWithMainView={isServerThread ? swapSurfaceWithMainView : undefined}
           onOpenInMainView={openSurfaceInMainView}
           onMoveTerminalToDrawer={
             canDockTerminal ? movePanelTerminalSurfaceToDrawerStable : undefined
@@ -5627,6 +5647,9 @@ export default function ChatView(props: ChatViewProps) {
           onCloseSurfacesToRight={closeRightPanelSurfacesToRightStable}
           onCloseAllSurfaces={closeAllRightPanelSurfacesStable}
           onMoveSurfaces={moveRightPanelSurfacesStable}
+          onDropThreads={
+            !poppedOut && activeThreadRef ? openDroppedThreadsInRightPanelStable : undefined
+          }
           onCopyFilePath={copyRightPanelFilePathStable}
           onAddBrowser={() => createBrowserSurface()}
           onAddBrowserInProfile={createBrowserSurfaceStable}

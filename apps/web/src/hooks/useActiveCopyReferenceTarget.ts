@@ -238,11 +238,13 @@ export function readActiveCopyReferenceTarget(
       ? diffRepository.checkoutRoot
       : workspaceRoot;
 
+  const sideThreadEnvironmentId =
+    activeSurface?.kind === "thread" ? (activeSurface.environmentId ?? panelEnvironmentId) : null;
   const sideThreadTitle =
-    activeSurface?.kind === "thread" && panelEnvironmentId !== null
+    activeSurface?.kind === "thread" && sideThreadEnvironmentId !== null
       ? (registry.get(
           environmentThreadShells.threadShellAtom(
-            scopeThreadRef(panelEnvironmentId, activeSurface.threadId),
+            scopeThreadRef(sideThreadEnvironmentId, activeSurface.threadId),
           ),
         )?.title ?? null)
       : null;
@@ -401,9 +403,11 @@ export function useActiveCopyReferenceTarget(
     panelRef,
     fallbackEnvironmentId,
   );
+  const sideThreadEnvironmentId =
+    activeSurface?.kind === "thread" ? (activeSurface.environmentId ?? panelEnvironmentId) : null;
   const sideThreadRef =
-    activeSurface?.kind === "thread" && panelEnvironmentId !== null
-      ? scopeThreadRef(panelEnvironmentId, activeSurface.threadId)
+    activeSurface?.kind === "thread" && sideThreadEnvironmentId !== null
+      ? scopeThreadRef(sideThreadEnvironmentId, activeSurface.threadId)
       : null;
   const sideThreadShell = useQuietThreadShell(sideThreadRef);
 
