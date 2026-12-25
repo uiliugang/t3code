@@ -648,8 +648,9 @@ export const make = Effect.gen(function* () {
         )
         .pipe(Effect.mapError(fail("getViewer"))),
 
-    listChangeRequests: (input) =>
-      Cache.getSuccess(searchCoverage, coverageOf(input, input.repository)).pipe(
+    listChangeRequests: (input) => {
+      const coverageKey = coverageOf(input, input.repository);
+      return Cache.getSuccess(searchCoverage, coverageKey).pipe(
         Effect.flatMap((coverage) =>
           cli.listPullRequests({
             cwd: input.cwd,
@@ -664,7 +665,7 @@ export const make = Effect.gen(function* () {
             filters: input.filters,
             ...(Option.isSome(coverage) && coverage.value === false
               ? { skipSearch: true }
-              : { searchCovers: Cache.get(searchCoverage, coverageOf(input, input.repository)) }),
+              : { searchCovers: Cache.get(searchCoverage, coverageKey) }),
           }),
         ),
         Effect.mapError(fail("listChangeRequests")),
@@ -682,7 +683,8 @@ export const make = Effect.gen(function* () {
             })),
           ),
         ),
-      ),
+      );
+    },
 
     listChangeRequestsAcross: (input) =>
       cli

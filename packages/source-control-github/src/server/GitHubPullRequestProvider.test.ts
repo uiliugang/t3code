@@ -836,7 +836,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const ref = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
-      const headRunsStarted = yield* Deferred.make<void>();
+      let headRunsStarted = yield* Deferred.make<void>();
       let inlineWorkflowRuns = false;
       let waitForSpeculation = false;
       let headRunsCalls = 0;
@@ -849,6 +849,8 @@ it.effect(
               Effect.gen(function* () {
                 if (waitForSpeculation) {
                   yield* Deferred.await(headRunsStarted);
+                } else {
+                  yield* Effect.yieldNow;
                 }
                 return {
                   ...openDetail,
@@ -880,6 +882,7 @@ it.effect(
       expect(headRunsCalls).toBe(1);
 
       // Next detail read overlaps listHeadWorkflowRuns with getPullRequestDetail.
+      headRunsStarted = yield* Deferred.make<void>();
       waitForSpeculation = true;
       yield* provider.getChangeRequest(ref);
       expect(headRunsCalls).toBe(2);
