@@ -39,6 +39,7 @@ import { PersistenceSqlError } from "../persistence/Errors.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as MeituanExternalStatusCache from "../persistence/MeituanExternalStatusCache.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as Settings from "../serverSettings.ts";
@@ -2071,5 +2072,19 @@ describe("IssueService Meituan tracker cache", () => {
         yield* expectCleared();
       }).pipe(Effect.provide(test.layer), Effect.scoped);
     },
+  );
+});
+
+describe("IssueTrackerBindingsRepository", () => {
+  it.effect("routes list and listAccounts reads through the SQLite reader connection", () =>
+    Effect.gen(function* () {
+      const bindings = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
+      const routing = traceSqlRouting();
+      yield* routing.trace(bindings.list());
+      yield* routing.trace(bindings.list(ProjectId.make("web")));
+      yield* routing.trace(bindings.listAccounts);
+      expect(routing.queries.length).toBeGreaterThanOrEqual(3);
+      expect(routing.queries.every((query) => query.connection === "reader")).toBe(true);
+    }).pipe(Effect.provide(IssueTrackerBindings.layer.pipe(Layer.provide(layerReaderDatabase)))),
   );
 });
