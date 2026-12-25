@@ -151,6 +151,9 @@ it("shows environment and project controls on scoped pages, environment-only on 
     await expect
       .element(screen.getByRole("button", { name: /^Environment scope:/ }))
       .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("combobox", { name: /^Project scope:/ }))
+      .not.toBeInTheDocument();
   }
 
   {
@@ -174,15 +177,30 @@ it("shows environment and project controls on scoped pages, environment-only on 
       <ScopeHarness
         pathname="/settings/access"
         environments={twoEnvironments}
+        initialSearch={{}}
+      />,
+      { router: "/settings/access" },
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Environment scope: All environments" }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("combobox", { name: /^Project scope:/ }))
+      .not.toBeInTheDocument();
+
+    await using selectedScreen = await render(
+      <ScopeHarness
+        pathname="/settings/access"
+        environments={twoEnvironments}
         initialSearch={{ machine: "gmac" }}
       />,
       { router: "/settings/access" },
     );
     await expect
-      .element(screen.getByRole("button", { name: "Environment scope: Gmac" }))
+      .element(selectedScreen.getByRole("button", { name: "Environment scope: Gmac" }))
       .toBeVisible();
     await expect
-      .element(screen.getByRole("combobox", { name: /^Project scope:/ }))
+      .element(selectedScreen.getByRole("combobox", { name: /^Project scope:/ }))
       .not.toBeInTheDocument();
   }
 
