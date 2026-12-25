@@ -245,6 +245,7 @@ export function fromRunner(
       title: yield* generatedThreadTitle(generated.title),
       ...(generated.needsRefinement ? { needsRefinement: true } : {}),
       ...(candidateTags.length > 0 ? { tagIds } : {}),
+      ...("declined" in generated && generated.declined ? { declined: true } : {}),
     };
   });
 

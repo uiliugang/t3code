@@ -905,6 +905,15 @@ export const OrchestrationV2RunStatus = Schema.Literals([
 ]);
 export type OrchestrationV2RunStatus = typeof OrchestrationV2RunStatus.Type;
 
+/** A run in any of these, held in the queue or not, makes the server refuse a user-started move. */
+export const ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES = [
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+] as const satisfies ReadonlyArray<OrchestrationV2RunStatus>;
+
 export const OrchestrationV2DelegatedCompletionTaskDeliveryState = Schema.Literals([
   "pending",
   "claimed",
@@ -948,6 +957,8 @@ export const OrchestrationV2RestartCancelledBackgroundWork = Schema.Struct({
   id: Schema.optional(TrimmedNonEmptyString),
   /** The agent was waiting on this work, so its restart note wakes the agent even for a shell. */
   awaited: Schema.optional(Schema.Literal(true)),
+  /** The run that started this work, which can be earlier than the run this note is recorded on. */
+  runId: Schema.optional(RunId),
 });
 export type OrchestrationV2RestartCancelledBackgroundWork =
   typeof OrchestrationV2RestartCancelledBackgroundWork.Type;
@@ -967,7 +978,7 @@ const WorktreeLaunchStrategy = Schema.Struct({
   branch: Schema.optional(GitRefName),
   startFromOrigin: Schema.optional(Schema.Boolean),
   repositories: Schema.optional(
-    Schema.Array(Schema.Struct({ path: TrimmedNonEmptyString }))
+    Schema.Array(Schema.Struct({ path: NonBlankString }))
       .check(Schema.isMaxLength(PROJECT_TRACKED_FOLDERS_MAX))
       .annotate({
         description: "Worktree tracked Git paths. Default all; none above 8.",
@@ -996,6 +1007,8 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
   typeof OrchestrationV2ThreadLaunchWorkspaceStrategy.Type;
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
+/** On a failed run or a rejected command: background work blocks it until the user presses Stop. */
+export const ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE = "background_work_running";
 
 /** What a run returned as data: a value the server accepted against the run's `outputSchema`. */
 export const OrchestrationV2RunOutput = Schema.Struct({
@@ -1453,6 +1466,14 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   ),
   /** MCP app notes already in the Claude session's history: note key to a digest of its text. */
   claudeDeliveredAppContext: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  /** Digests of the T3 instructions already in this native conversation's history. */
+  deliveredInstructions: Schema.optional(
+    Schema.Struct({
+      nativeThreadId: TrimmedNonEmptyString,
+      instructions: Schema.optional(Schema.String),
+      runtimeInstructions: Schema.optional(Schema.String),
+    }),
+  ),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
@@ -1470,6 +1491,8 @@ export type OrchestrationV2ProviderGoalStatus = typeof OrchestrationV2ProviderGo
 export const OrchestrationV2ProviderGoal = Schema.Struct({
   objective: TrimmedNonEmptyString,
   status: OrchestrationV2ProviderGoalStatus,
+  /** Tells a watch this goal started from an older one; absent when the provider does not say. */
+  startedAt: Schema.optional(IsoDateTime),
   resumeOnWake: Schema.optional(Schema.Literal(true)),
   tokensUsed: Schema.optional(NonNegativeInt),
   tokenBudget: Schema.optional(Schema.NullOr(NonNegativeInt)),
@@ -3862,8 +3885,8 @@ export const OrchestrationV2Command = Schema.Union([
     worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
     expectedBranch: Schema.optional(Schema.NullOr(GitRefName)),
-    /** A message queued in the same commit, so a workspace change cannot settle the thread first. */
-    continuation: Schema.optional(Schema.Struct({ messageId: MessageId, text: Schema.String })),
+    /** Resume this run's task in the same commit as the workspace change. */
+    continuation: Schema.optional(Schema.Struct({ messageId: MessageId, resumeRunId: RunId })),
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
@@ -4486,6 +4509,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     providerTurnId: ProviderTurnId,
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
+    /** Set when only the turn was interrupted: its delegated tasks still work, unlike after Stop. */
+    keepDelegatedTasks: Schema.optional(Schema.Literal(true)),
     subagent: Schema.optional(
       Schema.Struct({
         id: NodeId,
@@ -5104,6 +5129,8 @@ export class OrchestrationV2DispatchCommandError extends Schema.TaggedError<
   commandType: Schema.String,
   message: Schema.String,
   detail: Schema.optional(Schema.String),
+  /** Absent from older servers. */
+  code: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {}
 

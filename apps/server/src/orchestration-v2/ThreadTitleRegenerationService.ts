@@ -453,6 +453,12 @@ const make = Effect.gen(function* () {
           },
           projectId: projection.thread.projectId,
         });
+        if (result.declined) {
+          return {
+            status: "failed" as const,
+            message: "The model declined to write a title for this thread.",
+          };
+        }
         const generatedTitle = result.title.trim();
         const suggestedTagIds =
           candidateTags.length > 0 && result.tagIds !== undefined ? result.tagIds : undefined;
