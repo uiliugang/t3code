@@ -200,6 +200,9 @@ const make = Effect.gen(function* () {
             threadId: caller.id,
             title: caller.title,
           };
+    if (toolName === "t3_thread_wait") {
+      yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+    }
     return yield* peers.call({
       environmentId,
       tool: toolName,

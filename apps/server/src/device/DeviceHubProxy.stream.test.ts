@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Tracer from "effect/Tracer";
 import { HttpRouter, HttpServer } from "effect/http";
 import * as Socket from "effect/socket/Socket";
 import { AuthOrchestrationOperateScope, LOCAL_DEVICE_HOST_ID } from "@t3tools/contracts";
@@ -24,6 +25,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
 import * as DeviceService from "./DeviceService.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 
 const makeTestDeviceHost = (origin: string): DeviceHost.DeviceHost["Service"] => {
   const unexpected = Effect.die("Unexpected device operation");
@@ -75,6 +77,10 @@ const layerAuth = EnvironmentAuth.layer.pipe(
 
 it.effect("preserves binary input and admission frames through the real socket proxy", () =>
   Effect.gen(function* () {
+    const proxySpanEnded = Promise.withResolvers<Tracer.NativeSpan>();
+    const { ended, tracer } = makeSpanCollector((span) => {
+      if (span.name === "DeviceHubProxy.proxyWebSocket") proxySpanEnded.resolve(span);
+    });
     const hub = yield* Effect.acquireRelease(
       Effect.sync(() => new NodeWS.WebSocketServer({ port: 0 })),
       (server) =>
@@ -110,6 +116,7 @@ it.effect("preserves binary input and admission frames through the real socket p
         Layer.provideMerge(NodeHttpServer.layerTest),
         Layer.provideMerge(layerAuth),
         Layer.provide(layerDevices),
+        Layer.provide(Layer.succeed(Tracer.Tracer, tracer)),
       ),
     );
 
@@ -148,8 +155,73 @@ it.effect("preserves binary input and admission frames through the real socket p
       client.addEventListener("close", () => resolve(), { once: true }),
     );
     yield* sessions.revoke(session.sessionId);
-    yield* Effect.promise(() => Promise.all([closed, upstreamClosed.promise]));
+    yield* Effect.promise(() =>
+      Promise.all([closed, upstreamClosed.promise, proxySpanEnded.promise]),
+    );
+    const proxySpans = ended.filter((span) => span.name === "DeviceHubProxy.proxyWebSocket");
+    expect(proxySpans.map((span) => span.attributes.get("t3.trace.long_lived"))).toEqual([true]);
   }),
+);
+
+it.effect(
+  "does not mark DeviceHubProxy.proxyWebSocket as long-lived when upstream connection fails",
+  () =>
+    Effect.gen(function* () {
+      const proxySpanEnded = Promise.withResolvers<Tracer.NativeSpan>();
+      const { ended, tracer } = makeSpanCollector((span) => {
+        if (span.name === "DeviceHubProxy.proxyWebSocket") proxySpanEnded.resolve(span);
+      });
+      const closedPort = yield* Effect.promise(
+        () =>
+          new Promise<number>((resolve, reject) => {
+            const probe = NodeNet.createServer();
+            probe.once("error", reject);
+            probe.listen(0, "127.0.0.1", () => {
+              const addr = probe.address();
+              const port = typeof addr === "object" && addr ? addr.port : 0;
+              probe.close(() => resolve(port));
+            });
+          }),
+      );
+      const host = makeTestDeviceHost(`http://127.0.0.1:${closedPort}`);
+      const layerDevices = Layer.effect(
+        DeviceService.DeviceService,
+        DeviceService.makeWithHosts(new Map([[host.id, host]])),
+      ).pipe(
+        Layer.provide(ServerSettings.layerTest({ enableDeviceSupport: true })),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const services = yield* Layer.build(
+        HttpRouter.serve(DeviceHubProxy.layer, { disableListenLog: true }).pipe(
+          Layer.provideMerge(NodeHttpServer.layerTest),
+          Layer.provideMerge(layerAuth),
+          Layer.provide(layerDevices),
+          Layer.provide(Layer.succeed(Tracer.Tracer, tracer)),
+        ),
+      );
+
+      const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
+      const session = yield* auth.issueSession({ scopes: [AuthOrchestrationOperateScope] });
+      const { ticket } = yield* auth.issueWebSocketTicket(session, { use: "media" });
+      const origin = HttpServer.formatAddress(
+        Context.get(services, HttpServer.HttpServer).address,
+      ).replace(/^http/, "ws");
+      const clientClosed = Promise.withResolvers<void>();
+      const client = yield* Effect.acquireRelease(
+        Effect.sync(
+          () =>
+            new WebSocket(
+              `${origin}/api/device-hub/vendor/serve-sim/helper/ws?device=test&wsTicket=${encodeURIComponent(Redacted.value(ticket))}`,
+            ),
+        ),
+        (socket) => Effect.sync(() => socket.close()),
+      );
+      client.addEventListener("close", () => clientClosed.resolve(), { once: true });
+      yield* Effect.promise(() => Promise.all([clientClosed.promise, proxySpanEnded.promise]));
+      const proxySpans = ended.filter((span) => span.name === "DeviceHubProxy.proxyWebSocket");
+      expect(proxySpans.length).toBe(1);
+      expect(proxySpans[0]?.attributes.get("t3.trace.long_lived")).toBeUndefined();
+    }),
 );
 
 it.live("closes an upstream socket that is still connecting without an unhandled error", () =>
