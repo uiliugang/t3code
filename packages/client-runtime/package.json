@@ -452,6 +452,14 @@
       "types": "./src/state/tags.ts",
       "default": "./src/state/tags.ts"
     },
+    "./state/skills": {
+      "types": "./src/state/skills.ts",
+      "default": "./src/state/skills.ts"
+    },
+    "./state/skillsSync": {
+      "types": "./src/state/skillsSync.ts",
+      "default": "./src/state/skillsSync.ts"
+    },
     "./state/sidebar-tag-projection": {
       "types": "./src/state/sidebarTagProjection.ts",
       "default": "./src/state/sidebarTagProjection.ts"

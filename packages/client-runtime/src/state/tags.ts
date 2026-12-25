@@ -1,6 +1,7 @@
 import {
   CommandId,
   type EnvironmentId,
+  type ExecutionEnvironmentCapabilities,
   IsoDateTime,
   mergeTagRegistries,
   ORCHESTRATION_V2_WS_METHODS,
@@ -9,6 +10,7 @@ import {
   resolveCanonicalTagId,
   resolveCanonicalTagIds,
   type ScratchThreadTagSource,
+  type TagClientSyncApplyInput,
   type TagCreateInput,
   type TagDeleteInput,
   type TagEntity,
@@ -17,16 +19,18 @@ import {
   type TagRegistrySnapshot,
   type TagReorderInput,
   type TagSetRepositoryTagsInput,
+  type TagSyncResult,
   type TagUpdateInput,
   type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import { type EnvironmentRpcInput, requestGuarded } from "../rpc/client.ts";
+import { createCommandPermissions } from "./commandPermissions.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcSubscriptionAtomFamily,
@@ -888,9 +892,186 @@ export function createTagFanoutWriter<ETag = TagError, EScratch = ETag>(
   };
 }
 
+export interface ReconcileConnectedTagsEnvironment {
+  readonly environmentId: EnvironmentId;
+  readonly capabilities?: Pick<ExecutionEnvironmentCapabilities, "repositoryTags"> | undefined;
+  readonly hasWritePermission: boolean;
+  readonly snapshot: TagRegistrySnapshot | undefined;
+}
+
+export interface ReconcileConnectedTagsFailure<E = unknown> {
+  readonly environmentId: EnvironmentId;
+  readonly error: E;
+}
+
+export interface ReconcileConnectedTagsInput<E = unknown> {
+  readonly environments: ReadonlyArray<ReconcileConnectedTagsEnvironment>;
+  readonly syncApply: (
+    environmentId: EnvironmentId,
+    input: TagClientSyncApplyInput,
+  ) => Effect.Effect<TagSyncResult, E>;
+  readonly onError?: (failure: ReconcileConnectedTagsFailure<E>) => Effect.Effect<void>;
+}
+
+export interface ReconcileConnectedTagsResult<E = unknown> {
+  readonly mergedSnapshot: TagRegistrySnapshot;
+  readonly eligibleEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly skippedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly appliedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly snapshotsByEnvironment: ReadonlyMap<EnvironmentId, TagRegistrySnapshot>;
+  readonly failures: ReadonlyArray<ReconcileConnectedTagsFailure<E>>;
+}
+
+const hasTagDelta = (payload: TagRegistrySnapshot): boolean =>
+  payload.tags.length > 0 || payload.repositoryTags.length > 0;
+
+function pickTagDeltaSourceEnvironmentId(
+  target: ReconcileConnectedTagsEnvironment & { readonly snapshot: TagRegistrySnapshot },
+  eligible: ReadonlyArray<
+    ReconcileConnectedTagsEnvironment & { readonly snapshot: TagRegistrySnapshot }
+  >,
+): EnvironmentId | undefined {
+  let soleContributor: EnvironmentId | undefined;
+  for (const candidate of eligible) {
+    if (candidate.environmentId === target.environmentId) continue;
+    const deltaFromCandidate = mergeTagRegistries(target.snapshot, candidate.snapshot).changed;
+    if (!hasTagDelta(deltaFromCandidate)) continue;
+    if (soleContributor !== undefined) {
+      return undefined;
+    }
+    soleContributor = candidate.environmentId;
+  }
+  return soleContributor;
+}
+
+/**
+ * Reconciles repository tags and bindings bidirectionally across connected environments that
+ * advertise `capabilities.repositoryTags` and grant `AuthOrchestrationOperateScope`.
+ */
+export const reconcileConnectedTags = Effect.fn("tags.reconcileConnectedTags")(function* <
+  E = unknown,
+>(input: ReconcileConnectedTagsInput<E>): Effect.fn.Return<ReconcileConnectedTagsResult<E>> {
+  const seenEnvironmentIds = new Set<EnvironmentId>();
+  const eligible: Array<
+    ReconcileConnectedTagsEnvironment & { readonly snapshot: TagRegistrySnapshot }
+  > = [];
+  const skippedEnvironmentIds: Array<EnvironmentId> = [];
+  const snapshotsByEnvironment = new Map<EnvironmentId, TagRegistrySnapshot>();
+
+  for (const environment of input.environments) {
+    if (seenEnvironmentIds.has(environment.environmentId)) continue;
+    seenEnvironmentIds.add(environment.environmentId);
+    if (environment.snapshot !== undefined) {
+      snapshotsByEnvironment.set(environment.environmentId, environment.snapshot);
+    }
+    if (
+      environment.capabilities?.repositoryTags === true &&
+      environment.hasWritePermission &&
+      environment.snapshot !== undefined
+    ) {
+      eligible.push({
+        ...environment,
+        snapshot: environment.snapshot,
+      });
+    } else {
+      skippedEnvironmentIds.push(environment.environmentId);
+    }
+  }
+
+  const eligibleEnvironmentIds = eligible.map((env) => env.environmentId);
+  if (eligible.length === 0) {
+    return {
+      mergedSnapshot: EMPTY_TAG_REGISTRY_SNAPSHOT,
+      eligibleEnvironmentIds,
+      skippedEnvironmentIds,
+      appliedEnvironmentIds: [],
+      snapshotsByEnvironment,
+      failures: [],
+    };
+  }
+
+  let mergedSnapshot: TagRegistrySnapshot = EMPTY_TAG_REGISTRY_SNAPSHOT;
+  for (const env of eligible) {
+    mergedSnapshot = mergeTagRegistries(mergedSnapshot, env.snapshot).merged;
+  }
+  if (eligible.length === 1) {
+    mergedSnapshot = mergeTagRegistries(mergedSnapshot, EMPTY_TAG_REGISTRY_SNAPSHOT).merged;
+    return {
+      mergedSnapshot,
+      eligibleEnvironmentIds,
+      skippedEnvironmentIds,
+      appliedEnvironmentIds: [],
+      snapshotsByEnvironment,
+      failures: [],
+    };
+  }
+
+  const appliedEnvironmentIds: Array<EnvironmentId> = [];
+  const failures: Array<ReconcileConnectedTagsFailure<E>> = [];
+
+  for (const target of eligible) {
+    const missingDelta = mergeTagRegistries(target.snapshot, mergedSnapshot).changed;
+    if (!hasTagDelta(missingDelta)) {
+      continue;
+    }
+    const sourceEnvironmentId = pickTagDeltaSourceEnvironmentId(target, eligible);
+    const applyInput: TagClientSyncApplyInput =
+      sourceEnvironmentId === undefined
+        ? { payload: missingDelta }
+        : { payload: missingDelta, sourceEnvironmentId };
+    const applied = yield* input.syncApply(target.environmentId, applyInput).pipe(
+      Effect.matchEffect({
+        onFailure: (error) => {
+          const failure: ReconcileConnectedTagsFailure<E> = {
+            environmentId: target.environmentId,
+            error,
+          };
+          failures.push(failure);
+          return (
+            input.onError === undefined
+              ? Effect.logWarning("Tag client bridge reconciliation failed for environment.", {
+                  environmentId: target.environmentId,
+                  error,
+                })
+              : input.onError(failure)
+          ).pipe(Effect.as(null));
+        },
+        onSuccess: (result) => Effect.succeed(result),
+      }),
+    );
+    if (applied !== null) {
+      appliedEnvironmentIds.push(target.environmentId);
+      snapshotsByEnvironment.set(target.environmentId, applied.snapshot);
+      mergedSnapshot = mergeTagRegistries(mergedSnapshot, applied.snapshot).merged;
+    }
+  }
+
+  return {
+    mergedSnapshot,
+    eligibleEnvironmentIds,
+    skippedEnvironmentIds,
+    appliedEnvironmentIds,
+    snapshotsByEnvironment,
+    failures,
+  };
+});
+
+export interface ReconcileTagsCommandInput {
+  readonly environments?: ReadonlyArray<
+    Omit<ReconcileConnectedTagsEnvironment, "snapshot"> & {
+      readonly snapshot?: TagRegistrySnapshot | undefined;
+    }
+  >;
+  readonly environmentIds?: ReadonlyArray<EnvironmentId>;
+}
+
 export interface CreateTagAtomsOptions {
   readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly primaryEnvironmentIdAtom?: Atom.Atom<EnvironmentId | null>;
+  readonly getEnvironmentCapabilities?: (
+    atomRegistry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+  ) => Pick<ExecutionEnvironmentCapabilities, "repositoryTags"> | undefined;
   readonly generateUuid?: () => string;
 }
 
@@ -903,6 +1084,12 @@ export function createTagAtoms<R, E>(
     tag: WS_METHODS.tagsSubscribe,
     idleTtlMs: 0,
   });
+
+  const syncApply = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:tags:sync-apply",
+    tag: WS_METHODS.tagsSyncApply,
+  });
+  const tagSyncPermissions = createCommandPermissions(runtime, WS_METHODS.tagsSyncApply);
 
   const makeMergedRegistryAtom = (
     connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>,
@@ -1071,6 +1258,53 @@ export function createTagAtoms<R, E>(
     reorder: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:tags:reorder",
       tag: WS_METHODS.tagsReorder,
+    }),
+    syncApply,
+    reconcileTags: createRuntimeCommand(runtime, {
+      label: "tags:reconcile",
+      execute: Effect.fn("tags.reconcileTags")(function* (
+        input: ReconcileTagsCommandInput | undefined,
+        atomRegistry,
+      ) {
+        let environments: Array<ReconcileConnectedTagsEnvironment>;
+        if (input?.environments !== undefined) {
+          environments = input.environments.map((env) => ({
+            ...env,
+            snapshot:
+              env.snapshot !== undefined
+                ? env.snapshot
+                : readEnvironmentSnapshot(atomRegistry, env.environmentId),
+          }));
+        } else {
+          const envIds =
+            input?.environmentIds ??
+            (options === undefined ? [] : atomRegistry.get(options.connectedEnvironmentIdsAtom));
+          environments = [];
+          for (const environmentId of envIds) {
+            const hasWritePermission = yield* tagSyncPermissions
+              .authorize(atomRegistry, environmentId)
+              .pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              );
+            const capabilities =
+              options?.getEnvironmentCapabilities !== undefined
+                ? options.getEnvironmentCapabilities(atomRegistry, environmentId)
+                : { repositoryTags: true };
+            environments.push({
+              environmentId,
+              capabilities,
+              hasWritePermission,
+              snapshot: readEnvironmentSnapshot(atomRegistry, environmentId),
+            });
+          }
+        }
+        return yield* reconcileConnectedTags({
+          environments,
+          syncApply: (environmentId, applyInput) =>
+            syncApply.run(atomRegistry, { environmentId, input: applyInput }),
+        });
+      }),
     }),
     createTag: makeFanoutCommand("tags:fanout:create", (writer, input: TagCreateInput) =>
       writer.createTag(input),
