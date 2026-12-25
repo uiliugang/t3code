@@ -28,6 +28,7 @@ import {
   IsoDateTime,
   SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH,
   SKILL_BLOB_MAX_BYTES,
+  SKILL_BLOB_MAX_CHUNKS,
   SkillBlobAbortTransferInput,
   SkillBlobReadChunkInput,
   SkillBlobWriteChunkInput,
@@ -36,6 +37,7 @@ import {
   SkillId,
   SkillReadPackageFileInput,
   SkillResolveConflictInput,
+  SkillTransferId,
   SkillUpdatePolicyOrScopeInput,
   TagClientSyncApplyInput,
   TagId,
@@ -307,9 +309,11 @@ describe("Skill & tag Client Bridge WS RPC contracts", () => {
             },
           ],
           sourceEnvironmentId: envId,
+          sourceBridgeOptedIn: true,
         }),
       ),
     ).toBe(true);
+    expect(Exit.isSuccess(decodeSyncApply({ definitions: [] }))).toBe(true);
 
     const decodeUpdate = Schema.decodeUnknownExit(SkillUpdatePolicyOrScopeInput);
     expect(
@@ -330,6 +334,21 @@ describe("Skill & tag Client Bridge WS RPC contracts", () => {
     expect(Exit.isSuccess(decodeResolve({ skillId, resolution: { mode: "publish-local" } }))).toBe(
       true,
     );
+    expect(
+      Exit.isSuccess(
+        decodeResolve({ skillId, resolution: { mode: "save-as-copy", newName: "demo-copy_1" } }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeResolve({ skillId, resolution: { mode: "save-as-copy", newName: "../escape" } }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeResolve({ skillId, resolution: { mode: "save-as-copy", newName: "a/b" } }),
+      ),
+    ).toBe(true);
     expect(
       Exit.isFailure(
         decodeResolve({ skillId, resolution: { mode: "rollback", digest: "../bad" } }),
@@ -352,12 +371,28 @@ describe("Skill & tag Client Bridge WS RPC contracts", () => {
     expect(Exit.isSuccess(decodeReadChunk({ skillId, digest: "digest-1", chunkIndex: 0 }))).toBe(
       true,
     );
+    expect(
+      Exit.isSuccess(
+        decodeReadChunk({ skillId, digest: "digest-1", chunkIndex: SKILL_BLOB_MAX_CHUNKS - 1 }),
+      ),
+    ).toBe(true);
     expect(Exit.isFailure(decodeReadChunk({ skillId, digest: "digest-1", chunkIndex: -1 }))).toBe(
       true,
     );
     expect(
+      Exit.isFailure(
+        decodeReadChunk({ skillId, digest: "digest-1", chunkIndex: SKILL_BLOB_MAX_CHUNKS }),
+      ),
+    ).toBe(true);
+    expect(
       Exit.isFailure(decodeReadChunk({ skillId: "../escape", digest: "d", chunkIndex: 0 })),
     ).toBe(true);
+
+    const decodeTransferId = Schema.decodeUnknownExit(SkillTransferId);
+    expect(Exit.isSuccess(decodeTransferId("a".repeat(128)))).toBe(true);
+    for (const badTransferId of ["../escape", "a/b", "a".repeat(129)]) {
+      expect(Exit.isFailure(decodeTransferId(badTransferId))).toBe(true);
+    }
 
     const decodeWriteChunk = Schema.decodeUnknownExit(SkillBlobWriteChunkInput);
     const validChunk = {
@@ -370,6 +405,27 @@ describe("Skill & tag Client Bridge WS RPC contracts", () => {
     };
     expect(Exit.isSuccess(decodeWriteChunk({ transferId: "tx-1", chunk: validChunk }))).toBe(true);
     expect(Exit.isFailure(decodeWriteChunk({ transferId: "   ", chunk: validChunk }))).toBe(true);
+    for (const badTransferId of ["../escape", "a/b", "a".repeat(129)]) {
+      expect(
+        Exit.isFailure(decodeWriteChunk({ transferId: badTransferId, chunk: validChunk })),
+      ).toBe(true);
+    }
+    expect(
+      Exit.isFailure(
+        decodeWriteChunk({
+          transferId: "tx-1",
+          chunk: { ...validChunk, totalChunks: SKILL_BLOB_MAX_CHUNKS + 1 },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeWriteChunk({
+          transferId: "tx-1",
+          chunk: { ...validChunk, totalBytes: 0 },
+        }),
+      ),
+    ).toBe(true);
     expect(
       Exit.isFailure(
         decodeWriteChunk({
@@ -401,6 +457,9 @@ describe("Skill & tag Client Bridge WS RPC contracts", () => {
     const decodeAbort = Schema.decodeUnknownExit(SkillBlobAbortTransferInput);
     expect(Exit.isSuccess(decodeAbort({ transferId: "tx-1" }))).toBe(true);
     expect(Exit.isFailure(decodeAbort({ transferId: "" }))).toBe(true);
+    for (const badTransferId of ["../escape", "a/b", "a".repeat(129)]) {
+      expect(Exit.isFailure(decodeAbort({ transferId: badTransferId }))).toBe(true);
+    }
 
     const decodeReadFile = Schema.decodeUnknownExit(SkillReadPackageFileInput);
     expect(

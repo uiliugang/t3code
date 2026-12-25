@@ -15,6 +15,7 @@ export const SKILL_CLOCK_MAX_SKEW_MS = 86_400_000;
 export const SKILL_BLOB_MAX_BYTES = 25 * 1024 * 1024;
 export const SKILL_BLOB_MAX_FILES = 1000;
 export const SKILL_BLOB_CHUNK_BYTES = 512 * 1024;
+export const SKILL_BLOB_MAX_CHUNKS = Math.ceil(SKILL_BLOB_MAX_BYTES / SKILL_BLOB_CHUNK_BYTES);
 export const SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH = Math.ceil(SKILL_BLOB_CHUNK_BYTES / 3) * 4;
 
 const SKILL_SAFE_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -28,6 +29,11 @@ export const SkillDigest = TrimmedNonEmptyString.check(
   Schema.isPattern(SKILL_SAFE_SEGMENT_PATTERN),
 );
 export type SkillDigest = typeof SkillDigest.Type;
+
+export const SkillTransferId = TrimmedNonEmptyString.check(
+  Schema.isPattern(SKILL_SAFE_SEGMENT_PATTERN),
+);
+export type SkillTransferId = typeof SkillTransferId.Type;
 
 export const SkillClock = Schema.Struct({
   physicalMs: NonNegativeInt,
@@ -297,9 +303,11 @@ export type SkillBlobManifest = typeof SkillBlobManifest.Type;
 export const SkillBlobChunk = Schema.Struct({
   skillId: SkillId,
   digest: SkillDigest,
-  chunkIndex: NonNegativeInt,
-  totalChunks: PositiveInt,
-  totalBytes: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: SKILL_BLOB_MAX_BYTES })),
+  chunkIndex: Schema.Int.check(
+    Schema.isBetween({ minimum: 0, maximum: SKILL_BLOB_MAX_CHUNKS - 1 }),
+  ),
+  totalChunks: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: SKILL_BLOB_MAX_CHUNKS })),
+  totalBytes: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: SKILL_BLOB_MAX_BYTES })),
   dataBase64: Schema.String.check(Schema.isMaxLength(SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH)),
 }).check(
   Schema.makeFilter(
@@ -327,6 +335,7 @@ export const SkillClientSyncApplyInput = Schema.Struct({
   definitions: Schema.Array(SkillDefinition),
   revocations: Schema.optionalKey(Schema.Array(SkillSyncRevocation)),
   sourceEnvironmentId: Schema.optionalKey(EnvironmentId),
+  sourceBridgeOptedIn: Schema.optionalKey(Schema.Boolean),
 });
 export type SkillClientSyncApplyInput = typeof SkillClientSyncApplyInput.Type;
 
@@ -372,7 +381,9 @@ export const SkillConflictResolution = Schema.Union([
   }),
   Schema.Struct({
     mode: Schema.Literal("save-as-copy"),
-    newName: Schema.optionalKey(TrimmedNonEmptyString),
+    newName: Schema.optionalKey(
+      TrimmedNonEmptyString.check(Schema.isPattern(SKILL_SAFE_SEGMENT_PATTERN)),
+    ),
   }),
   Schema.Struct({
     mode: Schema.Literal("rollback"),
@@ -407,12 +418,14 @@ export type SkillCliExportInput = typeof SkillCliExportInput.Type;
 export const SkillBlobReadChunkInput = Schema.Struct({
   skillId: SkillId,
   digest: SkillDigest,
-  chunkIndex: NonNegativeInt,
+  chunkIndex: Schema.Int.check(
+    Schema.isBetween({ minimum: 0, maximum: SKILL_BLOB_MAX_CHUNKS - 1 }),
+  ),
 });
 export type SkillBlobReadChunkInput = typeof SkillBlobReadChunkInput.Type;
 
 export const SkillBlobWriteChunkInput = Schema.Struct({
-  transferId: TrimmedNonEmptyString,
+  transferId: SkillTransferId,
   chunk: SkillBlobChunk,
 });
 export type SkillBlobWriteChunkInput = typeof SkillBlobWriteChunkInput.Type;
@@ -426,7 +439,7 @@ export const SkillBlobWriteChunkResult = Schema.Struct({
 export type SkillBlobWriteChunkResult = typeof SkillBlobWriteChunkResult.Type;
 
 export const SkillBlobAbortTransferInput = Schema.Struct({
-  transferId: TrimmedNonEmptyString,
+  transferId: SkillTransferId,
 });
 export type SkillBlobAbortTransferInput = typeof SkillBlobAbortTransferInput.Type;
 

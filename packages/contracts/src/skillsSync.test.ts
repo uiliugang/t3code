@@ -13,6 +13,7 @@ import {
   SKILL_BLOB_CHUNK_BASE64_MAX_LENGTH,
   SKILL_BLOB_CHUNK_BYTES,
   SKILL_BLOB_MAX_BYTES,
+  SKILL_BLOB_MAX_CHUNKS,
   SKILL_BLOB_MAX_FILES,
   SKILL_CLOCK_MAX_SKEW_MS,
   SkillBlobChunk,
@@ -863,6 +864,27 @@ describe("mergeSkillDefinitions", () => {
       mergeSkillDefinitions([tieRight], [tieLeft]).merged,
     );
 
+    expect(SKILL_BLOB_MAX_CHUNKS).toBe(50);
+    expect(() =>
+      decodeChunk({
+        skillId: skill1,
+        digest: "sha256-ok",
+        chunkIndex: 0,
+        totalChunks: SKILL_BLOB_MAX_CHUNKS + 1,
+        totalBytes: 1024,
+        dataBase64: "AAAA",
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeChunk({
+        skillId: skill1,
+        digest: "sha256-ok",
+        chunkIndex: 0,
+        totalChunks: 1,
+        totalBytes: 0,
+        dataBase64: "AAAA",
+      }),
+    ).toThrow();
     expect(() =>
       decodeChunk({
         skillId: skill1,

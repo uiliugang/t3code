@@ -5,11 +5,13 @@ import {
   EnvironmentId,
   isEnvironmentAllowedByPropagation,
   IsoDateTime,
+  maxSkillDefinitionClock,
   mergeSkillDefinitions,
   SKILL_BLOB_MAX_BYTES,
   SkillDigest,
   SkillId,
   SkillManagerError,
+  type PeerLink,
   type SkillClientSyncApplyInput,
   type SkillClientSyncApplyResult,
   type SkillDefinition,
@@ -17,6 +19,8 @@ import {
   type SkillSyncPayload,
   type SkillSyncResult,
   type SkillSyncRevocation,
+  type SkillSyncSummaryItem,
+  type SkillSyncSummaryResult,
 } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as Cause from "effect/Cause";
@@ -40,6 +44,7 @@ import * as Stream from "effect/Stream";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { PEER_SYNC_SOURCE_HEADER } from "../peer/http.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as SkillBlobTransfer from "./SkillBlobTransfer.ts";
 import * as SkillManager from "./SkillManager.ts";
 import * as SkillSyncStore from "./SkillSyncStore.ts";
@@ -108,16 +113,23 @@ export interface SkillSyncGossipOptions {
   readonly previousPropagations?: ReadonlyMap<SkillId, SkillPropagationPolicy> | undefined;
 }
 
+const isAllowedForRemoteEnvironment = (
+  policy: SkillPropagationPolicy,
+  remoteEnvironmentId: EnvironmentId,
+  trust: { readonly peerTrusted: boolean; readonly bridgeOptedIn: boolean },
+): boolean => {
+  if (policy.mode === "local-only") return false;
+  return isEnvironmentAllowedByPropagation(policy, remoteEnvironmentId, trust);
+};
+
 const isAllowedForRemotePeer = (
   policy: SkillPropagationPolicy,
   peerEnvironmentId: EnvironmentId,
-): boolean => {
-  if (policy.mode === "local-only") return false;
-  return isEnvironmentAllowedByPropagation(policy, peerEnvironmentId, {
+): boolean =>
+  isAllowedForRemoteEnvironment(policy, peerEnvironmentId, {
     peerTrusted: true,
     bridgeOptedIn: false,
   });
-};
 
 const isDefinitionActiveOnSelf = (
   definition: SkillDefinition,
@@ -239,6 +251,7 @@ export class SkillSyncService extends Context.Service<
       payload: SkillSyncPayload,
       sourceEnvironmentId: EnvironmentId,
     ) => Effect.Effect<SkillSyncResult, EnvironmentHttpForbiddenError | SkillManagerError>;
+    readonly getClientSyncSummary: Effect.Effect<SkillSyncSummaryResult, SkillManagerError>;
     readonly applyClientSync: (
       input: SkillClientSyncApplyInput,
     ) => Effect.Effect<SkillClientSyncApplyResult, SkillManagerError>;
@@ -267,11 +280,29 @@ const make = Effect.gen(function* () {
   const syncStore = yield* SkillSyncStore.SkillSyncStore;
   const blobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
   const environment = yield* ServerEnvironment.ServerEnvironment;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const peerLinks = yield* PeerLinks.PeerLinks;
   const httpClient = yield* PeerLinks.peerHttpClient;
   const scopedHttpClient = HttpClient.withScope(httpClient);
 
   const nowIso = DateTime.now.pipe(Effect.map((now) => IsoDateTime.make(DateTime.formatIso(now))));
+
+  // Peer trust checks share the enclosing applyClientSync span.
+  const isTrustedPeerEnvironment = Effect.fnUntraced(function* (
+    sourceEnvironmentId: EnvironmentId | undefined,
+  ) {
+    if (sourceEnvironmentId === undefined || peerLinks.disabled !== undefined) {
+      return false;
+    }
+    const linkOption = yield* peerLinks
+      .get(sourceEnvironmentId)
+      .pipe(Effect.orElseSucceed(() => Option.none<PeerLink>()));
+    if (Option.isNone(linkOption) || linkOption.value.access !== "full-access") {
+      return false;
+    }
+    const now = yield* DateTime.now;
+    return DateTime.isGreaterThan(linkOption.value.expiresAt, now);
+  });
 
   const pendingRevocationsByPeer = new Map<EnvironmentId, Map<SkillId, SkillSyncRevocation>>();
   const inFlightPeerDownloads = new Map<string, Deferred.Deferred<boolean>>();
@@ -656,6 +687,38 @@ const make = Effect.gen(function* () {
     preferredPeerId,
   ) => materializationWorker.enqueue(preferredPeerId);
 
+  const getClientSyncSummary: SkillSyncService["Service"]["getClientSyncSummary"] = Effect.gen(
+    function* () {
+      const [environmentId, definitions, settings] = yield* Effect.all([
+        environment.getEnvironmentId,
+        syncStore.listDefinitions,
+        serverSettings.getSettings.pipe(
+          Effect.mapError(
+            (cause) =>
+              new SkillManagerError({
+                operation: "skills.syncSummary",
+                reason: "io",
+                cause,
+              }),
+          ),
+        ),
+      ]);
+      const items = definitions
+        .filter((definition) => definition.propagation.value.mode !== "local-only")
+        .map((definition): SkillSyncSummaryItem => ({
+          skillId: definition.id,
+          maxClock: maxSkillDefinitionClock(definition),
+          desiredDigest: definition.desiredRelease.value.digest,
+          deletedAt: definition.deleted.value,
+        }));
+      return {
+        environmentId,
+        items,
+        skillSyncBridgeOptIn: settings.skillSyncBridgeOptIn,
+      } satisfies SkillSyncSummaryResult;
+    },
+  ).pipe(Effect.withSpan("SkillSyncService.getClientSyncSummary"));
+
   const applyClientSync: SkillSyncService["Service"]["applyClientSync"] = Effect.fn(
     "SkillSyncService.applyClientSync",
   )(function* (input) {
@@ -667,19 +730,115 @@ const make = Effect.gen(function* () {
         diagnostics: "Source environment cannot match the target environment for skill sync.",
       });
     }
+    const [selfBridgeOptedIn, sourceIsTrustedPeer, localBefore] = yield* Effect.all([
+      serverSettings.getSettings.pipe(
+        Effect.map((settings) => settings.skillSyncBridgeOptIn),
+        Effect.mapError(
+          (cause) =>
+            new SkillManagerError({
+              operation: "skills.syncApply",
+              reason: "io",
+              cause,
+            }),
+        ),
+      ),
+      isTrustedPeerEnvironment(input.sourceEnvironmentId),
+      syncStore.listDefinitions,
+    ]);
+
+    const localBeforeIds = new Set(localBefore.map((def) => def.id));
+    const selfTrust = {
+      peerTrusted: sourceIsTrustedPeer,
+      bridgeOptedIn: selfBridgeOptedIn,
+    } as const;
+    const acceptedDefinitions = input.definitions.filter((def) => {
+      if (
+        def.propagation.value.mode === "local-only" &&
+        def.propagation.value.originEnvironmentId !== selfEnvId
+      ) {
+        return false;
+      }
+      if (def.deleted.value !== null && localBeforeIds.has(def.id)) {
+        return true;
+      }
+      return isEnvironmentAllowedByPropagation(def.propagation.value, selfEnvId, selfTrust);
+    });
+
     const applied = yield* skillManager.applyRemoteDefinitions({
-      definitions: input.definitions,
+      definitions: acceptedDefinitions,
       ...(input.revocations !== undefined ? { revocations: input.revocations } : {}),
       ...(input.sourceEnvironmentId !== undefined
         ? { sourcePeerEnvironmentId: input.sourceEnvironmentId }
         : {}),
     });
-    if (applied.changed.length > 0 || input.definitions.length > 0) {
+
+    const sourceEnvironmentId = input.sourceEnvironmentId;
+    const remoteTrust = {
+      peerTrusted: sourceIsTrustedPeer,
+      bridgeOptedIn: input.sourceBridgeOptedIn === true,
+    } as const;
+    const isAllowedOutbound = (policy: SkillPropagationPolicy): boolean => {
+      if (sourceEnvironmentId !== undefined) {
+        return isAllowedForRemoteEnvironment(policy, sourceEnvironmentId, remoteTrust);
+      }
+      // Without a declared target environment, fail closed on local-only and allow-listed skills.
+      if (policy.mode === "local-only" || policy.mode === "selected-environments") {
+        return false;
+      }
+      return remoteTrust.peerTrusted || remoteTrust.bridgeOptedIn;
+    };
+
+    const snapshotDefinitions = applied.merged.filter((def) =>
+      isAllowedOutbound(def.propagation.value),
+    );
+    const changedDefinitions = applied.changed.filter((def) =>
+      isAllowedOutbound(def.propagation.value),
+    );
+
+    let snapshotRevocations: ReadonlyArray<SkillSyncRevocation> = [];
+    if (sourceEnvironmentId !== undefined) {
+      const timestamp = yield* nowIso;
+      const mergedById = new Map(applied.merged.map((def) => [def.id, def] as const));
+      const offlineRevocations: Array<SkillSyncRevocation> = [];
+      for (const incomingDef of input.definitions) {
+        const mergedDef = mergedById.get(incomingDef.id);
+        if (
+          mergedDef !== undefined &&
+          !isAllowedForRemoteEnvironment(
+            mergedDef.propagation.value,
+            sourceEnvironmentId,
+            remoteTrust,
+          )
+        ) {
+          offlineRevocations.push({
+            skillId: mergedDef.id,
+            clock: mergedDef.propagation.clock,
+            revokedAt: timestamp,
+          });
+        }
+      }
+      const pendingForSource = Array.from(
+        pendingRevocationsByPeer.get(sourceEnvironmentId)?.values() ?? [],
+      );
+      snapshotRevocations = mergeRevocations(
+        offlineRevocations,
+        pendingForSource,
+        snapshotDefinitions,
+      );
+      if (pendingForSource.length > 0) {
+        clearDeliveredRevocations(sourceEnvironmentId, pendingForSource);
+      }
+    }
+
+    if (applied.changed.length > 0 || acceptedDefinitions.length > 0) {
       yield* scheduleMaterialization(input.sourceEnvironmentId);
     }
     return {
-      changed: { definitions: applied.changed },
-      snapshot: { definitions: applied.merged },
+      changed: { definitions: changedDefinitions },
+      snapshot: {
+        definitions: snapshotDefinitions,
+        ...(snapshotRevocations.length > 0 ? { revocations: snapshotRevocations } : {}),
+      },
       conflicts: applied.conflicts,
       revokedSkillIds: applied.revokedSkillIds,
       clockSkewWarnings: applied.clockSkewWarnings,
@@ -1099,6 +1258,7 @@ const make = Effect.gen(function* () {
     syncWithPeer,
     gossip,
     handlePeerSync,
+    getClientSyncSummary,
     applyClientSync,
     serveBlobForPeer,
     fetchBlobFromPeers,

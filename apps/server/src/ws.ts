@@ -20,7 +20,6 @@ import {
   type AssetCreateUrlInput,
   GitCommandError,
   OrchestrationDispatchCommandError,
-  SkillManagerError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -3650,32 +3649,10 @@ export const layerSkillsWsRpc = SkillsWsRpcGroup.toLayer(
     const skillManager = yield* SkillManager.SkillManager;
     const skillSyncService = yield* SkillSyncService.SkillSyncService;
     const skillBlobTransfer = yield* SkillBlobTransfer.SkillBlobTransfer;
-    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-    const serverSettings = yield* ServerSettings.ServerSettingsService;
     return {
       [WS_METHODS.skillsSubscribe]: () => skillManager.changes,
       [WS_METHODS.skillsSyncSubscribe]: () => skillManager.syncedChanges,
-      [WS_METHODS.skillsSyncSummary]: () =>
-        Effect.all([
-          serverEnvironment.getEnvironmentId,
-          skillManager.syncSummary,
-          serverSettings.getSettings.pipe(
-            Effect.mapError(
-              (cause) =>
-                new SkillManagerError({
-                  operation: "skills.syncSummary",
-                  reason: "io",
-                  cause,
-                }),
-            ),
-          ),
-        ]).pipe(
-          Effect.map(([environmentId, items, settings]) => ({
-            environmentId,
-            items,
-            skillSyncBridgeOptIn: settings.skillSyncBridgeOptIn,
-          })),
-        ),
+      [WS_METHODS.skillsSyncSummary]: () => skillSyncService.getClientSyncSummary,
       [WS_METHODS.skillsSyncApply]: (input) => skillSyncService.applyClientSync(input),
       [WS_METHODS.skillsMutate]: (input) => skillManager.mutate(input),
       [WS_METHODS.skillsInspect]: (input) => skillManager.inspect(input),

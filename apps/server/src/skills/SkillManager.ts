@@ -294,6 +294,8 @@ const make = Effect.gen(function* () {
   yield* syncStore.migrateLegacyCatalogIfNeeded(environmentId);
   const state = yield* Ref.make<SkillCatalog>(catalog);
   const revision = yield* SubscriptionRef.make(0);
+  const syncedRevision = yield* SubscriptionRef.make(0);
+  const bumpSyncedRevision = SubscriptionRef.update(syncedRevision, (n) => n + 1);
   const syncDeltaPubSub = yield* PubSub.unbounded<SkillSyncDeltaEvent>();
   const publishSyncDelta = (event: SkillSyncDeltaEvent) =>
     event.changed.definitions.length === 0 && (event.changed.revocations?.length ?? 0) === 0
@@ -1139,6 +1141,7 @@ const make = Effect.gen(function* () {
           ...baseInstallation,
           cliExports: refreshedExports.cliExports,
         });
+        yield* bumpSyncedRevision;
         yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
       }),
     );
@@ -1178,6 +1181,7 @@ const make = Effect.gen(function* () {
           },
         };
         yield* syncStore.upsertDefinitions([nextDef]);
+        yield* bumpSyncedRevision;
         yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
       }),
     );
@@ -1188,9 +1192,11 @@ const make = Effect.gen(function* () {
         const skillId = SkillSyncStore.legacySkillIdToSkillId(legacySkillId);
         const existingDef = yield* syncStore.getDefinition(skillId);
         const existingInst = yield* syncStore.getInstallation(skillId);
+        let syncedChanged = false;
         if (existingInst !== null) {
           yield* revokeInstallationCliExports(skillId, existingInst, "disabled", "deleted");
           yield* syncStore.deleteInstallation(skillId);
+          syncedChanged = true;
         }
         if (existingDef !== null && existingDef.deleted.value === null) {
           const clock = yield* syncStore.advanceClock(environmentId);
@@ -1200,6 +1206,10 @@ const make = Effect.gen(function* () {
           };
           yield* syncStore.upsertDefinitions([tombstone]);
           yield* publishSyncDelta({ changed: { definitions: [tombstone] } });
+          syncedChanged = true;
+        }
+        if (syncedChanged) {
+          yield* bumpSyncedRevision;
         }
       }),
     );
@@ -1990,7 +2000,11 @@ const make = Effect.gen(function* () {
         const inst = yield* syncStore.getInstallation(skillId);
         if (inst === null) return false;
         const checked = yield* detectInstallationLocalModifications(inst);
-        if (checked.status !== "local-modified") return false;
+        let installationChanged = checked !== inst;
+        if (checked.status !== "local-modified") {
+          if (installationChanged) yield* bumpSyncedRevision;
+          return false;
+        }
         if (
           skill.availableDigest !== null &&
           skill.availableDigest !== checked.installedDigest &&
@@ -2000,7 +2014,9 @@ const make = Effect.gen(function* () {
             ...checked,
             availableUpstreamDigest: skill.availableDigest,
           });
+          installationChanged = true;
         }
+        if (installationChanged) yield* bumpSyncedRevision;
         return true;
       }),
     );
@@ -2374,7 +2390,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const existingDef = yield* syncStore.getDefinition(skillId);
         if (existingDef === null || existingDef.deleted.value !== null) {
-          yield* syncStore.deleteInstallation(skillId);
+          if ((yield* syncStore.getInstallation(skillId)) !== null) {
+            yield* syncStore.deleteInstallation(skillId);
+            yield* bumpSyncedRevision;
+          }
           return;
         }
         const prop = existingDef.propagation.value;
@@ -2443,6 +2462,7 @@ const make = Effect.gen(function* () {
             lastSyncedAt: nowIso,
           });
         }
+        yield* bumpSyncedRevision;
       }),
     );
     const current = yield* Ref.get(state);
@@ -4569,6 +4589,7 @@ const make = Effect.gen(function* () {
           ) {
             yield* Ref.set(gcDirty, true);
             yield* SubscriptionRef.update(revision, (n) => n + 1);
+            yield* bumpSyncedRevision;
           }
 
           const previousPropagations = new Map<SkillId, SkillPropagationPolicy>();
@@ -4736,6 +4757,7 @@ const make = Effect.gen(function* () {
           }
           yield* Ref.set(gcDirty, true);
           yield* SubscriptionRef.update(revision, (n) => n + 1);
+          yield* bumpSyncedRevision;
           const previousPropagations =
             input.propagation !== undefined
               ? new Map<SkillId, SkillPropagationPolicy>([
@@ -4865,6 +4887,7 @@ const make = Effect.gen(function* () {
               }
               yield* Ref.set(gcDirty, true);
               yield* SubscriptionRef.update(revision, (n) => n + 1);
+              yield* bumpSyncedRevision;
               return {
                 result: {
                   definition: existingDef,
@@ -4961,6 +4984,7 @@ const make = Effect.gen(function* () {
               }
               yield* Ref.set(gcDirty, true);
               yield* SubscriptionRef.update(revision, (n) => n + 1);
+              yield* bumpSyncedRevision;
               yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
               return {
                 result: {
@@ -5098,6 +5122,7 @@ const make = Effect.gen(function* () {
               }
               yield* Ref.set(gcDirty, true);
               yield* SubscriptionRef.update(revision, (n) => n + 1);
+              yield* bumpSyncedRevision;
               yield* publishSyncDelta({ changed: { definitions: [copiedDef] } });
               return {
                 result: {
@@ -5174,6 +5199,7 @@ const make = Effect.gen(function* () {
               }
               yield* Ref.set(gcDirty, true);
               yield* SubscriptionRef.update(revision, (n) => n + 1);
+              yield* bumpSyncedRevision;
               yield* publishSyncDelta({ changed: { definitions: [nextDef] } });
               return {
                 result: {
@@ -5304,6 +5330,7 @@ const make = Effect.gen(function* () {
           yield* syncStore.saveInstallation(nextInstallation);
           yield* host.refresh([target]);
           yield* SubscriptionRef.update(revision, (n) => n + 1);
+          yield* bumpSyncedRevision;
           return nextInstallation;
         }),
       );
@@ -5531,6 +5558,7 @@ const make = Effect.gen(function* () {
         );
         yield* Ref.set(gcDirty, true);
         yield* SubscriptionRef.update(revision, (n) => n + 1);
+        yield* bumpSyncedRevision;
         return {
           release,
           directory: versionPath(input.skillId, input.digest),
@@ -5618,6 +5646,12 @@ const make = Effect.gen(function* () {
           if (!shouldActivate) {
             if (!base.localVersions.includes(input.digest)) {
               yield* syncStore.saveInstallation({ ...base, localVersions, lastSyncedAt: nowIso });
+              yield* Ref.set(gcDirty, true);
+              yield* SubscriptionRef.update(revision, (n) => n + 1);
+              yield* bumpSyncedRevision;
+            } else if (!hasVersion) {
+              yield* Ref.set(gcDirty, true);
+              yield* bumpSyncedRevision;
             }
             return { activated: true, touchedDirectories: [] as ReadonlyArray<string> };
           }
@@ -5639,6 +5673,7 @@ const make = Effect.gen(function* () {
           });
           yield* Ref.set(gcDirty, true);
           yield* SubscriptionRef.update(revision, (n) => n + 1);
+          yield* bumpSyncedRevision;
           return { activated: true, touchedDirectories: refreshed.touchedDirectories };
         }),
       );
@@ -5847,6 +5882,7 @@ const make = Effect.gen(function* () {
             }
             yield* Ref.set(gcDirty, true);
             yield* SubscriptionRef.update(revision, (n) => n + 1);
+            yield* bumpSyncedRevision;
             return {
               result: {
                 materialized: true,
@@ -5954,7 +5990,9 @@ const make = Effect.gen(function* () {
     syncSummary,
     getSyncedDefinition,
     listSyncedState,
-    syncedChanges: SubscriptionRef.changes(revision).pipe(Stream.mapEffect(() => listSyncedState)),
+    syncedChanges: SubscriptionRef.changes(syncedRevision).pipe(
+      Stream.mapEffect(() => listSyncedState),
+    ),
     applyRemoteDefinitions,
     updateSkillPolicyOrScope,
     resolveConflict,

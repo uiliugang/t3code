@@ -5,11 +5,13 @@ import {
   PositiveInt,
   SKILL_BLOB_CHUNK_BYTES,
   SKILL_BLOB_MAX_BYTES,
+  SKILL_BLOB_MAX_CHUNKS,
   SKILL_BLOB_MAX_FILES,
   type SkillBlobChunk,
   SkillDigest,
   SkillId,
   SkillManagerError,
+  SkillTransferId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
@@ -41,7 +43,6 @@ const ARCHIVE_MAX_UNCOMPRESSED_BYTES =
 const CHUNK_TRANSFER_TTL_MS = 10 * 60 * 1000;
 const ENCODED_BLOB_CACHE_MAX_ENTRIES = 2;
 const ENCODED_BLOB_CACHE_TTL_MS = 60 * 1000;
-const MAX_CHUNKS_PER_TRANSFER = Math.ceil(SKILL_BLOB_MAX_BYTES / SKILL_BLOB_CHUNK_BYTES);
 const SAFE_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 
 const textEncoder = new TextEncoder();
@@ -70,7 +71,7 @@ const encodeArchiveHeader = Schema.encodeEffect(archiveHeaderCodec);
 const decodeArchiveHeader = Schema.decodeUnknownEffect(archiveHeaderCodec);
 
 const ChunkTransferMeta = Schema.Struct({
-  transferId: TrimmedNonEmptyString,
+  transferId: SkillTransferId,
   skillId: SkillId,
   digest: SkillDigest,
   totalChunks: PositiveInt,
@@ -435,7 +436,8 @@ const make = Effect.gen(function* () {
         !SAFE_SEGMENT_PATTERN.test(input.skillId) ||
         !SAFE_SEGMENT_PATTERN.test(input.digest) ||
         !Number.isInteger(input.chunkIndex) ||
-        input.chunkIndex < 0
+        input.chunkIndex < 0 ||
+        input.chunkIndex >= SKILL_BLOB_MAX_CHUNKS
       ) {
         return yield* invalidPackage(
           "readBlobChunk",
@@ -581,7 +583,7 @@ const make = Effect.gen(function* () {
         chunk.chunkIndex < 0 ||
         chunk.totalChunks <= 0 ||
         chunk.chunkIndex >= chunk.totalChunks ||
-        chunk.totalChunks > MAX_CHUNKS_PER_TRANSFER ||
+        chunk.totalChunks > SKILL_BLOB_MAX_CHUNKS ||
         chunk.totalBytes <= 0 ||
         chunk.totalBytes > SKILL_BLOB_MAX_BYTES
       ) {

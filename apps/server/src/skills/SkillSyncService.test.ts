@@ -11,10 +11,12 @@ import {
   PeerLinkError,
   SKILL_BLOB_CHUNK_BYTES,
   SKILL_BLOB_MAX_BYTES,
+  SKILL_BLOB_MAX_CHUNKS,
   SkillId,
   TagId,
   WS_METHODS,
   type ExecutionEnvironmentCapabilities,
+  type PeerLink,
   type SkillDefinition,
   type SkillInstallation,
   type SkillPropagationPolicy,
@@ -26,11 +28,13 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Base64 from "effect/encoding/Base64";
 import * as Hex from "effect/encoding/Hex";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -287,6 +291,7 @@ interface PeerRouteEntry {
   readonly envId: EnvironmentId;
   readonly url: string;
   readonly access?: "full-access" | "auto" | "read-only";
+  readonly expiresAt?: DateTime.Utc | undefined;
   readonly capabilities?: Partial<ExecutionEnvironmentCapabilities> | undefined;
 }
 
@@ -301,6 +306,20 @@ const makePeerLinksStub = (
 ): PeerLinks.PeerLinks["Service"] => {
   const byId = new Map(peers.map((peer) => [peer.envId, peer] as const));
   return {
+    get: (id: EnvironmentId) => {
+      const entry = byId.get(id);
+      if (entry === undefined) return Effect.succeedNone;
+      return Effect.succeedSome({
+        environmentId: id,
+        label: id,
+        urls: [entry.url],
+        access: entry.access ?? "full-access",
+        linkedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+        expiresAt: entry.expiresAt ?? DateTime.makeUnsafe("2999-01-01T00:00:00.000Z"),
+        lastReachedAt: null,
+        lastError: null,
+      } as unknown as PeerLink);
+    },
     resolve: (id: EnvironmentId) => {
       if (options?.resolveOverride !== undefined) {
         return options.resolveOverride(id);
@@ -2203,7 +2222,7 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           const envA = EnvironmentId.make("env-ws-a");
           const envB = EnvironmentId.make("env-ws-b");
           const nodeA = yield* makeSkillNode(envA, { skillSyncBridgeOptIn: true });
-          const nodeB = yield* makeSkillNode(envB, { skillSyncBridgeOptIn: false });
+          const nodeB = yield* makeSkillNode(envB, { skillSyncBridgeOptIn: true });
 
           const dummyHttp = HttpClient.make(() => Effect.die("unexpected peer HTTP in WS test"));
           const syncA = yield* buildSkillSync(nodeA, makePeerLinksStub([]), dummyHttp);
@@ -2273,16 +2292,29 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
             propagation: { mode: "trusted-all" },
           });
 
-          // 1. skills.syncSummary returns environmentId, items, and skillSyncBridgeOptIn.
+          // 1. skills.syncSummary returns environmentId, non-local-only items, and skillSyncBridgeOptIn.
           const summaryA = yield* clientA[WS_METHODS.skillsSyncSummary]({});
           expect(summaryA.environmentId).toBe(envA);
           expect(summaryA.skillSyncBridgeOptIn).toBe(true);
           expect(summaryA.items.map((item) => item.skillId)).toContain(shared.definition.id);
+          expect(summaryA.items.map((item) => item.skillId)).toContain(deletedSkill.definition.id);
+          expect(summaryA.items.map((item) => item.skillId)).not.toContain(localOnly.definition.id);
           const summaryB = yield* clientB[WS_METHODS.skillsSyncSummary]({});
           expect(summaryB.environmentId).toBe(envB);
-          expect(summaryB.skillSyncBridgeOptIn).toBe(false);
+          expect(summaryB.skillSyncBridgeOptIn).toBe(true);
 
-          // 2. skills.blobReadChunk rejects local-only, deleted, and unknown skills even with providers:manage.
+          // 2. skills.blobReadChunk rejects local-only, deleted, unknown, and out-of-range chunk indices.
+          const outOfRangeReadErr = yield* Effect.flip(
+            nodeA.blobTransfer.readBlobChunk({
+              skillId: localOnly.definition.id,
+              digest: localOnly.digest,
+              chunkIndex: SKILL_BLOB_MAX_CHUNKS,
+            }),
+          );
+          expect(outOfRangeReadErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "invalid-package",
+          });
           const localOnlyReadErr = yield* Effect.flip(
             clientA[WS_METHODS.skillsBlobReadChunk]({
               skillId: localOnly.definition.id,
@@ -2356,6 +2388,7 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
           const appliedOnB = yield* clientB[WS_METHODS.skillsSyncApply]({
             definitions: [shared.definition],
             sourceEnvironmentId: envA,
+            sourceBridgeOptedIn: true,
           });
           yield* syncB.drain;
           expect(appliedOnB.changed.definitions.map((def) => def.id)).toEqual([
@@ -2475,33 +2508,165 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
             ),
           ).toBe(false);
 
-          // 7. Exceeding 25 MiB after chunk 0 was staged rejects and cleans up chunk-staging/<transferId>.
-          const oversizedTransferId = "ws-transfer-oversized";
+          // 7. WS RPC abnormal chunk cleanup: metadata mismatch, invalid base64, 25 MiB cross-transfer quota, and path-traversal transferId.
+          const digestMismatchTxId = "ws-transfer-meta-digest";
           yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
-            transferId: oversizedTransferId,
+            transferId: digestMismatchTxId,
             chunk: chunk0,
           });
           expect(
             yield* fs.exists(
-              path.join(nodeB.stateDir, "skills", "chunk-staging", oversizedTransferId),
+              path.join(nodeB.stateDir, "skills", "chunk-staging", digestMismatchTxId),
             ),
           ).toBe(true);
-          const oversizedErr = yield* Effect.flip(
-            nodeB.blobTransfer.writeBlobChunk({
-              transferId: oversizedTransferId,
+          const digestMismatchErr = yield* Effect.flip(
+            clientB[WS_METHODS.skillsBlobWriteChunk]({
+              transferId: digestMismatchTxId,
               chunk: {
                 ...chunk0,
                 chunkIndex: 1,
-                totalBytes: SKILL_BLOB_MAX_BYTES + 1,
+                digest: "different-digest",
               },
             }),
           );
-          expect(oversizedErr.reason).toBe("invalid-package");
+          expect(digestMismatchErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "invalid-package",
+          });
           expect(
             yield* fs.exists(
-              path.join(nodeB.stateDir, "skills", "chunk-staging", oversizedTransferId),
+              path.join(nodeB.stateDir, "skills", "chunk-staging", digestMismatchTxId),
             ),
           ).toBe(false);
+
+          const bytesMismatchTxId = "ws-transfer-meta-bytes";
+          yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
+            transferId: bytesMismatchTxId,
+            chunk: chunk0,
+          });
+          const bytesMismatchErr = yield* Effect.flip(
+            clientB[WS_METHODS.skillsBlobWriteChunk]({
+              transferId: bytesMismatchTxId,
+              chunk: {
+                ...chunk0,
+                chunkIndex: 1,
+                totalBytes: chunk0.totalBytes + 1,
+              },
+            }),
+          );
+          expect(bytesMismatchErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "invalid-package",
+          });
+          expect(
+            yield* fs.exists(
+              path.join(nodeB.stateDir, "skills", "chunk-staging", bytesMismatchTxId),
+            ),
+          ).toBe(false);
+
+          const badBase64TxId = "ws-transfer-bad-base64";
+          yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
+            transferId: badBase64TxId,
+            chunk: chunk0,
+          });
+          expect(
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", badBase64TxId)),
+          ).toBe(true);
+          const badBase64Err = yield* Effect.flip(
+            clientB[WS_METHODS.skillsBlobWriteChunk]({
+              transferId: badBase64TxId,
+              chunk: {
+                ...chunk0,
+                chunkIndex: 1,
+                dataBase64: "!!!not-valid-base64!!!",
+              },
+            }),
+          );
+          expect(badBase64Err).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "invalid-package",
+          });
+          expect(
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", badBase64TxId)),
+          ).toBe(false);
+
+          // Cross-transfer 25 MiB quota overflow cleans up only the overflowing transfer and preserves the other active transfer.
+          const quotaKeepTxId = "ws-transfer-quota-keep";
+          const quotaOverflowTxId = "ws-transfer-quota-overflow";
+          const fullChunkBase64 = Base64.encode(new Uint8Array(SKILL_BLOB_CHUNK_BYTES));
+          const halfChunkBase64 = Base64.encode(new Uint8Array(SKILL_BLOB_CHUNK_BYTES / 2));
+          for (let index = 0; index < SKILL_BLOB_MAX_CHUNKS - 1; index += 1) {
+            yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
+              transferId: quotaKeepTxId,
+              chunk: {
+                skillId: shared.definition.id,
+                digest: shared.digest,
+                chunkIndex: index,
+                totalChunks: SKILL_BLOB_MAX_CHUNKS,
+                totalBytes: SKILL_BLOB_MAX_BYTES,
+                dataBase64: fullChunkBase64,
+              },
+            });
+          }
+          yield* clientB[WS_METHODS.skillsBlobWriteChunk]({
+            transferId: quotaOverflowTxId,
+            chunk: {
+              skillId: shared.definition.id,
+              digest: shared.digest,
+              chunkIndex: 0,
+              totalChunks: 2,
+              totalBytes: SKILL_BLOB_CHUNK_BYTES + SKILL_BLOB_CHUNK_BYTES / 2,
+              dataBase64: halfChunkBase64,
+            },
+          });
+          expect(
+            yield* fs.exists(
+              path.join(nodeB.stateDir, "skills", "chunk-staging", quotaOverflowTxId),
+            ),
+          ).toBe(true);
+          const quotaOverflowErr = yield* Effect.flip(
+            clientB[WS_METHODS.skillsBlobWriteChunk]({
+              transferId: quotaOverflowTxId,
+              chunk: {
+                skillId: shared.definition.id,
+                digest: shared.digest,
+                chunkIndex: 1,
+                totalChunks: 2,
+                totalBytes: SKILL_BLOB_CHUNK_BYTES + SKILL_BLOB_CHUNK_BYTES / 2,
+                dataBase64: fullChunkBase64,
+              },
+            }),
+          );
+          expect(quotaOverflowErr).toMatchObject({
+            _tag: "SkillManagerError",
+            reason: "invalid-package",
+          });
+          expect(
+            yield* fs.exists(
+              path.join(nodeB.stateDir, "skills", "chunk-staging", quotaOverflowTxId),
+            ),
+          ).toBe(false);
+          expect(
+            yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging", quotaKeepTxId)),
+          ).toBe(true);
+          yield* clientB[WS_METHODS.skillsBlobAbortTransfer]({ transferId: quotaKeepTxId });
+
+          // Path-traversal transferId is rejected at contract decode and never removes parent/sibling directories.
+          const parentEscapeDir = path.join(nodeB.stateDir, "skills", "escape");
+          yield* fs.makeDirectory(parentEscapeDir, { recursive: true });
+          const escapeWriteExit = yield* Effect.exit(
+            clientB[WS_METHODS.skillsBlobWriteChunk]({
+              transferId: "../escape",
+              chunk: chunk0,
+            }),
+          );
+          expect(Exit.isFailure(escapeWriteExit)).toBe(true);
+          const escapeAbortExit = yield* Effect.exit(
+            clientB[WS_METHODS.skillsBlobAbortTransfer]({ transferId: "../escape" }),
+          );
+          expect(Exit.isFailure(escapeAbortExit)).toBe(true);
+          expect(yield* fs.exists(parentEscapeDir)).toBe(true);
+          expect(yield* fs.exists(path.join(nodeB.stateDir, "skills", "chunk-staging"))).toBe(true);
 
           // 8. skills.blobAbortTransfer thoroughly removes an in-progress chunk staging directory.
           const abortTransferId = "ws-transfer-abort";
@@ -2557,9 +2722,338 @@ describe("SkillSyncService & SkillBlobTransfer", () => {
               },
             ],
             sourceEnvironmentId: envA,
+            sourceBridgeOptedIn: true,
           });
           expect(revoked.revokedSkillIds).toEqual([shared.definition.id]);
           expect(revoked.snapshot.definitions).toEqual([]);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+  );
+
+  it.effect(
+    "enforces applyClientSync propagation gates, skillSyncBridgeOptIn trust, outbound non-leakage, and offline revocation convergence",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const envA = EnvironmentId.make("env-bridge-a");
+          const envB = EnvironmentId.make("env-bridge-b");
+          const envC = EnvironmentId.make("env-bridge-c");
+          const nodeA = yield* makeSkillNode(envA, { skillSyncBridgeOptIn: true });
+          const nodeB = yield* makeSkillNode(envB, { skillSyncBridgeOptIn: false });
+          const nodeC = yield* makeSkillNode(envC, { skillSyncBridgeOptIn: true });
+
+          const dummyHttp = HttpClient.make(() => Effect.die("unexpected peer HTTP"));
+          // B has only a non-full-access link to A (must not count as peerTrusted) and a full-access link to C.
+          const syncA = yield* buildSkillSync(nodeA, makePeerLinksStub([]), dummyHttp);
+          const syncB = yield* buildSkillSync(
+            nodeB,
+            makePeerLinksStub([
+              { envId: envA, url: "https://env-a.peer", access: "auto" },
+              { envId: envC, url: "https://env-c.peer", access: "full-access" },
+            ]),
+            dummyHttp,
+          );
+          const syncC = yield* buildSkillSync(nodeC, makePeerLinksStub([]), dummyHttp);
+
+          const aLocalOnly = yield* nodeA.seedSkill({
+            skillId: SkillId.make("bridge-a-local"),
+            name: "bridge-a-local",
+            propagation: { mode: "local-only", originEnvironmentId: envA },
+          });
+          const aTrustedAll = yield* nodeA.seedSkill({
+            skillId: SkillId.make("bridge-a-trusted"),
+            name: "bridge-a-trusted",
+            propagation: { mode: "trusted-all" },
+          });
+          const aSelectedB = yield* nodeA.seedSkill({
+            skillId: SkillId.make("bridge-a-selected-b"),
+            name: "bridge-a-selected-b",
+            propagation: { mode: "selected-environments", environmentIds: [envA, envB] },
+          });
+          const aSelectedCOnly = yield* nodeA.seedSkill({
+            skillId: SkillId.make("bridge-a-selected-c"),
+            name: "bridge-a-selected-c",
+            propagation: { mode: "selected-environments", environmentIds: [envA, envC] },
+          });
+
+          const bLocalOnly = yield* nodeB.seedSkill({
+            skillId: SkillId.make("bridge-b-local"),
+            name: "bridge-b-local",
+            propagation: { mode: "local-only", originEnvironmentId: envB },
+          });
+          const bSelectedCOnly = yield* nodeB.seedSkill({
+            skillId: SkillId.make("bridge-b-selected-c"),
+            name: "bridge-b-selected-c",
+            propagation: { mode: "selected-environments", environmentIds: [envB, envC] },
+          });
+          const bTrustedAll = yield* nodeB.seedSkill({
+            skillId: SkillId.make("bridge-b-trusted"),
+            name: "bridge-b-trusted",
+            propagation: { mode: "trusted-all" },
+          });
+
+          // Summary on B reports opt-in=false and excludes local-only skills.
+          const summaryB = yield* syncB.getClientSyncSummary;
+          expect(summaryB.environmentId).toBe(envB);
+          expect(summaryB.skillSyncBridgeOptIn).toBe(false);
+          expect(summaryB.items.map((item) => item.skillId)).not.toContain(
+            bLocalOnly.definition.id,
+          );
+          expect(summaryB.items.map((item) => item.skillId)).toContain(
+            bSelectedCOnly.definition.id,
+          );
+
+          // Non-opted-in B rejects foreign local-only, trusted-all, and out-of-whitelist skills from auto-access A.
+          const applyAToB = yield* syncB.applyClientSync({
+            definitions: [
+              aLocalOnly.definition,
+              aTrustedAll.definition,
+              aSelectedB.definition,
+              aSelectedCOnly.definition,
+            ],
+            sourceEnvironmentId: envA,
+          });
+          yield* syncB.drain;
+          expect(yield* nodeB.syncStore.getDefinition(aLocalOnly.definition.id)).toBeNull();
+          expect(yield* nodeB.syncStore.getDefinition(aTrustedAll.definition.id)).toBeNull();
+          expect(yield* nodeB.syncStore.getDefinition(aSelectedCOnly.definition.id)).toBeNull();
+          expect(yield* nodeB.syncStore.getDefinition(aSelectedB.definition.id)).not.toBeNull();
+          expect(applyAToB.changed.definitions.map((def) => def.id)).toEqual([
+            aSelectedB.definition.id,
+          ]);
+          expect(applyAToB.snapshot.definitions.map((def) => def.id)).toEqual([
+            aSelectedB.definition.id,
+          ]);
+
+          // When A declares sourceBridgeOptedIn: true, B's trusted-all is allowed outbound, while local-only & selected-c remain hidden.
+          const applyAOptedInToB = yield* syncB.applyClientSync({
+            definitions: [],
+            sourceEnvironmentId: envA,
+            sourceBridgeOptedIn: true,
+          });
+          expect(applyAOptedInToB.snapshot.definitions.map((def) => def.id)).toEqual([
+            aSelectedB.definition.id,
+            bTrustedAll.definition.id,
+          ]);
+
+          // Omitting sourceEnvironmentId fails closed on local-only and selected-environments (and trusted-all unless opted-in).
+          const anonymousNoOptIn = yield* syncB.applyClientSync({ definitions: [] });
+          expect(anonymousNoOptIn.snapshot.definitions).toEqual([]);
+          const anonymousOptedIn = yield* syncB.applyClientSync({
+            definitions: [],
+            sourceBridgeOptedIn: true,
+          });
+          expect(anonymousOptedIn.snapshot.definitions.map((def) => def.id)).toEqual([
+            bTrustedAll.definition.id,
+          ]);
+
+          // Full-access Peer Link C is trusted even while B has skillSyncBridgeOptIn: false.
+          const cTrusted = yield* nodeC.seedSkill({
+            skillId: SkillId.make("bridge-c-trusted"),
+            name: "bridge-c-trusted",
+            propagation: { mode: "trusted-all" },
+          });
+          const applyCToB = yield* syncB.applyClientSync({
+            definitions: [cTrusted.definition],
+            sourceEnvironmentId: envC,
+          });
+          yield* syncB.drain;
+          expect(yield* nodeB.syncStore.getDefinition(cTrusted.definition.id)).not.toBeNull();
+          expect(applyCToB.snapshot.definitions.map((def) => def.id)).toEqual([
+            bSelectedCOnly.definition.id,
+            bTrustedAll.definition.id,
+            cTrusted.definition.id,
+          ]);
+
+          // Existing definition accepts a tombstone to converge deletion even when bridge opt-in is false.
+          const deleteClock = yield* nodeC.syncStore.advanceClock(envC);
+          const deleteCTrusted: SkillDefinition = {
+            ...cTrusted.definition,
+            deleted: {
+              value: IsoDateTime.make("2026-12-25T15:00:00.000Z"),
+              clock: {
+                ...deleteClock,
+                physicalMs: cTrusted.definition.deleted.clock.physicalMs + 1_000,
+              },
+            },
+          };
+          const tombstoneResult = yield* syncB.applyClientSync({
+            definitions: [deleteCTrusted],
+            sourceEnvironmentId: envA,
+            sourceBridgeOptedIn: true,
+          });
+          expect(
+            (yield* nodeB.syncStore.getDefinition(cTrusted.definition.id))?.deleted.value,
+          ).toBe("2026-12-25T15:00:00.000Z");
+          expect(tombstoneResult.changed.definitions.map((def) => def.id)).toEqual([
+            cTrusted.definition.id,
+          ]);
+
+          // 2. Offline revocation convergence via skills.syncApply:
+          //    A & C both hold sharedTrusted and sharedSelected. While offline, C tightens sharedTrusted
+          //    to local-only and removes A from sharedSelected. When A pushes stale definitions to C,
+          //    C excludes them from snapshot.definitions and returns revocations in snapshot.revocations.
+          const sharedTrusted = yield* nodeC.seedSkill({
+            skillId: SkillId.make("bridge-offline-rev-local"),
+            name: "bridge-offline-rev-local",
+            propagation: { mode: "trusted-all" },
+          });
+          const sharedSelected = yield* nodeC.seedSkill({
+            skillId: SkillId.make("bridge-offline-rev-selected"),
+            name: "bridge-offline-rev-selected",
+            propagation: { mode: "selected-environments", environmentIds: [envA, envC] },
+          });
+
+          // Initial sync from C to A.
+          yield* syncA.applyClientSync({
+            definitions: [sharedTrusted.definition, sharedSelected.definition],
+            sourceEnvironmentId: envC,
+            sourceBridgeOptedIn: true,
+          });
+          yield* syncA.drain;
+          expect(yield* nodeA.syncStore.getDefinition(sharedTrusted.definition.id)).not.toBeNull();
+          expect(yield* nodeA.syncStore.getDefinition(sharedSelected.definition.id)).not.toBeNull();
+
+          // While offline, C tightens both skills so A is no longer authorized.
+          const staleAHeldTrusted = (yield* nodeA.syncStore.getDefinition(
+            sharedTrusted.definition.id,
+          ))!;
+          const staleAHeldSelected = (yield* nodeA.syncStore.getDefinition(
+            sharedSelected.definition.id,
+          ))!;
+          yield* nodeC.manager.updateSkillPolicyOrScope({
+            skillId: sharedTrusted.definition.id,
+            propagation: { mode: "local-only", originEnvironmentId: envC },
+          });
+          yield* nodeC.manager.updateSkillPolicyOrScope({
+            skillId: sharedSelected.definition.id,
+            propagation: { mode: "selected-environments", environmentIds: [envC] },
+          });
+
+          const pullFromC = yield* syncC.applyClientSync({
+            definitions: [staleAHeldTrusted, staleAHeldSelected],
+            sourceEnvironmentId: envA,
+            sourceBridgeOptedIn: true,
+          });
+          expect(pullFromC.snapshot.definitions.map((def) => def.id)).not.toContain(
+            sharedTrusted.definition.id,
+          );
+          expect(pullFromC.snapshot.definitions.map((def) => def.id)).not.toContain(
+            sharedSelected.definition.id,
+          );
+          expect(pullFromC.snapshot.revocations?.map((rev) => rev.skillId)).toEqual([
+            sharedTrusted.definition.id,
+            sharedSelected.definition.id,
+          ]);
+
+          // Client Bridge applies C's returned revocations back on A to converge deletion.
+          const convergedOnA = yield* syncA.applyClientSync({
+            definitions: pullFromC.snapshot.definitions,
+            ...(pullFromC.snapshot.revocations !== undefined
+              ? { revocations: pullFromC.snapshot.revocations }
+              : {}),
+            sourceEnvironmentId: envC,
+            sourceBridgeOptedIn: true,
+          });
+          expect(convergedOnA.revokedSkillIds).toEqual([
+            sharedTrusted.definition.id,
+            sharedSelected.definition.id,
+          ]);
+          expect(yield* nodeA.syncStore.getDefinition(sharedTrusted.definition.id)).toBeNull();
+          expect(yield* nodeA.syncStore.getDefinition(sharedSelected.definition.id)).toBeNull();
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      ),
+  );
+
+  it.effect(
+    "isolates syncedChanges via syncedRevision and refreshes subscribers on tryActivateLocalVersion !shouldActivate updates",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const envA = EnvironmentId.make("env-rev-iso");
+          const node = yield* makeSkillNode(envA);
+
+          const seeded = yield* node.seedSkill({
+            skillId: SkillId.make("rev-iso-skill"),
+            name: "rev-iso-skill",
+            body: "Version 1",
+            propagation: { mode: "trusted-all" },
+          });
+          yield* node.manager.setCliExport({
+            skillId: seeded.definition.id,
+            targetId: "cli-target",
+            enabled: true,
+          });
+          // Mark the skill as local-modified so tryActivateLocalVersion enters the !shouldActivate branch.
+          yield* fs.writeFileString(
+            path.join(node.cliTargetDir, "rev-iso-skill", "SKILL.md"),
+            "---\nname: rev-iso-skill\ndescription: Skill rev-iso-skill\n---\nLocal draft\n",
+          );
+          const modifiedState = yield* node.manager.listSyncedState;
+          expect(
+            modifiedState.installations.find((inst) => inst.skillId === seeded.definition.id)
+              ?.status,
+          ).toBe("local-modified");
+
+          const observed = yield* Queue.unbounded<number>();
+          const subFiber = yield* node.manager.syncedChanges.pipe(
+            Stream.runForEach((state) =>
+              Queue.offer(
+                observed,
+                state.installations.find((inst) => inst.skillId === seeded.definition.id)
+                  ?.localVersions.length ?? 0,
+              ).pipe(Effect.asVoid),
+            ),
+            Effect.forkChild,
+          );
+          // Initial snapshot emits once.
+          expect(yield* Queue.take(observed)).toBe(1);
+
+          // Unrelated catalog/job/discovery mutations must not trigger syncedChanges broadcasts.
+          yield* node.manager.mutate({
+            type: "source.save",
+            source: {
+              id: "community",
+              label: "Git / HTTP Renamed",
+              kind: "skills",
+              enabled: true,
+              executable: "",
+              registry: "https://registry.npmjs.org",
+            },
+          });
+          yield* node.manager.drain;
+          yield* node.manager.tick;
+          yield* Effect.yieldNow;
+          expect(yield* Queue.size(observed)).toBe(0);
+
+          // Stage v2 on disk under versions/ without adding it to installation.localVersions,
+          // then call tryActivateLocalVersion -> enters !shouldActivate and must refresh syncedChanges.
+          const v2Stage = yield* fs.makeTempDirectoryScoped({ prefix: "t3-rev-iso-v2-" });
+          yield* fs.writeFileString(
+            path.join(v2Stage, "SKILL.md"),
+            "---\nname: rev-iso-skill\ndescription: Skill rev-iso-skill\n---\nVersion 2\n",
+          );
+          const v2Inspected = yield* node.packages.inspect(v2Stage);
+          const v2Dir = path.join(
+            node.stateDir,
+            "skills",
+            "versions",
+            seeded.definition.id,
+            v2Inspected.digest,
+          );
+          yield* fs.makeDirectory(path.dirname(v2Dir), { recursive: true });
+          yield* node.packages.inspect(v2Stage, v2Dir);
+
+          expect(
+            yield* node.manager.tryActivateLocalVersion({
+              skillId: seeded.definition.id,
+              digest: v2Inspected.digest,
+            }),
+          ).toBe(true);
+          expect(yield* Queue.take(observed)).toBe(2);
+          yield* Fiber.interrupt(subFiber);
         }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
   );
