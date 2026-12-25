@@ -44,6 +44,9 @@ const envId = EnvironmentId.make("env-local");
 const remoteEnvId = EnvironmentId.make("env-remote");
 const antigravityThreadId = ThreadId.make("thread:skills-ag");
 const claudeThreadId = ThreadId.make("thread:skills-claude");
+const codexThreadId = ThreadId.make("thread:skills-codex");
+const deletedThreadId = ThreadId.make("thread:skills-deleted");
+const missingThreadId = ThreadId.make("thread:skills-missing");
 
 const mcpClient = McpSchema.McpServerClient.of({
   clientId: 1,
@@ -86,6 +89,19 @@ const claudeScope = (): McpInvocationContext.McpInvocationScope => ({
     threadId: claudeThreadId,
     providerSessionId: "provider:claude",
     providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+});
+
+const codexScope = (): McpInvocationContext.McpInvocationScope => ({
+  environmentId: envId,
+  requestNamespace: "provider:codex",
+  thread: {
+    threadId: codexThreadId,
+    providerSessionId: "provider:codex",
+    providerInstanceId: ProviderInstanceId.make("codex"),
   },
   client: undefined,
   capabilities: new Set(["orchestration"]),
@@ -156,9 +172,20 @@ const makeHarness = Effect.fn("SkillsRuntimeTest.makeHarness")(function* (direct
   );
 
   const threadMgmtLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
-    getThreadShell: (threadId: ThreadId) => Effect.succeed(liveThreadShell(threadId)),
+    getThreadShell: (threadId: ThreadId) => {
+      if (threadId === missingThreadId) return Effect.succeed(null);
+      const shell = liveThreadShell(threadId);
+      return Effect.succeed(
+        threadId === deletedThreadId
+          ? { ...shell, deletedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z") }
+          : shell,
+      );
+    },
     getThreadRecords: (threadId: ThreadId) =>
       Effect.gen(function* () {
+        if (threadId === missingThreadId) {
+          return yield* Effect.die("Thread not found");
+        }
         const scratchTags = yield* Ref.get(scratchTagsRef);
         const managedSkillIds = yield* Ref.get(disabledThreadSkillsRef);
         const shell = liveThreadShell(threadId);
@@ -168,6 +195,9 @@ const makeHarness = Effect.fn("SkillsRuntimeTest.makeHarness")(function* (direct
           thread: {
             ...projection.thread,
             projectId: ProjectId.make("project:skills-test"),
+            ...(threadId === deletedThreadId
+              ? { deletedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z") }
+              : {}),
             ...(scratchTags.length > 0
               ? { scratchTags: { tagIds: scratchTags, source: "manual" as const } }
               : {}),
@@ -386,9 +416,62 @@ it.effect(
         totalMatched: 1,
       });
 
-      // Native-projection provider (Claude) returns empty list from t3_skill_list.
-      const claudeList = yield* harness.callTool("t3_skill_list", claudeScope());
-      expect(claudeList.json).toEqual({ skills: [], totalMatched: 0, truncated: false });
+      // Native-projection providers (Claude & Codex) return empty list from t3_skill_list
+      // and are rejected by t3_skill_read so single-delivery path invariants hold.
+      for (const [label, nativeScope] of [
+        ["claude", claudeScope()],
+        ["codex", codexScope()],
+      ] as const) {
+        const nativeList = yield* harness.callTool("t3_skill_list", nativeScope);
+        expect(nativeList.json, `${label}:list`).toEqual({
+          skills: [],
+          totalMatched: 0,
+          truncated: false,
+        });
+
+        const nativeRead = yield* harness.callTool("t3_skill_read", nativeScope, {
+          skill: "code-review",
+        });
+        expect(nativeRead.isError, `${label}:read`).toBe(true);
+        expect(nativeRead.json, `${label}:read`).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("native projection"),
+        });
+
+        // Out-of-scope skills on native-projection sessions do not reveal native-delivery details.
+        const nativeOosRead = yield* harness.callTool("t3_skill_read", nativeScope, {
+          skill: "remote-secret",
+        });
+        expect(nativeOosRead.isError, `${label}:oos`).toBe(true);
+        expect(nativeOosRead.json, `${label}:oos`).toMatchObject({
+          code: "invalid_request",
+          message: expect.stringContaining("not available"),
+        });
+      }
+
+      // Deleted or missing threads fail closed on both t3_skill_list and t3_skill_read.
+      for (const unavailableId of [deletedThreadId, missingThreadId]) {
+        const unavailableScope: McpInvocationContext.McpInvocationScope = {
+          ...agScope(),
+          thread: {
+            threadId: unavailableId,
+            providerSessionId: `provider:${unavailableId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+        };
+        const unavailableList = yield* harness.callTool("t3_skill_list", unavailableScope);
+        expect(unavailableList.isError, unavailableId).toBe(false);
+        expect(unavailableList.json, unavailableId).toEqual({
+          skills: [],
+          totalMatched: 0,
+          truncated: false,
+        });
+        const unavailableRead = yield* harness.callTool("t3_skill_read", unavailableScope, {
+          skill: "code-review",
+        });
+        expect(unavailableRead.isError, unavailableId).toBe(true);
+        expect(unavailableRead.json, unavailableId).toMatchObject({ code: "invalid_request" });
+      }
 
       // Review Focus #5: disableModelInvocation skill is absent from list AND rejected by t3_skill_read.
       const manualRead = yield* harness.callTool("t3_skill_read", agScope(), {
@@ -500,8 +583,15 @@ it.effect(
       expect(refRead.isError).toBe(false);
       expect((refRead.json as typeof p1).content).toContain("Check error handling");
 
-      // Path traversal and reserved metadata file are strictly rejected.
-      for (const forbidden of ["../escape.md", ".t3-release.json", "/etc/passwd"]) {
+      // Path traversal and reserved metadata/tooling files (including uppercase macOS variants) are strictly rejected.
+      for (const forbidden of [
+        "../escape.md",
+        ".t3-release.json",
+        ".T3-RELEASE.JSON",
+        ".GIT/config",
+        ".DS_STORE",
+        "/etc/passwd",
+      ]) {
         const denied = yield* harness.callTool("t3_skill_read", agScope(), {
           skill: "deep-review",
           file: forbidden,
@@ -542,6 +632,118 @@ it.effect(
         localExecutionAvailable: false,
         skillDir: null,
       });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "t3_skill_read does not emit a past-EOF nextStartLine on the 8,001-8,004 byte budget boundary",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skills-boundary-" });
+      const harness = yield* makeHarness(dir);
+
+      const boundaryDir = yield* makeSkillSource(fs, path, dir, {
+        dirName: "boundary",
+        name: "boundary-skill",
+        description: "Exact 8002-byte boundary test",
+        extraFiles: {
+          "references/boundary.txt": "placeholder\n",
+        },
+      });
+      const skillId = yield* harness.installSkill(boundaryDir);
+
+      // Measure exact JSON wrapper overhead with the real skillId and 64-char digest skillDir.
+      const probe = yield* harness.callTool("t3_skill_read", agScope(), {
+        skill: skillId,
+        file: "references/boundary.txt",
+      });
+      expect(probe.isError).toBe(false);
+      const probeJson = probe.json as {
+        skillId: string;
+        name: string;
+        file: string;
+        skillDir: string;
+        localExecutionAvailable: boolean;
+        files: ReadonlyArray<string>;
+      };
+      const emptyPayloadBytes = Buffer.byteLength(
+        JSON.stringify({
+          skillId: probeJson.skillId,
+          name: probeJson.name,
+          file: probeJson.file,
+          skillDir: probeJson.skillDir,
+          localExecutionAvailable: probeJson.localExecutionAvailable,
+          content: "",
+          startLine: 1,
+          truncated: false,
+          nextStartLine: null,
+          files: probeJson.files,
+        }),
+        "utf8",
+      );
+      // Craft a 10-line file whose un-truncated response would be exactly 8,002 UTF-8 bytes.
+      const targetJsonContentBytes = 8_002 - emptyPayloadBytes;
+      const lineBodyLen = Math.floor((targetJsonContentBytes - 24) / 9) - 2;
+      const lastLineLen = targetJsonContentBytes - 9 * (lineBodyLen + 2);
+      const exactContent = `${`${"a".repeat(lineBodyLen)}\n`.repeat(9)}${"b".repeat(lastLineLen)}`;
+      const fullPayloadBytes = Buffer.byteLength(
+        JSON.stringify({
+          skillId: probeJson.skillId,
+          name: probeJson.name,
+          file: probeJson.file,
+          skillDir: probeJson.skillDir,
+          localExecutionAvailable: probeJson.localExecutionAvailable,
+          content: exactContent,
+          startLine: 1,
+          truncated: false,
+          nextStartLine: null,
+          files: probeJson.files,
+        }),
+        "utf8",
+      );
+      expect(fullPayloadBytes).toBe(8_002);
+
+      const snap = yield* harness.manager.snapshot;
+      const activeDigest = snap.skills.find((s) => s.name === "boundary-skill")!.activeDigest!;
+      yield* harness.manager.edit({
+        type: "edit",
+        id: snap.skills.find((s) => s.name === "boundary-skill")!.id,
+        digest: activeDigest,
+        file: "references/boundary.txt",
+        content: exactContent,
+      });
+
+      const firstPage = yield* harness.callTool("t3_skill_read", agScope(), {
+        skill: skillId,
+        file: "references/boundary.txt",
+      });
+      expect(firstPage.isError).toBe(false);
+      expect(Buffer.byteLength(firstPage.rawText, "utf8")).toBeLessThanOrEqual(8_000);
+      const firstBody = firstPage.json as {
+        content: string;
+        truncated: boolean;
+        nextStartLine: number | null;
+      };
+      expect(firstBody.truncated).toBe(true);
+      expect(firstBody.nextStartLine).toBe(10);
+
+      const secondPage = yield* harness.callTool("t3_skill_read", agScope(), {
+        skill: skillId,
+        file: "references/boundary.txt",
+        startLine: firstBody.nextStartLine!,
+      });
+      expect(secondPage.isError).toBe(false);
+      const secondBody = secondPage.json as {
+        content: string;
+        truncated: boolean;
+        nextStartLine: number | null;
+      };
+      expect(secondBody.truncated).toBe(false);
+      expect(secondBody.nextStartLine).toBeNull();
+      expect(secondBody.content).toBe("b".repeat(lastLineLen));
+      expect(firstBody.content + secondBody.content).toBe(exactContent);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 

@@ -2632,6 +2632,10 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
+const decodeSkillReadSuccess = Schema.decodeUnknownSync(
+  Schema.toCodecJson(SkillsRuntimeToolkit.tools.t3_skill_read.successSchema),
+);
+
 const skillCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/skills.ndjson", import.meta.url), "utf8")
     .trim()
@@ -2731,7 +2735,57 @@ it.effect(
         input: { skill: "release-checklist" },
       });
       assert.isUndefined(readReply.is_error);
-      assert.include(String(readReply.content), "Verify changelog, migration safety");
+      const readJson = JSON.parse(String(readReply.content)) as Record<string, unknown>;
+      assert.include(String(readJson.content), "Verify changelog, migration safety");
+      assert.notProperty(readJson, "totalLines");
+      assert.notProperty(readJson, "endLine");
+      assert.doesNotThrow(() => decodeSkillReadSuccess(readJson));
+
+      // Missing files, reserved uppercase paths, and native-projection skills are refused.
+      const missingFileReply = yield* answerToolCall(overflowSample, dummyConfig, {
+        type: "tool_use",
+        id: "call_read_missing",
+        name: "mcp__t3-code__t3_skill_read",
+        input: { skill: "release-checklist", file: "references/missing.md" },
+      });
+      assert.equal(missingFileReply.is_error, true);
+      assert.include(String(missingFileReply.content), "not found");
+
+      for (const reservedFile of [".T3-RELEASE.JSON", ".GIT/config"]) {
+        const reservedReply = yield* answerToolCall(overflowSample, dummyConfig, {
+          type: "tool_use",
+          id: `call_read_${reservedFile}`,
+          name: "mcp__t3-code__t3_skill_read",
+          input: { skill: "release-checklist", file: reservedFile },
+        });
+        assert.equal(reservedReply.is_error, true, reservedFile);
+      }
+
+      const nativeProjectionSample = makeSample(
+        {
+          ...overflowCase,
+          setup: {
+            ...overflowCase.setup,
+            managedSkills: {
+              ...overflowCase.setup.managedSkills!,
+              skills: overflowCase.setup.managedSkills!.skills.map((skill) => ({
+                ...skill,
+                deliveryMode: "native-projection" as const,
+              })),
+            },
+          },
+        },
+        base,
+      );
+      nativeProjectionSample.tools.push(...base.t3);
+      const nativeReadReply = yield* answerToolCall(nativeProjectionSample, dummyConfig, {
+        type: "tool_use",
+        id: "call_read_native",
+        name: "mcp__t3-code__t3_skill_read",
+        input: { skill: "release-checklist" },
+      });
+      assert.equal(nativeReadReply.is_error, true);
+      assert.include(String(nativeReadReply.content), "native projection");
 
       assert.deepEqual(
         failed(overflowCase.expect, {

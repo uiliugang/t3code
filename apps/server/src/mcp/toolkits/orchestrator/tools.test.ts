@@ -3,11 +3,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  IsoDateTime,
   ProviderInstanceId,
+  SkillId,
+  type SkillJob,
   type SkillTarget,
   type TagId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -759,5 +763,426 @@ it.effect(
           expect(String(exit.cause)).toContain("UI");
         }
       }
+
+      // 7. Blocker #1: install / origin / adopt.origin reject internal storage paths, ancestors of
+      // <stateDir>/skills, ~/ expanded paths, custom kind:"local" sources, and restricted export dirs.
+      yield* Ref.set(threadTagsRef, []);
+      const customLocalSourceId = "custom-local-mirror";
+      const saveCustomLocal = yield* invoke("manage_skills", fullAccess, {
+        operation: {
+          type: "source.save",
+          source: {
+            id: customLocalSourceId,
+            label: "Custom Local Mirror",
+            kind: "local",
+            enabled: true,
+            executable: "",
+            registry: "",
+          },
+        },
+      });
+      expect(saveCustomLocal.isError).toBe(false);
+      yield* manager.drain;
+
+      const adoptableSrc = yield* writeSource("adoptable", "adoptable-skill", "Adoptable body.");
+      const adoptInspect = yield* invoke("inspect_skill", fullAccess, {
+        inspection: { type: "adopt", path: adoptableSrc },
+      });
+      expect(adoptInspect.isError).toBe(false);
+      const adoptDigest = (adoptInspect.json as { digest: string }).digest;
+
+      const foreignExportDir = path.join(targetDir, "foreign-private");
+      const backupsDir = path.join(config.stateDir, "skills", "backups");
+      const toolsDir = path.join(config.stateDir, "skills", "tools");
+      const relativeFromHomeVersion = `~/userdata/skills/versions/${foreignId}/${foreignSkill.activeDigest!}`;
+
+      const forbiddenLocators: ReadonlyArray<{
+        readonly label: string;
+        readonly sourceId: string;
+        readonly locator: string;
+      }> = [
+        {
+          label: "internal version dir via local",
+          sourceId: "local",
+          locator: path.dirname(foreignVersionPath),
+        },
+        {
+          label: "internal backups dir",
+          sourceId: "local",
+          locator: backupsDir,
+        },
+        {
+          label: "internal tools dir",
+          sourceId: "local",
+          locator: toolsDir,
+        },
+        {
+          label: "stateDir ancestor of skills/",
+          sourceId: "local",
+          locator: config.stateDir,
+        },
+        {
+          label: "baseDir ancestor of skills/",
+          sourceId: "local",
+          locator: directory,
+        },
+        {
+          label: "tilde home ancestor",
+          sourceId: "local",
+          locator: "~",
+        },
+        {
+          label: "tilde stateDir ancestor",
+          sourceId: "local",
+          locator: "~/userdata",
+        },
+        {
+          label: "tilde internal version dir",
+          sourceId: "local",
+          locator: relativeFromHomeVersion,
+        },
+        {
+          label: "custom kind:local source pointing at internal version dir",
+          sourceId: customLocalSourceId,
+          locator: path.dirname(foreignVersionPath),
+        },
+        {
+          label: "custom kind:local source pointing at stateDir ancestor",
+          sourceId: customLocalSourceId,
+          locator: config.stateDir,
+        },
+        {
+          label: "non-local source with local-looking ~/ locator",
+          sourceId: "skills",
+          locator: relativeFromHomeVersion,
+        },
+        {
+          label: "restricted export directory directly",
+          sourceId: "local",
+          locator: foreignExportDir,
+        },
+        {
+          label: "ancestor directory of restricted export",
+          sourceId: "local",
+          locator: targetDir,
+        },
+      ];
+
+      for (const { label, sourceId, locator } of forbiddenLocators) {
+        const installDenied = yield* invoke("manage_skills", fullAccess, {
+          operation: {
+            type: "install",
+            sourceId,
+            locator,
+            skill: "",
+            targetIds: ["fixture"],
+          },
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, directory));
+        expect(installDenied.isError, `install:${label}`).toBe(true);
+        expect(failureCode(installDenied.json), `install:${label}`).toBe("capability_denied");
+
+        const originDenied = yield* invoke("manage_skills", fullAccess, {
+          operation: {
+            type: "origin",
+            id: allowedSkill.id,
+            sourceId,
+            locator,
+            skill: "",
+          },
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, directory));
+        expect(originDenied.isError, `origin:${label}`).toBe(true);
+        expect(failureCode(originDenied.json), `origin:${label}`).toBe("capability_denied");
+
+        const adoptOriginDenied = yield* invoke("manage_skills", fullAccess, {
+          operation: {
+            type: "adopt",
+            path: adoptableSrc,
+            digest: adoptDigest,
+            mode: "copy",
+            targetIds: ["fixture"],
+            origin: {
+              sourceId,
+              locator,
+              skill: "",
+              evidence: "manual",
+            },
+          },
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, directory));
+        expect(adoptOriginDenied.isError, `adopt.origin:${label}`).toBe(true);
+        expect(failureCode(adoptOriginDenied.json), `adopt.origin:${label}`).toBe(
+          "capability_denied",
+        );
+      }
+
+      // A batch that saves a new kind:"local" source and installs from a forbidden locator in the
+      // same batch must also be blocked.
+      const batchCustomLocalDenied = yield* invoke("manage_skills", fullAccess, {
+        operation: {
+          type: "batch",
+          operations: [
+            {
+              type: "source.save",
+              source: {
+                id: "inline-batch-local",
+                label: "Inline Batch Local",
+                kind: "local",
+                enabled: true,
+                executable: "",
+                registry: "",
+              },
+            },
+            {
+              type: "install",
+              sourceId: "inline-batch-local",
+              locator: config.stateDir,
+              skill: "",
+              targetIds: ["fixture"],
+            },
+          ],
+        },
+      });
+      expect(batchCustomLocalDenied.isError).toBe(true);
+      expect(failureCode(batchCustomLocalDenied.json)).toBe("capability_denied");
+
+      // target.save into skills/backups or skills/tools is also rejected.
+      for (const internalTargetDir of [backupsDir, toolsDir, "~/userdata/skills/backups"]) {
+        const targetDenied = yield* invoke("manage_skills", fullAccess, {
+          operation: {
+            type: "target.save",
+            target: { id: "bad-target", label: "Bad", directory: internalTargetDir },
+          },
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, directory));
+        expect(targetDenied.isError, `target.save:${internalTargetDir}`).toBe(true);
+        expect(failureCode(targetDenied.json), `target.save:${internalTargetDir}`).toBe(
+          "capability_denied",
+        );
+      }
+
+      // 8. Major #2: list_managed_skills filters batch jobs, copiedOrigins, discovered.paths/identity,
+      // and jobs referencing sync-only definitions present only in definitionsById.
+      const syncOnlyHiddenId = SkillId.make("sk-sync-only-secret");
+      const syncClock = yield* syncStore.advanceClock(localEnv);
+      yield* syncStore.upsertDefinitions([
+        {
+          id: syncOnlyHiddenId,
+          createdAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+          createdByEnvironmentId: foreignEnv,
+          meta: {
+            value: {
+              name: "sync-only-secret",
+              description: "Synced definition absent from legacy snapshot.skills",
+              source: {
+                kind: "local",
+                sourceId: "local",
+                locator: "/remote/secret",
+                requestedSkill: "",
+              },
+              policy: "manual",
+            },
+            clock: syncClock,
+          },
+          desiredRelease: {
+            value: {
+              digest: "deadbeef01",
+              changeKind: "manual",
+              updatedByEnvironmentId: foreignEnv,
+            },
+            clock: syncClock,
+          },
+          propagation: {
+            value: { mode: "local-only", originEnvironmentId: foreignEnv },
+            clock: syncClock,
+          },
+          scope: {
+            value: { environments: { mode: "all" }, tags: { mode: "all" } },
+            clock: syncClock,
+          },
+          deleted: { value: null, clock: syncClock },
+        },
+      ]);
+
+      const benignJob: SkillJob = {
+        id: "job-benign",
+        input: { type: "check", id: allowedSkill.id },
+        origin: "user",
+        status: "completed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        skillId: allowedSkill.id,
+        reason: null,
+      };
+      const batchHiddenIdJob = {
+        id: "job-batch-hidden-id",
+        input: {
+          type: "batch",
+          operations: [
+            { type: "check", id: allowedSkill.id },
+            { type: "remove", id: foreignSkill.id },
+          ],
+        },
+        origin: "user",
+        status: "completed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        reason: null,
+      } as unknown as SkillJob;
+      const batchHiddenLocatorJob = {
+        id: "job-batch-hidden-locator",
+        input: {
+          type: "batch",
+          operations: [
+            {
+              type: "install",
+              sourceId: customLocalSourceId,
+              locator: path.dirname(foreignVersionPath),
+              skill: "",
+              targetIds: ["fixture"],
+            },
+          ],
+        },
+        origin: "user",
+        status: "failed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        reason: "invalid-package",
+      } as unknown as SkillJob;
+      const syncOnlyDefJob: SkillJob = {
+        id: "job-sync-only-def",
+        input: { type: "check", id: syncOnlyHiddenId },
+        origin: "user",
+        status: "completed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        reason: null,
+      };
+      const hiddenExportPathJob: SkillJob = {
+        id: "job-hidden-export-path",
+        input: {
+          type: "copy",
+          name: "foreign-private",
+          directory: foreignExportDir,
+          digest: foreignSkill.activeDigest!,
+          workKey: "work-1",
+        },
+        origin: "user",
+        status: "completed",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: "2026-01-01T00:00:01.000Z",
+        reason: null,
+      };
+
+      const benignCopiedDir = path.join(directory, "unmanaged-copy");
+      const augmentedManager: SkillManagerService = {
+        ...manager,
+        snapshot: manager.snapshot.pipe(
+          Effect.map((snap) => ({
+            ...snap,
+            jobs: [
+              benignJob,
+              batchHiddenIdJob,
+              batchHiddenLocatorJob,
+              syncOnlyDefJob,
+              hiddenExportPathJob,
+            ],
+            copiedOrigins: [
+              {
+                directory: benignCopiedDir,
+                origin: {
+                  sourceId: "local",
+                  locator: adoptableSrc,
+                  skill: "adoptable-skill",
+                  evidence: "copy",
+                },
+              },
+              {
+                directory: path.dirname(foreignVersionPath),
+                origin: {
+                  sourceId: "local",
+                  locator: foreignSrc,
+                  skill: "foreign-private",
+                  evidence: "copy",
+                },
+              },
+              {
+                directory: foreignExportDir,
+                origin: {
+                  sourceId: "local",
+                  locator: foreignSrc,
+                  skill: "foreign-private",
+                  evidence: "copy",
+                },
+              },
+              {
+                directory: path.join(directory, "copied-from-internal"),
+                origin: {
+                  sourceId: customLocalSourceId,
+                  locator: path.dirname(foreignVersionPath),
+                  skill: "foreign-private",
+                  evidence: "copy",
+                },
+              },
+            ],
+            discovered: [
+              {
+                name: "clean-discovered",
+                path: path.join(adoptableSrc, "SKILL.md"),
+                provider: "cursor",
+                identity: adoptableSrc,
+                paths: [path.join(adoptableSrc, "SKILL.md")],
+              },
+              {
+                name: "leaked-via-paths",
+                path: path.join(directory, "harmless-alias", "SKILL.md"),
+                provider: "cursor",
+                paths: [
+                  path.join(directory, "harmless-alias", "SKILL.md"),
+                  path.join(foreignExportDir, "SKILL.md"),
+                ],
+              },
+              {
+                name: "leaked-via-identity",
+                path: path.join(directory, "harmless-alias-2", "SKILL.md"),
+                provider: "cursor",
+                identity: path.dirname(foreignVersionPath),
+              },
+            ],
+          })),
+        ),
+      };
+
+      const augmentedLayer = McpHttpServer.toolkitRegistration(
+        OrchestratorToolkit,
+        OrchestratorHandlers.layer,
+      ).pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provideMerge(Layer.succeed(SkillManager.SkillManager, augmentedManager)),
+        Layer.provideMerge(baseDeps),
+      );
+      const augmentedBuilt = yield* Layer.build(augmentedLayer);
+      const augmentedServer = Context.get(augmentedBuilt, McpServer.McpServer);
+
+      const leakedCheckRaw = yield* augmentedServer
+        .callTool({ name: "list_managed_skills", arguments: {} })
+        .pipe(
+          Effect.map((result) => ({
+            isError: result.isError === true,
+            text: result.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+          })),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccess),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+      expect(leakedCheckRaw.isError).toBe(false);
+      const leakedCheck = JSON.parse(leakedCheckRaw.text) as {
+        jobs: ReadonlyArray<{ id: string }>;
+        copiedOrigins: ReadonlyArray<{ directory: string }>;
+        discovered: ReadonlyArray<{ name: string }>;
+      };
+      expect(leakedCheck.jobs.map((job) => job.id)).toEqual(["job-benign"]);
+      expect(leakedCheck.copiedOrigins.map((entry) => entry.directory)).toEqual([benignCopiedDir]);
+      expect(leakedCheck.discovered.map((item) => item.name)).toEqual(["clean-discovered"]);
+      expect(leakedCheckRaw.text).not.toContain("foreign-private");
+      expect(leakedCheckRaw.text).not.toContain(syncOnlyHiddenId);
+      expect(leakedCheckRaw.text).not.toContain("leaked-via-paths");
+      expect(leakedCheckRaw.text).not.toContain("leaked-via-identity");
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

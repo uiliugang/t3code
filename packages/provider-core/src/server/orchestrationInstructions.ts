@@ -11,6 +11,8 @@ const DEFAULT_MANAGED_SKILLS_INDEX_MAX_BYTES = 3_600;
 const MAX_MANAGED_SKILL_INDEX_DESCRIPTION_CHARS = 180;
 const EXPLICIT_SKILL_INVOCATION_PATTERN =
   /^([/$])([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})(?:$|\s+([\s\S]*))$/;
+const T3_PROTOCOL_WRAPPER_TAG_PATTERN =
+  /<(\/?(?:t3_invoked_skill|t3_managed_skills|t3_code_instructions|t3_code_orchestration_instructions|user_request)\b[^>]*)>/gi;
 
 const compareStrings = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
@@ -41,11 +43,12 @@ function escapeXmlAttribute(value: string): string {
     .replaceAll("\n", "&#10;");
 }
 
+function escapeProtocolWrapperTags(value: string): string {
+  return value.replace(T3_PROTOCOL_WRAPPER_TAG_PATTERN, "&lt;$1>");
+}
+
 function sanitizeManagedSkillIndexText(value: string, maxChars: number): string {
-  const collapsed = value
-    .replace(/<\/?t3_managed_skills>/gi, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const collapsed = escapeProtocolWrapperTags(value.replace(/\s+/g, " ").trim());
   if (collapsed.length <= maxChars) return collapsed;
   const cut = Math.max(0, maxChars - 1);
   const lastCode = collapsed.charCodeAt(cut - 1);
@@ -161,7 +164,8 @@ export function formatExplicitInvokedSkillBlock(input: {
   readonly localExecutionAvailable: boolean;
 }): string {
   const dirValue = input.localExecutionAvailable && input.dir !== null ? input.dir : "";
-  return `<t3_invoked_skill name="${escapeXmlAttribute(input.name)}" dir="${escapeXmlAttribute(dirValue)}" local_execution_available="${input.localExecutionAvailable ? "true" : "false"}">\n${input.body}\n</t3_invoked_skill>`;
+  const safeBody = escapeProtocolWrapperTags(input.body);
+  return `<t3_invoked_skill name="${escapeXmlAttribute(input.name)}" dir="${escapeXmlAttribute(dirValue)}" local_execution_available="${input.localExecutionAvailable ? "true" : "false"}">\n${safeBody}\n</t3_invoked_skill>`;
 }
 
 /**

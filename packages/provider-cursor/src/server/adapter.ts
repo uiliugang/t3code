@@ -3722,11 +3722,24 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                 });
               }
               // The live run already has the runtime instructions from startTurn.
+              const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+              const invokedSkill = yield* resolveExplicitManagedSkillPrompt({
+                prompt: turnInput.message.text,
+                managedSkills: mcpSession?.tools?.managedSkills,
+                readManagedSkill: mcpSession?.readManagedSkill,
+                localExecutionAvailable: mcpSession?.localExecutionAvailable !== false,
+                fallbackReadFile: (filePath) =>
+                  fileSystem.readFileString(filePath).pipe(Effect.orElseSucceed(() => undefined)),
+              });
+              const skillResolvedText =
+                invokedSkill.matched !== null
+                  ? invokedSkill.text
+                  : yield* resolveCursorSkillText(
+                      turnInput.message.text,
+                      context.input.runtimePolicy.cwd ?? undefined,
+                    );
               const text = yield* providerMessageTextWithAttachmentPaths({
-                text: yield* resolveCursorSkillText(
-                  turnInput.message.text,
-                  context.input.runtimePolicy.cwd ?? undefined,
-                ),
+                text: skillResolvedText,
                 attachments: turnInput.message.attachments,
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,

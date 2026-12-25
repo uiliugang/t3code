@@ -18,6 +18,8 @@ import {
   type TagId,
   type TagRegistrySnapshot,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
   type EffectiveSkillsResult,
   type ExternalEffectiveSkillInput,
@@ -54,7 +56,7 @@ const HARD_SCOPE_DISABLED_REASONS: ReadonlySet<EffectiveSkillDisabledReason> = n
 ]);
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const INTERNAL_SKILL_DIR_PATTERN =
-  /(?:^|\/)skills\/(versions|active|baselines|projections|staging)(?:\/([^/]+))?(?:\/|$)/i;
+  /(?:^|\/)skills\/(versions|active|baselines|projections|staging|backups|tools)(?:\/([^/]+))?(?:\/|$)/i;
 
 export const PROPAGATION_POLICY_UI_ONLY_MESSAGE =
   "Relaxing skill propagation policy or scope boundaries via MCP is not permitted; propagation permissions must be confirmed by the user in the UI.";
@@ -162,7 +164,38 @@ function isPathInside(parent: string, child: string): boolean {
   const normalizedParent = normalizePathForComparison(parent);
   const normalizedChild = normalizePathForComparison(child);
   if (normalizedParent.length === 0 || normalizedChild.length === 0) return false;
+  if (normalizedParent === "/") return normalizedChild.startsWith("/");
   return normalizedChild === normalizedParent || normalizedChild.startsWith(`${normalizedParent}/`);
+}
+
+function stripFileUrlPrefix(value: string): string {
+  if (!value.toLowerCase().startsWith("file://")) return value;
+  try {
+    const pathname = decodeURIComponent(new URL(value).pathname);
+    return /^\/[a-zA-Z]:\//.test(pathname) ? pathname.slice(1) : pathname;
+  } catch {
+    return value;
+  }
+}
+
+export function looksLikeLocalSkillLocator(locator: string): boolean {
+  const trimmed = locator.trim();
+  if (trimmed.length === 0) return false;
+  return (
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed.startsWith("./") ||
+    trimmed.startsWith("../") ||
+    trimmed.startsWith(".\\") ||
+    trimmed.startsWith("..\\") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    trimmed.toLowerCase().startsWith("file://")
+  );
 }
 
 function inferProviderKindFromInstanceId(instanceId: ProviderInstanceId): ProviderDriverKind {
@@ -291,24 +324,34 @@ export function isUnrestrictedFullAccessCaller(
   );
 }
 
+export interface SkillExportLocation {
+  readonly skillId: SkillId;
+  readonly directory: string;
+  readonly entryName: string;
+}
+
 export type InternalSkillStorageTarget =
   | { readonly kind: "skill"; readonly area: string; readonly skillId: SkillId }
   | { readonly kind: "reserved"; readonly area: string };
 
-export const resolveInternalSkillStorageTarget = Effect.fn(
-  "SkillsSessionScope.resolveInternalSkillStorageTarget",
+const expandAndResolvePathCandidates = Effect.fn(
+  "SkillsSessionScope.expandAndResolvePathCandidates",
 )(function* (
   rawPath: string,
   services: SessionSkillServices,
-): Effect.fn.Return<InternalSkillStorageTarget | null> {
+): Effect.fn.Return<ReadonlySet<string>> {
   const candidates = new Set<string>();
   const trimmed = rawPath.trim();
-  if (trimmed.length === 0) return null;
+  if (trimmed.length === 0) return candidates;
+  const home = yield* HostProcess.HomeDirectory;
+  const expanded = expandHomePath(stripFileUrlPrefix(trimmed), home);
+
   candidates.add(normalizePathForComparison(trimmed));
+  candidates.add(normalizePathForComparison(expanded));
 
   if (Option.isSome(services.path)) {
     const pathService = services.path.value;
-    const resolved = pathService.resolve(trimmed);
+    const resolved = pathService.resolve(expanded);
     candidates.add(normalizePathForComparison(resolved));
     if (Option.isSome(services.fileSystem)) {
       const fileSystem = services.fileSystem.value;
@@ -326,19 +369,46 @@ export const resolveInternalSkillStorageTarget = Effect.fn(
     }
   }
 
-  const stateSkillsRoots: Array<string> = [];
+  return candidates;
+});
+
+const resolveStateSkillsRoots = Effect.fn("SkillsSessionScope.resolveStateSkillsRoots")(function* (
+  services: SessionSkillServices,
+): Effect.fn.Return<ReadonlyArray<string>> {
+  const roots = new Set<string>();
   if (Option.isSome(services.serverConfig) && Option.isSome(services.path)) {
-    const rawRoot = services.path.value.join(services.serverConfig.value.stateDir, "skills");
-    stateSkillsRoots.push(normalizePathForComparison(rawRoot));
+    const pathService = services.path.value;
+    const stateDir = services.serverConfig.value.stateDir;
+    const rawRoot = pathService.join(stateDir, "skills");
+    roots.add(normalizePathForComparison(rawRoot));
     if (Option.isSome(services.fileSystem)) {
-      const realRoot = yield* services.fileSystem.value
+      const fileSystem = services.fileSystem.value;
+      const realRoot = yield* fileSystem
         .realPath(rawRoot)
         .pipe(Effect.orElseSucceed(() => undefined));
       if (realRoot !== undefined) {
-        stateSkillsRoots.push(normalizePathForComparison(realRoot));
+        roots.add(normalizePathForComparison(realRoot));
+      }
+      const realStateDir = yield* fileSystem
+        .realPath(stateDir)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (realStateDir !== undefined) {
+        roots.add(normalizePathForComparison(pathService.join(realStateDir, "skills")));
       }
     }
   }
+  return [...roots];
+});
+
+export const resolveInternalSkillStorageTarget = Effect.fn(
+  "SkillsSessionScope.resolveInternalSkillStorageTarget",
+)(function* (
+  rawPath: string,
+  services: SessionSkillServices,
+): Effect.fn.Return<InternalSkillStorageTarget | null> {
+  const candidates = yield* expandAndResolvePathCandidates(rawPath, services);
+  if (candidates.size === 0) return null;
+  const stateSkillsRoots = yield* resolveStateSkillsRoots(services);
 
   for (const candidate of candidates) {
     for (const root of stateSkillsRoots) {
@@ -373,42 +443,62 @@ export const resolveInternalSkillStorageTarget = Effect.fn(
   return null;
 });
 
+export const isAncestorOfInternalSkillStorage = Effect.fn(
+  "SkillsSessionScope.isAncestorOfInternalSkillStorage",
+)(function* (rawPath: string, services: SessionSkillServices): Effect.fn.Return<boolean> {
+  const candidates = yield* expandAndResolvePathCandidates(rawPath, services);
+  if (candidates.size === 0) return false;
+  const stateSkillsRoots = yield* resolveStateSkillsRoots(services);
+  for (const candidate of candidates) {
+    for (const root of stateSkillsRoots) {
+      if (isPathInside(candidate, root)) {
+        return true;
+      }
+    }
+  }
+  return false;
+});
+
+function collectExportLocations(
+  syncedState: SkillSyncedState,
+  extraExports?: ReadonlyArray<SkillExportLocation>,
+): ReadonlyArray<SkillExportLocation> {
+  const locations: Array<SkillExportLocation> = [];
+  for (const installation of syncedState.installations) {
+    for (const cliExport of installation.cliExports) {
+      locations.push({
+        skillId: installation.skillId,
+        directory: cliExport.directory,
+        entryName: cliExport.entryName,
+      });
+    }
+  }
+  if (extraExports !== undefined) {
+    for (const entry of extraExports) {
+      locations.push(entry);
+    }
+  }
+  return locations;
+}
+
 export const findExportOwnerSkillId = Effect.fn("SkillsSessionScope.findExportOwnerSkillId")(
   function* (
     rawPath: string,
     syncedState: SkillSyncedState,
     services: SessionSkillServices,
+    extraExports?: ReadonlyArray<SkillExportLocation>,
   ): Effect.fn.Return<SkillId | null> {
-    const candidates = new Set<string>([normalizePathForComparison(rawPath)]);
-    if (Option.isSome(services.path)) {
-      const resolved = services.path.value.resolve(rawPath);
-      candidates.add(normalizePathForComparison(resolved));
-      if (Option.isSome(services.fileSystem)) {
-        const real = yield* services.fileSystem.value
-          .realPath(resolved)
-          .pipe(Effect.orElseSucceed(() => undefined));
-        if (real !== undefined) candidates.add(normalizePathForComparison(real));
-      }
-    }
-    for (const installation of syncedState.installations) {
-      for (const cliExport of installation.cliExports) {
-        const exportDir = Option.isSome(services.path)
-          ? services.path.value.join(cliExport.directory, cliExport.entryName)
-          : `${cliExport.directory.replace(/[\\/]+$/, "")}/${cliExport.entryName}`;
-        const exportRoots = new Set<string>([normalizePathForComparison(exportDir)]);
-        if (Option.isSome(services.fileSystem)) {
-          const realExportDir = yield* services.fileSystem.value
-            .realPath(exportDir)
-            .pipe(Effect.orElseSucceed(() => undefined));
-          if (realExportDir !== undefined) {
-            exportRoots.add(normalizePathForComparison(realExportDir));
-          }
-        }
-        for (const candidate of candidates) {
-          for (const exportRoot of exportRoots) {
-            if (isPathInside(exportRoot, candidate)) {
-              return installation.skillId;
-            }
+    const candidates = yield* expandAndResolvePathCandidates(rawPath, services);
+    if (candidates.size === 0) return null;
+    for (const entry of collectExportLocations(syncedState, extraExports)) {
+      const exportDir = Option.isSome(services.path)
+        ? services.path.value.join(entry.directory, entry.entryName)
+        : `${entry.directory.replace(/[\\/]+$/, "")}/${entry.entryName}`;
+      const exportRoots = yield* expandAndResolvePathCandidates(exportDir, services);
+      for (const candidate of candidates) {
+        for (const exportRoot of exportRoots) {
+          if (isPathInside(exportRoot, candidate)) {
+            return entry.skillId;
           }
         }
       }
@@ -416,6 +506,38 @@ export const findExportOwnerSkillId = Effect.fn("SkillsSessionScope.findExportOw
     return null;
   },
 );
+
+export const findExportOwnerSkillIdsOverlappingPath = Effect.fn(
+  "SkillsSessionScope.findExportOwnerSkillIdsOverlappingPath",
+)(function* (
+  rawPath: string,
+  syncedState: SkillSyncedState,
+  services: SessionSkillServices,
+  extraExports?: ReadonlyArray<SkillExportLocation>,
+): Effect.fn.Return<ReadonlyArray<SkillId>> {
+  const candidates = yield* expandAndResolvePathCandidates(rawPath, services);
+  if (candidates.size === 0) return [];
+  const owners = new Set<SkillId>();
+  for (const entry of collectExportLocations(syncedState, extraExports)) {
+    if (owners.has(entry.skillId)) continue;
+    const exportDir = Option.isSome(services.path)
+      ? services.path.value.join(entry.directory, entry.entryName)
+      : `${entry.directory.replace(/[\\/]+$/, "")}/${entry.entryName}`;
+    const exportRoots = yield* expandAndResolvePathCandidates(exportDir, services);
+    let matched = false;
+    for (const candidate of candidates) {
+      for (const exportRoot of exportRoots) {
+        if (isPathInside(exportRoot, candidate) || isPathInside(candidate, exportRoot)) {
+          owners.add(entry.skillId);
+          matched = true;
+          break;
+        }
+      }
+      if (matched) break;
+    }
+  }
+  return [...owners];
+});
 
 export const resolveSessionSkills = Effect.fn("SkillsSessionScope.resolveSessionSkills")(function* (
   services: SessionSkillServices,
@@ -522,9 +644,15 @@ export const resolveSessionSkills = Effect.fn("SkillsSessionScope.resolveSession
     }
   }
 
+  const threadUnavailable = scope.thread !== undefined && thread?.deletedAt !== null;
+
   let projectSkills: ReadonlyArray<ExternalEffectiveSkillInput> = [];
   let providerNativeSkills: ReadonlyArray<ExternalEffectiveSkillInput> = [];
-  if (scope.thread !== undefined && Option.isSome(services.providerRegistry)) {
+  if (
+    scope.thread !== undefined &&
+    !threadUnavailable &&
+    Option.isSome(services.providerRegistry)
+  ) {
     const providers = yield* services.providerRegistry.value.getProviders.pipe(
       Effect.orElseSucceed(() => undefined),
     );
@@ -569,7 +697,7 @@ export const resolveSessionSkills = Effect.fn("SkillsSessionScope.resolveSession
       ? thread.toolOverrides
       : undefined;
 
-  const effective = resolveEffectiveSkills({
+  const rawEffective = resolveEffectiveSkills({
     currentEnvironmentId: environmentId,
     peerTrusted: true,
     bridgeOptedIn: settings.skillSyncBridgeOptIn === true,
@@ -593,6 +721,24 @@ export const resolveSessionSkills = Effect.fn("SkillsSessionScope.resolveSession
         : settings.projectSettingsOverrides[projectId]?.disabledSkills,
     threadToolOverrides,
   });
+
+  // Fail closed when a thread-scoped caller references a missing or deleted thread so disabled overrides are never skipped.
+  const effective: EffectiveSkillsResult = threadUnavailable
+    ? {
+        skills: rawEffective.skills.map((skill) => ({
+          ...skill,
+          eligible: false,
+          enabled: false,
+          disabledReason:
+            skill.disabledReason !== undefined && isHardScopeGateFailure(skill.disabledReason)
+              ? skill.disabledReason
+              : "environment-out-of-scope",
+        })),
+        enabledManaged: [],
+        setFingerprint: "",
+        contentFingerprint: "",
+      }
+    : rawEffective;
 
   const definitionsById = new Map(
     syncedState.definitions.map((definition) => [definition.id, definition]),

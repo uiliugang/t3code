@@ -72,12 +72,13 @@ export function validateRelativeSkillPath(
   if (segments.some((segment) => segment === "" || segment === "." || segment === ".."))
     return "Skill file paths cannot contain empty, `.` or `..` segments.";
   if (options?.forbidReserved) {
-    const name = segments.at(-1) ?? "";
+    const lowerSegments = segments.map((segment) => segment.toLowerCase());
+    const lowerName = lowerSegments.at(-1) ?? "";
     if (
-      relativePath === SKILL_RELEASE_CACHE_FILE ||
-      segments.some((segment) => RESERVED_SKILL_SEGMENTS.has(segment)) ||
-      name === ".DS_Store" ||
-      (segments.at(-2) === "__pycache__" && name.endsWith(".pyc"))
+      relativePath.toLowerCase() === SKILL_RELEASE_CACHE_FILE.toLowerCase() ||
+      lowerSegments.some((segment) => RESERVED_SKILL_SEGMENTS.has(segment)) ||
+      lowerName === ".ds_store" ||
+      (lowerSegments.at(-2) === "__pycache__" && lowerName.endsWith(".pyc"))
     )
       return "This skill file path is reserved for skill tooling.";
   }

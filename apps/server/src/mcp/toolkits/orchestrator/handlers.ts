@@ -4,8 +4,11 @@ import {
   type SkillAgentInspect,
   type SkillAgentMutation,
   type SkillCopySource,
+  type SkillId,
   type SkillInspect,
   type SkillManagerError,
+  type SkillSnapshot,
+  type SkillSource,
 } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
@@ -25,15 +28,19 @@ import * as SkillSyncStore from "../../../skills/SkillSyncStore.ts";
 import {
   captureSessionSkillServices,
   findExportOwnerSkillId,
+  findExportOwnerSkillIdsOverlappingPath,
   hasForbiddenSkillMutationPayload,
+  isAncestorOfInternalSkillStorage,
   isHardScopeGateFailure,
   isPropagationAllowedForEnv,
   isUnrestrictedFullAccessCaller,
+  looksLikeLocalSkillLocator,
   PROPAGATION_POLICY_UI_ONLY_MESSAGE,
   type ResolvedSessionSkills,
   resolveInternalSkillStorageTarget,
   resolveSessionSkills,
   type SessionSkillServices,
+  type SkillExportLocation,
 } from "../skills/sessionScope.ts";
 
 const mapSkillError = (error: SkillManagerError) =>
@@ -56,11 +63,31 @@ const toSkillInspect = (inspection: SkillAgentInspect): SkillInspect => {
   };
 };
 
+function collectSnapshotExportLocations(
+  snapshot: SkillSnapshot,
+): ReadonlyArray<SkillExportLocation> {
+  const locations: Array<SkillExportLocation> = [];
+  for (const skill of snapshot.skills) {
+    const skillId = SkillSyncStore.legacySkillIdToSkillId(skill.id);
+    for (const binding of skill.bindings) {
+      locations.push({
+        skillId,
+        directory: binding.directory,
+        entryName: binding.entryName ?? skill.name,
+      });
+    }
+  }
+  return locations;
+}
+
 function isManagedSkillVisibleInList(
   scope: McpInvocationContext.McpInvocationScope,
   resolved: ResolvedSessionSkills,
   rawSkillId: string,
 ): boolean {
+  if (scope.thread !== undefined && resolved.thread?.deletedAt !== null) {
+    return false;
+  }
   const skillId = SkillSyncStore.legacySkillIdToSkillId(rawSkillId);
   const definition = resolved.definitionsById.get(skillId);
   if (
@@ -92,6 +119,12 @@ const assertManagedSkillPermitted = Effect.fn("OrchestratorSkills.assertManagedS
     rawSkillId: string,
     mode: "view" | "diff" | "manage",
   ) {
+    if (scope.thread !== undefined && resolved.thread?.deletedAt !== null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: `Skill '${rawSkillId}' is not accessible because the calling thread is unavailable.`,
+      });
+    }
     const skillId = SkillSyncStore.legacySkillIdToSkillId(rawSkillId);
     const definition = resolved.definitionsById.get(skillId);
     if (definition === undefined) return;
@@ -144,6 +177,7 @@ const assertSkillPathPermitted = Effect.fn("OrchestratorSkills.assertSkillPathPe
     services: SessionSkillServices,
     rawPath: string,
     mode: "view" | "adopt",
+    extraExports?: ReadonlyArray<SkillExportLocation>,
   ) {
     const internalTarget = yield* resolveInternalSkillStorageTarget(rawPath, services);
     if (internalTarget !== null) {
@@ -163,7 +197,12 @@ const assertSkillPathPermitted = Effect.fn("OrchestratorSkills.assertSkillPathPe
       yield* assertManagedSkillPermitted(scope, resolved, internalTarget.skillId, "view");
     }
 
-    const exportOwner = yield* findExportOwnerSkillId(rawPath, resolved.syncedState, services);
+    const exportOwner = yield* findExportOwnerSkillId(
+      rawPath,
+      resolved.syncedState,
+      services,
+      extraExports,
+    );
     if (exportOwner !== null) {
       yield* assertManagedSkillPermitted(
         scope,
@@ -175,11 +214,78 @@ const assertSkillPathPermitted = Effect.fn("OrchestratorSkills.assertSkillPathPe
   },
 );
 
+const assertSkillLocatorPermitted = Effect.fn("OrchestratorSkills.assertSkillLocatorPermitted")(
+  function* (
+    scope: McpInvocationContext.McpInvocationScope,
+    resolved: ResolvedSessionSkills,
+    services: SessionSkillServices,
+    sourcesById: ReadonlyMap<string, SkillSource["kind"]>,
+    sourceId: string,
+    rawLocator: string,
+    extraExports?: ReadonlyArray<SkillExportLocation>,
+  ) {
+    const trimmed = rawLocator.trim();
+    if (trimmed.length === 0) return;
+
+    const sourceKind = sourcesById.get(sourceId);
+    const isLocalSource = sourceKind === "local" || sourceId === "local";
+    if (!isLocalSource && !looksLikeLocalSkillLocator(trimmed)) {
+      return;
+    }
+
+    const internalTarget = yield* resolveInternalSkillStorageTarget(trimmed, services);
+    if (internalTarget !== null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: "Skill locators cannot point inside T3 internal skill storage.",
+      });
+    }
+
+    if (yield* isAncestorOfInternalSkillStorage(trimmed, services)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "Skill locators cannot point to an ancestor directory of T3 internal skill storage.",
+      });
+    }
+
+    const directExportOwner = yield* findExportOwnerSkillId(
+      trimmed,
+      resolved.syncedState,
+      services,
+      extraExports,
+    );
+    const overlappingExportOwners = yield* findExportOwnerSkillIdsOverlappingPath(
+      trimmed,
+      resolved.syncedState,
+      services,
+      extraExports,
+    );
+    const exportOwners = new Set<SkillId>(overlappingExportOwners);
+    if (directExportOwner !== null) {
+      exportOwners.add(directExportOwner);
+    }
+
+    for (const ownerSkillId of exportOwners) {
+      if (!resolved.definitionsById.has(ownerSkillId)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "Skill locators cannot target or span unauthorized managed skill export directories.",
+        });
+      }
+      yield* assertManagedSkillPermitted(scope, resolved, ownerSkillId, "view");
+    }
+  },
+);
+
 const assertManageActionPermitted = Effect.fn("OrchestratorSkills.assertManageActionPermitted")(
   function* (
     scope: McpInvocationContext.McpInvocationScope,
     resolved: ResolvedSessionSkills,
     services: SessionSkillServices,
+    sourcesById: Map<string, SkillSource["kind"]>,
+    extraExports: ReadonlyArray<SkillExportLocation>,
     action: SkillAgentAction,
   ) {
     if (hasForbiddenSkillMutationPayload(action)) {
@@ -189,8 +295,58 @@ const assertManageActionPermitted = Effect.fn("OrchestratorSkills.assertManageAc
       });
     }
 
+    if (action.type === "source.save") {
+      sourcesById.set(action.source.id, action.source.kind);
+      return;
+    }
+
+    if (action.type === "install") {
+      yield* assertSkillLocatorPermitted(
+        scope,
+        resolved,
+        services,
+        sourcesById,
+        action.sourceId,
+        action.locator,
+        extraExports,
+      );
+      return;
+    }
+
     if (action.type === "adopt") {
-      yield* assertSkillPathPermitted(scope, resolved, services, action.path, "adopt");
+      yield* assertSkillPathPermitted(
+        scope,
+        resolved,
+        services,
+        action.path,
+        "adopt",
+        extraExports,
+      );
+      if (action.origin !== undefined) {
+        yield* assertSkillLocatorPermitted(
+          scope,
+          resolved,
+          services,
+          sourcesById,
+          action.origin.sourceId,
+          action.origin.locator,
+          extraExports,
+        );
+      }
+      return;
+    }
+
+    if (action.type === "origin") {
+      yield* assertManagedSkillPermitted(scope, resolved, action.id, "manage");
+      yield* assertSkillLocatorPermitted(
+        scope,
+        resolved,
+        services,
+        sourcesById,
+        action.sourceId,
+        action.locator,
+        extraExports,
+      );
       return;
     }
 
@@ -235,6 +391,7 @@ const assertManageMutationPermitted = Effect.fn("OrchestratorSkills.assertManage
     scope: McpInvocationContext.McpInvocationScope,
     resolved: ResolvedSessionSkills,
     services: SessionSkillServices,
+    snapshot: SkillSnapshot,
     operation: SkillAgentMutation,
   ) {
     if (hasForbiddenSkillMutationPayload(operation)) {
@@ -243,9 +400,20 @@ const assertManageMutationPermitted = Effect.fn("OrchestratorSkills.assertManage
         message: PROPAGATION_POLICY_UI_ONLY_MESSAGE,
       });
     }
+    const sourcesById = new Map<string, SkillSource["kind"]>(
+      snapshot.sources.map((source) => [source.id, source.kind]),
+    );
+    const extraExports = collectSnapshotExportLocations(snapshot);
     const actions = operation.type === "batch" ? operation.operations : [operation];
     for (const action of actions) {
-      yield* assertManageActionPermitted(scope, resolved, services, action);
+      yield* assertManageActionPermitted(
+        scope,
+        resolved,
+        services,
+        sourcesById,
+        extraExports,
+        action,
+      );
     }
   },
 );
@@ -264,6 +432,11 @@ const makeHandlers = Effect.gen(function* () {
         );
 
         const hiddenIds = new Set<string>();
+        for (const [skillId] of resolved.definitionsById) {
+          if (!isManagedSkillVisibleInList(scope, resolved, skillId)) {
+            hiddenIds.add(skillId);
+          }
+        }
         const visibleSkills = snapshot.skills.filter((skill) => {
           const visible = isManagedSkillVisibleInList(scope, resolved, skill.id);
           if (!visible) {
@@ -273,26 +446,223 @@ const makeHandlers = Effect.gen(function* () {
           return visible;
         });
 
-        const visibleJobs = snapshot.jobs?.filter((job) => {
-          if (job.skillId !== undefined && hiddenIds.has(job.skillId)) return false;
-          if ("id" in job.input && typeof job.input.id === "string" && hiddenIds.has(job.input.id))
-            return false;
-          return true;
+        const isHiddenSkillId = (rawId: string): boolean => {
+          const normalized = SkillSyncStore.legacySkillIdToSkillId(rawId);
+          return (
+            hiddenIds.has(rawId) ||
+            hiddenIds.has(normalized) ||
+            !isManagedSkillVisibleInList(scope, resolved, rawId)
+          );
+        };
+
+        const sourcesById = new Map<string, SkillSource["kind"]>(
+          snapshot.sources.map((source) => [source.id, source.kind]),
+        );
+        const extraExports = collectSnapshotExportLocations(snapshot);
+
+        const isPathHiddenInList = Effect.fnUntraced(function* (
+          rawPath: string,
+          options?: { readonly includeAncestors?: boolean },
+        ): Effect.fn.Return<boolean> {
+          const trimmed = rawPath.trim();
+          if (trimmed.length === 0) return false;
+          const internalTarget = yield* resolveInternalSkillStorageTarget(trimmed, skillServices);
+          if (internalTarget !== null) return true;
+          if (
+            options?.includeAncestors === true &&
+            (yield* isAncestorOfInternalSkillStorage(trimmed, skillServices))
+          ) {
+            return true;
+          }
+          const exportOwner = yield* findExportOwnerSkillId(
+            trimmed,
+            resolved.syncedState,
+            skillServices,
+            extraExports,
+          );
+          if (exportOwner !== null && !isManagedSkillVisibleInList(scope, resolved, exportOwner)) {
+            return true;
+          }
+          if (options?.includeAncestors === true) {
+            const overlapping = yield* findExportOwnerSkillIdsOverlappingPath(
+              trimmed,
+              resolved.syncedState,
+              skillServices,
+              extraExports,
+            );
+            if (
+              overlapping.some((ownerId) => !isManagedSkillVisibleInList(scope, resolved, ownerId))
+            ) {
+              return true;
+            }
+          }
+          return false;
         });
+
+        const isLocalLocatorHidden = Effect.fnUntraced(function* (
+          locator: string,
+          sourceId: string | undefined,
+          sourceKind: string | undefined,
+          activeSources: ReadonlyMap<string, SkillSource["kind"]>,
+        ): Effect.fn.Return<boolean> {
+          const isLocal =
+            sourceKind === "local" ||
+            (sourceId !== undefined &&
+              (activeSources.get(sourceId) === "local" || sourceId === "local")) ||
+            looksLikeLocalSkillLocator(locator);
+          if (!isLocal) return false;
+          return yield* isPathHiddenInList(locator, { includeAncestors: true });
+        });
+
+        const doesJobPayloadTouchHidden = Effect.fnUntraced(function* (
+          payload: unknown,
+          isAction: boolean,
+          activeSources: Map<string, SkillSource["kind"]>,
+        ): Effect.fn.Return<boolean> {
+          if (Array.isArray(payload)) {
+            for (const entry of payload) {
+              if (yield* doesJobPayloadTouchHidden(entry, isAction, activeSources)) return true;
+            }
+            return false;
+          }
+          if (typeof payload !== "object" || payload === null) return false;
+          const record = payload as Record<string, unknown>;
+
+          if (
+            isAction &&
+            record.type === "source.save" &&
+            typeof record.source === "object" &&
+            record.source !== null
+          ) {
+            const source = record.source as Record<string, unknown>;
+            if (
+              typeof source.id === "string" &&
+              (source.kind === "local" || source.kind === "skills" || source.kind === "mtskills")
+            ) {
+              activeSources.set(source.id, source.kind);
+            }
+          }
+
+          if (typeof record.skillId === "string" && isHiddenSkillId(record.skillId)) {
+            return true;
+          }
+          if (
+            isAction &&
+            typeof record.id === "string" &&
+            record.type !== "source.save" &&
+            record.type !== "target.save" &&
+            isHiddenSkillId(record.id)
+          ) {
+            return true;
+          }
+          if (typeof record.path === "string" && (yield* isPathHiddenInList(record.path))) {
+            return true;
+          }
+          if (
+            typeof record.directory === "string" &&
+            (yield* isPathHiddenInList(record.directory))
+          ) {
+            return true;
+          }
+          if (typeof record.locator === "string") {
+            const sourceId = typeof record.sourceId === "string" ? record.sourceId : undefined;
+            const nestedSourceKind =
+              typeof record.source === "object" &&
+              record.source !== null &&
+              typeof (record.source as Record<string, unknown>).kind === "string"
+                ? String((record.source as Record<string, unknown>).kind)
+                : undefined;
+            if (
+              yield* isLocalLocatorHidden(record.locator, sourceId, nestedSourceKind, activeSources)
+            ) {
+              return true;
+            }
+          }
+          if (Array.isArray(record.operations)) {
+            for (const subOp of record.operations) {
+              if (yield* doesJobPayloadTouchHidden(subOp, true, activeSources)) return true;
+            }
+          }
+          if (typeof record.origin === "object" && record.origin !== null) {
+            if (yield* doesJobPayloadTouchHidden(record.origin, false, activeSources)) return true;
+          }
+          if (typeof record.target === "object" && record.target !== null) {
+            if (yield* doesJobPayloadTouchHidden(record.target, false, activeSources)) return true;
+          }
+          if (
+            typeof record.locationChange === "object" &&
+            record.locationChange !== null &&
+            Array.isArray((record.locationChange as Record<string, unknown>).directories)
+          ) {
+            for (const dir of (
+              record.locationChange as { readonly directories: ReadonlyArray<unknown> }
+            ).directories) {
+              if (typeof dir === "string" && (yield* isPathHiddenInList(dir))) return true;
+            }
+          }
+          return false;
+        });
+
+        let visibleJobs: typeof snapshot.jobs = undefined;
+        if (snapshot.jobs !== undefined) {
+          const keptJobs: Array<NonNullable<typeof snapshot.jobs>[number]> = [];
+          for (const job of snapshot.jobs) {
+            if (job.skillId !== undefined && isHiddenSkillId(job.skillId)) continue;
+            if (yield* doesJobPayloadTouchHidden(job.input, true, new Map(sourcesById))) continue;
+            keptJobs.push(job);
+          }
+          visibleJobs = keptJobs;
+        }
+
+        let visibleCopiedOrigins: typeof snapshot.copiedOrigins = undefined;
+        if (snapshot.copiedOrigins !== undefined) {
+          const keptOrigins: Array<NonNullable<typeof snapshot.copiedOrigins>[number]> = [];
+          for (const entry of snapshot.copiedOrigins) {
+            if (yield* isPathHiddenInList(entry.directory)) continue;
+            if (
+              yield* isLocalLocatorHidden(
+                entry.origin.locator,
+                entry.origin.sourceId,
+                undefined,
+                sourcesById,
+              )
+            ) {
+              continue;
+            }
+            keptOrigins.push(entry);
+          }
+          visibleCopiedOrigins = keptOrigins;
+        }
 
         const visibleDiscovered: Array<(typeof snapshot.discovered)[number]> = [];
         for (const item of snapshot.discovered) {
-          const internalTarget = yield* resolveInternalSkillStorageTarget(item.path, skillServices);
-          if (internalTarget !== null) continue;
-          const exportOwner = yield* findExportOwnerSkillId(
+          const itemPaths = [
             item.path,
-            resolved.syncedState,
-            skillServices,
-          );
-          if (exportOwner !== null && !isManagedSkillVisibleInList(scope, resolved, exportOwner)) {
-            continue;
+            ...(item.identity === undefined ? [] : [item.identity]),
+            ...(item.paths ?? []),
+          ];
+          let hidden = false;
+          for (const itemPath of itemPaths) {
+            if (yield* isPathHiddenInList(itemPath)) {
+              hidden = true;
+              break;
+            }
           }
-          visibleDiscovered.push(item);
+          if (
+            !hidden &&
+            item.origin !== undefined &&
+            (yield* isLocalLocatorHidden(
+              item.origin.locator,
+              item.origin.sourceId,
+              undefined,
+              sourcesById,
+            ))
+          ) {
+            hidden = true;
+          }
+          if (!hidden) {
+            visibleDiscovered.push(item);
+          }
         }
 
         return {
@@ -300,6 +670,7 @@ const makeHandlers = Effect.gen(function* () {
           skills: visibleSkills,
           discovered: visibleDiscovered,
           ...(visibleJobs === undefined ? {} : { jobs: visibleJobs }),
+          ...(visibleCopiedOrigins === undefined ? {} : { copiedOrigins: visibleCopiedOrigins }),
         };
       }),
     ),
@@ -314,18 +685,28 @@ const makeHandlers = Effect.gen(function* () {
           if (inspection.id !== undefined) {
             yield* assertManagedSkillPermitted(scope, resolved, inspection.id, "view");
           } else if (inspection.path !== undefined) {
+            const snapshot = yield* service.snapshot.pipe(Effect.mapError(mapSkillError));
             yield* assertSkillPathPermitted(
               scope,
               resolved,
               skillServices,
               inspection.path,
               "view",
+              collectSnapshotExportLocations(snapshot),
             );
           }
         } else if (inspection.type === "diff") {
           yield* assertManagedSkillPermitted(scope, resolved, inspection.id, "diff");
         } else {
-          yield* assertSkillPathPermitted(scope, resolved, skillServices, inspection.path, "adopt");
+          const snapshot = yield* service.snapshot.pipe(Effect.mapError(mapSkillError));
+          yield* assertSkillPathPermitted(
+            scope,
+            resolved,
+            skillServices,
+            inspection.path,
+            "adopt",
+            collectSnapshotExportLocations(snapshot),
+          );
         }
         return yield* service
           .inspect(toSkillInspect(inspection))
@@ -336,10 +717,11 @@ const makeHandlers = Effect.gen(function* () {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const service = yield* SkillManager.SkillManager;
+        const snapshot = yield* service.snapshot.pipe(Effect.mapError(mapSkillError));
         const resolved = yield* resolveSessionSkills(skillServices, service, scope).pipe(
           Effect.mapError(mapSkillError),
         );
-        yield* assertManageMutationPermitted(scope, resolved, skillServices, operation);
+        yield* assertManageMutationPermitted(scope, resolved, skillServices, snapshot, operation);
         if (operation.type === "edit") {
           const result = yield* service.edit(operation).pipe(Effect.mapError(mapSkillError));
           return { queued: false, digest: result.digest };

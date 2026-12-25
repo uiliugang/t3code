@@ -66,9 +66,14 @@ function findMatchingManagedSkill(
   const trimmed = query.trim();
   const lowered = trimmed.toLowerCase();
 
-  // Prefer eligible+enabled entries when historical or shadowed definitions share a name.
+  // Prefer eligible+enabled MCP-fallback entries when historical or shadowed definitions share a name.
   const ordered = [
-    ...managed.filter((skill) => skill.eligible && skill.enabled),
+    ...managed.filter(
+      (skill) => skill.deliveryMode === "mcp-fallback" && skill.eligible && skill.enabled,
+    ),
+    ...managed.filter(
+      (skill) => skill.deliveryMode !== "mcp-fallback" && skill.eligible && skill.enabled,
+    ),
     ...managed.filter((skill) => !(skill.eligible && skill.enabled)),
   ];
 
@@ -155,10 +160,13 @@ function fitReadResponseToBudget(input: {
     return fullCandidate;
   }
 
-  // Fit as many complete lines as possible while staying strictly within MAX_SKILL_MCP_RESPONSE_BYTES.
+  // When !rawTruncated, keep at most rawLines.length - 1 lines so a shorter "true"+nextStartLine
+  // payload cannot fit all lines and emit nextStartLine past EOF.
+  const maxLinesToKeep = input.rawTruncated ? rawLines.length : Math.max(0, rawLines.length - 1);
   let keptContent = "";
   let keptLines = 0;
-  for (const line of rawLines) {
+  for (let index = 0; index < maxLinesToKeep; index += 1) {
+    const line = rawLines[index]!;
     const nextContent = keptContent + line;
     const candidate = makeResponse(
       nextContent,
@@ -183,7 +191,7 @@ function fitReadResponseToBudget(input: {
     files = [];
   }
   let low = 0;
-  let high = chars.length;
+  let high = input.rawTruncated ? chars.length : Math.max(0, chars.length - 1);
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
     const candidate = makeResponse(chars.slice(0, mid).join(""), true, nextLine, files);
@@ -302,6 +310,13 @@ export const layer = McpToolAccess.toLayer(
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
               message: `Skill '${skill}' is not available in this session.`,
+            });
+          }
+
+          if (matched.deliveryMode !== "mcp-fallback") {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: `Skill '${matched.declaredName}' is delivered via native projection in this session and cannot be read through t3_skill_read.`,
             });
           }
 

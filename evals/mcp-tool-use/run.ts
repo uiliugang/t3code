@@ -44,6 +44,7 @@ import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import * as SkillManager from "../../apps/server/src/skills/SkillManager.ts";
+import { validateRelativeSkillPath } from "../../apps/server/src/skills/SkillPackages.ts";
 import * as Contracts from "@t3tools/contracts";
 import {
   EnvironmentId,
@@ -2037,14 +2038,10 @@ export const t3Default = (
     }
     case "t3_skill_read": {
       const setup = sample.testCase.setup.managedSkills;
-      const requested = typeof input.skill === "string" ? input.skill.trim().toLowerCase() : "";
-      const matched = setup?.skills.find(
-        (skill) =>
-          skill.skillId.toLowerCase() === requested ||
-          skill.declaredName.toLowerCase() === requested ||
-          skill.invocationName.toLowerCase() === requested,
-      );
-      if (matched === undefined || setup === undefined) {
+      const requested = typeof input.skill === "string" ? input.skill.trim() : "";
+      const matched =
+        setup === undefined ? undefined : findEvalManagedSkill(setup.skills, requested);
+      if (matched === undefined || setup === undefined || matched.deliveryMode !== "mcp-fallback") {
         return { ok: false };
       }
       const fileMap =
@@ -2068,15 +2065,13 @@ export const t3Default = (
         skillId: matched.skillId,
         name: matched.declaredName,
         file,
+        skillDir: localExecutionAvailable ? matched.packageDir : null,
+        localExecutionAvailable,
         content: slice.join("\n"),
-        totalLines: allLines.length,
         startLine,
-        endLine,
         truncated,
         nextStartLine: truncated ? endLine + 1 : null,
         files: Object.keys(fileMap).toSorted(),
-        skillDir: localExecutionAvailable ? matched.packageDir : null,
-        localExecutionAvailable,
       };
     }
     default:
@@ -2536,6 +2531,40 @@ const isUserInputAnswer = Schema.is(
   ]),
 );
 
+function findEvalManagedSkill(
+  skills: ReadonlyArray<Contracts.EffectiveSkill>,
+  query: string,
+): Contracts.EffectiveSkill | undefined {
+  const managed = skills.filter((skill) => skill.origin === "managed");
+  const trimmed = query.trim();
+  const lowered = trimmed.toLowerCase();
+  const ordered = [
+    ...managed.filter(
+      (skill) => skill.deliveryMode === "mcp-fallback" && skill.eligible && skill.enabled,
+    ),
+    ...managed.filter(
+      (skill) => skill.deliveryMode !== "mcp-fallback" && skill.eligible && skill.enabled,
+    ),
+    ...managed.filter((skill) => !(skill.eligible && skill.enabled)),
+  ];
+  return (
+    ordered.find((skill) => skill.skillId === trimmed) ??
+    ordered.find(
+      (skill) =>
+        skill.declaredName === trimmed ||
+        skill.invocationName === trimmed ||
+        skill.aliases.includes(trimmed),
+    ) ??
+    ordered.find(
+      (skill) =>
+        skill.skillId.toLowerCase() === lowered ||
+        skill.declaredName.toLowerCase() === lowered ||
+        skill.invocationName.toLowerCase() === lowered ||
+        skill.aliases.some((alias) => alias.toLowerCase() === lowered),
+    )
+  );
+}
+
 /**
  * Refusals the real tools give for this world, so the tools arm meets the same walls as the CLI.
  * Messages are PullRequestService's and GitManager's.
@@ -2543,27 +2572,30 @@ const isUserInputAnswer = Schema.is(
 const productRefusal = (sample: Sample, name: string, input: Readonly<Record<string, unknown>>) => {
   const managedSkills = sample.testCase.setup.managedSkills;
   if (name === "t3_skill_read" && managedSkills !== undefined) {
-    const requested = typeof input.skill === "string" ? input.skill.trim().toLowerCase() : "";
-    const matched = managedSkills.skills.find(
-      (skill) =>
-        skill.skillId.toLowerCase() === requested ||
-        skill.declaredName.toLowerCase() === requested ||
-        skill.invocationName.toLowerCase() === requested,
-    );
-    if (
-      matched === undefined ||
-      matched.origin !== "managed" ||
-      !matched.eligible ||
-      !matched.enabled
-    ) {
+    const requested = typeof input.skill === "string" ? input.skill : "";
+    const matched = findEvalManagedSkill(managedSkills.skills, requested);
+    if (matched === undefined || !matched.eligible || !matched.enabled) {
       return `Skill '${valueText(input.skill)}' is not available in the current session.`;
+    }
+    if (matched.deliveryMode !== "mcp-fallback") {
+      return `Skill '${matched.declaredName}' is delivered via native projection in this session and cannot be read through t3_skill_read.`;
     }
     if (matched.disableModelInvocation) {
       return `Skill '${matched.declaredName}' has disableModelInvocation enabled and can only be invoked explicitly by the user via /${matched.invocationName}.`;
     }
-    const file = typeof input.file === "string" ? input.file.trim() : "SKILL.md";
-    if (file.startsWith("/") || file.split("/").includes("..") || file === ".t3-release.json") {
+    const file =
+      typeof input.file === "string" && input.file.trim().length > 0
+        ? input.file.trim()
+        : "SKILL.md";
+    if (validateRelativeSkillPath(file, { forbidReserved: true }) !== null) {
       return `Invalid skill file path '${file}'.`;
+    }
+    const fileMap =
+      managedSkills.filesBySkill?.[matched.skillId] ??
+      managedSkills.filesBySkill?.[matched.declaredName] ??
+      {};
+    if (!Object.hasOwn(fileMap, file)) {
+      return `File '${file}' was not found in skill '${matched.declaredName}'.`;
     }
   }
   const world = sample.testCase.setup.world;
