@@ -381,6 +381,21 @@ describe("GitHubSourceControlProvider repository resolution", () => {
   );
 });
 
+const restNode = (number: number, mergedAt: string | null) => ({
+  number,
+  title: `PR ${number}`,
+  html_url: `https://github.com/acme/web/pull/${number}`,
+  state: mergedAt === null ? "open" : "closed",
+  merged_at: mergedAt,
+  closed_at: mergedAt,
+  updated_at: "2026-01-02T00:00:00Z",
+  base: { ref: "main", repo: { full_name: "acme/web", default_branch: "main" } },
+  head: {
+    ref: "main",
+    sha: "f".repeat(40),
+    repo: { name: "web", full_name: "me/web", owner: { login: "me", type: "User" } },
+  },
+});
 describe("GitHubSourceControlProvider change request lookups by head", () => {
   const remotes = remotesOutput(["origin", "git@github.com:acme/web.git"]);
 
@@ -672,7 +687,7 @@ describe("GitHubSourceControlProvider writes", () => {
         rest: (input) =>
           Effect.sync(() => {
             requests.push(input);
-            return restResponse({ number: 1 }, 201);
+            return restResponse(restNode(9, null), 201);
           }),
       },
     });
@@ -698,7 +713,7 @@ describe("GitHubSourceControlProvider writes", () => {
         body: "Body",
         maintainer_can_modify: true,
       });
-      yield* gh.createChangeRequest({
+      const opened = yield* gh.createChangeRequest({
         cwd: "/repo",
         baseRefName: "main",
         headSelector: "me:feature",
@@ -707,6 +722,12 @@ describe("GitHubSourceControlProvider writes", () => {
         draft: true,
       });
       assert.strictEqual((requests[1]!.body as { draft?: unknown }).draft, true);
+      assert.include(opened, {
+        number: 9,
+        url: "https://github.com/acme/web/pull/9",
+        baseDefaultBranch: "main",
+        intoDefaultBranch: true,
+      });
     }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
 
@@ -766,6 +787,7 @@ describe("GitHubSourceControlProvider writes", () => {
           baseRefName: "main",
           headRefName: "feature/perf",
           baseDefaultBranch: "main",
+          intoDefaultBranch: true,
         });
 
         for (const incomplete of [

@@ -1602,8 +1602,10 @@ const make = Effect.gen(function* () {
                 baseDefaultBranch: created.baseDefaultBranch,
               }
             : undefined;
+        // A PR just opened into the default branch has nothing below it to stack on.
         const stacked =
           input.stack === false ||
+          (created.status === "created" && created.intoDefaultBranch === true) ||
           (createdForStack !== undefined &&
             createdForStack.baseRefName === createdForStack.baseDefaultBranch)
             ? null
