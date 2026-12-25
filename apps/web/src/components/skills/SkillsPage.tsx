@@ -446,7 +446,7 @@ function SkillsPageContent() {
       ) : null}
 
       {activeTab === "discover" ? (
-        <main className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-12">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-12">
           <div className="flex w-full max-w-lg flex-col gap-4">
             <div className="flex items-center gap-2">
               <h2 className="text-lg font-semibold text-foreground">
@@ -490,7 +490,7 @@ function SkillsPageContent() {
               </Button>
             </div>
           </div>
-        </main>
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2">
@@ -629,6 +629,7 @@ function SkillsPageContent() {
                           connectedEnvironments={fallbackRegistryEnvironments}
                           environmentLabels={environmentLabels}
                           tagRegistry={tagRegistry}
+                          hideTitle
                         />
                       </div>
                     </>

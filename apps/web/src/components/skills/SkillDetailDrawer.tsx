@@ -1317,11 +1317,13 @@ export function SkillDetailDrawer({
   connectedEnvironments,
   environmentLabels,
   tagRegistry,
+  hideTitle = false,
 }: {
   readonly item: WorkbenchSkillItem;
   readonly connectedEnvironments: ReadonlyArray<SkillWorkbenchEnvironment>;
   readonly environmentLabels?: ReadonlyMap<EnvironmentId, string> | undefined;
   readonly tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">;
+  readonly hideTitle?: boolean | undefined;
 }) {
   const gt = useGT();
   const overrides = useSkillsWorkbenchOverrides();
@@ -1405,17 +1407,29 @@ export function SkillDetailDrawer({
   ];
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 p-4 sm:p-6">
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col gap-4",
+        hideTitle ? "px-4 pt-2 pb-4 sm:px-6 sm:pb-6" : "p-4 sm:p-6",
+      )}
+    >
       <header className="flex flex-col gap-2 border-b border-border pb-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-mono text-base font-semibold text-foreground wrap-anywhere">
-            {item.definition.meta.value.name}
-          </h2>
-          <Badge variant="outline" size="sm">
-            {shortDigest(item.definition.desiredRelease.value.digest)}
-          </Badge>
-        </div>
+        {!hideTitle ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-mono text-base font-semibold text-foreground wrap-anywhere">
+              {item.definition.meta.value.name}
+            </h2>
+            <Badge variant="outline" size="sm">
+              {shortDigest(item.definition.desiredRelease.value.digest)}
+            </Badge>
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          {hideTitle ? (
+            <Badge variant="outline" size="sm">
+              {shortDigest(item.definition.desiredRelease.value.digest)}
+            </Badge>
+          ) : null}
           <span>{item.definition.meta.value.source.sourceId}</span>
           {item.definition.meta.value.source.locator ? (
             <>
@@ -1434,7 +1448,7 @@ export function SkillDetailDrawer({
       <div
         role="tablist"
         aria-label={gt`Skill details`}
-        className="flex items-center gap-4 overflow-x-auto border-b border-border"
+        className="flex shrink-0 items-center gap-4 overflow-x-auto border-b border-border"
       >
         {tabs.map((tab, index) => {
           const selected = activeTab === tab.id;
@@ -1461,7 +1475,7 @@ export function SkillDetailDrawer({
                 )?.focus();
               }}
               className={cn(
-                "-mb-px shrink-0 cursor-pointer border-b-2 pb-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                "-mb-px shrink-0 cursor-pointer border-b-2 pb-2 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                 selected
                   ? "border-foreground text-foreground"
                   : "border-transparent text-muted-foreground hover:text-foreground",
