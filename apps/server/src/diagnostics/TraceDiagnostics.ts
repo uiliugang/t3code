@@ -71,16 +71,39 @@ const LIFECYCLE_SPAN_NAMES: ReadonlySet<string> = new Set([
   "LoopbackTunnel.serve",
   "connectNoise.serveMedia",
   "McpGateway.restWhenAbandoned",
+  "speech.runSocket",
+  "ServerSshEnvironmentManager.awaitBridgeInvalidation",
   "session/prompt",
   "elicitation/create",
   "AcpAdapter.requestUserInputWithAdmission",
   "ThreadManagementService.waitForThread",
   "OrchestratorMcpService.waitForThread",
+  "RemoteDelegation.followOnce",
+  "mcp.notifyWhenLaunchEnds",
+  "mcp.tool.t3_thread_wait",
+  "tools/call t3_thread_wait",
   "workflow.agent.settle",
   "WorkflowAgentThreads.result",
+  "WorkflowAgentLinks.result",
+  "WorkflowAgentLinks.owed",
   "WechatBridge.receive",
   "WechatClient.updates",
 ]);
+
+// Dual-mode HTTP/WebSocket route wrappers measure request latency for HTTP traffic, but
+// connection residency when serving an upgraded WebSocket connection.
+const UPGRADE_WRAPPER_SPAN_NAMES: ReadonlySet<string> = new Set(["SshBridgeProxy.handle"]);
+const UPGRADE_CONNECTION_CHILD_SPAN_NAMES: ReadonlySet<string> = new Set([
+  "SshBridgeProxy.proxyWebSocket",
+]);
+const MCP_LONG_POLL_TOOL_SPAN_NAMES: ReadonlySet<string> = new Set([
+  "mcp.tool.t3_thread_wait",
+  "tools/call t3_thread_wait",
+]);
+const MCP_DEFERRED_TOOL_CALL_SPAN_NAME = "tools/call tool_call";
+const SSH_BRIDGE_HTTP_ROUTE = "/api/ssh-bridge/*";
+const SSH_BRIDGE_URL_PATH_PREFIX = "/api/ssh-bridge/";
+const MCP_HTTP_PATH = "/mcp";
 
 // User-paced install and interactive sign-in workflows exclude their whole subtree from slow-request counts.
 const WORKFLOW_SPAN_NAMES: ReadonlySet<string> = new Set([
@@ -116,12 +139,62 @@ function isMcpGatewayStreamRequest(attributes: Readonly<Record<string, unknown>>
   return urlPath !== null && urlPath.startsWith("/mcp/up/");
 }
 
+// Only SSH bridge 101 spans can wrap `UPGRADE_WRAPPER_SPAN_NAMES`, so unrelated `/ws` upgrades
+// do not need to be retained while scanning large logs.
+function isTrackedUpgradeWrapperParent(attributes: Readonly<Record<string, unknown>>): boolean {
+  const route = toStringValue(attributes["http.route"]);
+  if (route !== null) {
+    return route === SSH_BRIDGE_HTTP_ROUTE;
+  }
+  const urlPath = toStringValue(attributes["url.path"]);
+  if (urlPath !== null) {
+    return urlPath.startsWith(SSH_BRIDGE_URL_PATH_PREFIX);
+  }
+  return true;
+}
+
+function isLongLivedSpan(attributes: Readonly<Record<string, unknown>>): boolean {
+  return attributes["t3.trace.long_lived"] === true;
+}
+
 function isLongPollRequest(attributes: Readonly<Record<string, unknown>>): boolean {
   return (
     attributes["t3.trace.long_poll"] === true ||
     attributes["url.path"] === "/ilink/bot/getupdates" ||
     isMcpGatewayStreamRequest(attributes)
   );
+}
+
+function isLongPollHttpCandidate(
+  name: string,
+  attributes: Readonly<Record<string, unknown>>,
+): boolean {
+  if (name !== "POST") return false;
+  const route = toStringValue(attributes["http.route"]);
+  if (route === MCP_HTTP_PATH || route === SSH_BRIDGE_HTTP_ROUTE) return true;
+  const urlPath = toStringValue(attributes["url.path"]);
+  return (
+    urlPath === MCP_HTTP_PATH ||
+    (urlPath !== null && urlPath.startsWith(SSH_BRIDGE_URL_PATH_PREFIX))
+  );
+}
+
+function collectSpanTargets(parentSpanKey: string | null, rawLinks: unknown): Array<string> {
+  const targets: Array<string> = [];
+  if (parentSpanKey !== null) {
+    targets.push(parentSpanKey);
+  }
+  if (Array.isArray(rawLinks)) {
+    for (const rawLink of rawLinks) {
+      if (!isRecordObject(rawLink)) continue;
+      const linkTraceId = toStringValue(rawLink.traceId);
+      const linkSpanId = toStringValue(rawLink.spanId);
+      if (linkTraceId !== null && linkSpanId !== null) {
+        targets.push(`${linkTraceId}\0${linkSpanId}`);
+      }
+    }
+  }
+  return targets;
 }
 
 const STREAMING_SUBSCRIPTION_METHODS: ReadonlySet<string> = new Set([
@@ -290,6 +363,7 @@ interface SlowSpanCandidate {
   readonly parentSpanKey: string | null;
   readonly startNs: bigint;
   readonly endNs: bigint;
+  readonly isLongPollHttp?: boolean;
 }
 
 interface SpanTiming {
@@ -332,11 +406,36 @@ export function makeTraceDiagnosticsAggregator(
   const parentBySlowSpanKey = new Map<string, string>();
   const slowEligibleBySpanKey = new Map<string, SpanTiming>();
   const excludedWorkflowSpanKeys = new Set<string>();
+  const upgradeConnectionSpanKeys = new Set<string>();
+  const upgradeWrapperSpanKeys = new Set<string>();
+  const pendingUpgradeWrappersByParent = new Map<string, Array<string>>();
+  const longPollHttpParentSpanKeys = new Set<string>();
+  const pendingDeferredToolCallTargetsBySpanKey = new Map<string, ReadonlyArray<string>>();
   const latestFailures: ServerTraceDiagnosticsRecentFailure[] = [];
   const slowCandidates: SlowSpanCandidate[] = [];
   const subThresholdCandidates: SlowSpanCandidate[] = [];
+  // Deferred-classification sub-threshold candidates stay unpruned by capacity until finish(),
+  // where a single linear exclusion pass drops confirmed upgrades and long polls before ranking.
+  const subThresholdPendingCandidates: SlowSpanCandidate[] = [];
   const latestWarningAndErrorLogs: ServerTraceDiagnosticsLogEvent[] = [];
   const logLevelCounts: Record<string, number> = {};
+
+  const confirmLongPollTargets = (initialTargets: ReadonlyArray<string>) => {
+    if (initialTargets.length === 0) return;
+    const queue = [...initialTargets];
+    while (queue.length > 0) {
+      const targetKey = queue.pop()!;
+      if (longPollHttpParentSpanKeys.has(targetKey)) continue;
+      longPollHttpParentSpanKeys.add(targetKey);
+      const nestedTargets = pendingDeferredToolCallTargetsBySpanKey.get(targetKey);
+      if (nestedTargets !== undefined) {
+        pendingDeferredToolCallTargetsBySpanKey.delete(targetKey);
+        for (const nested of nestedTargets) {
+          if (!longPollHttpParentSpanKeys.has(nested)) queue.push(nested);
+        }
+      }
+    }
+  };
 
   const addLine = (line: string) => {
     if (line.trim().length === 0) return;
@@ -407,8 +506,54 @@ export function makeTraceDiagnosticsAggregator(
     if (durationMs >= slowSpanThresholdMs && parentSpanKey !== null) {
       parentBySlowSpanKey.set(spanKey, parentSpanKey);
     }
+    const isUpgrade = isUpgradeConnection(attributes);
+    const isLongLived = isLongLivedSpan(attributes);
+    const isLongPoll = isLongPollRequest(attributes);
+    const isLongPollHttp = isLongPollHttpCandidate(name, attributes);
+    const isUpgradeWrapper = UPGRADE_WRAPPER_SPAN_NAMES.has(name);
+    const isUpgradeChild = UPGRADE_CONNECTION_CHILD_SPAN_NAMES.has(name);
+    const isDeferredToolCall = name === MCP_DEFERRED_TOOL_CALL_SPAN_NAME;
     if (isWorkflowSpan(name)) {
       excludedWorkflowSpanKeys.add(spanKey);
+    }
+    if (isUpgrade && isTrackedUpgradeWrapperParent(attributes)) {
+      upgradeConnectionSpanKeys.add(spanKey);
+      const pendingWrappers = pendingUpgradeWrappersByParent.get(spanKey);
+      if (pendingWrappers !== undefined) {
+        pendingUpgradeWrappersByParent.delete(spanKey);
+        for (const wrapperKey of pendingWrappers) {
+          upgradeWrapperSpanKeys.add(wrapperKey);
+        }
+      }
+    }
+    if (isUpgradeWrapper) {
+      if (isLongLived || (parentSpanKey !== null && upgradeConnectionSpanKeys.has(parentSpanKey))) {
+        upgradeWrapperSpanKeys.add(spanKey);
+      } else if (parentSpanKey !== null && !isLongPoll && !upgradeWrapperSpanKeys.has(spanKey)) {
+        const list = pendingUpgradeWrappersByParent.get(parentSpanKey);
+        if (list !== undefined) {
+          list.push(spanKey);
+        } else {
+          pendingUpgradeWrappersByParent.set(parentSpanKey, [spanKey]);
+        }
+      }
+    }
+    if (parentSpanKey !== null && isLongLived && isUpgradeChild) {
+      upgradeWrapperSpanKeys.add(parentSpanKey);
+    }
+    if (parentSpanKey !== null && isLongPoll && isUpgradeWrapper) {
+      confirmLongPollTargets([parentSpanKey]);
+    }
+    if (MCP_LONG_POLL_TOOL_SPAN_NAMES.has(name)) {
+      confirmLongPollTargets(collectSpanTargets(parentSpanKey, parsed.links));
+    }
+    if (isDeferredToolCall) {
+      const targets = collectSpanTargets(parentSpanKey, parsed.links);
+      if (longPollHttpParentSpanKeys.has(spanKey)) {
+        confirmLongPollTargets(targets);
+      } else if (targets.length > 0) {
+        pendingDeferredToolCallTargetsBySpanKey.set(spanKey, targets);
+      }
     }
 
     const spanItem = { name, durationMs, endedAt, traceId, spanId };
@@ -416,11 +561,15 @@ export function makeTraceDiagnosticsAggregator(
     // long as the thing they cover, so their duration is not the latency of one request.
     if (
       !isInterrupted &&
-      !isUpgradeConnection(attributes) &&
-      !isLongPollRequest(attributes) &&
+      !isUpgrade &&
+      !isLongLived &&
+      !isLongPoll &&
       !isStreamingSubscriptionSpan(name, attributes) &&
       !isLifecycleSpan(name) &&
-      !isWorkflowSpan(name)
+      !isWorkflowSpan(name) &&
+      !(isUpgradeWrapper && upgradeWrapperSpanKeys.has(spanKey)) &&
+      !(isUpgradeChild && parentSpanKey !== null && upgradeWrapperSpanKeys.has(parentSpanKey)) &&
+      !((isLongPollHttp || isDeferredToolCall) && longPollHttpParentSpanKeys.has(spanKey))
     ) {
       const candidate: SlowSpanCandidate = {
         occurrence: spanItem,
@@ -428,6 +577,7 @@ export function makeTraceDiagnosticsAggregator(
         parentSpanKey,
         startNs,
         endNs,
+        ...(isLongPollHttp ? { isLongPollHttp: true } : {}),
       };
       if (durationMs >= slowSpanThresholdMs) {
         const existing = slowEligibleBySpanKey.get(spanKey);
@@ -435,6 +585,8 @@ export function makeTraceDiagnosticsAggregator(
           slowEligibleBySpanKey.set(spanKey, { durationMs, startNs, endNs });
         }
         slowCandidates.push(candidate);
+      } else if (isUpgradeWrapper || isUpgradeChild || isDeferredToolCall || isLongPollHttp) {
+        subThresholdPendingCandidates.push(candidate);
       } else {
         insertBounded(
           subThresholdCandidates,
@@ -509,11 +661,40 @@ export function makeTraceDiagnosticsAggregator(
     readonly error?: TraceDiagnosticsErrorSummary;
     readonly partialFailure?: boolean;
   }): ServerTraceDiagnosticsResult => {
+    const isExcludedDeferredCandidate = (candidate: SlowSpanCandidate): boolean =>
+      (UPGRADE_WRAPPER_SPAN_NAMES.has(candidate.occurrence.name) &&
+        upgradeWrapperSpanKeys.has(candidate.spanKey)) ||
+      (UPGRADE_CONNECTION_CHILD_SPAN_NAMES.has(candidate.occurrence.name) &&
+        candidate.parentSpanKey !== null &&
+        upgradeWrapperSpanKeys.has(candidate.parentSpanKey)) ||
+      ((candidate.isLongPollHttp === true ||
+        candidate.occurrence.name === MCP_DEFERRED_TOOL_CALL_SPAN_NAME) &&
+        longPollHttpParentSpanKeys.has(candidate.spanKey));
+
+    const excludedDeferredSpanKeys = new Set<string>(upgradeWrapperSpanKeys);
+    for (const candidate of slowCandidates) {
+      if (isExcludedDeferredCandidate(candidate)) {
+        excludedDeferredSpanKeys.add(candidate.spanKey);
+      }
+    }
+    for (const candidate of subThresholdPendingCandidates) {
+      if (isExcludedDeferredCandidate(candidate)) {
+        excludedDeferredSpanKeys.add(candidate.spanKey);
+      }
+    }
+
+    const allSubThresholdCandidates =
+      subThresholdPendingCandidates.length === 0
+        ? subThresholdCandidates
+        : [...subThresholdCandidates, ...subThresholdPendingCandidates];
     const subThresholdParentBySpanKey = new Map<string, string>();
     const subThresholdEligibleBySpanKey = new Map<string, SpanTiming>();
-    for (const candidate of subThresholdCandidates) {
+    for (const candidate of allSubThresholdCandidates) {
       if (candidate.parentSpanKey !== null) {
         subThresholdParentBySpanKey.set(candidate.spanKey, candidate.parentSpanKey);
+      }
+      if (excludedDeferredSpanKeys.has(candidate.spanKey)) {
+        continue;
       }
       const existing = subThresholdEligibleBySpanKey.get(candidate.spanKey);
       if (existing === undefined || candidate.occurrence.durationMs > existing.durationMs) {
@@ -533,8 +714,10 @@ export function makeTraceDiagnosticsAggregator(
         if (excludedWorkflowSpanKeys.has(ancestorKey)) {
           return true;
         }
-        const ancestor =
-          slowEligibleBySpanKey.get(ancestorKey) ?? subThresholdEligibleBySpanKey.get(ancestorKey);
+        const ancestor = excludedDeferredSpanKeys.has(ancestorKey)
+          ? undefined
+          : (slowEligibleBySpanKey.get(ancestorKey) ??
+            subThresholdEligibleBySpanKey.get(ancestorKey));
         if (
           ancestor !== undefined &&
           ancestor.durationMs >= candidate.occurrence.durationMs &&
@@ -555,7 +738,9 @@ export function makeTraceDiagnosticsAggregator(
     const seenSpanKeys = new Set<string>();
     let slowSpanCount = 0;
     for (const candidate of slowCandidates.toSorted(slowestCandidateFirst)) {
-      if (seenSpanKeys.has(candidate.spanKey)) continue;
+      if (seenSpanKeys.has(candidate.spanKey) || excludedDeferredSpanKeys.has(candidate.spanKey)) {
+        continue;
+      }
       if (hasDominatingAncestor(candidate)) continue;
       seenSpanKeys.add(candidate.spanKey);
       slowSpanCount += 1;
@@ -564,9 +749,14 @@ export function makeTraceDiagnosticsAggregator(
       }
     }
     if (slowestSpans.length < TOP_LIMIT) {
-      for (const candidate of subThresholdCandidates.toSorted(slowestCandidateFirst)) {
+      const eligibleSubThresholdCandidates = allSubThresholdCandidates.filter(
+        (candidate) => !excludedDeferredSpanKeys.has(candidate.spanKey),
+      );
+      for (const candidate of eligibleSubThresholdCandidates.toSorted(slowestCandidateFirst)) {
         if (slowestSpans.length >= TOP_LIMIT) break;
-        if (seenSpanKeys.has(candidate.spanKey)) continue;
+        if (seenSpanKeys.has(candidate.spanKey)) {
+          continue;
+        }
         if (!hasDominatingAncestor(candidate)) {
           seenSpanKeys.add(candidate.spanKey);
           slowestSpans.push(candidate.occurrence);

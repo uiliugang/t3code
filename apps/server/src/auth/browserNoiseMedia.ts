@@ -48,6 +48,7 @@ export const serveBrowserNoiseMedia = Effect.fn("connectNoise.browserMedia")(
     reader: Socket.Reader,
     writer: Socket.Writer,
     peer: boolean,
+    isLongPoll?: () => boolean,
   ) {
     // Both clients use this duplex exclusively. Its other end is the existing session-bound HTTP router.
     const agent = yield* Effect.acquireRelease(
@@ -87,6 +88,7 @@ export const serveBrowserNoiseMedia = Effect.fn("connectNoise.browserMedia")(
       const fromHost = yield* ws.reader;
       const toHost = yield* ws.writer;
       yield* send({ op: "open" });
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
       const outgoing = Effect.forever(
         fromHost.pull.pipe(
           Effect.flatMap((frames) =>
@@ -217,9 +219,15 @@ export const serveBrowserNoiseMedia = Effect.fn("connectNoise.browserMedia")(
       if (!response.complete) return yield* closed();
       yield* send({ op: "end" });
     });
-    yield* Effect.raceFirst(upload, download);
+    yield* Effect.raceFirst(upload, download).pipe(
+      Effect.onExit(() =>
+        peer && isLongPoll?.() === true
+          ? Effect.annotateCurrentSpan("t3.trace.long_poll", true)
+          : Effect.void,
+      ),
+    );
   },
-  (effect, _request, _stream, _reader, writer, _peer) =>
+  (effect, _request, _stream, _reader, writer, _peer, _isLongPoll?: () => boolean) =>
     effect.pipe(
       Effect.tapError(() =>
         writer.write(encodeNoiseMediaControl({ op: "close", code: 1011 })).pipe(Effect.ignore),

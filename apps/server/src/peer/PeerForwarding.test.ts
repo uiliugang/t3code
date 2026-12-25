@@ -48,6 +48,7 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
@@ -808,6 +809,33 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
       expect(retried).toBe(first);
       expect(other).not.toBe(first);
       expect(first).not.toContain("same-key");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("marks PeerForwarding.forward as a long poll only for t3_thread_wait", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { a } = yield* setupLinked("auto");
+      const { ended, tracer } = makeSpanCollector();
+
+      yield* Effect.gen(function* () {
+        yield* a.call("thread:laptop-full", "t3_thread_wait", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+          timeoutMs: 45_000,
+        });
+        yield* a.call("thread:laptop-full", "t3_thread_read", {
+          environmentId: box.environmentId,
+          threadId: boxThread,
+        });
+      }).pipe(Effect.withTracer(tracer));
+
+      const forwardSpans = ended.filter((span) => span.name === "PeerForwarding.forward");
+      expect(forwardSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
+        true,
+        undefined,
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

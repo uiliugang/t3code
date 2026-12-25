@@ -25,6 +25,11 @@ function record(input: {
   readonly status?: { readonly code?: string; readonly message?: string };
   readonly attributes?: Readonly<Record<string, unknown>>;
   readonly events?: ReadonlyArray<unknown>;
+  readonly links?: ReadonlyArray<{
+    readonly traceId: string;
+    readonly spanId: string;
+    readonly attributes?: Readonly<Record<string, unknown>>;
+  }>;
 }) {
   return JSON.stringify({
     type: "effect-span",
@@ -39,7 +44,7 @@ function record(input: {
     durationMs: input.durationMs,
     attributes: input.attributes ?? {},
     events: input.events ?? [],
-    links: [],
+    links: input.links ?? [],
     ...(input.status === undefined
       ? { exit: input.exit ?? { _tag: "Success" } }
       : { status: input.status }),
@@ -444,27 +449,6 @@ describe("TraceDiagnostics", () => {
           durationMs: 7_419_048,
         },
         {
-          name: "workflow.agent.settle",
-          traceId: "trace-workflow-settle",
-          spanId: "span-workflow-settle",
-          startMs: 8_992,
-          durationMs: 2_510_090,
-        },
-        {
-          name: "WorkflowAgentThreads.result",
-          traceId: "trace-workflow-result",
-          spanId: "span-workflow-result",
-          startMs: 8_993,
-          durationMs: 2_510_090,
-        },
-        {
-          name: "connectNoise.serveMedia",
-          traceId: "trace-noise-media",
-          spanId: "span-noise-media",
-          startMs: 8_994,
-          durationMs: 1_024_421,
-        },
-        {
           name: "GET",
           traceId: "trace-mcp-sse",
           spanId: "span-mcp-sse",
@@ -475,6 +459,21 @@ describe("TraceDiagnostics", () => {
             "http.request.method": "GET",
             "http.response.status_code": 200,
           },
+        },
+        {
+          name: "DeviceHubProxy.proxyWebSocket",
+          traceId: "trace-device-hub-ws",
+          spanId: "span-device-hub-ws",
+          startMs: 8_992,
+          durationMs: 95_000,
+          attributes: { "t3.trace.long_lived": true },
+        },
+        {
+          name: "speech.runSocket",
+          traceId: "trace-speech-ws",
+          spanId: "span-speech-ws",
+          startMs: 8_994,
+          durationMs: 65_000,
         },
       ];
       const diagnostics = aggregateLines([
@@ -551,6 +550,1541 @@ describe("TraceDiagnostics", () => {
         ],
       );
     }),
+  );
+
+  it.effect(
+    "excludes SSH bridge WebSocket upgrades, Noise media tunnels, and workflow turn waits while preserving real slow work",
+    () =>
+      Effect.sync(() => {
+        const diagnostics = aggregateLines([
+          // Direct SSH bridge WebSocket upgrade (child spans emitted before parents, matching Effect export order).
+          record({
+            name: "ServerSshEnvironmentManager.ensureBridgeUpstream",
+            traceId: "trace-ssh-ws",
+            spanId: "span-ssh-ws-handshake",
+            parentSpanId: "span-ssh-ws-handle",
+            startMs: 1_010,
+            durationMs: 4_200,
+          }),
+          record({
+            name: "ServerSshEnvironmentManager.awaitBridgeInvalidation",
+            traceId: "trace-ssh-ws",
+            spanId: "span-ssh-ws-invalidation",
+            parentSpanId: "span-ssh-ws-proxy",
+            startMs: 5_210,
+            durationMs: 5_775_000,
+          }),
+          record({
+            name: "SshBridgeProxy.proxyWebSocket",
+            traceId: "trace-ssh-ws",
+            spanId: "span-ssh-ws-proxy",
+            parentSpanId: "span-ssh-ws-handle",
+            startMs: 5_210,
+            durationMs: 5_775_010,
+          }),
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-ws",
+            spanId: "span-ssh-ws-handle",
+            parentSpanId: "span-ssh-ws-http",
+            startMs: 1_000,
+            durationMs: 5_780_217,
+          }),
+          record({
+            name: "GET",
+            traceId: "trace-ssh-ws",
+            spanId: "span-ssh-ws-http",
+            startMs: 1_000,
+            durationMs: 5_780_218,
+            attributes: {
+              "http.route": "/api/ssh-bridge/*",
+              "http.response.status_code": 101,
+            },
+          }),
+          // Sub-threshold SSH bridge WebSocket wrapper should also stay out of fallback slowestSpans.
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-ws-short",
+            spanId: "span-ssh-ws-short-handle",
+            parentSpanId: "span-ssh-ws-short-http",
+            startMs: 2_000,
+            durationMs: 500,
+          }),
+          record({
+            name: "GET",
+            traceId: "trace-ssh-ws-short",
+            spanId: "span-ssh-ws-short-http",
+            startMs: 2_000,
+            durationMs: 502,
+            attributes: {
+              "http.route": "/api/ssh-bridge/*",
+              "http.response.status_code": 101,
+            },
+          }),
+          // Partial rotated trace where outer 101 GET was rotated out but an established proxyWebSocket child remains.
+          record({
+            name: "SshBridgeProxy.proxyWebSocket",
+            traceId: "trace-ssh-ws-rotated-parent",
+            spanId: "span-ssh-ws-rot-proxy",
+            parentSpanId: "span-ssh-ws-rot-handle",
+            startMs: 3_000,
+            durationMs: 120_000,
+            attributes: { "t3.trace.long_lived": true },
+          }),
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-ws-rotated-parent",
+            spanId: "span-ssh-ws-rot-handle",
+            parentSpanId: "span-ssh-ws-rot-missing-http",
+            startMs: 3_000,
+            durationMs: 120_010,
+          }),
+          // Failed SSH bridge WebSocket dial timeout where outer HTTP 502/503 was rotated out MUST remain visible.
+          record({
+            name: "SshBridgeProxy.proxyWebSocket",
+            traceId: "trace-ssh-ws-timeout",
+            spanId: "span-ssh-ws-timeout-proxy",
+            parentSpanId: "span-ssh-ws-timeout-handle",
+            startMs: 3_500,
+            durationMs: 10_005,
+          }),
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-ws-timeout",
+            spanId: "span-ssh-ws-timeout-handle",
+            parentSpanId: "span-ssh-ws-timeout-missing-502",
+            startMs: 3_500,
+            durationMs: 10_010,
+          }),
+          // Device Hub upstream timeout after the client upgraded (101) MUST remain visible.
+          record({
+            name: "DeviceHubProxy.proxyWebSocket",
+            traceId: "trace-device-hub-timeout",
+            spanId: "span-device-hub-timeout-proxy",
+            parentSpanId: "span-device-hub-timeout-http",
+            startMs: 3_800,
+            durationMs: 10_020,
+          }),
+          record({
+            name: "GET",
+            traceId: "trace-device-hub-timeout",
+            spanId: "span-device-hub-timeout-http",
+            startMs: 3_800,
+            durationMs: 10_025,
+            attributes: {
+              "http.route": "/api/device-hub/*",
+              "http.response.status_code": 101,
+            },
+          }),
+          // Partial rotated trace where proxyWebSocket child was rotated out but parent 101 GET remains.
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-ws-rotated-child",
+            spanId: "span-ssh-ws-rotc-handle",
+            parentSpanId: "span-ssh-ws-rotc-http",
+            startMs: 4_000,
+            durationMs: 90_000,
+          }),
+          record({
+            name: "GET",
+            traceId: "trace-ssh-ws-rotated-child",
+            spanId: "span-ssh-ws-rotc-http",
+            startMs: 4_000,
+            durationMs: 90_005,
+            attributes: {
+              "http.route": "/api/ssh-bridge/*",
+              "http.response.status_code": 101,
+            },
+          }),
+          // Non-upgrade HTTP traffic through SshBridgeProxy.handle remains eligible as a slow span.
+          record({
+            name: "SshBridgeProxy.proxyHttp",
+            traceId: "trace-ssh-http",
+            spanId: "span-ssh-http-proxy",
+            parentSpanId: "span-ssh-http-handle",
+            startMs: 5_005,
+            durationMs: 3_190,
+          }),
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-http",
+            spanId: "span-ssh-http-handle",
+            parentSpanId: "span-ssh-http-req",
+            startMs: 5_000,
+            durationMs: 3_200,
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-ssh-http",
+            spanId: "span-ssh-http-req",
+            startMs: 5_000,
+            durationMs: 3_210,
+            attributes: {
+              "http.route": "/api/ssh-bridge/*",
+              "http.response.status_code": 200,
+            },
+          }),
+          // Standalone HTTP SshBridgeProxy.handle (without 101 parent or proxyWebSocket child) stays visible.
+          record({
+            name: "SshBridgeProxy.proxyHttp",
+            traceId: "trace-ssh-http-handle-only",
+            spanId: "span-ssh-http-only-proxy",
+            parentSpanId: "span-ssh-http-only-handle",
+            startMs: 5_505,
+            durationMs: 2_490,
+          }),
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-http-handle-only",
+            spanId: "span-ssh-http-only-handle",
+            startMs: 5_500,
+            durationMs: 2_500,
+          }),
+          // E2EE Noise media tunnel wrapper and established browser Noise WebSocket are excluded,
+          // while genuine slow work and ordinary HTTP browser Noise requests stay visible.
+          record({
+            name: "ServerSecretStore.get",
+            traceId: "trace-noise-media",
+            spanId: "span-noise-secret",
+            parentSpanId: "span-noise-serve",
+            startMs: 6_100,
+            durationMs: 1_500,
+          }),
+          record({
+            name: "connectNoise.browserMedia",
+            traceId: "trace-noise-media",
+            spanId: "span-noise-browser-ws",
+            parentSpanId: "span-noise-serve",
+            startMs: 6_050,
+            durationMs: 120_000,
+            attributes: { "t3.trace.long_lived": true },
+          }),
+          record({
+            name: "connectNoise.serveMedia",
+            traceId: "trace-noise-media",
+            spanId: "span-noise-serve",
+            parentSpanId: "span-noise-http",
+            startMs: 6_000,
+            durationMs: 322_500,
+          }),
+          record({
+            name: "GET",
+            traceId: "trace-noise-media",
+            spanId: "span-noise-http",
+            startMs: 6_000,
+            durationMs: 322_800,
+            attributes: {
+              "http.route": "/api/connect/e2ee/v1",
+              "http.response.status_code": 101,
+            },
+          }),
+          record({
+            name: "connectNoise.browserMedia",
+            traceId: "trace-noise-browser-http",
+            spanId: "span-noise-browser-http",
+            parentSpanId: "span-noise-browser-http-serve",
+            startMs: 6_500,
+            durationMs: 3_600,
+          }),
+          record({
+            name: "connectNoise.serveMedia",
+            traceId: "trace-noise-browser-http",
+            spanId: "span-noise-browser-http-serve",
+            parentSpanId: "span-noise-browser-http-outer",
+            startMs: 6_500,
+            durationMs: 3_620,
+          }),
+          record({
+            name: "GET",
+            traceId: "trace-noise-browser-http",
+            spanId: "span-noise-browser-http-outer",
+            startMs: 6_500,
+            durationMs: 3_630,
+            attributes: {
+              "http.route": "/api/connect/e2ee/v1",
+              "http.response.status_code": 101,
+            },
+          }),
+          // Noise peer MCP long-poll browserMedia wrapper (annotated t3.trace.long_poll) is excluded,
+          // while an unmarked Noise peer MCP read browserMedia wrapper stays visible.
+          record({
+            name: "connectNoise.browserMedia",
+            traceId: "trace-noise-peer-wait",
+            spanId: "span-noise-peer-wait-media",
+            parentSpanId: "span-noise-peer-wait-serve",
+            startMs: 6_600,
+            durationMs: 45_000,
+            attributes: { "t3.trace.long_poll": true },
+          }),
+          record({
+            name: "connectNoise.serveMedia",
+            traceId: "trace-noise-peer-wait",
+            spanId: "span-noise-peer-wait-serve",
+            parentSpanId: "span-noise-peer-wait-outer",
+            startMs: 6_600,
+            durationMs: 45_020,
+          }),
+          record({
+            name: "GET",
+            traceId: "trace-noise-peer-wait",
+            spanId: "span-noise-peer-wait-outer",
+            startMs: 6_600,
+            durationMs: 45_030,
+            attributes: {
+              "http.route": "/api/connect/e2ee/v1",
+              "http.response.status_code": 101,
+            },
+          }),
+          // Local workflow agent settle chain is excluded, while a genuinely slow inner read stays visible.
+          record({
+            name: "ThreadManagementService.waitForThread",
+            traceId: "trace-wf-local",
+            spanId: "span-wf-local-wait",
+            parentSpanId: "span-wf-local-result",
+            startMs: 10_000,
+            durationMs: 600_000,
+          }),
+          record({
+            name: "ThreadManagementService.getThreadRecords",
+            traceId: "trace-wf-local",
+            spanId: "span-wf-local-read",
+            parentSpanId: "span-wf-local-result",
+            startMs: 610_000,
+            durationMs: 2_100,
+          }),
+          record({
+            name: "WorkflowAgentThreads.result",
+            traceId: "trace-wf-local",
+            spanId: "span-wf-local-result",
+            parentSpanId: "span-wf-local-settle",
+            startMs: 10_000,
+            durationMs: 1_814_400,
+          }),
+          record({
+            name: "workflow.agent.settle",
+            traceId: "trace-wf-local",
+            spanId: "span-wf-local-settle",
+            startMs: 10_000,
+            durationMs: 1_814_400,
+          }),
+          // Linked-environment workflow agent settle chain and its t3_thread_wait long-poll MCP
+          // calls are excluded, while a slow t3_thread_read or session open remains visible.
+          record({
+            name: "POST",
+            traceId: "trace-wf-linked",
+            spanId: "span-wf-linked-wait-http",
+            parentSpanId: "span-wf-linked-wait-call",
+            startMs: 20_100,
+            durationMs: 45_000,
+            attributes: {
+              "url.path": "/mcp",
+              "t3.trace.long_poll": true,
+            },
+          }),
+          record({
+            name: "PeerMcpClient.call",
+            traceId: "trace-wf-linked",
+            spanId: "span-wf-linked-wait-call",
+            parentSpanId: "span-wf-linked-result",
+            startMs: 20_100,
+            durationMs: 45_010,
+            attributes: { "t3.trace.long_poll": true },
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-wf-linked",
+            spanId: "span-wf-linked-read-http",
+            parentSpanId: "span-wf-linked-read-call",
+            startMs: 65_200,
+            durationMs: 2_790,
+            attributes: { "url.path": "/mcp" },
+          }),
+          record({
+            name: "PeerMcpClient.call",
+            traceId: "trace-wf-linked",
+            spanId: "span-wf-linked-read-call",
+            parentSpanId: "span-wf-linked-result",
+            startMs: 65_200,
+            durationMs: 2_800,
+          }),
+          record({
+            name: "WorkflowAgentLinks.owed",
+            traceId: "trace-wf-linked",
+            spanId: "span-wf-linked-owed",
+            parentSpanId: "span-wf-linked-result",
+            startMs: 20_000,
+            durationMs: 180_000,
+          }),
+          record({
+            name: "WorkflowAgentLinks.result",
+            traceId: "trace-wf-linked",
+            spanId: "span-wf-linked-result",
+            parentSpanId: "span-wf-linked-threads",
+            startMs: 20_000,
+            durationMs: 420_000,
+          }),
+          record({
+            name: "WorkflowAgentThreads.result",
+            traceId: "trace-wf-linked",
+            spanId: "span-wf-linked-threads",
+            parentSpanId: "span-wf-linked-settle",
+            startMs: 20_000,
+            durationMs: 420_010,
+          }),
+          record({
+            name: "workflow.agent.settle",
+            traceId: "trace-wf-linked",
+            spanId: "span-wf-linked-settle",
+            startMs: 20_000,
+            durationMs: 420_020,
+          }),
+        ]);
+
+        assert.equal(diagnostics.slowSpanCount, 9);
+        assert.deepEqual(
+          diagnostics.slowestSpans.map((span) => ({
+            name: span.name,
+            traceId: span.traceId,
+            durationMs: span.durationMs,
+          })),
+          [
+            {
+              name: "DeviceHubProxy.proxyWebSocket",
+              traceId: "trace-device-hub-timeout",
+              durationMs: 10_020,
+            },
+            {
+              name: "SshBridgeProxy.handle",
+              traceId: "trace-ssh-ws-timeout",
+              durationMs: 10_010,
+            },
+            {
+              name: "ServerSshEnvironmentManager.ensureBridgeUpstream",
+              traceId: "trace-ssh-ws",
+              durationMs: 4_200,
+            },
+            {
+              name: "connectNoise.browserMedia",
+              traceId: "trace-noise-browser-http",
+              durationMs: 3_600,
+            },
+            {
+              name: "POST",
+              traceId: "trace-ssh-http",
+              durationMs: 3_210,
+            },
+            {
+              name: "PeerMcpClient.call",
+              traceId: "trace-wf-linked",
+              durationMs: 2_800,
+            },
+            {
+              name: "SshBridgeProxy.handle",
+              traceId: "trace-ssh-http-handle-only",
+              durationMs: 2_500,
+            },
+            {
+              name: "ThreadManagementService.getThreadRecords",
+              traceId: "trace-wf-local",
+              durationMs: 2_100,
+            },
+            {
+              name: "ServerSecretStore.get",
+              traceId: "trace-noise-media",
+              durationMs: 1_500,
+            },
+          ],
+        );
+      }),
+  );
+
+  it.effect(
+    "excludes receiving-side MCP t3_thread_wait spans and their POST /mcp parent while keeping slow t3_thread_read and auth visible",
+    () =>
+      Effect.sync(() => {
+        const diagnostics = aggregateLines([
+          // Receiving server trace for t3_thread_wait sharing traceparent with caller's long-poll POST.
+          record({
+            name: "McpHttpServer.authenticateRequest",
+            traceId: "trace-mcp-recv-wait",
+            spanId: "span-recv-wait-auth",
+            parentSpanId: "span-recv-wait-post",
+            startMs: 1_000,
+            durationMs: 2_200,
+          }),
+          record({
+            name: "OrchestratorMcpService.waitForThread",
+            traceId: "trace-mcp-recv-wait",
+            spanId: "span-recv-wait-svc",
+            parentSpanId: "span-recv-wait-tool",
+            startMs: 3_200,
+            durationMs: 44_900,
+          }),
+          record({
+            name: "mcp.tool.t3_thread_wait",
+            traceId: "trace-mcp-recv-wait",
+            spanId: "span-recv-wait-tool",
+            parentSpanId: "span-recv-wait-call",
+            startMs: 3_200,
+            durationMs: 44_910,
+            attributes: {
+              "rpc.system": "mcp",
+              "rpc.method": "tools/call",
+              "mcp.tool.name": "t3_thread_wait",
+            },
+          }),
+          record({
+            name: "tools/call t3_thread_wait",
+            traceId: "trace-mcp-recv-wait",
+            spanId: "span-recv-wait-call",
+            parentSpanId: "span-recv-wait-post",
+            startMs: 3_200,
+            durationMs: 44_920,
+            attributes: {
+              "mcp.method.name": "tools/call",
+              "gen_ai.tool.name": "t3_thread_wait",
+            },
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-mcp-recv-wait",
+            spanId: "span-recv-wait-post",
+            parentSpanId: "span-caller-client-post",
+            startMs: 1_000,
+            durationMs: 47_130,
+            attributes: {
+              "http.route": "/mcp",
+              "url.path": "/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-mcp-recv-wait",
+            spanId: "span-caller-client-post",
+            startMs: 990,
+            durationMs: 47_150,
+            attributes: {
+              "url.path": "/mcp",
+              "t3.trace.long_poll": true,
+            },
+          }),
+          // Reversed parent-before-child ordering for a receiving-side t3_thread_wait still excludes POST /mcp.
+          record({
+            name: "POST",
+            traceId: "trace-mcp-recv-wait-reversed",
+            spanId: "span-recv-rev-post",
+            startMs: 60_000,
+            durationMs: 45_020,
+            attributes: {
+              "http.route": "/mcp",
+              "url.path": "/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+          record({
+            name: "tools/call t3_thread_wait",
+            traceId: "trace-mcp-recv-wait-reversed",
+            spanId: "span-recv-rev-call",
+            parentSpanId: "span-recv-rev-post",
+            startMs: 60_010,
+            durationMs: 45_005,
+          }),
+          record({
+            name: "mcp.tool.t3_thread_wait",
+            traceId: "trace-mcp-recv-wait-reversed",
+            spanId: "span-recv-rev-tool",
+            parentSpanId: "span-recv-rev-call",
+            startMs: 60_010,
+            durationMs: 45_000,
+          }),
+          // MCP request with `_meta.traceparent`: tools/call runs under the caller's traceId and
+          // links the receiving server's POST /mcp span (which has its own traceId) via `links`.
+          record({
+            name: "mcp.tool.t3_thread_wait",
+            traceId: "trace-meta-caller-1",
+            spanId: "span-meta-tool-1",
+            parentSpanId: "span-meta-call-1",
+            startMs: 80_010,
+            durationMs: 45_000,
+          }),
+          record({
+            name: "tools/call t3_thread_wait",
+            traceId: "trace-meta-caller-1",
+            spanId: "span-meta-call-1",
+            parentSpanId: "span-meta-remote-parent-1",
+            startMs: 80_005,
+            durationMs: 45_010,
+            links: [
+              {
+                traceId: "trace-meta-http-1",
+                spanId: "span-meta-post-1",
+                attributes: {},
+              },
+            ],
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-meta-http-1",
+            spanId: "span-meta-post-1",
+            startMs: 80_000,
+            durationMs: 45_020,
+            attributes: {
+              "http.route": "/mcp",
+              "url.path": "/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+          // Reversed ordering for `_meta.traceparent` span link (POST arrives before tools/call).
+          record({
+            name: "POST",
+            traceId: "trace-meta-http-2",
+            spanId: "span-meta-post-2",
+            startMs: 90_000,
+            durationMs: 45_025,
+            attributes: {
+              "http.route": "/mcp",
+              "url.path": "/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+          record({
+            name: "tools/call t3_thread_wait",
+            traceId: "trace-meta-caller-2",
+            spanId: "span-meta-call-2",
+            parentSpanId: "span-meta-remote-parent-2",
+            startMs: 90_005,
+            durationMs: 45_010,
+            links: [
+              {
+                traceId: "trace-meta-http-2",
+                spanId: "span-meta-post-2",
+                attributes: {},
+              },
+            ],
+          }),
+          // Forwarded thread waits and remote monitoring wrappers are excluded while forwarded reads stay visible.
+          record({
+            name: "PeerForwarding.forward",
+            traceId: "trace-forward-wait",
+            spanId: "span-forward-wait",
+            parentSpanId: "span-follow-once",
+            startMs: 100_005,
+            durationMs: 44_905,
+            attributes: { "t3.trace.long_poll": true },
+          }),
+          record({
+            name: "RemoteDelegation.followOnce",
+            traceId: "trace-forward-wait",
+            spanId: "span-follow-once",
+            startMs: 100_000,
+            durationMs: 44_920,
+          }),
+          record({
+            name: "mcp.notifyWhenLaunchEnds",
+            traceId: "trace-notify-launch",
+            spanId: "span-notify-launch",
+            startMs: 110_000,
+            durationMs: 120_000,
+          }),
+          record({
+            name: "PeerForwarding.forward",
+            traceId: "trace-forward-read",
+            spanId: "span-forward-read",
+            startMs: 115_000,
+            durationMs: 2_400,
+          }),
+          // Equally slow receiving-side t3_thread_read (same-trace) MUST remain visible.
+          record({
+            name: "mcp.tool.t3_thread_read",
+            traceId: "trace-mcp-recv-read",
+            spanId: "span-recv-read-tool",
+            parentSpanId: "span-recv-read-call",
+            startMs: 120_010,
+            durationMs: 2_580,
+            attributes: {
+              "rpc.system": "mcp",
+              "rpc.method": "tools/call",
+              "mcp.tool.name": "t3_thread_read",
+            },
+          }),
+          record({
+            name: "tools/call t3_thread_read",
+            traceId: "trace-mcp-recv-read",
+            spanId: "span-recv-read-call",
+            parentSpanId: "span-recv-read-post",
+            startMs: 120_005,
+            durationMs: 2_590,
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-mcp-recv-read",
+            spanId: "span-recv-read-post",
+            startMs: 120_000,
+            durationMs: 2_600,
+            attributes: {
+              "http.route": "/mcp",
+              "url.path": "/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+          // Cross-trace receiving-side t3_thread_read with `_meta.traceparent` span link MUST also remain visible.
+          record({
+            name: "mcp.tool.t3_thread_read",
+            traceId: "trace-meta-read-caller",
+            spanId: "span-meta-read-tool",
+            parentSpanId: "span-meta-read-call",
+            startMs: 130_010,
+            durationMs: 2_480,
+            attributes: {
+              "rpc.system": "mcp",
+              "rpc.method": "tools/call",
+              "mcp.tool.name": "t3_thread_read",
+            },
+          }),
+          record({
+            name: "tools/call t3_thread_read",
+            traceId: "trace-meta-read-caller",
+            spanId: "span-meta-read-call",
+            parentSpanId: "span-meta-read-remote-parent",
+            startMs: 130_005,
+            durationMs: 2_490,
+            links: [
+              {
+                traceId: "trace-meta-read-http",
+                spanId: "span-meta-read-post",
+                attributes: {},
+              },
+            ],
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-meta-read-http",
+            spanId: "span-meta-read-post",
+            startMs: 130_000,
+            durationMs: 2_500,
+            attributes: {
+              "http.route": "/mcp",
+              "url.path": "/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+        ]);
+
+        assert.equal(diagnostics.slowSpanCount, 5);
+        assert.deepEqual(
+          diagnostics.slowestSpans.map((span) => ({
+            name: span.name,
+            traceId: span.traceId,
+            durationMs: span.durationMs,
+          })),
+          [
+            {
+              name: "POST",
+              traceId: "trace-mcp-recv-read",
+              durationMs: 2_600,
+            },
+            {
+              name: "POST",
+              traceId: "trace-meta-read-http",
+              durationMs: 2_500,
+            },
+            {
+              name: "tools/call t3_thread_read",
+              traceId: "trace-meta-read-caller",
+              durationMs: 2_490,
+            },
+            {
+              name: "PeerForwarding.forward",
+              traceId: "trace-forward-read",
+              durationMs: 2_400,
+            },
+            {
+              name: "McpHttpServer.authenticateRequest",
+              traceId: "trace-mcp-recv-wait",
+              durationMs: 2_200,
+            },
+          ],
+        );
+        // Indirect `deferred-proxy` `tools/call tool_call` wrapping `t3_thread_wait` (across all 6
+        // arrival permutations, both parentSpanId and cross-trace `_meta.traceparent` links) is excluded,
+        // while indirect `t3_thread_read` stays visible.
+        const indirectReadDiagnostics = aggregateLines([
+          record({
+            name: "mcp.tool.t3_thread_read",
+            traceId: "trace-indirect-read",
+            spanId: "span-indirect-read-tool",
+            parentSpanId: "span-indirect-read-proxy",
+            startMs: 1_010,
+            durationMs: 2_480,
+          }),
+          record({
+            name: "tools/call tool_call",
+            traceId: "trace-indirect-read",
+            spanId: "span-indirect-read-proxy",
+            parentSpanId: "span-indirect-read-post",
+            startMs: 1_005,
+            durationMs: 2_490,
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-indirect-read",
+            spanId: "span-indirect-read-post",
+            startMs: 1_000,
+            durationMs: 2_500,
+            attributes: {
+              "http.route": "/mcp",
+              "url.path": "/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+        ]);
+        assert.equal(indirectReadDiagnostics.slowSpanCount, 1);
+        assert.deepEqual(
+          indirectReadDiagnostics.slowestSpans.map((span) => ({
+            name: span.name,
+            traceId: span.traceId,
+            durationMs: span.durationMs,
+          })),
+          [{ name: "POST", traceId: "trace-indirect-read", durationMs: 2_500 }],
+        );
+
+        for (const useCrossTraceLink of [false, true]) {
+          for (const interrupted of [false, true]) {
+            const toolTraceId = useCrossTraceLink ? "trace-ind-caller" : "trace-ind-same";
+            const httpTraceId = useCrossTraceLink ? "trace-ind-http" : "trace-ind-same";
+            const exit = interrupted
+              ? ({ _tag: "Interrupted", cause: "Interrupted" } as const)
+              : undefined;
+            const innerTool = record({
+              name: "mcp.tool.t3_thread_wait",
+              traceId: toolTraceId,
+              spanId: "span-ind-tool",
+              parentSpanId: "span-ind-call",
+              startMs: 2_010,
+              durationMs: interrupted ? 1_105 : 45_000,
+              ...(exit ? { exit } : {}),
+            });
+            const proxyCall = record({
+              name: "tools/call tool_call",
+              traceId: toolTraceId,
+              spanId: "span-ind-call",
+              parentSpanId: useCrossTraceLink ? "span-ind-remote" : "span-ind-post",
+              startMs: 2_005,
+              durationMs: interrupted ? 1_110 : 45_010,
+              ...(exit ? { exit } : {}),
+              ...(useCrossTraceLink
+                ? { links: [{ traceId: httpTraceId, spanId: "span-ind-post", attributes: {} }] }
+                : {}),
+            });
+            const httpPost = record({
+              name: "POST",
+              traceId: httpTraceId,
+              spanId: "span-ind-post",
+              startMs: 2_000,
+              durationMs: interrupted ? 1_117 : 45_020,
+              attributes: {
+                "http.route": "/mcp",
+                "url.path": "/mcp",
+                "http.response.status_code": 200,
+              },
+            });
+            for (const lines of [
+              [innerTool, proxyCall, httpPost],
+              [innerTool, httpPost, proxyCall],
+              [proxyCall, innerTool, httpPost],
+              [proxyCall, httpPost, innerTool],
+              [httpPost, innerTool, proxyCall],
+              [httpPost, proxyCall, innerTool],
+            ]) {
+              const indirectWaitDiagnostics = aggregateLines(lines);
+              assert.equal(indirectWaitDiagnostics.slowSpanCount, 0);
+              assert.deepEqual(indirectWaitDiagnostics.slowestSpans, []);
+            }
+          }
+        }
+
+        // Cancelled indirect `t3_thread_read` whose HTTP POST still returns 200 after >1s stays visible.
+        const cancelledIndirectReadDiagnostics = aggregateLines([
+          record({
+            name: "mcp.tool.t3_thread_read",
+            traceId: "trace-ind-cancel-read",
+            spanId: "span-ind-cancel-read-tool",
+            parentSpanId: "span-ind-cancel-read-call",
+            startMs: 3_010,
+            durationMs: 1_105,
+            exit: { _tag: "Interrupted", cause: "Interrupted" },
+          }),
+          record({
+            name: "tools/call tool_call",
+            traceId: "trace-ind-cancel-read",
+            spanId: "span-ind-cancel-read-call",
+            parentSpanId: "span-ind-cancel-read-post",
+            startMs: 3_005,
+            durationMs: 1_110,
+            exit: { _tag: "Interrupted", cause: "Interrupted" },
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-ind-cancel-read",
+            spanId: "span-ind-cancel-read-post",
+            startMs: 3_000,
+            durationMs: 1_117,
+            attributes: {
+              "http.route": "/mcp",
+              "url.path": "/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+        ]);
+        assert.equal(cancelledIndirectReadDiagnostics.slowSpanCount, 1);
+        assert.deepEqual(
+          cancelledIndirectReadDiagnostics.slowestSpans.map((span) => ({
+            name: span.name,
+            traceId: span.traceId,
+            durationMs: span.durationMs,
+          })),
+          [{ name: "POST", traceId: "trace-ind-cancel-read", durationMs: 1_117 }],
+        );
+
+        // SSH-bridged `/api/ssh-bridge/<id>/mcp` relayed t3_thread_wait is excluded on the relay
+        // server, while slow SSH wakeup, ordinary relayed reads, and 502 failures stay visible.
+        const sshRelayDiagnostics = aggregateLines([
+          record({
+            name: "ServerSshEnvironmentManager.ensureBridgeUpstream",
+            traceId: "trace-ssh-relay-wait",
+            spanId: "span-relay-wakeup",
+            parentSpanId: "span-relay-handle",
+            startMs: 1_005,
+            durationMs: 4_200,
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-ssh-relay-wait",
+            spanId: "span-relay-upstream",
+            parentSpanId: "span-relay-proxy",
+            startMs: 5_210,
+            durationMs: 45_000,
+            attributes: {
+              "url.path": "/mcp",
+              "t3.trace.long_poll": true,
+            },
+          }),
+          record({
+            name: "SshBridgeProxy.proxyHttp",
+            traceId: "trace-ssh-relay-wait",
+            spanId: "span-relay-proxy",
+            parentSpanId: "span-relay-handle",
+            startMs: 5_205,
+            durationMs: 45_010,
+            attributes: { "t3.trace.long_poll": true },
+          }),
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-relay-wait",
+            spanId: "span-relay-handle",
+            parentSpanId: "span-relay-outer",
+            startMs: 1_000,
+            durationMs: 49_220,
+            attributes: { "t3.trace.long_poll": true },
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-ssh-relay-wait",
+            spanId: "span-relay-outer",
+            startMs: 1_000,
+            durationMs: 49_230,
+            attributes: {
+              "http.route": "/api/ssh-bridge/*",
+              "url.path": "/api/ssh-bridge/bridge-1/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+          // Relayed t3_thread_read remains visible.
+          record({
+            name: "SshBridgeProxy.proxyHttp",
+            traceId: "trace-ssh-relay-read",
+            spanId: "span-relay-read-proxy",
+            parentSpanId: "span-relay-read-handle",
+            startMs: 60_010,
+            durationMs: 2_980,
+          }),
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-relay-read",
+            spanId: "span-relay-read-handle",
+            parentSpanId: "span-relay-read-outer",
+            startMs: 60_005,
+            durationMs: 2_990,
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-ssh-relay-read",
+            spanId: "span-relay-read-outer",
+            startMs: 60_000,
+            durationMs: 3_000,
+            attributes: {
+              "http.route": "/api/ssh-bridge/*",
+              "url.path": "/api/ssh-bridge/bridge-1/mcp",
+              "http.response.status_code": 200,
+            },
+          }),
+          // Relayed t3_thread_wait that failed with 502 stays unmarked and visible.
+          record({
+            name: "SshBridgeProxy.proxyHttp",
+            traceId: "trace-ssh-relay-502",
+            spanId: "span-relay-502-proxy",
+            parentSpanId: "span-relay-502-handle",
+            startMs: 70_010,
+            durationMs: 9_980,
+          }),
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-ssh-relay-502",
+            spanId: "span-relay-502-handle",
+            parentSpanId: "span-relay-502-outer",
+            startMs: 70_005,
+            durationMs: 9_990,
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-ssh-relay-502",
+            spanId: "span-relay-502-outer",
+            startMs: 70_000,
+            durationMs: 10_000,
+            attributes: {
+              "http.route": "/api/ssh-bridge/*",
+              "url.path": "/api/ssh-bridge/bridge-1/mcp",
+              "http.response.status_code": 502,
+            },
+          }),
+        ]);
+        assert.equal(sshRelayDiagnostics.slowSpanCount, 3);
+        assert.deepEqual(
+          sshRelayDiagnostics.slowestSpans.map((span) => ({
+            name: span.name,
+            traceId: span.traceId,
+            durationMs: span.durationMs,
+          })),
+          [
+            { name: "POST", traceId: "trace-ssh-relay-502", durationMs: 10_000 },
+            {
+              name: "ServerSshEnvironmentManager.ensureBridgeUpstream",
+              traceId: "trace-ssh-relay-wait",
+              durationMs: 4_200,
+            },
+            { name: "POST", traceId: "trace-ssh-relay-read", durationMs: 3_000 },
+          ],
+        );
+      }),
+  );
+
+  it.effect(
+    "excludes legacy SSH bridge WebSocket traces identically across all six span arrival permutations",
+    () =>
+      Effect.sync(() => {
+        for (const durationMs of [900, 45_000]) {
+          const proxy = record({
+            name: "SshBridgeProxy.proxyWebSocket",
+            traceId: `trace-perm-${durationMs}`,
+            spanId: "span-perm-proxy",
+            parentSpanId: "span-perm-handle",
+            startMs: 1_000,
+            durationMs,
+          });
+          const handle = record({
+            name: "SshBridgeProxy.handle",
+            traceId: `trace-perm-${durationMs}`,
+            spanId: "span-perm-handle",
+            parentSpanId: "span-perm-get",
+            startMs: 1_000,
+            durationMs: durationMs + 5,
+          });
+          const get = record({
+            name: "GET",
+            traceId: `trace-perm-${durationMs}`,
+            spanId: "span-perm-get",
+            startMs: 1_000,
+            durationMs: durationMs + 10,
+            attributes: {
+              "http.route": "/api/ssh-bridge/*",
+              "http.response.status_code": 101,
+            },
+          });
+          const permutations = [
+            [proxy, handle, get],
+            [proxy, get, handle],
+            [handle, proxy, get],
+            [handle, get, proxy],
+            [get, proxy, handle],
+            [get, handle, proxy],
+          ] as const;
+
+          for (const lines of permutations) {
+            const diagnostics = aggregateLines(lines);
+            assert.equal(diagnostics.slowSpanCount, 0);
+            assert.deepEqual(diagnostics.slowestSpans, []);
+          }
+        }
+      }),
+  );
+
+  it.effect(
+    "does not let short sub-threshold WebSocket wrappers evict genuine fallback slow spans at the 49/50/51 and 99/100/101 boundaries",
+    () =>
+      Effect.sync(() => {
+        for (const connectionCount of [49, 50, 51, 99, 100, 101]) {
+          const lines: Array<string> = [
+            record({
+              name: "sqlite",
+              traceId: `trace-real-query-${connectionCount}`,
+              spanId: "span-real-query",
+              startMs: 1_000,
+              durationMs: 700,
+            }),
+            record({
+              name: "SshBridgeProxy.handle",
+              traceId: `trace-real-http-${connectionCount}`,
+              spanId: "span-real-http-handle",
+              startMs: 1_800,
+              durationMs: 850,
+            }),
+          ];
+          for (let index = 0; index < connectionCount; index += 1) {
+            const traceId = `trace-short-ws-${connectionCount}-${index}`;
+            const startMs = 10_000 + index * 1_000;
+            // Complete legacy trace: proxyWebSocket (900ms) -> handle (901ms) -> GET 101 (902ms).
+            lines.push(
+              record({
+                name: "SshBridgeProxy.proxyWebSocket",
+                traceId,
+                spanId: `span-proxy-${index}`,
+                parentSpanId: `span-handle-${index}`,
+                startMs,
+                durationMs: 900,
+              }),
+              record({
+                name: "SshBridgeProxy.handle",
+                traceId,
+                spanId: `span-handle-${index}`,
+                parentSpanId: `span-get-${index}`,
+                startMs,
+                durationMs: 901,
+              }),
+              record({
+                name: "GET",
+                traceId,
+                spanId: `span-get-${index}`,
+                startMs,
+                durationMs: 902,
+                attributes: {
+                  "http.route": "/api/ssh-bridge/*",
+                  "http.response.status_code": 101,
+                },
+              }),
+            );
+          }
+
+          const diagnostics = aggregateLines(lines);
+          assert.equal(diagnostics.slowSpanCount, 0);
+          assert.deepEqual(
+            diagnostics.slowestSpans.map((span) => ({
+              name: span.name,
+              traceId: span.traceId,
+              durationMs: span.durationMs,
+            })),
+            [
+              {
+                name: "SshBridgeProxy.handle",
+                traceId: `trace-real-http-${connectionCount}`,
+                durationMs: 850,
+              },
+              {
+                name: "sqlite",
+                traceId: `trace-real-query-${connectionCount}`,
+                durationMs: 700,
+              },
+            ],
+          );
+        }
+
+        // Reversed parent-before-child legacy traces also preserve genuine HTTP handlers.
+        const reversedLines: Array<string> = [
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-rev-http",
+            spanId: "span-rev-http",
+            startMs: 1_000,
+            durationMs: 850,
+          }),
+          record({
+            name: "sqlite",
+            traceId: "trace-rev-query",
+            spanId: "span-rev-query",
+            startMs: 1_900,
+            durationMs: 700,
+          }),
+        ];
+        for (let index = 0; index < 51; index += 1) {
+          const traceId = `trace-rev-ws-${index}`;
+          const startMs = 10_000 + index * 1_000;
+          reversedLines.push(
+            record({
+              name: "GET",
+              traceId,
+              spanId: `span-rev-get-${index}`,
+              startMs,
+              durationMs: 902,
+              attributes: {
+                "http.route": "/api/ssh-bridge/*",
+                "http.response.status_code": 101,
+              },
+            }),
+            record({
+              name: "SshBridgeProxy.handle",
+              traceId,
+              spanId: `span-rev-handle-${index}`,
+              parentSpanId: `span-rev-get-${index}`,
+              startMs,
+              durationMs: 901,
+            }),
+            record({
+              name: "SshBridgeProxy.proxyWebSocket",
+              traceId,
+              spanId: `span-rev-proxy-${index}`,
+              parentSpanId: `span-rev-handle-${index}`,
+              startMs,
+              durationMs: 900,
+            }),
+          );
+        }
+        const reversedDiagnostics = aggregateLines(reversedLines);
+        assert.equal(reversedDiagnostics.slowSpanCount, 0);
+        assert.deepEqual(
+          reversedDiagnostics.slowestSpans.map((span) => ({
+            name: span.name,
+            traceId: span.traceId,
+            durationMs: span.durationMs,
+          })),
+          [
+            {
+              name: "SshBridgeProxy.handle",
+              traceId: "trace-rev-http",
+              durationMs: 850,
+            },
+            {
+              name: "sqlite",
+              traceId: "trace-rev-query",
+              durationMs: 700,
+            },
+          ],
+        );
+
+        // Mixed-duration legacy traces crossing the 1,000 ms slow threshold (900 ms proxyWebSocket,
+        // 999 / 1,000 / 1,001 ms handle, 1,001 / 1,002 ms GET 101) in both export orders must not
+        // evict genuine sub-threshold HTTP handlers at 99 / 100 / 101 connections.
+        for (const handleDurationMs of [999, 1_000, 1_001]) {
+          for (const parentFirst of [false, true]) {
+            for (const connectionCount of [99, 100, 101]) {
+              const mixedLines: Array<string> = [
+                record({
+                  name: "SshBridgeProxy.handle",
+                  traceId: `trace-mixed-http-${handleDurationMs}-${parentFirst}-${connectionCount}`,
+                  spanId: "span-mixed-http",
+                  startMs: 1_000,
+                  durationMs: 850,
+                }),
+                record({
+                  name: "sqlite",
+                  traceId: `trace-mixed-query-${handleDurationMs}-${parentFirst}-${connectionCount}`,
+                  spanId: "span-mixed-query",
+                  startMs: 1_900,
+                  durationMs: 700,
+                }),
+              ];
+              for (let index = 0; index < connectionCount; index += 1) {
+                const traceId = `trace-mixed-ws-${handleDurationMs}-${parentFirst}-${connectionCount}-${index}`;
+                const startMs = 10_000 + index * 2_000;
+                const proxyLine = record({
+                  name: "SshBridgeProxy.proxyWebSocket",
+                  traceId,
+                  spanId: `span-m-proxy-${index}`,
+                  parentSpanId: `span-m-handle-${index}`,
+                  startMs,
+                  durationMs: 900,
+                });
+                const handleLine = record({
+                  name: "SshBridgeProxy.handle",
+                  traceId,
+                  spanId: `span-m-handle-${index}`,
+                  parentSpanId: `span-m-get-${index}`,
+                  startMs,
+                  durationMs: handleDurationMs,
+                });
+                const getLine = record({
+                  name: "GET",
+                  traceId,
+                  spanId: `span-m-get-${index}`,
+                  startMs,
+                  durationMs: handleDurationMs + 1,
+                  attributes: {
+                    "http.route": "/api/ssh-bridge/*",
+                    "http.response.status_code": 101,
+                  },
+                });
+                mixedLines.push(
+                  ...(parentFirst
+                    ? [getLine, handleLine, proxyLine]
+                    : [proxyLine, handleLine, getLine]),
+                );
+              }
+              const mixedDiagnostics = aggregateLines(mixedLines);
+              assert.equal(mixedDiagnostics.slowSpanCount, 0);
+              assert.deepEqual(
+                mixedDiagnostics.slowestSpans.map((span) => ({
+                  name: span.name,
+                  traceId: span.traceId,
+                  durationMs: span.durationMs,
+                })),
+                [
+                  {
+                    name: "SshBridgeProxy.handle",
+                    traceId: `trace-mixed-http-${handleDurationMs}-${parentFirst}-${connectionCount}`,
+                    durationMs: 850,
+                  },
+                  {
+                    name: "sqlite",
+                    traceId: `trace-mixed-query-${handleDurationMs}-${parentFirst}-${connectionCount}`,
+                    durationMs: 700,
+                  },
+                ],
+              );
+            }
+          }
+        }
+
+        // Batched concurrent completion (both 999 ms sub-threshold and 1,001 ms slow handles):
+        // 99 / 100 / 101 pairs arrive before any GET 101; genuine 850 ms HTTP handler and 700 ms
+        // sqlite must both survive with zero orphaned proxyWebSocket entries.
+        for (const handleDurationMs of [999, 1_001]) {
+          for (const connectionCount of [99, 100, 101]) {
+            const batchedLines: Array<string> = [
+              record({
+                name: "SshBridgeProxy.handle",
+                traceId: `trace-batch-http-${handleDurationMs}-${connectionCount}`,
+                spanId: "span-batch-http",
+                startMs: 1_000,
+                durationMs: 850,
+              }),
+              record({
+                name: "sqlite",
+                traceId: `trace-batch-query-${handleDurationMs}-${connectionCount}`,
+                spanId: "span-batch-query",
+                startMs: 1_900,
+                durationMs: 700,
+              }),
+            ];
+            const getLines: Array<string> = [];
+            for (let index = 0; index < connectionCount; index += 1) {
+              const traceId = `trace-batch-ws-${handleDurationMs}-${connectionCount}-${index}`;
+              const startMs = 10_000 + index * 2_000;
+              batchedLines.push(
+                record({
+                  name: "SshBridgeProxy.proxyWebSocket",
+                  traceId,
+                  spanId: `span-b-proxy-${index}`,
+                  parentSpanId: `span-b-handle-${index}`,
+                  startMs,
+                  durationMs: 900 + (index % 5),
+                }),
+                record({
+                  name: "SshBridgeProxy.handle",
+                  traceId,
+                  spanId: `span-b-handle-${index}`,
+                  parentSpanId: `span-b-get-${index}`,
+                  startMs,
+                  durationMs: handleDurationMs,
+                }),
+              );
+              getLines.push(
+                record({
+                  name: "GET",
+                  traceId,
+                  spanId: `span-b-get-${index}`,
+                  startMs,
+                  durationMs: handleDurationMs + 1,
+                  attributes: {
+                    "http.route": "/api/ssh-bridge/*",
+                    "http.response.status_code": 101,
+                  },
+                }),
+              );
+            }
+            batchedLines.push(...getLines);
+            const batchedDiagnostics = aggregateLines(batchedLines);
+            assert.equal(batchedDiagnostics.slowSpanCount, 0);
+            assert.deepEqual(
+              batchedDiagnostics.slowestSpans.map((span) => ({
+                name: span.name,
+                traceId: span.traceId,
+                durationMs: span.durationMs,
+              })),
+              [
+                {
+                  name: "SshBridgeProxy.handle",
+                  traceId: `trace-batch-http-${handleDurationMs}-${connectionCount}`,
+                  durationMs: 850,
+                },
+                {
+                  name: "sqlite",
+                  traceId: `trace-batch-query-${handleDurationMs}-${connectionCount}`,
+                  durationMs: 700,
+                },
+              ],
+            );
+          }
+        }
+
+        // Batched short MCP t3_thread_wait POSTs arriving before their tools/call records must not
+        // evict a genuine 850 ms t3_thread_read POST /mcp at 99 / 100 / 101 requests.
+        for (const waitCount of [99, 100, 101]) {
+          const mcpBatchLines: Array<string> = [
+            record({
+              name: "POST",
+              traceId: `trace-batch-mcp-read-${waitCount}`,
+              spanId: "span-batch-mcp-read",
+              startMs: 1_000,
+              durationMs: 850,
+              attributes: {
+                "http.route": "/mcp",
+                "url.path": "/mcp",
+                "http.response.status_code": 200,
+              },
+            }),
+            record({
+              name: "sqlite",
+              traceId: `trace-batch-mcp-sqlite-${waitCount}`,
+              spanId: "span-batch-mcp-sqlite",
+              startMs: 1_900,
+              durationMs: 700,
+            }),
+          ];
+          const waitToolLines: Array<string> = [];
+          for (let index = 0; index < waitCount; index += 1) {
+            const traceId = `trace-batch-mcp-wait-${waitCount}-${index}`;
+            const startMs = 10_000 + index * 2_000;
+            mcpBatchLines.push(
+              record({
+                name: "POST",
+                traceId,
+                spanId: `span-batch-wait-post-${index}`,
+                startMs,
+                durationMs: 900,
+                attributes: {
+                  "http.route": "/mcp",
+                  "url.path": "/mcp",
+                  "http.response.status_code": 200,
+                },
+              }),
+            );
+            waitToolLines.push(
+              record({
+                name: "tools/call t3_thread_wait",
+                traceId,
+                spanId: `span-batch-wait-tool-${index}`,
+                parentSpanId: `span-batch-wait-post-${index}`,
+                startMs,
+                durationMs: 895,
+              }),
+            );
+          }
+          mcpBatchLines.push(...waitToolLines);
+          const mcpBatchDiagnostics = aggregateLines(mcpBatchLines);
+          assert.equal(mcpBatchDiagnostics.slowSpanCount, 0);
+          assert.deepEqual(
+            mcpBatchDiagnostics.slowestSpans.map((span) => ({
+              name: span.name,
+              traceId: span.traceId,
+              durationMs: span.durationMs,
+            })),
+            [
+              {
+                name: "POST",
+                traceId: `trace-batch-mcp-read-${waitCount}`,
+                durationMs: 850,
+              },
+              {
+                name: "sqlite",
+                traceId: `trace-batch-mcp-sqlite-${waitCount}`,
+                durationMs: 700,
+              },
+            ],
+          );
+        }
+
+        // With annotated post-deploy proxyWebSocket spans, short WebSocket wrappers do not consume
+        // upgrade fallback capacity either, so genuine HTTP SshBridgeProxy.handle survives past 100.
+        const postDeployLines: Array<string> = [
+          record({
+            name: "SshBridgeProxy.handle",
+            traceId: "trace-post-deploy-http",
+            spanId: "span-post-deploy-http",
+            startMs: 1_000,
+            durationMs: 850,
+          }),
+          record({
+            name: "sqlite",
+            traceId: "trace-post-deploy-query",
+            spanId: "span-post-deploy-query",
+            startMs: 1_900,
+            durationMs: 700,
+          }),
+        ];
+        for (let index = 0; index < 101; index += 1) {
+          const traceId = `trace-post-deploy-ws-${index}`;
+          const startMs = 10_000 + index * 1_000;
+          postDeployLines.push(
+            record({
+              name: "SshBridgeProxy.proxyWebSocket",
+              traceId,
+              spanId: `span-pd-proxy-${index}`,
+              parentSpanId: `span-pd-handle-${index}`,
+              startMs,
+              durationMs: 900,
+              attributes: { "t3.trace.long_lived": true },
+            }),
+            record({
+              name: "SshBridgeProxy.handle",
+              traceId,
+              spanId: `span-pd-handle-${index}`,
+              parentSpanId: `span-pd-get-${index}`,
+              startMs,
+              durationMs: 901,
+            }),
+          );
+        }
+        const postDeployDiagnostics = aggregateLines(postDeployLines);
+        assert.equal(postDeployDiagnostics.slowSpanCount, 0);
+        assert.deepEqual(
+          postDeployDiagnostics.slowestSpans.map((span) => ({
+            name: span.name,
+            traceId: span.traceId,
+            durationMs: span.durationMs,
+          })),
+          [
+            {
+              name: "SshBridgeProxy.handle",
+              traceId: "trace-post-deploy-http",
+              durationMs: 850,
+            },
+            {
+              name: "sqlite",
+              traceId: "trace-post-deploy-query",
+              durationMs: 700,
+            },
+          ],
+        );
+      }),
   );
 
   it.effect("collapses nested slow spans under their slowest covering ancestor", () =>
