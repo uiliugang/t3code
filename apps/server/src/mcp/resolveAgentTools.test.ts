@@ -8,7 +8,12 @@ import {
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import { describe, expect, it } from "vite-plus/test";
 
-import { listAgentTools, resolveAgentTools } from "./resolveAgentTools.ts";
+import {
+  agentTools,
+  listAgentTools,
+  managedSkillsWarmFingerprint,
+  resolveAgentTools,
+} from "./resolveAgentTools.ts";
 import {
   MEITUAN_SSO_MCP_SERVER_NAME,
   resolveBuiltInMeituanMcpServers,
@@ -247,5 +252,69 @@ describe("built-in mt-sso-mcp gate", () => {
     // Another project still sees the built-in server.
     const otherProject = resolveAgentTools(projectOff, null, undefined, { selfInvocation });
     expect(otherProject.servers.some((server) => server.name === "mt-sso-mcp")).toBe(true);
+  });
+});
+
+describe("managedSkills warm-session fingerprint", () => {
+  const basePlan = {
+    setFingerprint: "set-fp-1",
+    contentFingerprint: "content-fp-v1",
+    activeTagIds: [],
+    skills: [],
+    enabledManaged: [],
+    mcpFallbackSkills: [],
+    claudePluginDir: "/state/skills/projections/claude-v1",
+    claudeExportDedupeNames: ["common-tool"],
+    codexExtraRoots: ["/state/skills/versions/common-tool/digest-v1"],
+    codexDisabledPaths: [
+      "/state/skills/versions/dcim-ops/digest-old/SKILL.md",
+      "/Users/dev/.agents/skills/common-tool/SKILL.md",
+    ],
+  } as const;
+
+  it("ignores pure digest upgrades while invalidating on set, dedupe, or external export changes", () => {
+    const v1 = agentTools([], [], [], basePlan);
+    const v2DigestOnly = agentTools([], [], [], {
+      ...basePlan,
+      contentFingerprint: "content-fp-v2",
+      claudePluginDir: "/state/skills/projections/claude-v2",
+      codexExtraRoots: ["/state/skills/versions/common-tool/digest-v2"],
+      codexDisabledPaths: [
+        "/state/skills/versions/dcim-ops/digest-new/SKILL.md",
+        "/Users/dev/.agents/skills/common-tool/SKILL.md",
+      ],
+    });
+    expect(v2DigestOnly.fingerprint).toBe(v1.fingerprint);
+    expect(managedSkillsWarmFingerprint(v2DigestOnly.managedSkills)).toBe(
+      managedSkillsWarmFingerprint(v1.managedSkills),
+    );
+
+    const setChanged = agentTools([], [], [], { ...basePlan, setFingerprint: "set-fp-2" });
+    expect(setChanged.fingerprint).not.toBe(v1.fingerprint);
+
+    const dedupeChanged = agentTools([], [], [], {
+      ...basePlan,
+      claudeExportDedupeNames: ["common-tool", "extra-export"],
+    });
+    expect(dedupeChanged.fingerprint).not.toBe(v1.fingerprint);
+
+    const externalPathChanged = agentTools([], [], [], {
+      ...basePlan,
+      codexDisabledPaths: [
+        "/state/skills/versions/dcim-ops/digest-old/SKILL.md",
+        "/Users/dev/.codex/skills/common-tool/SKILL.md",
+      ],
+    });
+    expect(externalPathChanged.fingerprint).not.toBe(v1.fingerprint);
+
+    const empty = agentTools([], [], [], {
+      setFingerprint: "",
+      contentFingerprint: "",
+      activeTagIds: [],
+      skills: [],
+      enabledManaged: [],
+      mcpFallbackSkills: [],
+    });
+    expect(empty.fingerprint).toBe("");
   });
 });

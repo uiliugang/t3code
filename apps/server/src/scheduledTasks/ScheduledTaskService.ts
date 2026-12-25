@@ -3,12 +3,14 @@ export { relayHookBaseUrl } from "./webhookOrigin.ts";
 import { encryptedWebhookAddress } from "./encryptedWebhook.ts";
 import {
   CommandId,
+  IsoDateTime,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
   ScheduledTask,
   ScheduledTaskError,
   ScheduledTaskId,
+  TagId,
   ThreadId,
   ScheduledTaskWebhookDeliveryId,
   type ScheduledTaskDeleteInput,
@@ -204,6 +206,7 @@ const decodeCreatedFromJson = Schema.decodeUnknownEffect(
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.modelSelection),
 );
+const decodeTagIdsJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(TagId)));
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -232,6 +235,7 @@ interface ScheduledTaskRow {
   readonly schedule_json: string;
   readonly project_id: string;
   readonly thread_id: string | null;
+  readonly tag_ids_json: string | null;
   readonly thread_mode: string;
   readonly send_mode: string;
   readonly workspace_strategy_json: string;
@@ -465,6 +469,7 @@ const decodeRow = Effect.fnUntraced(
       schedule,
       projectId: row.project_id,
       threadId: row.thread_id,
+      ...(row.tag_ids_json === null ? {} : { tagIds: yield* decodeTagIdsJson(row.tag_ids_json) }),
       threadMode: row.thread_mode,
       sendMode: row.send_mode,
       workspaceStrategy,
@@ -618,6 +623,7 @@ export const layer = Layer.effect(
         schedule_json,
         project_id,
         thread_id,
+        tag_ids_json,
         thread_mode,
         send_mode,
         workspace_strategy_json,
@@ -665,6 +671,7 @@ export const layer = Layer.effect(
         schedule_json,
         project_id,
         thread_id,
+        tag_ids_json,
         thread_mode,
         send_mode,
         workspace_strategy_json,
@@ -772,6 +779,7 @@ export const layer = Layer.effect(
           schedule_json,
           project_id,
           thread_id,
+          tag_ids_json,
           thread_mode,
           send_mode,
           workspace_strategy_json,
@@ -800,6 +808,7 @@ export const layer = Layer.effect(
           ${JSON.stringify(task.schedule)},
           ${task.projectId},
           ${task.threadId},
+          ${task.tagIds === undefined ? null : JSON.stringify(task.tagIds)},
           ${scheduledTaskThreadMode(task)},
           ${task.sendMode},
           ${JSON.stringify(task.workspaceStrategy)},
@@ -836,6 +845,7 @@ export const layer = Layer.effect(
             ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
           END,
           thread_mode = excluded.thread_mode,
+          tag_ids_json = excluded.tag_ids_json,
           send_mode = COALESCE(${sendMode ?? null}, scheduled_tasks.send_mode),
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
@@ -1567,6 +1577,24 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const isRepoLessTask =
+          active.tagIds !== undefined &&
+          active.tagIds.length > 0 &&
+          ((yield* managedFolders.isScratchProject(active.projectId)) ||
+            (!(
+              active.workspaceStrategy.type === "worktree" &&
+              (active.workspaceStrategy.repositories?.length ?? 0) > 0
+            ) &&
+              (yield* threadLaunch
+                .isNonGitProject(active.projectId)
+                .pipe(Effect.orElseSucceed(() => false)))));
+        const scheduledScratchTags = isRepoLessTask
+          ? {
+              tagIds: active.tagIds!,
+              source: "manual" as const,
+              updatedAt: IsoDateTime.make(startedAtIso),
+            }
+          : undefined;
         const result =
           boundThreadId === null
             ? yield* Effect.exit(
@@ -1580,6 +1608,9 @@ export const layer = Layer.effect(
                       modelSelection: active.modelSelection,
                       runtimeMode: active.runtimeMode,
                       interactionMode: active.interactionMode,
+                      ...(scheduledScratchTags === undefined
+                        ? {}
+                        : { scratchTags: scheduledScratchTags }),
                       workspaceStrategy,
                       initialMessage: {
                         messageId,
@@ -1601,7 +1632,19 @@ export const layer = Layer.effect(
             : yield* Effect.exit(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
+                (scheduledScratchTags === undefined
+                  ? Effect.void
+                  : threadManagement
+                      .dispatch({
+                        type: "thread.setScratchTags",
+                        commandId: CommandId.make(`${commandId}:scratch-tags`),
+                        threadId: boundThreadId,
+                        tagIds: scheduledScratchTags.tagIds,
+                        source: "manual",
+                      })
+                      .pipe(Effect.ignore)
+                ).pipe(
+                  Effect.andThen(sendBound(boundThreadId, active.projectId, 2)),
                   Effect.map((sent) => ({
                     threadId: boundThreadId,
                     queued: sent.delivery === "queued",
@@ -2161,6 +2204,12 @@ export const layer = Layer.effect(
         yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
+      const tagIds =
+        input.tagIds === undefined
+          ? existingTask?.tagIds
+          : input.tagIds.length === 0
+            ? undefined
+            : Array.from(new Set(input.tagIds));
       const { createdFrom } = existingTask ?? input;
       const task: ScheduledTask = {
         id,
@@ -2170,6 +2219,7 @@ export const layer = Layer.effect(
         schedule,
         projectId: input.projectId,
         threadId,
+        ...(tagIds === undefined ? {} : { tagIds }),
         threadMode,
         // Omitted keeps the stored mode, so clients and tools that predate it keep it on re-save.
         sendMode: input.sendMode ?? existingTask?.sendMode ?? "queue",

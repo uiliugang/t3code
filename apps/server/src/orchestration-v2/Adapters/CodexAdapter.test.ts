@@ -9,14 +9,18 @@ import {
   CheckpointId,
   CodexSettings,
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  IsoDateTime,
   MessageId,
   type ModelSelection,
   NodeId,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2RuntimeRequest,
+  ProjectId,
   type ProviderApprovalDecision,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderSetupError,
@@ -26,6 +30,8 @@ import {
   RunId,
   ScheduledTaskId,
   ServerSettingsError,
+  SkillId,
+  TagId,
   ThreadId,
   TurnItemId,
   type ServerProviderModel,
@@ -61,12 +67,19 @@ import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp"
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
+import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import soundWire from "../../provider/testFixtures/codexSoundWire.json" with { type: "json" };
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import {
+  evaluateManagedSkillsForSession,
+  leaseManagedSkillsPlan,
+} from "../../skills/EffectiveSkillResolver.ts";
+import * as SkillProjectionRegistry from "../../skills/SkillProjectionRegistry.ts";
 import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
+import { makeThread } from "../../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./CodexAdapterSupport.ts";
 import * as CodexAdapter from "./CodexAdapter.ts";
@@ -665,6 +678,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly compatibility?: CodexAdapter.CodexAdapterOptions["compatibility"];
     readonly onUsageLimits?: CodexAdapter.CodexAdapterOptions["onUsageLimits"];
     readonly models?: CodexAdapter.CodexAdapterOptions["models"];
+    readonly workspaceSkillNamesByCwd?: CodexAdapter.CodexAdapterOptions["workspaceSkillNamesByCwd"];
     readonly promptSuggestions?: Effect.Effect<boolean>;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
     readonly sampleUsage?: CodexAdapter.CodexAdapterOptions["sampleUsage"];
@@ -694,6 +708,9 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
     ...(options.onUsageLimits === undefined ? {} : { onUsageLimits: options.onUsageLimits }),
     ...(options.models === undefined ? {} : { models: options.models }),
+    ...(options.workspaceSkillNamesByCwd === undefined
+      ? {}
+      : { workspaceSkillNamesByCwd: options.workspaceSkillNamesByCwd }),
     digest: yield* Digest.Digest,
     fileSystem: yield* FileSystem.FileSystem,
     idAllocator: yield* IdAllocator.IdAllocatorV2,
@@ -7851,4 +7868,586 @@ describe("CodexAdapter fork customizations", () => {
       inherit,
     );
   });
+});
+
+describe("CodexAdapter managed skills projection and thread isolation", () => {
+  it.effect(
+    "isolates concurrent threads on the same cwd via shared extraRoots, exact-path skills.config, and per-thread needsOwnTurn",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-managed-skills-" });
+        const sharedCwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-shared-cwd-" });
+        const exportDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-export-" });
+        const envId = EnvironmentId.make("env-codex-local");
+        const dcimTagId = TagId.make("tag-dcim");
+        const commonSkillId = SkillId.make("common-tool");
+        const dcimSkillId = SkillId.make("dcim-ops");
+        const commonDigest = "digest-common-v1";
+        const dcimDigest = "digest-dcim-v1";
+        const commonDir = path.join(stateDir, "skills", "versions", commonSkillId, commonDigest);
+        const dcimDir = path.join(stateDir, "skills", "versions", dcimSkillId, dcimDigest);
+        const exportedCommonDir = path.join(exportDir, ".agents", "skills", "common-tool");
+
+        for (const [dir, name] of [
+          [commonDir, "common-tool"],
+          [dcimDir, "dcim-ops"],
+          [exportedCommonDir, "common-tool"],
+        ] as const) {
+          yield* fs.makeDirectory(dir, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(dir, "SKILL.md"),
+            `---\nname: ${name}\ndescription: ${name} instructions\n---\nUse ${name}.\n`,
+          );
+        }
+
+        const realCommonDir = yield* fs.realPath(commonDir);
+        const realDcimDir = yield* fs.realPath(dcimDir);
+        const realDcimSkillFile = yield* fs.realPath(path.join(dcimDir, "SKILL.md"));
+        const realExportCommonFile = yield* fs.realPath(path.join(exportedCommonDir, "SKILL.md"));
+
+        const now = yield* DateTime.now;
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+        const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envId };
+        const syncedState = {
+          environmentId: envId,
+          definitions: [
+            {
+              id: commonSkillId,
+              createdAt: nowIso,
+              createdByEnvironmentId: envId,
+              meta: {
+                value: {
+                  name: "common-tool",
+                  description: "Common helper",
+                  source: {
+                    kind: "skills" as const,
+                    sourceId: "community",
+                    locator: "common",
+                    requestedSkill: "common-tool",
+                  },
+                  policy: "manual" as const,
+                },
+                clock,
+              },
+              desiredRelease: {
+                value: {
+                  digest: commonDigest,
+                  changeKind: "manual" as const,
+                  updatedByEnvironmentId: envId,
+                },
+                clock,
+              },
+              propagation: { value: { mode: "trusted-all" as const }, clock },
+              scope: {
+                value: {
+                  environments: { mode: "all" as const },
+                  tags: { mode: "all" as const },
+                },
+                clock,
+              },
+              deleted: { value: null, clock },
+            },
+            {
+              id: dcimSkillId,
+              createdAt: nowIso,
+              createdByEnvironmentId: envId,
+              meta: {
+                value: {
+                  name: "dcim-ops",
+                  description: "DCIM operations",
+                  source: {
+                    kind: "mtskills" as const,
+                    sourceId: "meituan",
+                    locator: "dcim",
+                    requestedSkill: "dcim-ops",
+                  },
+                  policy: "manual" as const,
+                },
+                clock,
+              },
+              desiredRelease: {
+                value: {
+                  digest: dcimDigest,
+                  changeKind: "manual" as const,
+                  updatedByEnvironmentId: envId,
+                },
+                clock,
+              },
+              propagation: {
+                value: { mode: "local-only" as const, originEnvironmentId: envId },
+                clock,
+              },
+              scope: {
+                value: {
+                  environments: { mode: "all" as const },
+                  tags: { mode: "selected" as const, ids: [dcimTagId] },
+                },
+                clock,
+              },
+              deleted: { value: null, clock },
+            },
+          ],
+          installations: [
+            {
+              skillId: commonSkillId,
+              environmentId: envId,
+              installedDigest: commonDigest,
+              actualDigest: commonDigest,
+              availableUpstreamDigest: null,
+              status: "installed" as const,
+              failureReason: null,
+              failureDetail: null,
+              localVersions: [commonDigest],
+              cliExports: [
+                {
+                  targetId: "directory:shared",
+                  directory: path.join(exportDir, ".agents", "skills"),
+                  entryName: "common-tool",
+                  exportedDigest: commonDigest,
+                  status: "exported" as const,
+                },
+              ],
+              lastSyncedAt: nowIso,
+            },
+            {
+              skillId: dcimSkillId,
+              environmentId: envId,
+              installedDigest: dcimDigest,
+              actualDigest: dcimDigest,
+              availableUpstreamDigest: null,
+              status: "installed" as const,
+              failureReason: null,
+              failureDetail: null,
+              localVersions: [dcimDigest],
+              cliExports: [],
+              lastSyncedAt: nowIso,
+            },
+          ],
+          releases: [
+            {
+              skillId: commonSkillId,
+              digest: commonDigest,
+              createdAt: nowIso,
+              declaredName: "common-tool",
+              description: "Common helper",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation: false,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              fileCount: 1,
+              totalBytes: 64,
+            },
+            {
+              skillId: dcimSkillId,
+              digest: dcimDigest,
+              createdAt: nowIso,
+              declaredName: "dcim-ops",
+              description: "DCIM operations",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation: false,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              fileCount: 1,
+              totalBytes: 64,
+            },
+          ],
+        };
+        const tagSnapshot = {
+          tags: [
+            {
+              id: dcimTagId,
+              name: "dcim",
+              normalizedName: "dcim",
+              color: "blue" as const,
+              sortOrder: 0,
+              pinnedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              updatedByEnvironmentId: envId,
+              deletedAt: null,
+              mergedIntoTagId: null,
+            },
+          ],
+          repositoryTags: [],
+        };
+
+        const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+          Effect.provide(
+            SkillProjectionRegistry.layer.pipe(
+              Layer.provide(
+                Layer.succeed(ServerConfig, {
+                  ...(yield* ProviderReplayHarness.makeReplayServerConfig("codex-skills").pipe(
+                    Effect.orDie,
+                  )),
+                  stateDir,
+                }),
+              ),
+            ),
+          ),
+        );
+
+        const thread1Id = ThreadId.make("thread:codex-dcim");
+        const thread2Id = ThreadId.make("thread:codex-untagged");
+        const projectId = ProjectId.make("project:codex-shared");
+
+        const eval1 = yield* evaluateManagedSkillsForSession({
+          environmentId: envId,
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          providerKind: ProviderDriverKind.make("codex"),
+          thread: makeThread(thread1Id, now, {
+            projectId,
+            scratchTags: { tagIds: [dcimTagId], source: "manual", updatedAt: nowIso },
+          }),
+          settings: DEFAULT_SERVER_SETTINGS,
+          syncedState,
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        const plan1 = yield* leaseManagedSkillsPlan(eval1, projectionRegistry);
+
+        const eval2 = yield* evaluateManagedSkillsForSession({
+          environmentId: envId,
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          providerKind: ProviderDriverKind.make("codex"),
+          thread: makeThread(thread2Id, now, { projectId }),
+          settings: DEFAULT_SERVER_SETTINGS,
+          syncedState,
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        const plan2 = yield* leaseManagedSkillsPlan(eval2, projectionRegistry);
+
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* mcpSessions.set({
+          environmentId: envId,
+          threadId: thread1Id,
+          providerSessionId: "provider-session-codex-managed-skills",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-t1",
+          browserToolsAvailable: true,
+          tools: agentTools([], [], [], plan1),
+        });
+        yield* mcpSessions.set({
+          environmentId: envId,
+          threadId: thread2Id,
+          providerSessionId: "provider-session-codex-managed-skills",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-t2",
+          browserToolsAvailable: true,
+          tools: agentTools([], [], [], plan2),
+        });
+
+        const workspaceSkillNamesByCwd = new Map<string, ReadonlySet<string>>([
+          [sharedCwd, new Set(["common-tool", "dcim-ops"])],
+        ]);
+        const { adapter, controller, harness } = yield* openCodexHarness({
+          scenario: "codex-managed-skills",
+          ensureThread: false,
+          runtimePolicy: { cwd: sharedCwd },
+          workspaceSkillNamesByCwd,
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "skills/list"
+                ? Effect.succeed({
+                    data: [
+                      {
+                        cwd: sharedCwd,
+                        skills: [
+                          {
+                            name: "common-tool",
+                            description: "Common helper",
+                            path: path.join(realCommonDir, "SKILL.md"),
+                            scope: "user",
+                            enabled: true,
+                          },
+                          {
+                            name: "dcim-ops",
+                            description: "DCIM operations",
+                            path: realDcimSkillFile,
+                            scope: "user",
+                            enabled: true,
+                          },
+                        ],
+                        errors: [],
+                      },
+                    ],
+                  })
+                : fallback(),
+          },
+        });
+
+        const pThread1 = yield* harness.ensureThread({
+          threadId: thread1Id,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: sharedCwd },
+        });
+        const pThread2 = yield* harness.ensureThread({
+          threadId: thread2Id,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, cwd: sharedCwd },
+        });
+
+        // One shared skills/extraRoots/set RPC mounts both immutable roots; second thread sends zero redundant RPC.
+        const extraRootsCalls = controller
+          .requests()
+          .filter((request) => request.method === "skills/extraRoots/set");
+        assert.equal(extraRootsCalls.length, 1);
+        const firstExtraRootsParams = extraRootsCalls[0]?.params as
+          | { readonly extraRoots: ReadonlyArray<string> }
+          | undefined;
+        assert.deepEqual(
+          firstExtraRootsParams?.extraRoots,
+          [realCommonDir, realDcimDir].toSorted(),
+        );
+
+        const threadStarts = controller
+          .requests()
+          .filter((request) => request.method === "thread/start");
+        assert.equal(threadStarts.length, 2);
+
+        const config1 = (threadStarts[0]?.params as { readonly config?: Record<string, unknown> })
+          ?.config;
+        const config2 = (threadStarts[1]?.params as { readonly config?: Record<string, unknown> })
+          ?.config;
+
+        // Thread 1 (#dcim): disables only the external CLI export copy, keeping both managed versions enabled.
+        assert.deepEqual(config1?.skills, {
+          config: [{ path: realExportCommonFile, enabled: false }],
+        });
+        // Thread 2 (untagged): disables both the non-matching dcim-ops version path and the external export copy.
+        assert.deepEqual(config2?.skills, {
+          config: [realDcimSkillFile, realExportCommonFile]
+            .toSorted()
+            .map((entryPath) => ({ path: entryPath, enabled: false })),
+        });
+
+        // Per-thread needsOwnTurn isolation on the exact same cwd.
+        assert.isTrue(
+          yield* adapter.needsOwnTurn!({
+            text: "Please run $dcim-ops now",
+            providerThreadId: pThread1.currentProviderThread().id,
+          }),
+        );
+        assert.isFalse(
+          yield* adapter.needsOwnTurn!({
+            text: "Please run $dcim-ops now",
+            providerThreadId: pThread2.currentProviderThread().id,
+          }),
+        );
+        assert.isTrue(
+          yield* adapter.needsOwnTurn!({
+            text: "Please run $common-tool now",
+            providerThreadId: pThread1.currentProviderThread().id,
+          }),
+        );
+        assert.isTrue(
+          yield* adapter.needsOwnTurn!({
+            text: "Please run $common-tool now",
+            providerThreadId: pThread2.currentProviderThread().id,
+          }),
+        );
+
+        // Warm-session strategy on Codex: pure digest upgrade does not reload the thread, while
+        // setFingerprint change triggers thread/unsubscribe + thread/resume on the next turn.
+        const turn1 = yield* pThread2.startTurn("Turn 1 on untagged thread");
+        const turn1Params = controller.requests().findLast((r) => r.method === "turn/start")
+          ?.params as { readonly threadId: string } | undefined;
+        assert.isDefined(turn1Params);
+        const turn1ThreadId = turn1Params!.threadId;
+        yield* controller.emitNotification("turn/completed", {
+          threadId: turn1ThreadId,
+          turn: {
+            id: "fake-codex-turn-1",
+            items: [],
+            status: "completed",
+            error: null,
+          },
+        });
+        yield* harness.awaitTerminal(turn1);
+
+        const resumesBeforeUpgrade = controller
+          .requests()
+          .filter((request) => request.method === "thread/resume").length;
+        // Digest-only upgrade (setFingerprint identical): warm session does NOT reload.
+        yield* mcpSessions.set({
+          environmentId: envId,
+          threadId: thread2Id,
+          providerSessionId: "provider-session-codex-managed-skills",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-t2",
+          browserToolsAvailable: true,
+          tools: agentTools([], [], [], {
+            ...plan2,
+            contentFingerprint: "content-upgraded-v2",
+          }),
+        });
+        const turn2 = yield* pThread2.startTurn("Turn 2 after digest-only upgrade");
+        assert.equal(
+          controller.requests().filter((request) => request.method === "thread/resume").length,
+          resumesBeforeUpgrade,
+        );
+        yield* controller.emitNotification("turn/completed", {
+          threadId: turn1ThreadId,
+          turn: {
+            id: "fake-codex-turn-2",
+            items: [],
+            status: "completed",
+            error: null,
+          },
+        });
+        yield* harness.awaitTerminal(turn2);
+
+        // Scope/tag change (setFingerprint changed -> now matches #dcim): triggers thread/resume with updated skills.config.
+        yield* mcpSessions.set({
+          environmentId: envId,
+          threadId: thread2Id,
+          providerSessionId: "provider-session-codex-managed-skills",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-t2",
+          browserToolsAvailable: true,
+          tools: agentTools([], [], [], plan1),
+        });
+        yield* pThread2.startTurn("Turn 3 after adding #dcim tag");
+        const resumeRequests = controller
+          .requests()
+          .filter((request) => request.method === "thread/resume");
+        assert.equal(resumeRequests.length, resumesBeforeUpgrade + 1);
+        const resumedConfig = (
+          resumeRequests.at(-1)?.params as { readonly config?: Record<string, unknown> }
+        )?.config;
+        assert.deepEqual(resumedConfig?.skills, {
+          config: [{ path: realExportCommonFile, enabled: false }],
+        });
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "defers non-required skills/extraRoots/set refreshes while another turn is active on the shared app-server and flushes once idle",
+    () =>
+      Effect.gen(function* () {
+        const envId = EnvironmentId.make("env-codex-safe-refresh");
+        const thread1Id = ThreadId.make("thread:codex-active-turn");
+        const thread2Id = ThreadId.make("thread:codex-secondary-turn");
+        const rootCommon = "/state/skills/versions/common-tool/digest-v1";
+        const rootDcim = "/state/skills/versions/dcim-ops/digest-v1";
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+
+        yield* mcpSessions.set({
+          environmentId: envId,
+          threadId: thread1Id,
+          providerSessionId: "provider-session-codex-safe-refresh",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-active",
+          browserToolsAvailable: true,
+          tools: agentTools([], [], [], {
+            setFingerprint: "set-common",
+            contentFingerprint: "content-common",
+            activeTagIds: [],
+            skills: [],
+            enabledManaged: [],
+            mcpFallbackSkills: [],
+            codexExtraRoots: [rootCommon],
+          }),
+        });
+        yield* mcpSessions.set({
+          environmentId: envId,
+          threadId: thread2Id,
+          providerSessionId: "provider-session-codex-safe-refresh",
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-secondary",
+          browserToolsAvailable: true,
+          tools: agentTools([], [], [], {
+            setFingerprint: "set-common",
+            contentFingerprint: "content-common",
+            activeTagIds: [],
+            skills: [],
+            enabledManaged: [],
+            mcpFallbackSkills: [],
+            codexExtraRoots: [rootCommon, rootDcim],
+            codexDisabledPaths: [`${rootDcim}/SKILL.md`],
+          }),
+        });
+
+        const { controller, harness } = yield* openCodexHarness({
+          scenario: "codex-safe-refresh",
+          ensureThread: false,
+        });
+
+        const pThread1 = yield* harness.ensureThread({
+          threadId: thread1Id,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+        assert.equal(
+          controller.requests().filter((request) => request.method === "skills/extraRoots/set")
+            .length,
+          1,
+        );
+
+        // Start an active turn on Thread 1 so the shared app-server is busy.
+        const activeTurn = yield* pThread1.startTurn("Long running turn on thread 1");
+        const activeTurnParams = controller.requests().findLast((r) => r.method === "turn/start")
+          ?.params as { readonly threadId: string } | undefined;
+        assert.isDefined(activeTurnParams);
+        const thread1NativeId = activeTurnParams!.threadId;
+
+        // Thread 2 starts with an additional root that Thread 2 itself disables -> must defer
+        // skills/extraRoots/set while Thread 1's turn is active.
+        yield* harness.ensureThread({
+          threadId: thread2Id,
+          modelSelection: CODEX_TEST_MODEL_SELECTION,
+          runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        });
+        assert.equal(
+          controller.requests().filter((request) => request.method === "skills/extraRoots/set")
+            .length,
+          1,
+        );
+
+        // Once Thread 1's active turn completes (app-server idle), the deferred refresh flushes.
+        yield* controller.emitNotification("turn/completed", {
+          threadId: thread1NativeId,
+          turn: {
+            id: "fake-codex-turn-1",
+            items: [],
+            status: "completed",
+            error: null,
+          },
+        });
+        yield* harness.awaitTerminal(activeTurn);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        const extraRootsCalls = controller
+          .requests()
+          .filter((request) => request.method === "skills/extraRoots/set");
+        assert.equal(extraRootsCalls.length, 2);
+        const secondExtraRootsParams = extraRootsCalls[1]?.params as
+          | { readonly extraRoots: ReadonlyArray<string> }
+          | undefined;
+        assert.deepEqual(secondExtraRootsParams?.extraRoots, [rootCommon, rootDcim].toSorted());
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });

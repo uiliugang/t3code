@@ -94,15 +94,19 @@ export function makeSubagentChildThread(input: {
   readonly creationSource: OrchestrationV2CreationSource;
 }): OrchestrationV2AppThread {
   // The remote parent delegated the parent thread, and an agent launched it, not its subagents.
-  // Nor does a subagent take part in its parent's move.
+  // Nor does a subagent take part in its parent's move or inherit auto-recommended scratch tags.
   const {
     delegatedFrom: _delegatedFrom,
     launchedFrom: _launchedFrom,
     handoff: _handoff,
+    scratchTags: parentScratchTags,
+    inheritedTagIds: parentInheritedTagIds,
     ...inherited
   } = input.parentThread;
   return {
     ...inherited,
+    ...(parentScratchTags?.source === "manual" ? { scratchTags: parentScratchTags } : {}),
+    ...(parentInheritedTagIds === undefined ? {} : { inheritedTagIds: parentInheritedTagIds }),
     createdBy: input.createdBy,
     creationSource: input.creationSource,
     id: input.childThreadId,

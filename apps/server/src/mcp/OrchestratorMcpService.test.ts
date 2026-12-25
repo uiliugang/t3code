@@ -9,6 +9,7 @@ import {
   EventId,
   type ExecutionEnvironmentDescriptor,
   GitCommandError,
+  IsoDateTime,
   isLiveSubagentShell,
   MessageId,
   type ModelSelection,
@@ -34,8 +35,11 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
+  resolveRepositoryKey,
   RunId,
   RuntimeRequestId,
+  TagId,
+  TagName,
   ThreadId,
   botLaneThreadIdFor,
   type OrchestrationV2ServerCommand,
@@ -95,9 +99,12 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TagService from "../tags/TagService.ts";
+import * as TagStore from "../tags/TagStore.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
@@ -6890,5 +6897,372 @@ describe("OrchestratorMcpService thread stop", () => {
         );
       }).pipe(Effect.provide(layerTest));
     }),
+  );
+
+  it.effect(
+    "delegate_task inherits canonical parent repo and manual scratch tags within the same project/environment, ignores auto scratch tags, and isolates cross-project and cross-environment delegates",
+    () =>
+      Effect.gen(function* () {
+        const provider: ServerProvider = {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: "test",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-09-13T00:00:00.000Z",
+          models: [{ slug: "gpt-5.4", name: "gpt-5.4", isCustom: false, capabilities: null }],
+          slashCommands: [],
+          skills: [],
+        };
+        const repoProjectId = ProjectId.make("project:tag-inherit-repo");
+        const otherProjectId = ProjectId.make("project:tag-inherit-other");
+        const scratchProjectId = ProjectId.make("project:tag-inherit-scratch");
+        const remoteEnvironmentId = EnvironmentId.make("environment:peer-remote");
+
+        const dispatchedCommands: Array<OrchestrationV2ServerCommand> = [];
+        const remoteDelegateCalls: Array<Record<string, unknown>> = [];
+        const dcimTagId = TagId.make("tag-dcim");
+        const manualScratchTagId = TagId.make("tag-manual-scratch");
+        const autoScratchTagId = TagId.make("tag-auto-scratch");
+        const repoKey = resolveRepositoryKey({
+          environmentId: defaultEnvDescriptor.environmentId,
+          workspaceRoot: "/workspace/dcim-repo",
+        });
+
+        const baseAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+          openSession: () => Effect.die("Tag inheritance test does not open provider sessions"),
+        };
+
+        const layerTagTest = Layer.mergeAll(
+          TagService.layer.pipe(
+            Layer.provide(TagStore.layer),
+            Layer.provide(
+              Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                getEnvironmentId: Effect.succeed(defaultEnvDescriptor.environmentId),
+                getDescriptor: Effect.succeed(defaultEnvDescriptor),
+              }),
+            ),
+          ),
+        );
+
+        const baseLayer = layerIsolatedMcpEnvironment({
+          name: "delegate-tag-inheritance",
+          providers: [provider],
+          adapters: [baseAdapter],
+        });
+
+        const layerEnv = baseLayer.pipe(
+          Layer.provideMerge(
+            layerTagTest.pipe(
+              Layer.provide(SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer))),
+              Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        );
+
+        const runDelegationScenario = (input: {
+          readonly parentThreadId: ThreadId;
+          readonly projectId: ProjectId;
+          readonly scratchTags?: {
+            readonly tagIds: ReadonlyArray<TagId>;
+            readonly source: "auto" | "manual";
+            readonly updatedAt: IsoDateTime;
+          };
+          readonly isScratch?: boolean;
+          readonly delegateTarget?: {
+            readonly projectId?: ProjectId;
+            readonly environmentId?: EnvironmentId;
+          };
+          readonly clientRequestId: string;
+        }) =>
+          Effect.gen(function* () {
+            const tags = yield* TagService.TagService;
+            yield* tags
+              .create({ id: dcimTagId, name: TagName.make("dcim"), color: "blue" })
+              .pipe(Effect.ignore);
+            yield* tags
+              .create({
+                id: manualScratchTagId,
+                name: TagName.make("manual-scratch"),
+                color: "emerald",
+              })
+              .pipe(Effect.ignore);
+            yield* tags
+              .create({
+                id: autoScratchTagId,
+                name: TagName.make("auto-scratch"),
+                color: "amber",
+              })
+              .pipe(Effect.ignore);
+            yield* tags.setRepositoryTags({ repositoryKey: repoKey, tagIds: [dcimTagId] });
+
+            const projectMap = new Map<ProjectId, Project>([
+              [
+                repoProjectId,
+                {
+                  id: repoProjectId,
+                  title: "DCIM Repo",
+                  workspaceRoot: "/workspace/dcim-repo",
+                  defaultModelSelection: null,
+                  scripts: [],
+                  createdAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+                  updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+                  deletedAt: null,
+                },
+              ],
+              [
+                otherProjectId,
+                {
+                  id: otherProjectId,
+                  title: "Other Repo",
+                  workspaceRoot: "/workspace/other-repo",
+                  defaultModelSelection: null,
+                  scripts: [],
+                  createdAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+                  updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+                  deletedAt: null,
+                },
+              ],
+              [
+                scratchProjectId,
+                {
+                  id: scratchProjectId,
+                  title: "Scratch",
+                  workspaceRoot: "/workspace/scratch",
+                  defaultModelSelection: null,
+                  scripts: [],
+                  createdAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+                  updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+                  deletedAt: null,
+                },
+              ],
+            ]);
+
+            const parentProjection = makeThreadProjection(input.parentThreadId, {
+              thread: {
+                projectId: input.projectId,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5.4",
+                },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                ...(input.scratchTags === undefined ? {} : { scratchTags: input.scratchTags }),
+              },
+            });
+            const activeRun = makeRun({
+              id: RunId.make(`run:${input.parentThreadId}`),
+              threadId: input.parentThreadId,
+              providerThreadId: ProviderThreadId.make(`pth:${input.parentThreadId}`),
+              rootNodeId: NodeId.make(`node:root:${input.parentThreadId}`),
+              startedAt: EPOCH,
+            });
+            const parentWithState: OrchestrationV2ThreadProjection = {
+              ...parentProjection,
+              runs: [activeRun],
+            };
+            const childThreadId = ThreadId.make(`thread:child:${input.clientRequestId}`);
+            const taskId = NodeId.make(`node:task:${input.clientRequestId}`);
+            const task = makeSubagent({
+              id: taskId,
+              threadId: input.parentThreadId,
+              runId: activeRun.id,
+              parentNodeId: activeRun.rootNodeId!,
+              childThreadId,
+              prompt: "Check work",
+              title: "Child",
+              startedAt: EPOCH,
+            });
+            const childProjection = makeThreadProjection(childThreadId, {
+              thread: {
+                projectId: input.delegateTarget?.projectId ?? input.projectId,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                modelSelection: {
+                  instanceId: ProviderInstanceId.make("codex"),
+                  model: "gpt-5.4",
+                },
+              },
+            });
+
+            const scope: McpInvocationScope = {
+              environmentId: defaultEnvDescriptor.environmentId,
+              capabilities: new Set(["orchestration"]),
+              issuedAt: 0,
+              requestNamespace: "tag-test",
+              client: undefined,
+              thread: {
+                threadId: input.parentThreadId,
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                providerSessionId: ProviderSessionId.make("session:tag-test"),
+              },
+            };
+
+            const mcpLayer = OrchestratorMcpService.layer.pipe(
+              Layer.provide(
+                Layer.succeed(ServerEnvironment.ServerEnvironment, {
+                  getEnvironmentId: Effect.succeed(defaultEnvDescriptor.environmentId),
+                  getDescriptor: Effect.succeed(defaultEnvDescriptor),
+                }),
+              ),
+              Layer.provide(Layer.succeed(TagService.TagService, tags)),
+              Layer.provide(
+                Layer.succeed(
+                  ProjectService.ProjectService,
+                  ProjectService.ProjectService.of({
+                    ...(yield* ProjectService.ProjectService),
+                    getById: (id) => Effect.succeed(Option.fromNullishOr(projectMap.get(id))),
+                  }),
+                ),
+              ),
+              Layer.provide(
+                Layer.succeed(
+                  ThreadManagementService.ThreadManagementService,
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...(yield* ThreadManagementService.ThreadManagementService),
+                    hasReceipt: () => Effect.succeed(false),
+                    assertProviderInstanceEnabled: () => Effect.void,
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === input.parentThreadId
+                          ? { ...parentWithState, subagents: [task] }
+                          : childProjection,
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        dispatchedCommands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [
+                            {
+                              sequence: 1,
+                              commandId: command.commandId,
+                              event: {
+                                id: EventId.make(`evt:${input.clientRequestId}`),
+                                type: "subagent.updated",
+                                threadId: input.parentThreadId,
+                                occurredAt: EPOCH,
+                                payload: task,
+                              },
+                            },
+                          ],
+                        };
+                      }),
+                  }),
+                ),
+              ),
+              Layer.provide(ProviderRegistryMock.layer([provider])),
+              Layer.provide(ProviderAdapterRegistry.layerFromAdapters([baseAdapter])),
+              Layer.provide(
+                Layer.succeed(
+                  RemoteDelegation.RemoteDelegation,
+                  RemoteDelegation.RemoteDelegation.of({
+                    ...(yield* RemoteDelegation.RemoteDelegation),
+                    delegate: (_s, req) =>
+                      Effect.sync(() => {
+                        remoteDelegateCalls.push(req as unknown as Record<string, unknown>);
+                        return {
+                          taskId,
+                          initialRunStatus: "starting" as const,
+                        };
+                      }),
+                  }),
+                ),
+              ),
+              Layer.provide(
+                Layer.succeed(
+                  ManagedProjectFolders.ManagedProjectFolders,
+                  ManagedProjectFolders.ManagedProjectFolders.of({
+                    ...(yield* ManagedProjectFolders.ManagedProjectFolders),
+                    isScratchProject: (id) => Effect.succeed(id === scratchProjectId),
+                  }),
+                ),
+              ),
+            );
+
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+              Effect.provide(mcpLayer),
+            );
+            yield* mcp.delegateTask(scope, {
+              task: "Inspect changes",
+              mode: "async",
+              clientRequestId: input.clientRequestId,
+              ...(input.delegateTarget === undefined ? {} : { target: input.delegateTarget }),
+            });
+          });
+
+        // Use real layerEnv + direct verification for all 5 delegation cases.
+        yield* Effect.gen(function* () {
+          // 1. Same-project repo thread -> inherits canonical repo tag (#dcim).
+          yield* runDelegationScenario({
+            parentThreadId: ThreadId.make("thread:parent-repo"),
+            projectId: repoProjectId,
+            clientRequestId: "same-project-repo",
+          });
+          // 2. Same-project scratch thread with manual scratchTags -> inherits manual tag.
+          yield* runDelegationScenario({
+            parentThreadId: ThreadId.make("thread:parent-scratch-manual"),
+            projectId: scratchProjectId,
+            isScratch: true,
+            scratchTags: {
+              tagIds: [manualScratchTagId],
+              source: "manual",
+              updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+            },
+            clientRequestId: "same-project-scratch-manual",
+          });
+          // 3. Same-project scratch thread with auto scratchTags -> does NOT inherit auto tag!
+          yield* runDelegationScenario({
+            parentThreadId: ThreadId.make("thread:parent-scratch-auto"),
+            projectId: scratchProjectId,
+            isScratch: true,
+            scratchTags: {
+              tagIds: [autoScratchTagId],
+              source: "auto",
+              updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+            },
+            clientRequestId: "same-project-scratch-auto",
+          });
+          // 4. Cross-project delegation from #dcim repo thread -> does NOT inherit #dcim tag!
+          yield* runDelegationScenario({
+            parentThreadId: ThreadId.make("thread:parent-cross-project"),
+            projectId: repoProjectId,
+            delegateTarget: { projectId: otherProjectId },
+            clientRequestId: "cross-project",
+          });
+          // 5. Cross-environment delegation to linked peer -> routes to RemoteDelegation with no inherited tags!
+          yield* runDelegationScenario({
+            parentThreadId: ThreadId.make("thread:parent-remote-env"),
+            projectId: repoProjectId,
+            delegateTarget: { environmentId: remoteEnvironmentId },
+            clientRequestId: "cross-environment",
+          });
+        }).pipe(Effect.provide(layerEnv));
+
+        const delegated = dispatchedCommands.filter(
+          (
+            cmd,
+          ): cmd is Extract<
+            OrchestrationV2ServerCommand,
+            { readonly type: "delegated_task.request" }
+          > => cmd.type === "delegated_task.request",
+        );
+        assert.equal(delegated.length, 4);
+        assert.deepEqual(delegated[0]?.inheritedTagIds, [dcimTagId]);
+        assert.deepEqual(delegated[1]?.inheritedTagIds, [manualScratchTagId]);
+        assert.isUndefined(delegated[2]?.inheritedTagIds);
+        assert.isUndefined(delegated[3]?.inheritedTagIds);
+        assert.equal(delegated[3]?.projectId, otherProjectId);
+
+        assert.equal(remoteDelegateCalls.length, 1);
+        assert.isUndefined(remoteDelegateCalls[0]?.inheritedTagIds);
+        assert.isUndefined(remoteDelegateCalls[0]?.scratchTags);
+      }),
   );
 });

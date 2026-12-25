@@ -231,7 +231,6 @@ import {
   CodexProviderCapabilities,
   type CodexAppServerClientFactoryShape,
   type CodexAppServerClientOpenInput,
-  enabledSkillNames,
 } from "./CodexAdapterSupport.ts";
 
 const CODEX_PROVIDER = CODEX_DRIVER_KIND;
@@ -2079,14 +2078,23 @@ export function codexThreadRuntimeParams(input: {
           .map((name) => [`mcp_servers.${name}.enabled`, false]),
       ),
       // Thread config is Codex's session-flags layer, which its skill rules
-      // read alongside the user's config.toml; a later name rule wins.
-      ...(tools.disabledSkills.length === 0
-        ? {}
-        : {
-            skills: {
-              config: tools.disabledSkills.map((name) => ({ name, enabled: false })),
-            },
-          }),
+      // read alongside the user's config.toml; a later name or path rule wins.
+      ...(() => {
+        const disabledPathEntries = [...new Set(tools.managedSkills?.codexDisabledPaths ?? [])]
+          .toSorted()
+          .map((path) => ({ path, enabled: false }));
+        const skillConfigEntries = [
+          ...tools.disabledSkills.map((name) => ({ name, enabled: false })),
+          ...disabledPathEntries,
+        ];
+        return skillConfigEntries.length === 0
+          ? {}
+          : {
+              skills: {
+                config: skillConfigEntries,
+              },
+            };
+      })(),
     },
   };
 }
@@ -2531,7 +2539,7 @@ export const createCodexAdapter = Effect.fn("CodexAdapter.createCodexAdapter")(f
     | "compatibility"
     | "models"
     | "connectionKey"
-    | "skillNamesByCwd"
+    | "workspaceSkillNamesByCwd"
   > = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
@@ -2599,8 +2607,8 @@ export interface CodexAdapterOptions {
   readonly usageLogin?: () => { readonly account: string };
   /** The provider's published models, read per turn for catalog defaults. */
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
-  /** Enabled skills per workspace, shared with the driver's scan for the composer. */
-  readonly skillNamesByCwd?: Map<string, ReadonlySet<string>>;
+  /** Enabled workspace skills per cwd, shared read-only with the driver's scan for the composer. */
+  readonly workspaceSkillNamesByCwd?: ReadonlyMap<string, ReadonlySet<string>>;
   readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
   readonly compatibility?: (
     version: string,
@@ -2617,6 +2625,82 @@ export interface CodexAdapterOptions {
   };
   /** Omitting this reports a command the user stopped as one that finished by itself. */
   readonly watchCommandStops?: PortScanner.PortDiscovery["Service"]["watchAgentCommandStops"];
+}
+
+interface CodexThreadSkillCacheEntry {
+  readonly appThreadId: ThreadId | null;
+  readonly cwd: string | null;
+  readonly toolsFingerprint: string;
+  readonly names: ReadonlySet<string>;
+  readonly fromSkillsList: boolean;
+}
+
+function resolveCodexThreadSkillNames(input: {
+  readonly baselineNames?: ReadonlySet<string> | undefined;
+  readonly listedSkills?:
+    | ReadonlyArray<{
+        readonly name: string;
+        readonly path?: string | undefined;
+        readonly enabled: boolean;
+      }>
+    | undefined;
+  readonly tools?: McpProviderSession.McpProviderSessionTools | undefined;
+}): ReadonlySet<string> {
+  const disabledNames = new Set(
+    (input.tools?.disabledSkills ?? []).map((name) => name.toLowerCase()),
+  );
+  const disabledPaths = new Set(
+    (input.tools?.managedSkills?.codexDisabledPaths ?? []).map((entry) =>
+      entry.replaceAll("\\", "/"),
+    ),
+  );
+  const names = new Set<string>();
+  if (input.listedSkills !== undefined) {
+    for (const skill of input.listedSkills) {
+      if (!skill.enabled) continue;
+      if (disabledNames.has(skill.name.toLowerCase())) continue;
+      if (skill.path !== undefined && disabledPaths.has(skill.path.replaceAll("\\", "/"))) {
+        continue;
+      }
+      names.add(skill.name);
+    }
+  } else if (input.baselineNames !== undefined) {
+    for (const name of input.baselineNames) {
+      if (!disabledNames.has(name.toLowerCase())) {
+        names.add(name);
+      }
+    }
+  }
+  const managed = input.tools?.managedSkills;
+  if (managed !== undefined) {
+    const allowedLower = new Set<string>();
+    for (const skill of managed.skills) {
+      if (!skill.enabled) continue;
+      allowedLower.add(skill.declaredName.toLowerCase());
+      allowedLower.add(skill.invocationName.toLowerCase());
+      for (const alias of skill.aliases) allowedLower.add(alias.toLowerCase());
+    }
+    const blockedManagedLower = new Set<string>();
+    for (const skill of managed.skills) {
+      if (skill.origin !== "managed" || skill.enabled) continue;
+      for (const candidate of [skill.declaredName, skill.invocationName, ...skill.aliases]) {
+        const lower = candidate.toLowerCase();
+        if (!allowedLower.has(lower)) blockedManagedLower.add(lower);
+      }
+    }
+    for (const name of names) {
+      if (blockedManagedLower.has(name.toLowerCase())) {
+        names.delete(name);
+      }
+    }
+    for (const skill of managed.enabledManaged) {
+      if (skill.deliveryMode !== "native-projection") continue;
+      names.add(skill.declaredName);
+      names.add(skill.invocationName);
+      for (const alias of skill.aliases) names.add(alias);
+    }
+  }
+  return names;
 }
 
 const codexAppliedToolsKey = (
@@ -2673,9 +2757,38 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         )
       : Effect.void;
   };
-  const skillNamesByCwd = adapterOptions.skillNamesByCwd ?? new Map<string, ReadonlySet<string>>();
-  // Lets promotion find a loaded thread's skills without I/O.
-  const threadCwds = new Map<ProviderThreadId, string>();
+  const workspaceSkillNamesByCwd =
+    adapterOptions.workspaceSkillNamesByCwd ?? new Map<string, ReadonlySet<string>>();
+  // Per-thread effective skill names so concurrent threads sharing one cwd never cross-contaminate.
+  const threadSkillCache = new Map<ProviderThreadId, CodexThreadSkillCacheEntry>();
+  const recordThreadSkillBaseline = (input: {
+    readonly providerThreadId: ProviderThreadId;
+    readonly appThreadId: ThreadId | null;
+    readonly cwd: string | null;
+    readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
+  }) => {
+    const toolsFingerprint = input.mcpSession?.tools?.fingerprint ?? "";
+    const existing = threadSkillCache.get(input.providerThreadId);
+    if (
+      existing !== undefined &&
+      existing.fromSkillsList &&
+      existing.cwd === input.cwd &&
+      existing.toolsFingerprint === toolsFingerprint
+    ) {
+      return;
+    }
+    const names = resolveCodexThreadSkillNames({
+      baselineNames: input.cwd === null ? undefined : workspaceSkillNamesByCwd.get(input.cwd),
+      tools: input.mcpSession?.tools,
+    });
+    threadSkillCache.set(input.providerThreadId, {
+      appThreadId: input.appThreadId,
+      cwd: input.cwd,
+      toolsFingerprint,
+      names,
+      fromSkillsList: false,
+    });
+  };
   return ProviderAdapter.ProviderAdapter.of({
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
@@ -2689,9 +2802,27 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     planSelectionTransition: Effect.fn("CodexAdapter.planSelectionTransition")(function () {
       return Effect.succeed(turnScopedSelectionTransition());
     }),
-    needsOwnTurn: Effect.fn("CodexAdapter.needsOwnTurn")(function ({ text, providerThreadId }) {
-      const skillNames = skillNamesByCwd.get(threadCwds.get(providerThreadId) ?? "");
-      return Effect.succeed(skillNames !== undefined && mentionsCodexSkill(text, skillNames));
+    needsOwnTurn: Effect.fn("CodexAdapter.needsOwnTurn")(function* ({ text, providerThreadId }) {
+      const cached = threadSkillCache.get(providerThreadId);
+      if (cached === undefined) return false;
+      const currentMcp =
+        cached.appThreadId === null ? undefined : yield* mcpSessions.read(cached.appThreadId);
+      const currentFingerprint = currentMcp?.tools?.fingerprint ?? "";
+      if (currentFingerprint !== cached.toolsFingerprint) {
+        const names = resolveCodexThreadSkillNames({
+          baselineNames: cached.cwd === null ? undefined : workspaceSkillNamesByCwd.get(cached.cwd),
+          tools: currentMcp?.tools,
+        });
+        threadSkillCache.set(providerThreadId, {
+          appThreadId: cached.appThreadId,
+          cwd: cached.cwd,
+          toolsFingerprint: currentFingerprint,
+          names,
+          fromSkillsList: false,
+        });
+        return mentionsCodexSkill(text, names);
+      }
+      return mentionsCodexSkill(text, cached.names);
     }),
     openSession: Effect.fn("CodexAdapter.openSession")(
       function* (input) {
@@ -2954,13 +3085,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ? pluginSkillsReady
             : Effect.void;
         const readSkillNames = Effect.fn("CodexAdapter.readSkillNames")(
-          function* (cwd: string | null, text: string) {
+          function* (
+            providerThreadId: ProviderThreadId,
+            appThreadId: ThreadId | null,
+            cwd: string | null,
+            text: string,
+          ) {
             yield* waitForMentionedPlugin(text);
-            const response = yield* client
-              .request("skills/list", { cwds: cwd === null ? [] : [cwd] })
-              .pipe(Effect.timeout("5 seconds"));
-            const skillNames = enabledSkillNames(response.data.flatMap((entry) => entry.skills));
-            if (cwd !== null) skillNamesByCwd.set(cwd, skillNames);
+            const [response, mcpSession] = yield* Effect.all([
+              client
+                .request("skills/list", { cwds: cwd === null ? [] : [cwd] })
+                .pipe(Effect.timeout("5 seconds")),
+              readMcpSession(appThreadId),
+            ]);
+            const skillNames = resolveCodexThreadSkillNames({
+              listedSkills: response.data.flatMap((entry) => entry.skills),
+              tools: mcpSession?.tools,
+            });
+            threadSkillCache.set(providerThreadId, {
+              appThreadId,
+              cwd,
+              toolsFingerprint: mcpSession?.tools?.fingerprint ?? "",
+              names: skillNames,
+              fromSkillsList: true,
+            });
             return skillNames;
           },
           // A lookup that fails must not lose the steer.
@@ -2981,6 +3129,124 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           new Map<ProviderThreadId, Extract<OrchestrationV2TurnItem, { type: "error" }>>(),
         );
         const activeTurns = yield* Ref.make(new Map<string, ActiveCodexTurnContext>());
+        const extraRootsLock = yield* Semaphore.make(1);
+        const desiredExtraRootsByThread = new Map<ThreadId, ReadonlyArray<string>>();
+        let mountedExtraRoots: ReadonlyArray<string> | undefined;
+        let pendingExtraRootsRefresh = false;
+
+        const computeDesiredExtraRoots = (): ReadonlyArray<string> => {
+          const union = new Set<string>();
+          for (const roots of desiredExtraRootsByThread.values()) {
+            for (const root of roots) union.add(root);
+          }
+          return [...union].toSorted();
+        };
+
+        const sameExtraRoots = (
+          left: ReadonlyArray<string> | undefined,
+          right: ReadonlyArray<string>,
+        ): boolean =>
+          left !== undefined &&
+          left.length === right.length &&
+          left.every((value, index) => value === right[index]);
+
+        // Helper runs inside syncCodexExtraRoots's span.
+        const applyCodexExtraRoots = Effect.fnUntraced(function* (roots: ReadonlyArray<string>) {
+          yield* client.request("skills/extraRoots/set", { extraRoots: [...roots] }).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                mountedExtraRoots = roots;
+              }),
+            ),
+            Effect.catchTags({
+              CodexAppServerRequestError: (error) =>
+                error.code === -32601
+                  ? Effect.logDebug(
+                      "Codex app-server does not support skills/extraRoots/set.",
+                    ).pipe(
+                      Effect.tap(() =>
+                        Effect.sync(() => {
+                          mountedExtraRoots = roots;
+                        }),
+                      ),
+                    )
+                  : Effect.fail(error),
+            }),
+            withAppServerDeadline("skills/extraRoots/set"),
+          );
+        });
+
+        const syncCodexExtraRoots = Effect.fn("CodexAdapter.syncCodexExtraRoots")(function* (
+          threadId: ThreadId | null,
+          mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
+        ) {
+          const managedRoots = mcpSession?.tools?.managedSkills?.codexExtraRoots;
+          if (threadId !== null) {
+            if (managedRoots !== undefined && managedRoots.length > 0) {
+              desiredExtraRootsByThread.set(threadId, [...new Set(managedRoots)].toSorted());
+            } else if (mcpSession?.tools?.managedSkills !== undefined) {
+              desiredExtraRootsByThread.delete(threadId);
+            }
+          }
+          const initialDesired = computeDesiredExtraRoots();
+          if (mountedExtraRoots === undefined && initialDesired.length === 0) return;
+          if (sameExtraRoots(mountedExtraRoots, initialDesired)) {
+            pendingExtraRootsRefresh = false;
+            return;
+          }
+
+          yield* extraRootsLock.withPermit(
+            Effect.gen(function* () {
+              const latestDesired = computeDesiredExtraRoots();
+              if (mountedExtraRoots === undefined && latestDesired.length === 0) return;
+              if (sameExtraRoots(mountedExtraRoots, latestDesired)) {
+                pendingExtraRootsRefresh = false;
+                return;
+              }
+              const otherTurnsActive = Array.from((yield* Ref.get(activeTurns)).values()).some(
+                (context) => threadId === null || context.providerThread.appThreadId !== threadId,
+              );
+              if (otherTurnsActive) {
+                const mountedSet = new Set(mountedExtraRoots ?? []);
+                const disabledSet = new Set(
+                  (mcpSession?.tools?.managedSkills?.codexDisabledPaths ?? []).map((entry) =>
+                    entry.replaceAll("\\", "/"),
+                  ),
+                );
+                const ownMissingRoot = (managedRoots ?? []).some((root) => {
+                  if (mountedSet.has(root)) return false;
+                  const skillFile = `${root.replaceAll("\\", "/").replace(/\/+$/g, "")}/SKILL.md`;
+                  return !disabledSet.has(skillFile);
+                });
+                if (!ownMissingRoot) {
+                  pendingExtraRootsRefresh = true;
+                  return;
+                }
+                const additiveUnion = [
+                  ...new Set([...(mountedExtraRoots ?? []), ...latestDesired]),
+                ].toSorted();
+                yield* ensureInitialized;
+                yield* applyCodexExtraRoots(additiveUnion);
+                pendingExtraRootsRefresh = !sameExtraRoots(additiveUnion, latestDesired);
+                return;
+              }
+              yield* ensureInitialized;
+              yield* applyCodexExtraRoots(latestDesired);
+              pendingExtraRootsRefresh = false;
+            }),
+          );
+        });
+
+        // Runs asynchronously when the last active turn completes on the shared app-server.
+        const flushPendingExtraRootsIfIdle = Effect.fnUntraced(function* () {
+          if (!pendingExtraRootsRefresh) return;
+          if ((yield* Ref.get(activeTurns)).size > 0) return;
+          yield* syncCodexExtraRoots(null, undefined).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Failed to flush pending Codex extraRoots refresh.", { cause }),
+            ),
+          );
+        });
         // Codex reports MCP startup on thread start, usually before the turn context exists.
         const pendingMcpStartup = new Map<string, Map<string, boolean | null>>();
         // By server name: the shared app-server signs a server in for every thread at once.
@@ -3201,7 +3467,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         yield* Scope.addFinalizer(
           scope,
           Effect.sync(() => {
-            for (const thread of rootProviderThreads.values()) threadCwds.delete(thread.id);
+            for (const thread of rootProviderThreads.values()) threadSkillCache.delete(thread.id);
+            desiredExtraRootsByThread.clear();
           }),
         );
         const goalHolds = new Map<string, CodexGoalHold>();
@@ -3669,9 +3936,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             yield* watchProviderRetry(context, continuation.retry);
           }
           yield* rememberRootProviderThread(input.turnInput.providerThread);
-          if (input.turnInput.runtimePolicy.cwd !== null) {
-            threadCwds.set(input.turnInput.providerThread.id, input.turnInput.runtimePolicy.cwd);
-          }
+          recordThreadSkillBaseline({
+            providerThreadId: input.turnInput.providerThread.id,
+            appThreadId: input.turnInput.threadId,
+            cwd: input.turnInput.runtimePolicy.cwd,
+            mcpSession: yield* mcpSessions.read(input.turnInput.threadId),
+          });
           if (nativeThreadId != null) yield* reportMcpStartup(nativeThreadId);
           return context;
         });
@@ -6957,8 +7227,27 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             appliedToolsFingerprints.delete(payload.threadId);
             loadedBackgroundCompaction.delete(payload.threadId);
             const closedThread = rootProviderThreads.get(payload.threadId);
-            if (closedThread !== undefined) threadCwds.delete(closedThread.id);
+            if (closedThread !== undefined) {
+              threadSkillCache.delete(closedThread.id);
+              const closedAppThreadId = closedThread.appThreadId;
+              if (
+                closedAppThreadId !== null &&
+                desiredExtraRootsByThread.has(closedAppThreadId) &&
+                ![...rootProviderThreads.entries()].some(
+                  ([otherNativeId, other]) =>
+                    otherNativeId !== payload.threadId && other.appThreadId === closedAppThreadId,
+                )
+              ) {
+                desiredExtraRootsByThread.delete(closedAppThreadId);
+                if (mountedExtraRoots !== undefined) pendingExtraRootsRefresh = true;
+              }
+            }
             yield* endOrphanTurn(payload.threadId);
+            if (pendingExtraRootsRefresh) {
+              yield* flushPendingExtraRootsIfIdle().pipe(
+                Effect.forkIn(scope, { startImmediately: true }),
+              );
+            }
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
           }).pipe(
             Effect.andThen(
@@ -8973,6 +9262,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 updated.delete(input.nativeTurnId);
                 return updated;
               });
+              if (pendingExtraRootsRefresh && (yield* Ref.get(activeTurns)).size === 0) {
+                // Fork off the notification reader so skills/extraRoots/set can receive its reply.
+                yield* flushPendingExtraRootsIfIdle().pipe(
+                  Effect.forkIn(scope, { startImmediately: true }),
+                );
+              }
               if (input.context.nativeStartReady !== undefined) {
                 yield* Deferred.succeed(input.context.nativeStartReady, undefined);
               }
@@ -9595,7 +9890,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               appThreadByNativeThread.set(threadId, turnInput.threadId);
               yield* reportStartupPhase();
             }
-            const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+            let mcpSession = yield* mcpSessions.read(turnInput.threadId);
+            if (mcpSession?.refreshGatewayTools) {
+              mcpSession = yield* mcpSession.refreshGatewayTools(turnInput.appThread);
+            }
+            yield* syncCodexExtraRoots(turnInput.threadId, mcpSession);
             const models = adapterOptions.models === undefined ? [] : yield* adapterOptions.models;
             const config = yield* client
               .request("config/read", { cwd: turnInput.runtimePolicy.cwd, includeLayers: false })
@@ -10133,6 +10432,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ]).pipe(
                 Effect.flatMap(([[mcpSession, mcpServerNames], backgroundCompaction]) =>
                   Effect.gen(function* () {
+                    yield* syncCodexExtraRoots(providerThread.appThreadId, mcpSession);
                     const policy = yield* nativeSubagentPolicy(mcpSession !== undefined);
                     return yield* resumeNativeThread(
                       threadId,
@@ -10335,7 +10635,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ]),
               ),
               Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) =>
-                nativeSubagentPolicy(mcpSession !== undefined).pipe(
+                syncCodexExtraRoots(threadInput.threadId, mcpSession).pipe(
+                  Effect.andThen(nativeSubagentPolicy(mcpSession !== undefined)),
                   Effect.flatMap((policy) =>
                     client
                       .request("thread/start", {
@@ -10368,18 +10669,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                             );
                           }),
                         ),
+                        Effect.map((response) => ({ response, mcpSession })),
                       ),
                   ),
                 ),
               ),
-              Effect.tap((response) => {
+              Effect.tap(({ response }) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 return reportStartupPhase().pipe(
                   Effect.andThen(reportMcpStartup(response.thread.id)),
                 );
               }),
-              Effect.map((response): OrchestrationV2ProviderThread =>
-                providerThreadFromCodexThread({
+              Effect.map(({ response, mcpSession }): OrchestrationV2ProviderThread => {
+                const providerThread = providerThreadFromCodexThread({
                   appThreadId: threadInput.threadId,
                   idAllocator,
                   ownerNodeId: null,
@@ -10387,8 +10689,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   providerInstanceId: adapterOptions.instanceId,
                   connectionKey: adapterOptions.connectionKey,
                   thread: response.thread,
-                }),
-              ),
+                });
+                recordThreadSkillBaseline({
+                  providerThreadId: providerThread.id,
+                  appThreadId: threadInput.threadId,
+                  cwd: threadInput.runtimePolicy.cwd,
+                  mcpSession,
+                });
+                return providerThread;
+              }),
               withAppServerDeadline("thread/start"),
               Effect.mapError(
                 (cause) =>
@@ -10409,6 +10718,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const mcpSession = yield* readMcpSession(appThreadId);
+              yield* syncCodexExtraRoots(appThreadId, mcpSession);
+              recordThreadSkillBaseline({
+                providerThreadId: threadInput.providerThread.id,
+                appThreadId,
+                cwd: threadInput.runtimePolicy?.cwd ?? null,
+                mcpSession,
+              });
               const policy = yield* nativeSubagentPolicy(mcpSession !== undefined);
               const asyncCompaction = yield* backgroundCompactionEnabled;
               const resume = resumeNativeThread(
@@ -10702,7 +11018,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 turnInput.message.text.search(SKILL_MENTION_PATTERN) !== -1 &&
                 mentionsCodexSkill(
                   turnInput.message.text,
-                  yield* readSkillNames(activeTurn.input.runtimePolicy.cwd, turnInput.message.text),
+                  yield* readSkillNames(
+                    turnInput.providerThread.id,
+                    turnInput.threadId,
+                    activeTurn.input.runtimePolicy.cwd,
+                    turnInput.message.text,
+                  ),
                 )
               ) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
@@ -10811,6 +11132,19 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           unloadThread: Effect.fn("CodexAdapter.unloadThread")(
             function* (unloadInput) {
               const nativeThreadId = yield* getNativeThreadId(unloadInput.providerThread);
+              threadSkillCache.delete(unloadInput.providerThread.id);
+              const unloadedAppThreadId = unloadInput.providerThread.appThreadId;
+              if (
+                unloadedAppThreadId !== null &&
+                desiredExtraRootsByThread.has(unloadedAppThreadId) &&
+                ![...rootProviderThreads.entries()].some(
+                  ([otherNativeId, other]) =>
+                    otherNativeId !== nativeThreadId && other.appThreadId === unloadedAppThreadId,
+                )
+              ) {
+                desiredExtraRootsByThread.delete(unloadedAppThreadId);
+                if (mountedExtraRoots !== undefined) pendingExtraRootsRefresh = true;
+              }
               sessionApprovals.delete(nativeThreadId);
               // Another writer can take an unloaded thread, so its goal is no longer T3's to pause.
               restartLoads.delete(nativeThreadId);
@@ -10867,6 +11201,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   status: "interrupted",
                   completedAt,
                 });
+              }
+              if (pendingExtraRootsRefresh && (yield* Ref.get(activeTurns)).size === 0) {
+                yield* flushPendingExtraRootsIfIdle();
               }
             },
             (effect, unloadInput) =>
@@ -11788,6 +12125,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (!loaded) {
                 const mcpServerNames = yield* readMcpServerNames(cwd);
                 const mcpSession = yield* readMcpSession(threadInput.providerThread.appThreadId);
+                yield* syncCodexExtraRoots(threadInput.providerThread.appThreadId, mcpSession);
                 const policy = yield* nativeSubagentPolicy(mcpSession !== undefined);
                 const asyncCompaction = yield* backgroundCompactionEnabled;
                 yield* resumeNativeThread(
@@ -11862,6 +12200,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 threadInput.targetThreadId,
                 threadInput.runtimePolicy?.cwd,
               );
+              yield* syncCodexExtraRoots(threadInput.targetThreadId, mcpSession);
               const policy = yield* nativeSubagentPolicy(mcpSession !== undefined);
               const fork = client.request("thread/fork", {
                 threadId,

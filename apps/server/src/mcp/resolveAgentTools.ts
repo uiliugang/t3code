@@ -19,7 +19,10 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { SelfInvocation } from "@t3tools/shared/nodeRuntime";
 
-import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
+import type {
+  McpProviderManagedSkillsPlan,
+  McpProviderSessionTools,
+} from "@t3tools/provider-core/server/mcpSession";
 import {
   MEITUAN_SSO_MCP_SERVER_NAME,
   resolveBuiltInMeituanMcpServers,
@@ -79,21 +82,67 @@ export function resolveAgentTools(
   return agentTools(servers, effective.disabledSkills, agentServersOff);
 }
 
+const MANAGED_VERSION_SKILL_MD_PATTERN = /\/skills\/versions\/([^/]+)\/[^/]+\/SKILL\.md$/i;
+
+function normalizeCodexDisabledPathForWarmFingerprint(filePath: string): string {
+  const normalized = filePath.replaceAll("\\", "/");
+  const match = MANAGED_VERSION_SKILL_MD_PATTERN.exec(normalized);
+  return match !== null ? `version:${match[1]}` : normalized;
+}
+
+/**
+ * Stable fingerprint component for warm-session invalidation: tracks enabled skill set changes,
+ * Claude external export dedupe names, and Codex path isolation keys without including content
+ * digests so pure version upgrades do not detach idle warm sessions.
+ */
+export function managedSkillsWarmFingerprint(
+  plan: McpProviderManagedSkillsPlan | undefined,
+): string | undefined {
+  if (plan === undefined) return undefined;
+  const claudeExportDedupeNames = [...new Set(plan.claudeExportDedupeNames ?? [])].toSorted();
+  const codexDisabledKeys = [
+    ...new Set((plan.codexDisabledPaths ?? []).map(normalizeCodexDisabledPathForWarmFingerprint)),
+  ].toSorted();
+  if (
+    plan.setFingerprint.length === 0 &&
+    claudeExportDedupeNames.length === 0 &&
+    codexDisabledKeys.length === 0
+  ) {
+    return undefined;
+  }
+  return JSON.stringify({
+    setFingerprint: plan.setFingerprint,
+    ...(claudeExportDedupeNames.length === 0 ? {} : { claudeExportDedupeNames }),
+    ...(codexDisabledKeys.length === 0 ? {} : { codexDisabledKeys }),
+  });
+}
+
 export function agentTools(
   servers: ReadonlyArray<ResolvedMcpServer>,
   skills: ReadonlyArray<string>,
   agentServersOff: ReadonlyArray<string> = [],
+  managedSkills?: McpProviderManagedSkillsPlan,
 ): McpProviderSessionTools {
   const disabledSkills = [...new Set(skills)].toSorted();
   const disabledAgentMcpServers = [...new Set(agentServersOff)].toSorted();
+  const managedSkillsKey = managedSkillsWarmFingerprint(managedSkills);
   const fingerprint =
-    servers.length === 0 && disabledSkills.length === 0 && disabledAgentMcpServers.length === 0
+    servers.length === 0 &&
+    disabledSkills.length === 0 &&
+    disabledAgentMcpServers.length === 0 &&
+    managedSkillsKey === undefined
       ? ""
-      : JSON.stringify({ servers, disabledSkills, disabledAgentMcpServers });
+      : JSON.stringify({
+          servers,
+          disabledSkills,
+          disabledAgentMcpServers,
+          ...(managedSkillsKey === undefined ? {} : { managedSkills: managedSkillsKey }),
+        });
   return {
     servers,
     disabledSkills,
     ...(disabledAgentMcpServers.length === 0 ? {} : { disabledAgentMcpServers }),
+    ...(managedSkills === undefined ? {} : { managedSkills }),
     fingerprint,
   };
 }

@@ -31,18 +31,23 @@ import {
   ChatImageAttachment,
   CheckpointId,
   ClaudeSettings,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  IsoDateTime,
   MessageId,
   type ModelSelection,
   NodeId,
   type OrchestrationV2AppThread,
   type OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
+  ProjectId,
   ProviderDriverKind,
   ProviderSessionId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  SkillId,
+  TagId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -81,8 +86,16 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
 
 import { attachmentRelativePath } from "../../attachmentStore.ts";
+import { ServerConfig } from "../../config.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import { StdioRoutes } from "../../mcp/StdioMcp.ts";
+import {
+  evaluateManagedSkillsForSession,
+  leaseManagedSkillsPlan,
+} from "../../skills/EffectiveSkillResolver.ts";
+import * as SkillProjectionRegistry from "../../skills/SkillProjectionRegistry.ts";
+import { makeThread } from "../../../testkit/PersistenceFixtures.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { prepareClaudeStdio } from "./ClaudeStdio.ts";
 import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
@@ -11714,5 +11727,426 @@ describe("ClaudeAdapter fork customizations", () => {
         [184, 196],
       );
     }).pipe(Effect.provide(layerAdapterTest)),
+  );
+});
+
+describe("ClaudeAdapter managed skills local plugin projection and warm session policy", () => {
+  it.effect(
+    "mounts only enabled managed skills as a local plugin, dedupes ~/.claude/skills exports, and respects warm-session digest vs setFingerprint rules",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-managed-skills-" });
+        const claudeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-user-export-" });
+        const envId = EnvironmentId.make("env-claude-local");
+        const dcimTagId = TagId.make("tag-dcim");
+        const enabledSkillId = SkillId.make("common-review");
+        const tagScopedSkillId = SkillId.make("dcim-audit");
+        const disabledSkillId = SkillId.make("disabled-helper");
+        const v1Digest = "digest-review-v1";
+        const v2Digest = "digest-review-v2";
+        const dcimDigest = "digest-dcim-v1";
+        const disabledDigest = "digest-disabled-v1";
+
+        const writeSkill = (skillId: SkillId, digest: string, name: string, body: string) =>
+          Effect.gen(function* () {
+            const dir = path.join(stateDir, "skills", "versions", skillId, digest);
+            yield* fs.makeDirectory(dir, { recursive: true });
+            yield* fs.writeFileString(
+              path.join(dir, "SKILL.md"),
+              `---\nname: ${name}\ndescription: ${name} desc\n---\n${body}\n`,
+            );
+            return dir;
+          });
+
+        yield* writeSkill(enabledSkillId, v1Digest, "common-review", "Review v1");
+        yield* writeSkill(enabledSkillId, v2Digest, "common-review", "Review v2");
+        yield* writeSkill(tagScopedSkillId, dcimDigest, "dcim-audit", "DCIM audit");
+        yield* writeSkill(disabledSkillId, disabledDigest, "disabled-helper", "Disabled");
+        yield* fs.makeDirectory(path.join(claudeHome, ".claude", "skills", "common-review"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(claudeHome, ".claude", "skills", "common-review", "SKILL.md"),
+          "---\nname: common-review\n---\nExternal export copy.\n",
+        );
+
+        const now = yield* DateTime.now;
+        const nowIso = IsoDateTime.make(DateTime.formatIso(now));
+        const clock = { physicalMs: 1_700_000_000_000, logical: 0, environmentId: envId };
+        const buildSyncedState = (reviewDigest: string) => ({
+          environmentId: envId,
+          definitions: [
+            {
+              id: enabledSkillId,
+              createdAt: nowIso,
+              createdByEnvironmentId: envId,
+              meta: {
+                value: {
+                  name: "common-review",
+                  description: "Common review",
+                  source: {
+                    kind: "skills" as const,
+                    sourceId: "community",
+                    locator: "review",
+                    requestedSkill: "common-review",
+                  },
+                  policy: "manual" as const,
+                },
+                clock,
+              },
+              desiredRelease: {
+                value: {
+                  digest: reviewDigest,
+                  changeKind: "manual" as const,
+                  updatedByEnvironmentId: envId,
+                },
+                clock,
+              },
+              propagation: { value: { mode: "trusted-all" as const }, clock },
+              scope: {
+                value: {
+                  environments: { mode: "all" as const },
+                  tags: { mode: "all" as const },
+                },
+                clock,
+              },
+              deleted: { value: null, clock },
+            },
+            {
+              id: tagScopedSkillId,
+              createdAt: nowIso,
+              createdByEnvironmentId: envId,
+              meta: {
+                value: {
+                  name: "dcim-audit",
+                  description: "DCIM audit",
+                  source: {
+                    kind: "mtskills" as const,
+                    sourceId: "meituan",
+                    locator: "dcim",
+                    requestedSkill: "dcim-audit",
+                  },
+                  policy: "manual" as const,
+                },
+                clock,
+              },
+              desiredRelease: {
+                value: {
+                  digest: dcimDigest,
+                  changeKind: "manual" as const,
+                  updatedByEnvironmentId: envId,
+                },
+                clock,
+              },
+              propagation: {
+                value: { mode: "local-only" as const, originEnvironmentId: envId },
+                clock,
+              },
+              scope: {
+                value: {
+                  environments: { mode: "all" as const },
+                  tags: { mode: "selected" as const, ids: [dcimTagId] },
+                },
+                clock,
+              },
+              deleted: { value: null, clock },
+            },
+            {
+              id: disabledSkillId,
+              createdAt: nowIso,
+              createdByEnvironmentId: envId,
+              meta: {
+                value: {
+                  name: "disabled-helper",
+                  description: "Disabled helper",
+                  source: {
+                    kind: "local" as const,
+                    sourceId: "local",
+                    locator: "/tmp/disabled",
+                    requestedSkill: "disabled-helper",
+                  },
+                  policy: "manual" as const,
+                },
+                clock,
+              },
+              desiredRelease: {
+                value: {
+                  digest: disabledDigest,
+                  changeKind: "manual" as const,
+                  updatedByEnvironmentId: envId,
+                },
+                clock,
+              },
+              propagation: {
+                value: { mode: "local-only" as const, originEnvironmentId: envId },
+                clock,
+              },
+              scope: {
+                value: {
+                  environments: { mode: "all" as const },
+                  tags: { mode: "all" as const },
+                },
+                clock,
+              },
+              deleted: { value: null, clock },
+            },
+          ],
+          installations: [
+            {
+              skillId: enabledSkillId,
+              environmentId: envId,
+              installedDigest: reviewDigest,
+              actualDigest: reviewDigest,
+              availableUpstreamDigest: null,
+              status: "installed" as const,
+              failureReason: null,
+              failureDetail: null,
+              localVersions: [v1Digest, v2Digest],
+              cliExports: [
+                {
+                  targetId: "claude-user",
+                  directory: path.join(claudeHome, ".claude", "skills"),
+                  entryName: "common-review",
+                  exportedDigest: reviewDigest,
+                  status: "exported" as const,
+                },
+              ],
+              lastSyncedAt: nowIso,
+            },
+            {
+              skillId: tagScopedSkillId,
+              environmentId: envId,
+              installedDigest: dcimDigest,
+              actualDigest: dcimDigest,
+              availableUpstreamDigest: null,
+              status: "installed" as const,
+              failureReason: null,
+              failureDetail: null,
+              localVersions: [dcimDigest],
+              cliExports: [],
+              lastSyncedAt: nowIso,
+            },
+            {
+              skillId: disabledSkillId,
+              environmentId: envId,
+              installedDigest: disabledDigest,
+              actualDigest: disabledDigest,
+              availableUpstreamDigest: null,
+              status: "installed" as const,
+              failureReason: null,
+              failureDetail: null,
+              localVersions: [disabledDigest],
+              cliExports: [],
+              lastSyncedAt: nowIso,
+            },
+          ],
+          releases: [
+            {
+              skillId: enabledSkillId,
+              digest: reviewDigest,
+              createdAt: nowIso,
+              declaredName: "common-review",
+              description: "Common review",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation: false,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              fileCount: 1,
+              totalBytes: 64,
+            },
+            {
+              skillId: tagScopedSkillId,
+              digest: dcimDigest,
+              createdAt: nowIso,
+              declaredName: "dcim-audit",
+              description: "DCIM audit",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation: false,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              fileCount: 1,
+              totalBytes: 64,
+            },
+            {
+              skillId: disabledSkillId,
+              digest: disabledDigest,
+              createdAt: nowIso,
+              declaredName: "disabled-helper",
+              description: "Disabled helper",
+              capabilities: {
+                hasScripts: false,
+                hasReferences: false,
+                hasHooks: false,
+                disableModelInvocation: false,
+                userInvocable: true,
+                nativeFeaturesRequired: [],
+              },
+              fileCount: 1,
+              totalBytes: 64,
+            },
+          ],
+        });
+        const tagSnapshot = {
+          tags: [
+            {
+              id: dcimTagId,
+              name: "dcim",
+              normalizedName: "dcim",
+              color: "blue" as const,
+              sortOrder: 0,
+              pinnedAt: null,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              updatedByEnvironmentId: envId,
+              deletedAt: null,
+              mergedIntoTagId: null,
+            },
+          ],
+          repositoryTags: [],
+        };
+
+        const projectionRegistry = yield* SkillProjectionRegistry.SkillProjectionRegistry.pipe(
+          Effect.provide(
+            SkillProjectionRegistry.layer.pipe(
+              Layer.provide(
+                Layer.succeed(ServerConfig, {
+                  ...(yield* ProviderReplayHarness.makeReplayServerConfig("claude-skills").pipe(
+                    Effect.orDie,
+                  )),
+                  stateDir,
+                }),
+              ),
+            ),
+          ),
+        );
+
+        const h = yield* makeClaudeHarness();
+        const projectId = ProjectId.make("project:claude-managed-skills");
+        const baseSettings = {
+          ...DEFAULT_SERVER_SETTINGS,
+          disabledManagedSkillIds: [disabledSkillId],
+        };
+
+        const evalV1 = yield* evaluateManagedSkillsForSession({
+          environmentId: envId,
+          providerInstanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          providerKind: ProviderDriverKind.make("claudeAgent"),
+          thread: makeThread(h.threadId, now, { projectId }),
+          settings: baseSettings,
+          syncedState: buildSyncedState(v1Digest),
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        const planV1 = yield* leaseManagedSkillsPlan(evalV1, projectionRegistry);
+
+        assert.isDefined(planV1.claudePluginDir);
+        const pluginSkillsV1 = yield* fs.readDirectory(
+          path.join(planV1.claudePluginDir!, "skills"),
+        );
+        // Only enabled managed skills enter the local plugin directory; disabled & tag-out-of-scope are absent.
+        assert.deepEqual(pluginSkillsV1.toSorted(), ["common-review"]);
+        assert.deepEqual(planV1.claudeExportDedupeNames, ["common-review"]);
+
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* mcpSessions.set(
+          makeMcpSession(h.threadId, {
+            tools: agentTools([], [], [], planV1),
+          }),
+        );
+
+        // Turn 1: launches Claude with plugins: [{ type: "local", path }] and skillOverrides dedupe.
+        yield* h.startTurn("First turn");
+        assert.equal(h.claude.processCount(), 1);
+        assert.deepEqual(h.claude.latestOptions()?.plugins, [
+          { type: "local", path: planV1.claudePluginDir! },
+        ]);
+        const open1Settings = h.claude.latestOptions()?.settings as
+          | { readonly skillOverrides?: Readonly<Record<string, string>> }
+          | undefined;
+        assert.deepEqual(open1Settings?.skillOverrides, { "common-review": "off" });
+        yield* h.claude.emitAll([F.assistantText("Done 1."), F.result({ result: "Done 1." })]);
+        yield* h.awaitTerminal(1);
+
+        // Turn 2: pure content digest upgrade (v1 -> v2, setFingerprint unchanged) keeps the warm
+        // query alive without detaching, preserving Prompt Cache and the v1 lease.
+        const evalV2 = yield* evaluateManagedSkillsForSession({
+          environmentId: envId,
+          providerInstanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          providerKind: ProviderDriverKind.make("claudeAgent"),
+          thread: makeThread(h.threadId, now, { projectId }),
+          settings: baseSettings,
+          syncedState: buildSyncedState(v2Digest),
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        const planV2 = yield* leaseManagedSkillsPlan(evalV2, projectionRegistry);
+        assert.equal(planV2.setFingerprint, planV1.setFingerprint);
+        assert.notEqual(planV2.contentFingerprint, planV1.contentFingerprint);
+        assert.notEqual(planV2.claudePluginDir, planV1.claudePluginDir);
+
+        yield* mcpSessions.set(
+          makeMcpSession(h.threadId, {
+            tools: agentTools([], [], [], planV2),
+          }),
+        );
+        yield* h.startTurn("Second turn after digest-only upgrade");
+        assert.equal(h.claude.processCount(), 1);
+        yield* h.claude.emitAll([F.assistantText("Done 2."), F.result({ result: "Done 2." })]);
+        yield* h.awaitTerminal(2);
+
+        // Turn 3: adding #dcim tag changes setFingerprint -> detaches idle warm query and resumes
+        // with the new local plugin projection containing both common-review and dcim-audit.
+        const evalWithDcim = yield* evaluateManagedSkillsForSession({
+          environmentId: envId,
+          providerInstanceId: ClaudeAdapter.CLAUDE_DEFAULT_INSTANCE_ID,
+          providerKind: ProviderDriverKind.make("claudeAgent"),
+          thread: makeThread(h.threadId, now, {
+            projectId,
+            scratchTags: { tagIds: [dcimTagId], source: "manual", updatedAt: nowIso },
+          }),
+          settings: baseSettings,
+          syncedState: buildSyncedState(v2Digest),
+          tagSnapshot,
+          stateDir,
+          isScratch: true,
+          fileSystem: fs,
+          path,
+        });
+        const planWithDcim = yield* leaseManagedSkillsPlan(evalWithDcim, projectionRegistry);
+        assert.notEqual(planWithDcim.setFingerprint, planV1.setFingerprint);
+        assert.isDefined(planWithDcim.claudePluginDir);
+        const pluginSkillsDcim = yield* fs.readDirectory(
+          path.join(planWithDcim.claudePluginDir!, "skills"),
+        );
+        assert.deepEqual(pluginSkillsDcim.toSorted(), ["common-review", "dcim-audit"]);
+
+        yield* mcpSessions.set(
+          makeMcpSession(h.threadId, {
+            tools: agentTools([], [], [], planWithDcim),
+          }),
+        );
+        yield* h.startTurn("Third turn after adding #dcim tag");
+        assert.equal(h.claude.processCount(), 2);
+        assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
+        assert.deepEqual(h.claude.latestOptions()?.plugins, [
+          { type: "local", path: planWithDcim.claudePluginDir! },
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });

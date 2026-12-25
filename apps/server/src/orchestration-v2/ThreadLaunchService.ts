@@ -25,6 +25,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
   type ProviderInteractionMode,
+  type ScratchThreadTagAssignment,
   type ThreadToolOverrides,
   ProjectId,
   type RunId,
@@ -136,6 +137,7 @@ export interface ThreadLaunchInput {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  readonly scratchTags?: ScratchThreadTagAssignment;
   readonly toolOverrides?: ThreadToolOverrides;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
   /** A thread whose agents may not write the workspace, such as an issue-creation side chat. */
@@ -2060,6 +2062,10 @@ const make = Effect.gen(function* () {
                 interactionMode: input.interactionMode,
                 branch: initialBranch,
                 worktreePath: initialWorktreePath,
+                ...(input.scratchTags === undefined ? {} : { scratchTags: input.scratchTags }),
+                ...(input.toolOverrides === undefined
+                  ? {}
+                  : { toolOverrides: input.toolOverrides }),
                 ...(input.readOnlyWorkspace === true ? { readOnlyWorkspace: true } : {}),
                 ...(input.importedNativeThread === undefined
                   ? {}

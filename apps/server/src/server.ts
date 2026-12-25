@@ -885,6 +885,14 @@ const layerServerRestart = Layer.effect(
   }),
 );
 
+const layerSkillManager = SkillManager.layer.pipe(
+  Layer.provide(SkillHost.layer.pipe(Layer.provide(SecretResolver.layer))),
+  Layer.provide(SkillPackages.layer),
+  Layer.provideMerge(SkillSyncStore.layer),
+  Layer.provideMerge(SkillProjectionRegistry.layer),
+  Layer.provide(layerServerEnvironment),
+);
+
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerDeliveryAutomation,
   DeliverySync.layer.pipe(
@@ -905,15 +913,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   SourceControlToolMaintenance.layer.pipe(
     Layer.provide(SourceControlToolInstaller.layer.pipe(Layer.provide(VcsProcess.layer))),
-    Layer.provideMerge(
-      SkillManager.layer.pipe(
-        Layer.provide(SkillHost.layer.pipe(Layer.provide(SecretResolver.layer))),
-        Layer.provide(SkillPackages.layer),
-        Layer.provideMerge(SkillSyncStore.layer),
-        Layer.provideMerge(SkillProjectionRegistry.layer),
-        Layer.provide(layerServerEnvironment),
-      ),
-    ),
   ),
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
@@ -1033,7 +1032,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ),
 ).pipe(
-  Layer.provideMerge(layerOrchestrationApplication),
+  Layer.provideMerge(layerOrchestrationApplication.pipe(Layer.provideMerge(layerSkillManager))),
   // One hub, which the feeders above and the workflow store inside the runtime publish to.
   Layer.provideMerge(MilestoneHub.layer),
   Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),
