@@ -4,7 +4,12 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, TagId } from "@t3tools/contracts";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import {
+  StackActions,
+  useNavigation,
+  useRoute,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
@@ -33,10 +38,13 @@ import {
   buildMobileSkillItems,
   classifyMobileSkillStatus,
   countAttentionSkills,
+  createMobileSkillSelection,
   filterMobileSkillItems,
   formatMobileScopeSummary,
+  resolveSelectedMobileSkillItem,
   type MobileSkillBadgeKind,
   type MobileSkillEnvironmentSummary,
+  type MobileSkillSelection,
 } from "./skillsMobile.logic";
 
 export type SkillsRouteParams = {
@@ -98,25 +106,38 @@ function SkillRowBadge(props: { readonly kind: Exclude<MobileSkillBadgeKind, nul
 
 export function SkillsScreen(props: {
   readonly initialEnvironmentId?: EnvironmentId | null;
-  readonly onOpenLegacyManage?: () => void;
+  readonly onOpenLegacyManage?: (environmentId?: EnvironmentId) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
+  const route = useRoute();
   const { environments } = useEnvironments();
   const registry = useMergedSkillsRegistry();
   const bridgeStatus = useSkillSyncBridgeStatus();
   const tagRegistry = useMergedTagRegistry();
   const actions = useSkillActions();
 
+  const initialEnvironmentId = props.initialEnvironmentId ?? null;
   const [search, setSearch] = useState("");
-  const [environmentFilter, setEnvironmentFilter] = useState<EnvironmentId | null>(
-    props.initialEnvironmentId ?? null,
-  );
+  const [environmentFilterState, setEnvironmentFilterState] = useState<{
+    readonly source: EnvironmentId | null;
+    readonly value: EnvironmentId | null;
+  }>(() => ({ source: initialEnvironmentId, value: initialEnvironmentId }));
+  if (environmentFilterState.source !== initialEnvironmentId) {
+    setEnvironmentFilterState({ source: initialEnvironmentId, value: initialEnvironmentId });
+  }
+  const environmentFilter =
+    environmentFilterState.source === initialEnvironmentId
+      ? environmentFilterState.value
+      : initialEnvironmentId;
+  const setEnvironmentFilter = (value: EnvironmentId | null) => {
+    setEnvironmentFilterState({ source: initialEnvironmentId, value });
+  };
   const [tagFilter, setTagFilter] = useState<TagId | null>(null);
   const [onlyAttention, setOnlyAttention] = useState(false);
-  const [selectedSkillKey, setSelectedSkillKey] = useState<string | null>(null);
+  const [selectedSkill, setSelectedSkill] = useState<MobileSkillSelection | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -163,9 +184,21 @@ export function SkillsScreen(props: {
   );
 
   const selectedItem =
-    selectedSkillKey !== null
-      ? (allItems.find((item) => item.key === selectedSkillKey) ?? null)
+    selectedSkill !== null
+      ? resolveSelectedMobileSkillItem(allItems, selectedSkill, environmentFilter)
       : null;
+
+  if (selectedSkill !== null && selectedItem === null) {
+    setSelectedSkill(null);
+  } else if (selectedSkill !== null && selectedItem !== null) {
+    const nextSelection = createMobileSkillSelection(selectedItem);
+    const envsChanged =
+      selectedSkill.environmentIds.length !== nextSelection.environmentIds.length ||
+      nextSelection.environmentIds.some((envId) => !selectedSkill.environmentIds.includes(envId));
+    if (selectedItem.key !== selectedSkill.key || envsChanged) {
+      setSelectedSkill(nextSelection);
+    }
+  }
 
   const hasActiveFilters =
     search.trim().length > 0 || environmentFilter !== null || tagFilter !== null || onlyAttention;
@@ -178,11 +211,27 @@ export function SkillsScreen(props: {
   };
 
   const handleOpenLegacyManage = () => {
+    const targetEnvironmentId = environmentFilter ?? props.initialEnvironmentId ?? undefined;
     if (props.onOpenLegacyManage) {
-      props.onOpenLegacyManage();
+      props.onOpenLegacyManage(targetEnvironmentId);
       return;
     }
-    navigation.navigate("SettingsSkills", { mode: "legacy" });
+    const legacyParams = {
+      mode: "legacy" as const,
+      ...(targetEnvironmentId !== undefined ? { environmentId: targetEnvironmentId } : {}),
+    };
+    const state = navigation.getState();
+    const routes = state?.routes ?? [];
+    const currentIndex = routes.findIndex((candidate) => candidate.key === route.key);
+    const resolvedIndex = currentIndex >= 0 ? currentIndex : (state?.index ?? routes.length - 1);
+    const hasSettingsSkillsBelow = routes
+      .slice(0, resolvedIndex)
+      .some((candidate) => candidate.name === "SettingsSkills");
+    if (hasSettingsSkillsBelow) {
+      navigation.navigate("SettingsSkills", legacyParams);
+      return;
+    }
+    navigation.dispatch(StackActions.push("SettingsSkills", legacyParams));
   };
 
   const handleSync = async () => {
@@ -214,11 +263,6 @@ export function SkillsScreen(props: {
     <SettingsScreen
       title={gt`Skills`}
       subtitle={bridgeStatus.running ? gt`Syncing…` : undefined}
-      refresh={{
-        accessibilityLabel: gt`Sync`,
-        disabled: bridgeStatus.running || refreshing || effectiveEnvironments.length === 0,
-        onPress: () => void handleSync(),
-      }}
       actions={[
         {
           accessibilityLabel: gt`Sync`,
@@ -436,7 +480,7 @@ export function SkillsScreen(props: {
                       key={item.key}
                       accessibilityRole="button"
                       accessibilityLabel={item.definition.meta.value.name}
-                      onPress={() => setSelectedSkillKey(item.key)}
+                      onPress={() => setSelectedSkill(createMobileSkillSelection(item))}
                       className={`flex-row items-center gap-3 py-3.5 active:opacity-70 ${index > 0 ? "border-t border-border-subtle" : ""}`}
                     >
                       <View className="min-w-0 flex-1 gap-1">
@@ -487,12 +531,12 @@ export function SkillsScreen(props: {
 
       {selectedItem !== null ? (
         <SkillDetailSheet
-          key={selectedItem.key}
+          key={selectedItem.skillId}
           item={selectedItem}
           connectedEnvironments={effectiveEnvironments}
           environmentLabels={environmentLabels}
           tagRegistry={tagRegistry}
-          onClose={() => setSelectedSkillKey(null)}
+          onClose={() => setSelectedSkill(null)}
         />
       ) : null}
     </SettingsScreen>

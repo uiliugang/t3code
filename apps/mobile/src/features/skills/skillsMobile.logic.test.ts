@@ -18,16 +18,21 @@ import type { MessageResolver } from "../../i18n/messages";
 import {
   buildDefaultCopySkillName,
   buildMobileSkillItems,
+  buildMobileTagScopeOptions,
   classifyMobileSkillStatus,
   countAttentionSkills,
+  createMobileSkillSelection,
   filterMobileSkillItems,
   formatMobileScopeSummary,
   getCliExportBlockReason,
   hasEmptySelectedPropagation,
   isCliExportBlockedByTagScope,
   mergeEnvironmentChipOptions,
+  normalizeCanonicalTagIds,
   pickPreferredSkillEnvironmentId,
   propagationDraftEquals,
+  resolvePreviewPackageDigest,
+  resolveSelectedMobileSkillItem,
   scopeDraftEquals,
   validateCopySkillName,
 } from "./skillsMobile.logic";
@@ -662,5 +667,160 @@ describe("skillsMobile.logic", () => {
         resolve: resolveMessage,
       }),
     ).toBe("2 environments · #DCIM #Network +1");
+  });
+
+  it("resolves preview package digest from installedDigest, matching desiredDigest in localVersions, or latest local version", () => {
+    expect(resolvePreviewPackageDigest(undefined, "dig-desired")).toBe("dig-desired");
+
+    expect(
+      resolvePreviewPackageDigest(
+        makeInstallation({
+          skillId: "sk-1",
+          environmentId: ENV_MAC,
+          status: "installed",
+          installedDigest: "dig-installed",
+          localVersions: ["dig-old", "dig-desired"],
+        }),
+        "dig-desired",
+      ),
+    ).toBe("dig-installed");
+
+    expect(
+      resolvePreviewPackageDigest(
+        makeInstallation({
+          skillId: "sk-1",
+          environmentId: ENV_MAC,
+          status: "not-in-scope",
+          installedDigest: null,
+          localVersions: ["dig-old-1", "dig-desired", "dig-newer"],
+        }),
+        "dig-desired",
+      ),
+    ).toBe("dig-desired");
+
+    expect(
+      resolvePreviewPackageDigest(
+        makeInstallation({
+          skillId: "sk-1",
+          environmentId: ENV_MAC,
+          status: "not-in-scope",
+          installedDigest: null,
+          localVersions: ["dig-old-1", "dig-old-2"],
+        }),
+        "dig-desired",
+      ),
+    ).toBe("dig-old-2");
+
+    expect(
+      resolvePreviewPackageDigest(
+        makeInstallation({
+          skillId: "sk-1",
+          environmentId: ENV_MAC,
+          status: "metadata-only",
+          installedDigest: null,
+          localVersions: [],
+        }),
+        "dig-desired",
+      ),
+    ).toBe("dig-desired");
+  });
+
+  it("follows selected skill across local-only and shared key transitions without jumping to foreign hosts", () => {
+    const macLocalDef = makeDefinition({
+      id: "sk-toggle",
+      name: "toggle-skill",
+      propagation: { mode: "local-only", originEnvironmentId: ENV_MAC },
+      envId: ENV_MAC,
+    });
+    const linuxLocalDef = makeDefinition({
+      id: "sk-toggle",
+      name: "toggle-skill",
+      propagation: { mode: "local-only", originEnvironmentId: ENV_LINUX },
+      envId: ENV_LINUX,
+    });
+    const sharedDef = makeDefinition({
+      id: "sk-toggle",
+      name: "toggle-skill",
+      propagation: { mode: "trusted-all" },
+      envId: ENV_MAC,
+    });
+
+    const initialLocalItems = buildMobileSkillItems(
+      deriveMergedSkillsRegistry([
+        { environmentId: ENV_MAC, definitions: [macLocalDef], installations: [], releases: [] },
+        { environmentId: ENV_LINUX, definitions: [linuxLocalDef], installations: [], releases: [] },
+      ]),
+    );
+    const macLocalItem = initialLocalItems.find((item) => item.originEnvironmentId === ENV_MAC)!;
+    const localSelection = createMobileSkillSelection(macLocalItem);
+
+    // Promoted from local-only to shared -> smoothly follows shared item instead of foreign local-only.
+    const promotedItems = buildMobileSkillItems(
+      deriveMergedSkillsRegistry([
+        { environmentId: ENV_MAC, definitions: [sharedDef], installations: [], releases: [] },
+        { environmentId: ENV_LINUX, definitions: [linuxLocalDef], installations: [], releases: [] },
+      ]),
+    );
+    const promotedMatch = resolveSelectedMobileSkillItem(promotedItems, localSelection);
+    expect(promotedMatch?.key).toBe("shared:sk-toggle");
+
+    // Deleted on origin host -> does not jump to another host's local-only item with the same skillId.
+    const foreignOnlyItems = buildMobileSkillItems(
+      deriveMergedSkillsRegistry([
+        { environmentId: ENV_LINUX, definitions: [linuxLocalDef], installations: [], releases: [] },
+      ]),
+    );
+    expect(resolveSelectedMobileSkillItem(foreignOnlyItems, localSelection)).toBeNull();
+
+    // Demoted from shared to local-only -> follows matching environment held by the shared item.
+    const sharedSelection = createMobileSkillSelection(promotedMatch!);
+    const demotedItems = buildMobileSkillItems(
+      deriveMergedSkillsRegistry([
+        { environmentId: ENV_MAC, definitions: [macLocalDef], installations: [], releases: [] },
+        { environmentId: ENV_LINUX, definitions: [linuxLocalDef], installations: [], releases: [] },
+      ]),
+    );
+    expect(resolveSelectedMobileSkillItem(demotedItems, sharedSelection)?.key).toBe(
+      `local:${ENV_MAC}:sk-toggle`,
+    );
+
+    // Genuinely removed skill -> returns null so UI clears selection safely.
+    expect(resolveSelectedMobileSkillItem([], sharedSelection)).toBeNull();
+  });
+
+  it("normalizes and deduplicates merged alias tags in tag scope options and draft equality", () => {
+    const unknownTag = TagId.make("tag-orphan");
+    expect(normalizeCanonicalTagIds([TAG_ALIAS, TAG_DCIM, TAG_NET], tagRegistry)).toEqual([
+      TAG_DCIM,
+      TAG_NET,
+    ]);
+
+    const options = buildMobileTagScopeOptions(
+      {
+        tags: Array.from(tagRegistry.activeTagsById.values()),
+        ...tagRegistry,
+      },
+      [TAG_ALIAS, TAG_DCIM, unknownTag],
+    );
+    expect(options).toEqual([
+      { id: TAG_DCIM, label: "#DCIM" },
+      { id: TAG_NET, label: "#Network" },
+      { id: TAG_OPS, label: "#Ops" },
+      { id: unknownTag, label: "#tag-orphan" },
+    ]);
+
+    expect(
+      scopeDraftEquals(
+        {
+          environments: { mode: "all" },
+          tags: { mode: "selected", ids: [TAG_ALIAS] },
+        },
+        "all",
+        [],
+        "selected",
+        [TAG_DCIM],
+        tagRegistry,
+      ),
+    ).toBe(true);
   });
 });

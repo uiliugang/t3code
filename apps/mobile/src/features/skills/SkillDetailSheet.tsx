@@ -5,16 +5,15 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
-import {
-  resolveCanonicalTagId,
-  type EnvironmentId,
-  type SkillDigest,
-  type SkillId,
-  type SkillInstallation,
-  type SkillPropagationPolicy,
-  type SkillScope,
-  type SkillUpdatePolicy,
-  type TagId,
+import type {
+  EnvironmentId,
+  SkillDigest,
+  SkillId,
+  SkillInstallation,
+  SkillPropagationPolicy,
+  SkillScope,
+  SkillUpdatePolicy,
+  TagId,
 } from "@t3tools/contracts";
 import { skillTargetGroups } from "@t3tools/shared/skillsUi";
 import { Atom } from "effect/reactivity";
@@ -47,11 +46,14 @@ import {
 } from "../../state/skills";
 import {
   buildDefaultCopySkillName,
+  buildMobileTagScopeOptions,
   getCliExportBlockReason,
   hasEmptySelectedPropagation,
   mergeEnvironmentChipOptions,
+  normalizeCanonicalTagIds,
   pickPreferredSkillEnvironmentId,
   propagationDraftEquals,
+  resolvePreviewPackageDigest,
   scopeDraftEquals,
   shortSkillDigest,
   toggleIdInList,
@@ -61,6 +63,11 @@ import {
 } from "./skillsMobile.logic";
 
 type DetailTab = "scope" | "sync" | "content";
+
+type ScopeFeedback = {
+  readonly tone: "default" | "danger";
+  readonly message: string;
+};
 
 const NO_PERMISSION_ATOM = Atom.make(false).pipe(Atom.withLabel("mobile-skill-detail:no-perm"));
 
@@ -122,11 +129,20 @@ function SkillScopeSection(props: {
   readonly tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">;
   readonly primaryActionEnvId: EnvironmentId | null;
   readonly canUpdatePolicy: boolean;
+  readonly feedback: ScopeFeedback | null;
+  readonly onFeedbackChange: (feedback: ScopeFeedback | null) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const actions = useSkillActions();
-  const { item, connectedEnvironments, environmentLabels, tagRegistry } = props;
+  const {
+    item,
+    connectedEnvironments,
+    environmentLabels,
+    tagRegistry,
+    feedback,
+    onFeedbackChange,
+  } = props;
 
   const initialPropagation = item.definition.propagation.value;
   const initialScope = item.definition.scope.value;
@@ -150,14 +166,14 @@ function SkillScopeSection(props: {
   );
   const [tagScopeMode, setTagScopeMode] = useState<"all" | "selected">(initialScope.tags.mode);
   const [tagScopeIds, setTagScopeIds] = useState<ReadonlyArray<TagId>>(() =>
-    initialScope.tags.mode === "selected" ? [...initialScope.tags.ids] : [],
+    initialScope.tags.mode === "selected"
+      ? normalizeCanonicalTagIds(initialScope.tags.ids, tagRegistry)
+      : [],
   );
   const [policy, setPolicy] = useState<SkillUpdatePolicy>(initialPolicy);
   const [saving, setSaving] = useState(false);
-  const [feedback, setFeedback] = useState<{
-    readonly tone: "default" | "danger";
-    readonly message: string;
-  } | null>(null);
+
+  const normalizedTagScopeIds = normalizeCanonicalTagIds(tagScopeIds, tagRegistry);
 
   const originEnvironmentId =
     item.originEnvironmentId ??
@@ -184,23 +200,10 @@ function SkillScopeSection(props: {
     environmentLabels,
   );
 
-  const tagOptions: ReadonlyArray<{ readonly id: TagId; readonly label: string }> = (() => {
-    const list: Array<{ readonly id: TagId; readonly label: string }> = tagRegistry.tags.map(
-      (tag) => ({ id: tag.id, label: `#${tag.name}` }),
-    );
-    const seen = new Set<TagId>(list.map((entry) => entry.id));
-    for (const rawId of [
-      ...tagScopeIds,
-      ...(initialScope.tags.mode === "selected" ? initialScope.tags.ids : []),
-    ]) {
-      if (seen.has(rawId)) continue;
-      seen.add(rawId);
-      const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById);
-      const entity = canonical !== null ? tagRegistry.activeTagsById.get(canonical) : undefined;
-      list.push({ id: rawId, label: `#${entity?.name ?? rawId}` });
-    }
-    return list;
-  })();
+  const tagOptions = buildMobileTagScopeOptions(tagRegistry, [
+    ...normalizedTagScopeIds,
+    ...(initialScope.tags.mode === "selected" ? initialScope.tags.ids : []),
+  ]);
 
   const emptySelectedPropagation = hasEmptySelectedPropagation(propagationMode, propagationEnvIds);
 
@@ -211,7 +214,14 @@ function SkillScopeSection(props: {
       propagationEnvIds,
       originEnvironmentId,
     ) ||
-    !scopeDraftEquals(initialScope, envScopeMode, envScopeIds, tagScopeMode, tagScopeIds) ||
+    !scopeDraftEquals(
+      initialScope,
+      envScopeMode,
+      envScopeIds,
+      tagScopeMode,
+      normalizedTagScopeIds,
+      tagRegistry,
+    ) ||
     policy !== initialPolicy;
 
   const policyLabel = (value: SkillUpdatePolicy): string => {
@@ -250,11 +260,14 @@ function SkillScopeSection(props: {
     const nextScope: SkillScope = {
       environments:
         envScopeMode === "all" ? { mode: "all" } : { mode: "selected", ids: [...envScopeIds] },
-      tags: tagScopeMode === "all" ? { mode: "all" } : { mode: "selected", ids: [...tagScopeIds] },
+      tags:
+        tagScopeMode === "all"
+          ? { mode: "all" }
+          : { mode: "selected", ids: [...normalizedTagScopeIds] },
     };
 
     setSaving(true);
-    setFeedback(null);
+    onFeedbackChange(null);
     const result = await actions.updatePolicyOrScope({
       environmentId: props.primaryActionEnvId,
       input: {
@@ -267,12 +280,12 @@ function SkillScopeSection(props: {
     setSaving(false);
 
     if (result._tag === "Success") {
-      setFeedback({ tone: "default", message: gt`Scope updated` });
+      onFeedbackChange({ tone: "default", message: gt`Scope updated` });
       return;
     }
     if (!isAtomCommandInterrupted(result)) {
       const detail = errorDisplayMessage(squashAtomCommandFailure(result), m);
-      setFeedback({
+      onFeedbackChange({
         tone: "danger",
         message: detail ?? gt`Could not update skill scope`,
       });
@@ -287,7 +300,7 @@ function SkillScopeSection(props: {
         feedback.tone === "danger" ? (
           <ErrorBanner message={feedback.message} />
         ) : (
-          <Notice message={feedback.message} onDismiss={() => setFeedback(null)} />
+          <Notice message={feedback.message} onDismiss={() => onFeedbackChange(null)} />
         )
       ) : null}
 
@@ -309,7 +322,7 @@ function SkillScopeSection(props: {
               selected={propagationMode === option.value}
               disabled={disabled}
               onPress={() => {
-                setFeedback(null);
+                onFeedbackChange(null);
                 setPropagationMode(option.value);
               }}
             />
@@ -327,7 +340,7 @@ function SkillScopeSection(props: {
                     selected={selected}
                     disabled={disabled}
                     onPress={() => {
-                      setFeedback(null);
+                      onFeedbackChange(null);
                       setPropagationEnvIds((current) => toggleIdInList(current, env.environmentId));
                     }}
                   />
@@ -355,7 +368,7 @@ function SkillScopeSection(props: {
             selected={envScopeMode === "all"}
             disabled={disabled}
             onPress={() => {
-              setFeedback(null);
+              onFeedbackChange(null);
               setEnvScopeMode("all");
             }}
           />
@@ -368,7 +381,7 @@ function SkillScopeSection(props: {
                 selected={selected}
                 disabled={disabled}
                 onPress={() => {
-                  setFeedback(null);
+                  onFeedbackChange(null);
                   if (envScopeMode === "all") {
                     setEnvScopeMode("selected");
                     setEnvScopeIds([env.environmentId]);
@@ -397,12 +410,12 @@ function SkillScopeSection(props: {
             selected={tagScopeMode === "all"}
             disabled={disabled}
             onPress={() => {
-              setFeedback(null);
+              onFeedbackChange(null);
               setTagScopeMode("all");
             }}
           />
           {tagOptions.map((tag) => {
-            const selected = tagScopeMode === "selected" && tagScopeIds.includes(tag.id);
+            const selected = tagScopeMode === "selected" && normalizedTagScopeIds.includes(tag.id);
             return (
               <Chip
                 key={tag.id}
@@ -410,19 +423,19 @@ function SkillScopeSection(props: {
                 selected={selected}
                 disabled={disabled}
                 onPress={() => {
-                  setFeedback(null);
+                  onFeedbackChange(null);
                   if (tagScopeMode === "all") {
                     setTagScopeMode("selected");
                     setTagScopeIds([tag.id]);
                     return;
                   }
-                  setTagScopeIds((current) => toggleIdInList(current, tag.id));
+                  setTagScopeIds(toggleIdInList(normalizedTagScopeIds, tag.id));
                 }}
               />
             );
           })}
         </View>
-        {tagScopeMode === "selected" && tagScopeIds.length === 0 ? (
+        {tagScopeMode === "selected" && normalizedTagScopeIds.length === 0 ? (
           <Text className="text-xs text-warning-foreground">
             {gt`No tag groups selected; this skill fails closed and will not activate in any session.`}
           </Text>
@@ -445,7 +458,7 @@ function SkillScopeSection(props: {
               if (disabled) return;
               const next = nativeEvent.event;
               if (next === "automatic" || next === "notify" || next === "pinned") {
-                setFeedback(null);
+                onFeedbackChange(null);
                 setPolicy(next);
               }
             }}
@@ -861,12 +874,14 @@ function SkillContentPreviewSection(props: {
   readonly previewEnvId: EnvironmentId | null;
   readonly previewEnvLabel: string | null;
   readonly previewInstallation: SkillInstallation | undefined;
+  readonly activeDigest: SkillDigest;
   readonly canReadFile: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
   const actions = useSkillActions();
-  const { item, previewEnvId, previewEnvLabel, previewInstallation, canReadFile } = props;
+  const { item, previewEnvId, previewEnvLabel, previewInstallation, activeDigest, canReadFile } =
+    props;
 
   const [selectedFile, setSelectedFile] = useState("SKILL.md");
   const [loadedPreview, setLoadedPreview] = useState<{
@@ -892,8 +907,6 @@ function SkillContentPreviewSection(props: {
       : NO_PERMISSION_ATOM,
   );
 
-  const activeDigest =
-    previewInstallation?.installedDigest ?? item.definition.desiredRelease.value.digest;
   const capabilities = item.latestRelease?.capabilities;
   const localVersions = previewInstallation?.localVersions ?? [];
   const files = loadedPreview?.files ?? [];
@@ -920,9 +933,10 @@ function SkillContentPreviewSection(props: {
       ),
   );
 
-  const formatReadFailure = useEffectEvent(
-    (cause: unknown): string =>
-      errorDisplayMessage(cause, m) ?? gt`Unable to read package file from this environment.`,
+  const formatReadFailure = useEffectEvent((interrupted: boolean, cause: unknown): string =>
+    interrupted
+      ? gt`Package file request was interrupted. Tap Reload to try again.`
+      : (errorDisplayMessage(cause, m) ?? gt`Unable to read package file from this environment.`),
   );
 
   const fetchFile = async (fileName: string) => {
@@ -933,6 +947,7 @@ function SkillContentPreviewSection(props: {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    const fallbackFile = loadedPreview?.file ?? "SKILL.md";
     setSelectedFile(fileName);
     setLoadingFile(fileName);
     setLoadError(null);
@@ -955,9 +970,11 @@ function SkillContentPreviewSection(props: {
       });
       return;
     }
-    if (!isAtomCommandInterrupted(result)) {
-      setLoadError(formatReadFailure(squashAtomCommandFailure(result)));
-    }
+    const interrupted = isAtomCommandInterrupted(result);
+    setSelectedFile(fallbackFile);
+    setLoadError(
+      formatReadFailure(interrupted, interrupted ? null : squashAtomCommandFailure(result)),
+    );
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads initial SKILL.md preview via skills.readPackageFile with sequence and AbortController race guard
@@ -989,9 +1006,11 @@ function SkillContentPreviewSection(props: {
         setLoadError(null);
         return;
       }
-      if (!isAtomCommandInterrupted(result)) {
-        setLoadError(formatReadFailure(squashAtomCommandFailure(result)));
-      }
+      const interrupted = isAtomCommandInterrupted(result);
+      setSelectedFile("SKILL.md");
+      setLoadError(
+        formatReadFailure(interrupted, interrupted ? null : squashAtomCommandFailure(result)),
+      );
     });
     return () => {
       requestSeqRef.current += 1;
@@ -1201,6 +1220,7 @@ export function SkillDetailSheet(props: {
   const gt = useGT();
   const { item, connectedEnvironments, environmentLabels, tagRegistry } = props;
   const [activeTab, setActiveTab] = useState<DetailTab>("scope");
+  const [scopeFeedback, setScopeFeedback] = useState<ScopeFeedback | null>(null);
 
   const connectedEnvIds = connectedEnvironments.map((env) => env.environmentId);
   const envIdsKey = skillEnvironmentIdsKey(connectedEnvIds);
@@ -1236,18 +1256,34 @@ export function SkillDetailSheet(props: {
     connectedEnvironments.find((env) => env.environmentId === previewEnvId) ?? null;
   const previewInstallation =
     previewEnvId !== null ? item.installations.get(previewEnvId) : undefined;
+  const previewActiveDigest = resolvePreviewPackageDigest(
+    previewInstallation,
+    item.definition.desiredRelease.value.digest,
+  );
 
   const visibleSyncEnvironments =
     item.kind === "local-only"
       ? connectedEnvironments.filter((env) => env.environmentId === item.originEnvironmentId)
       : connectedEnvironments;
 
-  const scopeDraftKey = `${item.key}:${item.definition.propagation.clock.physicalMs}:${item.definition.propagation.clock.logical}:${item.definition.scope.clock.physicalMs}:${item.definition.scope.clock.logical}:${item.definition.meta.clock.physicalMs}:${item.definition.meta.clock.logical}`;
+  const scopeDraftKey = [
+    item.key,
+    item.definition.propagation.clock.physicalMs,
+    item.definition.propagation.clock.logical,
+    item.definition.propagation.clock.environmentId,
+    item.definition.scope.clock.physicalMs,
+    item.definition.scope.clock.logical,
+    item.definition.scope.clock.environmentId,
+    item.definition.meta.clock.physicalMs,
+    item.definition.meta.clock.logical,
+    item.definition.meta.clock.environmentId,
+  ].join(":");
 
   return (
     <Sheet title={item.definition.meta.value.name} onClose={props.onClose} fullHeight>
       <SheetScrollView
         className="flex-1"
+        automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
         contentContainerClassName="gap-4 px-5 pt-4"
       >
@@ -1292,6 +1328,8 @@ export function SkillDetailSheet(props: {
             tagRegistry={tagRegistry}
             primaryActionEnvId={policyActionEnvId}
             canUpdatePolicy={canUpdatePolicy}
+            feedback={scopeFeedback}
+            onFeedbackChange={setScopeFeedback}
           />
         ) : null}
 
@@ -1323,11 +1361,12 @@ export function SkillDetailSheet(props: {
 
         {activeTab === "content" ? (
           <SkillContentPreviewSection
-            key={`${item.key}:${previewEnvId ?? ""}:${previewInstallation?.installedDigest ?? ""}`}
+            key={`${item.key}:${previewEnvId ?? ""}:${previewActiveDigest}`}
             item={item}
             previewEnvId={previewEnvId}
             previewEnvLabel={previewEnv?.label ?? null}
             previewInstallation={previewInstallation}
+            activeDigest={previewActiveDigest}
             canReadFile={canReadPreviewFile}
           />
         ) : null}

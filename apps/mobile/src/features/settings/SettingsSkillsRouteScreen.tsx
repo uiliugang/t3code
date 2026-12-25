@@ -1,5 +1,10 @@
 import { useRef, useState, type ReactNode } from "react";
-import type { StaticScreenProps } from "@react-navigation/native";
+import {
+  CommonActions,
+  useNavigation,
+  useRoute,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react-native";
@@ -2217,6 +2222,8 @@ export function SettingsSkillsRouteScreen(props?: {
 }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const navigation = useNavigation();
+  const route = useRoute();
   const skillSyncEnvironmentIds = useAtomValue(skillSyncEnvironmentIdsAtom);
   const hasSkillSync = skillSyncEnvironmentIds.length > 0;
   const routeMode = props?.route?.params?.mode;
@@ -2233,17 +2240,53 @@ export function SettingsSkillsRouteScreen(props?: {
         : "workbench";
 
   const { selectedTargets, availableTargets } = useSettingsEnvironmentFilter();
-  const [environmentId, setEnvironmentId] = useState<EnvironmentId | null>(routeEnvironmentId);
+  const [environmentState, setEnvironmentState] = useState<{
+    readonly source: EnvironmentId | null;
+    readonly value: EnvironmentId | null;
+  }>(() => ({ source: routeEnvironmentId, value: routeEnvironmentId }));
+  if (environmentState.source !== routeEnvironmentId) {
+    setEnvironmentState({ source: routeEnvironmentId, value: routeEnvironmentId });
+  }
+  const environmentId =
+    environmentState.source === routeEnvironmentId ? environmentState.value : routeEnvironmentId;
+  const setEnvironmentId = (value: EnvironmentId | null) => {
+    setEnvironmentState({ source: routeEnvironmentId, value });
+  };
   const environment =
     availableTargets.find((entry) => entry.environmentId === environmentId) ??
     selectedTargets[0] ??
     availableTargets[0];
 
+  const handleOpenWorkbench = () => {
+    const state = navigation.getState();
+    const routes = state?.routes ?? [];
+    const currentIndex = routes.findIndex((candidate) => candidate.key === route.key);
+    const resolvedIndex = currentIndex >= 0 ? currentIndex : (state?.index ?? routes.length - 1);
+    const previousRoute = resolvedIndex > 0 ? routes[resolvedIndex - 1] : undefined;
+    if (previousRoute?.name === "Skills") {
+      navigation.goBack();
+      return;
+    }
+    setSelectedMode({ routeMode, mode: "workbench" });
+    navigation.dispatch(CommonActions.setParams({ mode: "workbench" }));
+  };
+
   if (hasSkillSync && effectiveMode === "workbench") {
     return (
       <SkillsScreen
         initialEnvironmentId={routeEnvironmentId}
-        onOpenLegacyManage={() => setSelectedMode({ routeMode, mode: "legacy" })}
+        onOpenLegacyManage={(nextEnvironmentId) => {
+          if (nextEnvironmentId !== undefined) {
+            setEnvironmentState({ source: routeEnvironmentId, value: nextEnvironmentId });
+          }
+          setSelectedMode({ routeMode, mode: "legacy" });
+          navigation.dispatch(
+            CommonActions.setParams({
+              mode: "legacy",
+              ...(nextEnvironmentId !== undefined ? { environmentId: nextEnvironmentId } : {}),
+            }),
+          );
+        }}
       />
     );
   }
@@ -2258,7 +2301,7 @@ export function SettingsSkillsRouteScreen(props?: {
                 {
                   accessibilityLabel: gt`Cross-environment skills`,
                   icon: "square.grid.2x2",
-                  onPress: () => setSelectedMode({ routeMode, mode: "workbench" }),
+                  onPress: handleOpenWorkbench,
                 },
               ]
             : undefined
@@ -2269,10 +2312,7 @@ export function SettingsSkillsRouteScreen(props?: {
             <Text className="min-w-0 flex-1 text-xs text-foreground-muted">
               {gt`Viewing single-host skill management.`}
             </Text>
-            <ControlPill
-              label={gt`Cross-environment skills`}
-              onPress={() => setSelectedMode({ routeMode, mode: "workbench" })}
-            />
+            <ControlPill label={gt`Cross-environment skills`} onPress={handleOpenWorkbench} />
           </View>
         ) : null}
         <View className="border-b border-border-subtle px-5 py-3">

@@ -7,6 +7,7 @@ import {
   resolveCanonicalTagId,
   type EnvironmentId,
   type SkillDefinition,
+  type SkillDigest,
   type SkillId,
   type SkillInstallation,
   type SkillPropagationPolicy,
@@ -340,11 +341,11 @@ export function formatMobileScopeSummary(
     return `${envPart} · ${resolve(msg("No tags"))}`;
   }
 
+  const normalizedTagIds = normalizeCanonicalTagIds(tags.ids, tagRegistry);
   const tagLabels: Array<string> = [];
-  for (const rawId of tags.ids) {
-    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById);
-    const entity = canonical !== null ? tagRegistry.activeTagsById.get(canonical) : undefined;
-    tagLabels.push(`#${entity?.name ?? rawId}`);
+  for (const tagId of normalizedTagIds) {
+    const entity = tagRegistry.activeTagsById.get(tagId);
+    tagLabels.push(`#${entity?.name ?? tagId}`);
   }
   const visibleTags =
     tagLabels.length <= 2
@@ -499,12 +500,135 @@ export function scopeDraftEquals(
   envIds: ReadonlyArray<EnvironmentId>,
   tagMode: "all" | "selected",
   tagIds: ReadonlyArray<TagId>,
+  tagRegistry?: Pick<MergedTagRegistry, "tagsById">,
 ): boolean {
   const envsEqual =
     saved.environments.mode === envMode &&
     (saved.environments.mode === "all" || sameStringSet(saved.environments.ids, envIds));
+  const savedTagIds =
+    saved.tags.mode === "selected"
+      ? tagRegistry
+        ? normalizeCanonicalTagIds(saved.tags.ids, tagRegistry)
+        : saved.tags.ids
+      : [];
+  const draftTagIds =
+    tagMode === "selected"
+      ? tagRegistry
+        ? normalizeCanonicalTagIds(tagIds, tagRegistry)
+        : tagIds
+      : [];
   const tagsEqual =
     saved.tags.mode === tagMode &&
-    (saved.tags.mode === "all" || sameStringSet(saved.tags.ids, tagIds));
+    (saved.tags.mode === "all" || sameStringSet(savedTagIds, draftTagIds));
   return envsEqual && tagsEqual;
+}
+
+export function normalizeCanonicalTagIds(
+  rawIds: ReadonlyArray<TagId>,
+  tagRegistry: Pick<MergedTagRegistry, "tagsById">,
+): TagId[] {
+  const result: TagId[] = [];
+  const seen = new Set<TagId>();
+  for (const rawId of rawIds) {
+    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById) ?? rawId;
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    result.push(canonical);
+  }
+  return result;
+}
+
+export function buildMobileTagScopeOptions(
+  tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">,
+  extraTagIds: ReadonlyArray<TagId>,
+): ReadonlyArray<{ readonly id: TagId; readonly label: string }> {
+  const list: Array<{ readonly id: TagId; readonly label: string }> = [];
+  const seen = new Set<TagId>();
+  for (const tag of tagRegistry.tags) {
+    const canonical = resolveCanonicalTagId(tag.id, tagRegistry.tagsById) ?? tag.id;
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    const entity = tagRegistry.activeTagsById.get(canonical) ?? tag;
+    list.push({ id: canonical, label: `#${entity.name}` });
+  }
+  for (const rawId of extraTagIds) {
+    const canonical = resolveCanonicalTagId(rawId, tagRegistry.tagsById) ?? rawId;
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    const entity = tagRegistry.activeTagsById.get(canonical);
+    list.push({ id: canonical, label: `#${entity?.name ?? canonical}` });
+  }
+  return list;
+}
+
+export function resolvePreviewPackageDigest(
+  installation: SkillInstallation | undefined,
+  desiredDigest: SkillDigest,
+): SkillDigest {
+  if (installation?.installedDigest != null) {
+    return installation.installedDigest;
+  }
+  if (installation !== undefined && installation.localVersions.includes(desiredDigest)) {
+    return desiredDigest;
+  }
+  return installation?.localVersions.at(-1) ?? desiredDigest;
+}
+
+export interface MobileSkillSelection {
+  readonly key: string;
+  readonly skillId: SkillId;
+  readonly kind: MobileSkillItem["kind"];
+  readonly originEnvironmentId: EnvironmentId | null;
+  readonly environmentIds: ReadonlyArray<EnvironmentId>;
+}
+
+export function createMobileSkillSelection(item: MobileSkillItem): MobileSkillSelection {
+  const envIds = new Set<EnvironmentId>(item.definitionEnvironmentIds);
+  for (const envId of item.installations.keys()) {
+    envIds.add(envId);
+  }
+  if (item.originEnvironmentId !== null) {
+    envIds.add(item.originEnvironmentId);
+  }
+  return {
+    key: item.key,
+    skillId: item.skillId,
+    kind: item.kind,
+    originEnvironmentId: item.originEnvironmentId,
+    environmentIds: Array.from(envIds),
+  };
+}
+
+export function resolveSelectedMobileSkillItem(
+  items: ReadonlyArray<MobileSkillItem>,
+  selection: MobileSkillSelection,
+  preferredEnvironmentId?: EnvironmentId | null,
+): MobileSkillItem | null {
+  const exact = items.find((item) => item.key === selection.key);
+  if (exact !== undefined) return exact;
+
+  const sameSkillItems = items.filter((item) => item.skillId === selection.skillId);
+  if (sameSkillItems.length === 0) return null;
+
+  if (selection.kind === "local-only") {
+    return sameSkillItems.find((item) => item.kind === "shared") ?? null;
+  }
+
+  const shared = sameSkillItems.find((item) => item.kind === "shared");
+  if (shared !== undefined) return shared;
+
+  const heldEnvIds = new Set<EnvironmentId>(selection.environmentIds);
+  const matchingLocal = sameSkillItems.filter(
+    (item): item is Extract<MobileSkillItem, { readonly kind: "local-only" }> =>
+      item.kind === "local-only" &&
+      (heldEnvIds.size === 0 || heldEnvIds.has(item.originEnvironmentId)),
+  );
+  if (matchingLocal.length === 0) return null;
+  if (preferredEnvironmentId) {
+    const preferred = matchingLocal.find(
+      (item) => item.originEnvironmentId === preferredEnvironmentId,
+    );
+    if (preferred !== undefined) return preferred;
+  }
+  return matchingLocal[0] ?? null;
 }
