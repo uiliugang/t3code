@@ -775,6 +775,10 @@ interface TerminalUiStateStoreState {
     terminalIds: readonly string[],
     activeTerminalId: string,
     splitDirection?: "horizontal" | "vertical",
+    confirmedObservation?: {
+      readonly ids: readonly string[];
+      readonly snapshotId: string | symbol;
+    },
   ) => void;
   reconcileTerminalIds: (
     threadRef: ScopedThreadRef,
@@ -957,10 +961,17 @@ export const useTerminalUiStateStore = create<TerminalUiStateStoreState>()(
             };
           });
         },
-        attachTerminalGroup: (threadRef, terminalIds, activeTerminalId, splitDirection) => {
+        attachTerminalGroup: (
+          threadRef,
+          terminalIds,
+          activeTerminalId,
+          splitDirection,
+          confirmedObservation,
+        ) => {
           if (threadRef.threadId.length === 0) return;
           const normalizedIds = normalizeTerminalIds([...terminalIds]);
           if (normalizedIds.length === 0) return;
+          const threadKey = terminalThreadKey(threadRef);
           set((state) => {
             const nextTerminalUiStateByThreadKey = updateTerminalUiStateByThreadKey(
               state.terminalUiStateByThreadKey,
@@ -978,11 +989,29 @@ export const useTerminalUiStateStore = create<TerminalUiStateStoreState>()(
               threadRef,
               normalizedIds,
             );
-            const nextServerObservationsByThreadKey = forgetObservedTerminalIds(
+            let nextServerObservationsByThreadKey = forgetObservedTerminalIds(
               state.serverObservationsByThreadKey,
-              terminalThreadKey(threadRef),
+              threadKey,
               normalizedIds,
             );
+            const confirmedIds =
+              confirmedObservation === undefined
+                ? []
+                : normalizedIds.filter((id) => confirmedObservation.ids.includes(id));
+            if (confirmedObservation !== undefined && confirmedIds.length > 0) {
+              const currentObservation = nextServerObservationsByThreadKey[threadKey];
+              const mergedIds =
+                currentObservation?.snapshotId === confirmedObservation.snapshotId
+                  ? [...new Set([...currentObservation.ids, ...confirmedIds])].sort()
+                  : [...confirmedIds].sort();
+              nextServerObservationsByThreadKey = {
+                ...nextServerObservationsByThreadKey,
+                [threadKey]: {
+                  ids: mergedIds,
+                  snapshotId: confirmedObservation.snapshotId,
+                },
+              };
+            }
             if (
               nextTerminalUiStateByThreadKey === state.terminalUiStateByThreadKey &&
               nextSuppressedTerminalIdsByThreadKey === state.suppressedTerminalIdsByThreadKey &&

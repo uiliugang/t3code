@@ -2211,10 +2211,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   }
   const primaryAction = swipeButton(buttons.primary ?? buttons.secondary);
   const secondaryAction = buttons.primary === null ? null : swipeButton(buttons.secondary);
-  const canUseMenu =
-    canOperateThread ||
-    (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary)) ||
-    onOpenInSidePanel !== undefined;
+  const canSwipe =
+    canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
+  const canUseMenu = canSwipe || onOpenInSidePanel !== undefined;
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const muteTitle =
@@ -2789,7 +2788,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       {tagSheetOpen && (
         <ScratchThreadTagSheet thread={thread} onClose={() => setTagSheetOpen(false)} />
       )}
-      {!primaryAction ? (
+      {!canSwipe || !primaryAction ? (
         <View style={swipeContainerStyle}>{withMenu(() => {})}</View>
       ) : (
         <ThreadSwipeable

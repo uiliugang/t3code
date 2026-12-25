@@ -406,16 +406,29 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
  */
 export function RightPanelTerminalReconciler({ threadRef }: { threadRef: ScopedThreadRef }) {
   const metadata = useTerminalDrawerSessions(threadRef.environmentId, threadRef.threadId);
+  const panelTerminalIdsKey = useRightPanelStore((state) =>
+    selectThreadRightPanelState(state.byThreadKey, threadRef)
+      .surfaces.flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : []))
+      .join("\0"),
+  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the server's terminal list into the right panel store, which drops panel terminals it no longer lists
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the server's terminal list into the right panel store, including immediately after ownership moves into the panel
   useEffect(() => {
     if (!metadata) return;
+    if (
+      panelTerminalIdsKey.length === 0 &&
+      useRightPanelStore.getState().terminalObservationsByThreadKey[
+        `${threadRef.environmentId}:${threadRef.threadId}`
+      ] === undefined
+    ) {
+      return;
+    }
     useRightPanelStore.getState().reconcileTerminalSurfaces(
       threadRef,
       metadata.sessions.map((session) => session.target.terminalId),
       metadata.snapshotId,
     );
-  }, [metadata, threadRef]);
+  }, [metadata, panelTerminalIdsKey, threadRef]);
 
   return null;
 }

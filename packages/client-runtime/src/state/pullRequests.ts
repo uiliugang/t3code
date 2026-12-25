@@ -32,6 +32,8 @@ import {
   type PullRequestRefreshEvent,
   type PullRequestRefreshRepository,
   type PullRequestRefreshScope,
+  type PullRequestCheck,
+  type PullRequestChecksState,
   type PullRequestRefreshSignal,
   type PullRequestState,
   type PullRequestSubscribeRefreshesInput,
@@ -513,6 +515,16 @@ export function newestPullRequestSummary(
   if (current === null) return observed;
   if (observed === null) return current;
   return comparePullRequestSummaries(current, observed) >= 0 ? observed : current;
+}
+
+export function pullRequestChecksState(
+  checks: ReadonlyArray<PullRequestCheck>,
+): PullRequestChecksState | null {
+  if (checks.length === 0) return null;
+  const statuses = new Set(checks.map((check) => check.status));
+  if (statuses.has("failure") || statuses.has("cancelled")) return "failing";
+  if (statuses.has("pending") || statuses.has("action-required")) return "pending";
+  return statuses.has("success") ? "passing" : null;
 }
 
 export type ObservedPullRequestStatus = Pick<

@@ -44,6 +44,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useClosedViewStore } from "../../closedViewStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
+import { canSwapThreadSurfaceWithMainView } from "../../hooks/useOpenSurfaceInMainView";
 import { useClientSettings } from "../../hooks/useSettings";
 import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
@@ -218,7 +219,6 @@ export default function SideThreadPane(props: {
     };
   }, [parentRef, poppedOut, threadEnvironmentId, threadId]);
   const shell = useQuietThreadShell(threadRef);
-  const parent = useQuietThreadShell(parentRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
     useEnvironmentShellStatus(threadEnvironmentId),
   );
@@ -251,6 +251,7 @@ export default function SideThreadPane(props: {
     ownerParentId !== null && ownerParentId !== threadId
       ? scopeThreadRef(threadEnvironmentId, ownerParentId)
       : parentRef;
+  const ownerParent = useQuietThreadShell(ownerParentRef);
   const ownerParentProjection = useQuietThreadProjection(ownerParentRef)?.projection;
   const livePaneRole = sidePaneRoleOf(threadMeta);
   // A deleted thread takes its data with it, so the tab remembers what it showed.
@@ -283,18 +284,27 @@ export default function SideThreadPane(props: {
   // A pending merge-back would fail the main thread's queued message, so the server refuses it.
   const bringBackBlockedReason = !canOperate
     ? gt`This connection cannot change threads.`
-    : threadRuntimeIsActive(parent?.runtime)
-      ? gt`Available when the main thread is idle.`
-      : mergeRun === null
-        ? gt`Available after a finished reply.`
-        : null;
+    : ownerParentId === null
+      ? gt`The original parent thread is unavailable.`
+      : threadRuntimeIsActive(ownerParent?.runtime)
+        ? gt`Available when the main thread is idle.`
+        : mergeRun === null
+          ? gt`Available after a finished reply.`
+          : null;
 
   const bringBack = async () => {
-    if (bringBackBlockedReason !== null || mergeRun === null || bringingBack) return;
+    if (
+      bringBackBlockedReason !== null ||
+      mergeRun === null ||
+      ownerParentId === null ||
+      bringingBack
+    ) {
+      return;
+    }
     setBringingBack(true);
     const result = await mergeBack({
-      environmentId: parentRef.environmentId,
-      input: { sourceThreadId: threadId, targetThreadId: parentRef.threadId, runId: mergeRun.id },
+      environmentId: ownerParentRef.environmentId,
+      input: { sourceThreadId: threadId, targetThreadId: ownerParentId, runId: mergeRun.id },
     });
     setBringingBack(false);
     if (result._tag === "Success") {
@@ -317,9 +327,9 @@ export default function SideThreadPane(props: {
     if (!canOperate || !thread || !mergeRun || continuing) return;
     setContinuing(true);
     const targetThreadId = newThreadId();
-    const targetRef = scopeThreadRef(parentRef.environmentId, targetThreadId);
+    const targetRef = scopeThreadRef(threadEnvironmentId, targetThreadId);
     const result = await continueSideChat({
-      environmentId: parentRef.environmentId,
+      environmentId: threadEnvironmentId,
       input: {
         sourceThreadId: threadId,
         targetThreadId,
@@ -349,8 +359,9 @@ export default function SideThreadPane(props: {
     }
   };
   const [stopping, setStopping] = useState(false);
-  // Closing an unused side chat deletes it, which would leave the link unreadable.
-  const canAddToChat = shell !== null && shell.latestUserMessageAt !== null;
+  // Closing an unused side chat deletes it, which would leave the link unreadable; cross-env hosts cannot read local thread refs.
+  const canAddToChat =
+    sameEnvironmentAsParent && shell !== null && shell.latestUserMessageAt !== null;
   const addToChat = () => {
     if (!canAddToChat) return;
     useComposerDraftStore
@@ -581,9 +592,11 @@ export default function SideThreadPane(props: {
                 </Button>
               }
               label={
-                canAddToChat
-                  ? t("Adds a link to this side chat to the main thread's draft.")
-                  : t("Available after the first message.")
+                !sameEnvironmentAsParent
+                  ? gt`Only available when opened beside a thread on the same machine.`
+                  : canAddToChat
+                    ? t("Adds a link to this side chat to the main thread's draft.")
+                    : t("Available after the first message.")
               }
               side="bottom"
             />
@@ -601,7 +614,14 @@ export default function SideThreadPane(props: {
       ) : isPeerThread ? (
         <SubagentPaneHeader
           title={peerTitle}
-          onSwapWithMainView={thread !== null && !poppedOut ? props.onSwapWithMainView : undefined}
+          onSwapWithMainView={
+            thread !== null &&
+            thread.deletedAt == null &&
+            !poppedOut &&
+            canSwapThreadSurfaceWithMainView(parentRef, surface)
+              ? props.onSwapWithMainView
+              : undefined
+          }
           onOpenInMainView={thread !== null ? props.onOpenInMainView : undefined}
           onClose={props.onClose}
           leading={

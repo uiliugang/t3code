@@ -238,4 +238,20 @@ describe("terminalUiStateStore actions", () => {
       useTerminalUiStateStore.getState().suppressedTerminalIdsByThreadKey[threadKey],
     ).toBeUndefined();
   });
+
+  it("drops a docked-back terminal on an empty same-manager snapshot when its confirmed observation was transferred", () => {
+    const store = useTerminalUiStateStore.getState();
+    store.attachTerminalGroup(THREAD_REF, ["term-1"], "term-1", undefined, {
+      ids: ["term-1"],
+      snapshotId: "manager-1",
+    });
+
+    store.reconcileTerminalIds(THREAD_REF, [], "manager-1");
+    expect(
+      selectThreadTerminalUiState(
+        useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+        THREAD_REF,
+      ).terminalIds,
+    ).toEqual([]);
+  });
 });

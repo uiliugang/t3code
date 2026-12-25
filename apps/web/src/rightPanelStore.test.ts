@@ -1313,4 +1313,82 @@ describe("rightPanelStore", () => {
     const named = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA);
     expect(named).toMatchObject({ kind: "work-item", workItemId: "wi-1", title: "Named" });
   });
+
+  it("keeps cross-environment peer file tabs isolated from the host thread workspace", () => {
+    const store = useRightPanelStore.getState();
+    const remotePeerRef = scopeThreadRef(EnvironmentId.make("env-remote"), ThreadId.make("peer-1"));
+    const unhost = hostRightPanel(remotePeerRef, refA);
+    try {
+      store.openFile(refA, "src/example.ts", 3);
+      store.openFile(remotePeerRef, "src/example.ts", 9, "preview");
+
+      const hostSurfaces = selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        refA,
+      ).surfaces;
+      expect(hostSurfaces).toHaveLength(2);
+      const hostFile = hostSurfaces.find((surface) => surface.id === "file:src/example.ts");
+      const peerFile = hostSurfaces.find(
+        (surface) =>
+          surface.kind === "file" &&
+          surface.sourceThreadRef?.environmentId === remotePeerRef.environmentId &&
+          surface.sourceThreadRef?.threadId === remotePeerRef.threadId,
+      );
+      expect(hostFile).toMatchObject({
+        kind: "file",
+        relativePath: "src/example.ts",
+        revealLine: 3,
+      });
+      expect(peerFile).toMatchObject({
+        kind: "file",
+        relativePath: "src/example.ts",
+        revealLine: 9,
+        tabMode: "preview",
+        sourceThreadRef: remotePeerRef,
+      });
+
+      // Promoting and navigating a peer file keeps its sourceThreadRef intact.
+      store.keepFile(remotePeerRef, "src/example.ts");
+      const kept = selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        refA,
+      ).surfaces.find((surface) => surface.id === peerFile!.id);
+      expect(kept).not.toHaveProperty("tabMode");
+
+      store.navigateFolder(refA, peerFile!.id, "src/other.ts", "src/example.ts");
+      const navigated = selectActiveRightPanelSurface(
+        useRightPanelStore.getState().byThreadKey,
+        refA,
+      );
+      expect(navigated).toMatchObject({
+        kind: "file",
+        relativePath: "src/other.ts",
+        sourceThreadRef: remotePeerRef,
+      });
+
+      // Dropping host workspace files does not drop an external peer thread's file tab.
+      store.reconcileFileSurfaces(refA, false);
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces.map(
+          (surface) => surface.id,
+        ),
+      ).toEqual([navigated!.id]);
+    } finally {
+      unhost();
+    }
+  });
+
+  it("drops a docked terminal on an empty same-manager snapshot when its confirmed observation was transferred", () => {
+    const store = useRightPanelStore.getState();
+    store.openTerminalGroup(refA, ["term-1"], "term-1", undefined, {
+      ids: ["term-1"],
+      snapshotId: "manager-1",
+    });
+
+    // Server closes term-1 under the same manager; transferred observation lets reconcile drop it.
+    store.reconcileTerminalSurfaces(refA, [], "manager-1");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+    ).toEqual([]);
+  });
 });

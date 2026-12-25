@@ -184,13 +184,17 @@ export interface RightPanelTabsProps {
   terminalLabelsById: ReadonlyMap<string, string>;
   terminalSessionsById?: TerminalTabStatusSessions | undefined;
   onActivate: (surface: RightPanelSurface) => void;
-  onKeepFile?: (relativePath: string) => void;
+  onKeepFile?: (relativePath: string, surfaceId?: string) => void;
   onRenameDevice?: (surfaceId: string, title: string) => void;
   onCloseSurface: (surface: RightPanelSurface) => void;
   onCloseSelectedSurfaces: (surfaces: readonly RightPanelSurface[]) => void;
   /** Swaps a thread tab with the thread currently shown in the main view. */
   onSwapWithMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" }>) => void)
+    | undefined;
+  /** Checks whether a thread tab is currently eligible to swap with the main view. */
+  canSwapWithMainView?:
+    | ((surface: Extract<RightPanelSurface, { kind: "thread" }>) => boolean)
     | undefined;
   /** Moves a subagent, side chat or linked thread tab to the main screen. */
   onOpenInMainView?: (
@@ -205,7 +209,10 @@ export interface RightPanelTabsProps {
   onMoveSurfaces?: (surfaceIds: readonly string[], targetId: string) => void;
   /** Opens threads dropped from the sidebar onto an open inline panel as peer tabs. */
   onDropThreads?: ((refs: ReadonlyArray<ThreadContextDropRef>) => void) | undefined;
-  onCopyFilePath: (relativePath: string) => void;
+  onCopyFilePath: (
+    relativePath: string,
+    sourceThreadRef?: Extract<RightPanelSurface, { kind: "file" }>["sourceThreadRef"],
+  ) => void;
   onDuplicateBrowser?: (surface: RightPanelSurface) => void;
   onAddBrowser: () => void;
   /** Keep separate from the DOM click handler so a MouseEvent cannot become a profile id. */
@@ -705,6 +712,7 @@ function surfaceTitle(
     case "files":
       return resolve(msg("Files"));
     case "file":
+      if (surface.relativePath === ".") return resolve(msg("Files"));
       return surface.relativePath.slice(
         Math.max(surface.relativePath.lastIndexOf("/"), surface.relativePath.lastIndexOf("\\")) + 1,
       );
@@ -1177,7 +1185,7 @@ function SortableTabList(props: {
 }
 
 interface RightPanelTabHandlers {
-  onKeepFile: (relativePath: string) => void;
+  onKeepFile: (relativePath: string, surfaceId?: string) => void;
   onActivate: (surface: RightPanelSurface, extendSelection: boolean) => void;
   onClose: (surface: RightPanelSurface) => void;
   onAuxClick: (event: ReactMouseEvent, surface: RightPanelSurface) => void;
@@ -1351,7 +1359,8 @@ function RightPanelTab(
               type="button"
               onDoubleClick={(event) => {
                 if (!event.shiftKey && isPreviewFileSurface(surface)) {
-                  onKeepFile(surface.relativePath);
+                  if (surface.sourceThreadRef) onKeepFile(surface.relativePath, surface.id);
+                  else onKeepFile(surface.relativePath);
                 }
                 if (!event.shiftKey && surface.kind === "device" && props.canRename) {
                   onStartRename(surface.id);
@@ -1773,7 +1782,12 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
 
     const items: ContextMenuItem<TabContextMenuAction>[] = [];
     if (surface.kind === "thread" && props.onSwapWithMainView) {
-      items.push({ id: "swap-with-main-view", label: gt`Swap with main view` });
+      const canSwap = props.canSwapWithMainView ? props.canSwapWithMainView(surface) : true;
+      items.push({
+        id: "swap-with-main-view",
+        label: gt`Swap with main view`,
+        ...(canSwap ? {} : { disabled: true }),
+      });
     }
     if ((surface.kind === "thread" || surface.kind === "linked-thread") && props.onOpenInMainView) {
       items.push({ id: "open-in-main-view", label: gt`Open in main view` });
@@ -1853,7 +1867,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         break;
       case "keep-open":
         if (isPreviewFileSurface(surface)) {
-          props.onKeepFile?.(surface.relativePath);
+          if (surface.sourceThreadRef) props.onKeepFile?.(surface.relativePath, surface.id);
+          else props.onKeepFile?.(surface.relativePath);
         }
         break;
       case "rename":
@@ -1861,7 +1876,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         break;
       case "copy-path":
         if (surface.kind === "file" && surface.attachment === undefined) {
-          props.onCopyFilePath(surface.relativePath);
+          if (surface.sourceThreadRef) {
+            props.onCopyFilePath(surface.relativePath, surface.sourceThreadRef);
+          } else {
+            props.onCopyFilePath(surface.relativePath);
+          }
         }
         break;
       case "duplicate":

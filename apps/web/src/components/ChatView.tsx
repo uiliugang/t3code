@@ -63,6 +63,7 @@ import { threadPopoutsSupported, useThreadPopoutStore } from "../threadPopoutSto
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
 import {
+  canRunEmbeddedShellCommandInHost,
   isThreadEnvironmentLocked,
   resolveDraftHeroState,
   resolveThreadErrorBanner,
@@ -431,6 +432,7 @@ import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import {
+  canSwapThreadSurfaceWithMainView,
   useOpenSurfaceInMainView,
   useSwapSurfaceWithMainView,
 } from "../hooks/useOpenSurfaceInMainView";
@@ -738,8 +740,6 @@ function createPromptHistoryReader(input: {
 }
 
 const selectShellTitle = (shell: EnvironmentThreadShell | null) => shell?.title ?? null;
-const selectShellWorktreePath = (shell: EnvironmentThreadShell | null) =>
-  shell?.worktreePath ?? null;
 
 export default function ChatView(props: ChatViewProps) {
   const m = useMessages();
@@ -771,10 +771,7 @@ export default function ChatView(props: ChatViewProps) {
   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
   // only the main window's chat follows the app's route and takes app-wide actions.
   const poppedOut = !embedded && view !== window;
-  const panelHostWorktreePath = useQuietThreadShellSelector(
-    parentPanel?.hostRef ?? null,
-    selectShellWorktreePath,
-  );
+  const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const unarchiveThreadMutation = useOrchestrationCommand(threadEnvironment.unarchive, {
@@ -1365,8 +1362,13 @@ export default function ChatView(props: ChatViewProps) {
   const parentThreadLink = (() => {
     if (sideChatParentRef !== null) {
       const title = sideChatParentTitle ?? gt`Parent thread`;
-      // Embedded, the parent is the view around it.
-      if (embedded) return { title, sideChat: true };
+      // Embedded in its parent's panel, the parent is the view around it.
+      if (
+        parentPanel !== undefined &&
+        scopedThreadKey(parentPanel.hostRef) === scopedThreadKey(sideChatParentRef)
+      ) {
+        return { title, sideChat: true };
+      }
       return {
         title,
         sideChat: true,
@@ -2658,6 +2660,7 @@ export default function ChatView(props: ChatViewProps) {
     activeTerminalLabelsById,
     panelTerminalIds,
     canReuseTerminal,
+    prefersRightPanelSheet: prefersPlanSidebarSheet,
     gitCwd,
     setTerminalUiLaunchContext,
     setThreadError,
@@ -3812,9 +3815,20 @@ export default function ChatView(props: ChatViewProps) {
       if (activeThread) setThreadError(activeThread.id, message);
     },
   });
-  // An embedded thread's commands run in its host's terminal, which is the host's checkout.
-  const runsOutsideHostCheckout =
-    embedded && (activeThread?.worktreePath ?? null) !== panelHostWorktreePath;
+  // An embedded thread's commands run in its host's terminal, so environment, project, checkout, and write access must all match.
+  const canRunShellCommandInHost =
+    !embedded ||
+    canRunEmbeddedShellCommandInHost({
+      hostEnvironmentId: parentPanel?.hostRef.environmentId,
+      hostProjectId: panelHostShell?.projectId,
+      hostWorktreePath: panelHostShell?.worktreePath,
+      hostWorkspaceRoot: panelHostShell?.projectWorkspaceRoot,
+      threadEnvironmentId: environmentId,
+      threadProjectId: activeThread?.projectId,
+      threadWorktreePath: activeThread?.worktreePath,
+      threadWorkspaceRoot: activeWorkspaceRoot,
+      canOperateThreadTerminal: canOperateTerminal,
+    });
   // A maximized panel covers the terminal drawer the command runs in.
   const runSideChatShellCommandStable = useStableCallback((command: string) => {
     if (activeThreadRef) useRightPanelStore.getState().setMaximized(activeThreadRef, false);
@@ -3849,6 +3863,10 @@ export default function ChatView(props: ChatViewProps) {
   const openSurfaceInMainView = useOpenSurfaceInMainView(activeThreadRef);
   const swapSurfaceWithMainView = useSwapSurfaceWithMainView(
     isServerThread ? activeThreadRef : null,
+  );
+  const canSwapSurfaceWithMainViewStable = useStableCallback(
+    (surface: Extract<RightPanelSurface, { kind: "thread" }>) =>
+      canSwapThreadSurfaceWithMainView(activeThreadRef, surface),
   );
   const openDroppedThreadsInRightPanelStable = useStableCallback(
     (refs: ReadonlyArray<ThreadContextDropRef>) => {
@@ -4873,7 +4891,7 @@ export default function ChatView(props: ChatViewProps) {
                     ? { onAskAssistantTextInSideChat: askInSideChatStable }
                     : {})}
                   onReplyToResponse={replyToResponseStable}
-                  {...(activeProject && !runsOutsideHostCheckout
+                  {...(activeProject && canRunShellCommandInHost
                     ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
                     : {})}
                   isWorking={isWorking}
@@ -5657,6 +5675,7 @@ export default function ChatView(props: ChatViewProps) {
           onCloseSurface={closeRightPanelSurfaceStable}
           onCloseSelectedSurfaces={closeSelectedRightPanelSurfaces}
           onSwapWithMainView={isServerThread ? swapSurfaceWithMainView : undefined}
+          canSwapWithMainView={isServerThread ? canSwapSurfaceWithMainViewStable : undefined}
           onOpenInMainView={openSurfaceInMainView}
           onMoveTerminalToDrawer={
             canDockTerminal ? movePanelTerminalSurfaceToDrawerStable : undefined

@@ -231,9 +231,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().openFile(activeThreadRef, relativePath, undefined, tabMode);
   };
   const openFileSurfaceStable = useStableCallback(openFileSurface);
-  const keepFileSurface = (relativePath: string) => {
+  const keepFileSurface = (relativePath: string, surfaceId?: string) => {
     if (!activeThreadRef) return;
-    useRightPanelStore.getState().keepFile(activeThreadRef, relativePath);
+    useRightPanelStore.getState().keepFile(activeThreadRef, relativePath, surfaceId);
   };
   const keepFileSurfaceStable = useStableCallback(keepFileSurface);
   const closePreviewPanel = () => {
@@ -354,8 +354,17 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       useRightPanelStore.getState().moveSurfaces(activeThreadRef, surfaceIds, targetId);
   };
   const moveRightPanelSurfacesStable = useStableCallback(moveRightPanelSurfaces);
-  const copyRightPanelFilePath = (relativePath: string) => {
-    const cwd = gitCwd ?? activeProjectCwd;
+  const copyRightPanelFilePath = (relativePath: string, sourceThreadRef?: ScopedThreadRef) => {
+    const sourceShell =
+      sourceThreadRef !== undefined &&
+      (activeThreadRef === null ||
+        scopedThreadKey(sourceThreadRef) !== scopedThreadKey(activeThreadRef))
+        ? readThreadShell(sourceThreadRef)
+        : null;
+    const cwd =
+      sourceShell !== null
+        ? (sourceShell.worktreePath ?? sourceShell.projectWorkspaceRoot ?? null)
+        : (gitCwd ?? activeProjectCwd);
     const clipboardPath = formatFilePathForClipboard(
       cwd ? resolveWorkspaceFilePath(relativePath, cwd) : relativePath,
     );

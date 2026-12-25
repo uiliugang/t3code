@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -81,6 +82,7 @@ interface ChatTerminalActionsInput {
   readonly activeTerminalLabelsById: ReadonlyMap<string, string>;
   readonly panelTerminalIds: ReadonlySet<string>;
   readonly canReuseTerminal: boolean;
+  readonly prefersRightPanelSheet: boolean;
   readonly gitCwd: string | null;
   readonly setTerminalUiLaunchContext: Dispatch<SetStateAction<TerminalLaunchContext | null>>;
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
@@ -108,6 +110,7 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     activeTerminalLabelsById,
     panelTerminalIds,
     canReuseTerminal,
+    prefersRightPanelSheet,
     gitCwd,
     setTerminalUiLaunchContext,
     setThreadError,
@@ -457,6 +460,13 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     const activeId = targetGroup.terminalIds.includes(drawerState.activeTerminalId)
       ? drawerState.activeTerminalId
       : targetGroup.terminalIds[0]!;
+    const threadKey = scopedThreadKey(activeThreadRef);
+    const drawerObservation =
+      useTerminalUiStateStore.getState().serverObservationsByThreadKey[threadKey];
+    const confirmedIds =
+      drawerObservation?.snapshotId === undefined
+        ? []
+        : targetGroup.terminalIds.filter((id) => drawerObservation.ids.includes(id));
     useRightPanelStore
       .getState()
       .openTerminalGroup(
@@ -464,6 +474,9 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         targetGroup.terminalIds,
         activeId,
         targetGroup.splitDirection,
+        drawerObservation?.snapshotId !== undefined && confirmedIds.length > 0
+          ? { ids: confirmedIds, snapshotId: drawerObservation.snapshotId }
+          : undefined,
       );
     useTerminalUiStateStore.getState().detachTerminals(activeThreadRef, targetGroup.terminalIds);
     focusTerminal(activeThreadRef, activeId, "right-panel");
@@ -483,6 +496,12 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         entry.id === targetSurfaceId && entry.kind === "terminal",
     );
     if (!surface || surface.terminalIds.length === 0) return;
+    const threadKey = scopedThreadKey(activeThreadRef);
+    const panelObservation = panelStore.terminalObservationsByThreadKey[threadKey];
+    const confirmedIds =
+      panelObservation === undefined
+        ? []
+        : surface.terminalIds.filter((id) => panelObservation.ids.includes(id));
     useTerminalUiStateStore
       .getState()
       .attachTerminalGroup(
@@ -490,10 +509,17 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
         surface.terminalIds,
         surface.activeTerminalId,
         surface.splitDirection,
+        panelObservation !== undefined && confirmedIds.length > 0
+          ? { ids: confirmedIds, snapshotId: panelObservation.snapshotId }
+          : undefined,
       );
     panelStore.detachTerminalSurface(activeThreadRef, surface.id);
     if (panelState.maximized) {
       panelStore.setMaximized(activeThreadRef, false);
+    }
+    // On narrow viewports a remaining tab would stay inside the modal RightPanelSheet over the drawer.
+    if (prefersRightPanelSheet) {
+      panelStore.close(activeThreadRef);
     }
     focusTerminal(activeThreadRef, surface.activeTerminalId, "drawer");
   };

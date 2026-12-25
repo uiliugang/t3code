@@ -693,4 +693,44 @@ describe("tab status dots and attention quick jump", () => {
       .not.toBeInTheDocument();
     expect(tabsRef.current?.focusNextAttentionTab()).toBe(false);
   });
+
+  it("disables Swap with main view in the tab context menu when the thread is ineligible", async () => {
+    showContextMenu.mockReset();
+    showContextMenu.mockResolvedValue(null);
+    const onSwapWithMainView = vi.fn();
+    const peerSurface: RightPanelSurface = {
+      id: "thread:environment-remote:peer-1",
+      kind: "thread",
+      environmentId: EnvironmentId.make("environment-remote"),
+      threadId: ThreadId.make("peer-1"),
+    };
+    const element = panel(peerSurface, [DIFF_SURFACE, peerSurface]);
+    await using screen = await render(
+      <RightPanelTabs
+        {...(element.props as RightPanelTabsProps)}
+        onSwapWithMainView={onSwapWithMainView}
+        canSwapWithMainView={() => false}
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    const tab = screen.getByRole("tab", { name: REMOTE_PEER_TITLE });
+    await act(async () => {
+      tab
+        .element()
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+
+    expect(showContextMenu).toHaveBeenCalledTimes(1);
+    const items = showContextMenu.mock.calls[0]?.[0] as ReadonlyArray<{
+      id: string;
+      disabled?: boolean;
+    }>;
+    expect(items.find((item) => item.id === "swap-with-main-view")).toMatchObject({
+      id: "swap-with-main-view",
+      disabled: true,
+    });
+    expect(onSwapWithMainView).not.toHaveBeenCalled();
+  });
 });

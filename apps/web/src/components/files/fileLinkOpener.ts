@@ -7,10 +7,15 @@ type FileLinkOpener = (
   threadRef: ScopedThreadRef,
   relativePath: string,
   line: number | undefined,
+  sourceThreadRef?: ScopedThreadRef,
 ) => void;
 
 /** The side panel, unless the surface hosts the file dialog: a link elsewhere would open nothing. */
 export const FileLinkOpenerContext = createContext<FileLinkOpener>(
-  (threadRef, relativePath, line) =>
-    useRightPanelStore.getState().openFile(threadRef, relativePath, line),
+  (threadRef, relativePath, line, sourceThreadRef) =>
+    sourceThreadRef
+      ? useRightPanelStore
+          .getState()
+          .openFile(threadRef, relativePath, line, "kept", sourceThreadRef)
+      : useRightPanelStore.getState().openFile(threadRef, relativePath, line),
 );
