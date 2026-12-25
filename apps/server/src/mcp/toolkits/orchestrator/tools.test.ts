@@ -23,6 +23,8 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import * as SkillHost from "../../../skills/SkillHost.ts";
 import * as SkillManager from "../../../skills/SkillManager.ts";
 import * as SkillPackages from "../../../skills/SkillPackages.ts";
+import * as SkillProjectionRegistry from "../../../skills/SkillProjectionRegistry.ts";
+import * as SkillSyncStore from "../../../skills/SkillSyncStore.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -250,6 +252,8 @@ const skillHarness = (fs: FileSystem.FileSystem, directory: string, source: stri
       Layer.mergeAll(
         ServerSettings.ServerSettingsService.layerTest({ meituanIntegrationEnabled: true }),
         SkillPackages.layer,
+        SkillProjectionRegistry.layer,
+        SkillSyncStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
         Layer.succeed(SkillHost.SkillHost, {
           targets: Effect.succeed([
             { id: "fixture", label: "Fixture", directory: target },
@@ -258,7 +262,6 @@ const skillHarness = (fs: FileSystem.FileSystem, directory: string, source: stri
           busy: Ref.get(busyRef),
           refresh: (bindings) => Ref.set(refreshedRef, bindings),
         }),
-        Sqlite.layerMemory,
       ).pipe(Layer.provideMerge(ServerConfig.layerTest(directory, directory))),
     );
     const manager = Context.get(

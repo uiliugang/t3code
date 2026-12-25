@@ -16,10 +16,15 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  IsoDateTime,
   SkillCatalog,
+  SkillId,
   SkillJob,
   SkillSnapshot,
+  TagId,
   type ServerSettings,
+  type SkillDefinition,
   type SkillEditAction,
   type SkillTarget,
 } from "@t3tools/contracts";
@@ -29,6 +34,8 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as SkillManager from "./SkillManager.ts";
 import * as SkillPackages from "./SkillPackages.ts";
 import * as SkillHost from "./SkillHost.ts";
+import * as SkillProjectionRegistry from "./SkillProjectionRegistry.ts";
+import * as SkillSyncStore from "./SkillSyncStore.ts";
 import * as Settings from "../serverSettings.ts";
 
 const harness = Effect.gen(function* () {
@@ -54,13 +61,14 @@ const harness = Effect.gen(function* () {
     Layer.mergeAll(
       Settings.ServerSettingsService.layerTest({ meituanIntegrationEnabled: true }),
       SkillPackages.layer,
+      SkillProjectionRegistry.layer,
+      SkillSyncStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory)),
       Layer.succeed(SkillHost.SkillHost, {
         targets: Ref.get(targets),
         discovered: Ref.get(reported),
         busy: Ref.get(busy),
         refresh: (bindings) => Ref.set(refreshed, bindings),
       }),
-      Sqlite.layerMemory,
     ).pipe(Layer.provideMerge(ServerConfig.layerTest(directory, directory))),
   );
   const restartWithFileSystem = (fileSystem: FileSystem.FileSystem) =>
@@ -97,6 +105,8 @@ const harness = Effect.gen(function* () {
     restart,
     restartWithFileSystem,
     packages: Context.get(dependencies, SkillPackages.SkillPackages),
+    syncStore: Context.get(dependencies, SkillSyncStore.SkillSyncStore),
+    projectionRegistry: Context.get(dependencies, SkillProjectionRegistry.SkillProjectionRegistry),
     stateDir: Context.get(dependencies, ServerConfig.ServerConfig).stateDir,
     sql,
   };
@@ -2374,6 +2384,8 @@ describe("SkillManager", () => {
             SkillManager.layer.pipe(
               Layer.provide(settingsLayer),
               Layer.provide(SkillPackages.layer),
+              Layer.provide(SkillProjectionRegistry.layer),
+              Layer.provide(SkillSyncStore.layer.pipe(Layer.provideMerge(Sqlite.layerMemory))),
               Layer.provide(
                 Layer.succeed(SkillHost.SkillHost, {
                   targets: Ref.get(hostTargets),
@@ -2382,7 +2394,6 @@ describe("SkillManager", () => {
                   refresh: () => Effect.void,
                 }),
               ),
-              Layer.provide(Sqlite.layerMemory),
               Layer.provide(ServerConfig.layerTest(directory, directory)),
             ),
           ),
@@ -3508,6 +3519,368 @@ if (selected === "*" || !selected) {
           failureReason: "interrupted",
           policyOrigin: "legacy",
         });
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "caches .t3-release.json capabilities in immutable versions without perturbing package digests",
+    () =>
+      Effect.gen(function* () {
+        const { fs, stateDir, source, manager, packages } = yield* harness;
+        yield* fs.makeDirectory(`${source}/scripts`, { recursive: true });
+        yield* fs.makeDirectory(`${source}/references`, { recursive: true });
+        yield* fs.writeFileString(
+          `${source}/SKILL.md`,
+          [
+            "---",
+            "name: review",
+            "description: Capability rich skill",
+            "hooks:",
+            "  PreToolUse:",
+            "    - matcher: Bash",
+            "allowed-tools: Read, Bash(git:*)",
+            "context: fork",
+            "disable-model-invocation: true",
+            "user-invocable: false",
+            "---",
+            "Review instructions.",
+            "",
+          ].join("\n"),
+        );
+        yield* fs.writeFileString(`${source}/scripts/check.sh`, "#!/bin/sh\necho ok\n");
+        yield* fs.writeFileString(`${source}/references/guide.md`, "# Guide\n");
+
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const synced = yield* manager.listSyncedState;
+        expect(synced.definitions).toHaveLength(1);
+        expect(synced.releases).toHaveLength(1);
+        const def = synced.definitions[0]!;
+        const release = synced.releases[0]!;
+        expect(release.capabilities).toEqual({
+          hasScripts: true,
+          hasReferences: true,
+          hasHooks: true,
+          allowedTools: ["Read", "Bash(git:*)"],
+          contextMode: "fork",
+          disableModelInvocation: true,
+          userInvocable: false,
+          nativeFeaturesRequired: ["hooks", "allowed-tools", "context-fork"],
+        });
+        expect(release.fileCount).toBe(4);
+        expect(release.totalBytes).toBeGreaterThan(0);
+
+        const versionDir = `${stateDir}/skills/versions/${def.id}/${def.desiredRelease.value.digest}`;
+        expect(yield* fs.exists(`${versionDir}/.t3-release.json`)).toBe(true);
+        const reinspected = yield* packages.inspect(versionDir);
+        expect(reinspected.digest).toBe(def.desiredRelease.value.digest);
+        expect(reinspected.files.some((file) => file.path === ".t3-release.json")).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "tracks manual vs upstream-auto changeKind, baseDigest, and monotonic HLC across updates without blocking on host.busy",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, source, manager, busy } = yield* harness;
+        yield* Ref.set(busy, true);
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+          policy: "automatic",
+        });
+        yield* manager.drain;
+
+        const firstSnapshot = yield* manager.snapshot;
+        expect(firstSnapshot.skills[0]?.status).toBe("ready");
+        const firstDef = (yield* manager.listSyncedState).definitions[0]!;
+        const v1Digest = firstDef.desiredRelease.value.digest;
+        expect(firstDef.desiredRelease.value.changeKind).toBe("manual");
+        expect(firstDef.desiredRelease.value.baseDigest).toBeUndefined();
+
+        // Scheduled automatic update while busy completes immediately for immutable-only skills.
+        yield* fs.writeFileString(`${source}/script.sh`, "upstream-v2");
+        yield* TestClock.adjust("1 day");
+        yield* manager.tick;
+        yield* manager.drain;
+
+        const secondDef = (yield* manager.listSyncedState).definitions[0]!;
+        const v2Digest = secondDef.desiredRelease.value.digest;
+        expect(v2Digest).not.toBe(v1Digest);
+        expect(secondDef.desiredRelease.value.changeKind).toBe("upstream-auto");
+        expect(secondDef.desiredRelease.value.baseDigest).toBe(v1Digest);
+        expect(secondDef.desiredRelease.clock.physicalMs).toBeGreaterThan(
+          firstDef.desiredRelease.clock.physicalMs,
+        );
+
+        // Manual edit advances HLC, records baseDigest=v2Digest, changeKind=manual, and pins policy.
+        const edited = yield* manager.edit({
+          type: "edit",
+          id: firstSnapshot.skills[0]!.id,
+          digest: v2Digest,
+          file: "script.sh",
+          content: "manual-v3",
+        });
+        const thirdDef = (yield* manager.listSyncedState).definitions[0]!;
+        expect(thirdDef.desiredRelease.value.digest).toBe(edited.digest);
+        expect(thirdDef.desiredRelease.value.baseDigest).toBe(v2Digest);
+        expect(thirdDef.desiredRelease.value.changeKind).toBe("manual");
+        expect(thirdDef.meta.value.policy).toBe("pinned");
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "exports atomic copies for external CLI, detects local-modified without mutating versions, and revokes on tag-scope narrowing",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, stateDir, source, target, manager, busy } = yield* harness;
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const initial = yield* manager.listSyncedState;
+        const def = initial.definitions[0]!;
+        const v1Digest = def.desiredRelease.value.digest;
+
+        // Pre-existing conflicting directory at target is backed up before atomic copy export.
+        yield* fs.makeDirectory(`${target}/review`, { recursive: true });
+        yield* fs.writeFileString(`${target}/review/legacy.txt`, "pre-existing");
+
+        // Explicit external CLI export still honors targeted host.busy protection.
+        yield* Ref.set(busy, true);
+        const busyResult = yield* manager
+          .setCliExport({ skillId: def.id, targetId: "fixture", enabled: true })
+          .pipe(Effect.result);
+        expect(busyResult._tag).toBe("Failure");
+        if (busyResult._tag === "Failure") expect(busyResult.failure.reason).toBe("busy");
+        yield* Ref.set(busy, false);
+
+        const exported = yield* manager.setCliExport({
+          skillId: def.id,
+          targetId: "fixture",
+          enabled: true,
+        });
+        expect(exported.cliExports).toHaveLength(1);
+        expect(exported.cliExports[0]).toMatchObject({
+          targetId: "fixture",
+          entryName: "review",
+          exportedDigest: v1Digest,
+          status: "exported",
+        });
+        // Must be a real directory copy, never a symlink into immutable versions/.
+        expect((yield* fs.lstat(`${target}/review`)).type).toBe("Directory");
+        expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("first");
+        const backupEntries = yield* fs.readDirectory(
+          `${stateDir}/skills/backups/cli-exports/${def.id}`,
+        );
+        expect(backupEntries).toHaveLength(1);
+        expect(
+          yield* fs.readFileString(
+            `${stateDir}/skills/backups/cli-exports/${def.id}/${backupEntries[0]}/legacy.txt`,
+          ),
+        ).toBe("pre-existing");
+
+        // Editing the external copy detects local-modified while immutable versions/ remains pristine.
+        yield* fs.writeFileString(`${target}/review/script.sh`, "user-local-edit");
+        const detected = (yield* manager.listSyncedState).installations[0]!;
+        expect(detected.status).toBe("local-modified");
+        expect(detected.installedDigest).toBe(v1Digest);
+        expect(detected.actualDigest).not.toBe(v1Digest);
+        expect(
+          yield* fs.readFileString(`${stateDir}/skills/versions/${def.id}/${v1Digest}/script.sh`),
+        ).toBe("first");
+
+        // Remote higher-HLC update must not overwrite local-modified edits.
+        const remoteClock = {
+          physicalMs: 1_700_000_010_000,
+          logical: 0,
+          environmentId: EnvironmentId.make("env-remote"),
+        };
+        const remoteDef: SkillDefinition = {
+          ...def,
+          desiredRelease: {
+            value: {
+              digest: "remote-v2-digest",
+              baseDigest: v1Digest,
+              changeKind: "upstream-auto",
+              updatedByEnvironmentId: EnvironmentId.make("env-remote"),
+            },
+            clock: remoteClock,
+          },
+        };
+        yield* manager.applyRemoteDefinitions({ definitions: [remoteDef] });
+        const afterRemote = (yield* manager.listSyncedState).installations[0]!;
+        expect(afterRemote.status).toBe("local-modified");
+        expect(afterRemote.availableUpstreamDigest).toBe("remote-v2-digest");
+        expect(yield* fs.readFileString(`${target}/review/script.sh`)).toBe("user-local-edit");
+
+        // Publishing local changes commits a new immutable version and pins policy.
+        const published = yield* manager.resolveConflict({
+          skillId: def.id,
+          resolution: { mode: "publish-local" },
+        });
+        expect(published.installation.status).toBe("installed");
+        expect(published.definition.meta.value.policy).toBe("pinned");
+        expect(published.definition.desiredRelease.value.changeKind).toBe("manual");
+        expect(published.definition.desiredRelease.value.baseDigest).toBe("remote-v2-digest");
+        expect(
+          yield* fs.readFileString(
+            `${stateDir}/skills/versions/${def.id}/${published.installation.installedDigest}/script.sh`,
+          ),
+        ).toBe("user-local-edit");
+
+        // Narrowing scope.tags automatically removes the external copy and marks skipped-tag-scoped.
+        const narrowed = yield* manager.updateSkillPolicyOrScope({
+          skillId: def.id,
+          scope: {
+            environments: def.scope.value.environments,
+            tags: { mode: "selected", ids: [TagId.make("tag-dcim")] },
+          },
+        });
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+        expect(narrowed.installation?.cliExports[0]).toMatchObject({
+          targetId: "fixture",
+          exportedDigest: null,
+          status: "skipped-tag-scoped",
+        });
+
+        // Re-enabling export while tag-scoped refuses to materialize external files.
+        const skipped = yield* manager.setCliExport({
+          skillId: def.id,
+          targetId: "fixture",
+          enabled: true,
+        });
+        expect(skipped.cliExports[0]?.status).toBe("skipped-tag-scoped");
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "supports version archive export/import, bounded package file reads, syncSummary, and revocation backups",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(1_700_000_000_000);
+        const { fs, stateDir, source, target, manager } = yield* harness;
+        yield* fs.makeDirectory(`${source}/references`, { recursive: true });
+        yield* fs.writeFileString(
+          `${source}/references/long.md`,
+          "line-1\nline-2\nline-3\nline-4\n",
+        );
+        yield* manager.mutate({
+          type: "install",
+          sourceId: "local",
+          locator: source,
+          skill: "",
+          targetIds: [],
+        });
+        yield* manager.drain;
+
+        const summary = yield* manager.syncSummary;
+        expect(summary).toHaveLength(1);
+        const { skillId, desiredDigest } = summary[0]!;
+
+        // Export and re-import archive under a distinct SkillId.
+        const archive = yield* manager.exportVersionArchive({ skillId, digest: desiredDigest });
+        expect(archive.manifest.fileCount).toBe(3);
+        const importedSkillId = SkillId.make("imported-copy");
+        const imported = yield* manager.importVersionArchive({
+          skillId: importedSkillId,
+          digest: desiredDigest,
+          files: archive.files.map((file) => ({
+            path: file.path,
+            contentsBase64: file.contentsBase64,
+            mode: file.mode,
+          })),
+        });
+        expect(imported.release.digest).toBe(desiredDigest);
+        expect(yield* fs.exists(`${imported.directory}/.t3-release.json`)).toBe(true);
+
+        // Digest mismatch on import is rejected cleanly.
+        const badImport = yield* manager
+          .importVersionArchive({
+            skillId: SkillId.make("bad-copy"),
+            digest: "wrong-digest",
+            files: archive.files.map((file) => ({
+              path: file.path,
+              contentsBase64: file.contentsBase64,
+              mode: file.mode,
+            })),
+          })
+          .pipe(Effect.result);
+        expect(badImport._tag).toBe("Failure");
+        if (badImport._tag === "Failure") expect(badImport.failure.reason).toBe("invalid-package");
+
+        // readPackageFile enforces path safety and line/byte caps.
+        const slice = yield* manager.readPackageFile({
+          skillId: importedSkillId,
+          digest: desiredDigest,
+          file: "references/long.md",
+          startLine: 2,
+          maxLines: 2,
+          maxBytes: 10,
+        });
+        expect(slice.truncated).toBe(true);
+        expect(new TextEncoder().encode(slice.text).length).toBeLessThanOrEqual(10);
+        expect(slice.files).toContain("references/long.md");
+
+        const traversal = yield* manager
+          .readPackageFile({ skillId, file: "../escape.md" })
+          .pipe(Effect.result);
+        expect(traversal._tag).toBe("Failure");
+        if (traversal._tag === "Failure") expect(traversal.failure.reason).toBe("invalid-package");
+
+        const reserved = yield* manager
+          .readPackageFile({ skillId, file: ".t3-release.json" })
+          .pipe(Effect.result);
+        expect(reserved._tag).toBe("Failure");
+        if (reserved._tag === "Failure") expect(reserved.failure.reason).toBe("invalid-package");
+
+        // Revocation backs up uncommitted local edits before deleting synced metadata and export.
+        yield* manager.setCliExport({ skillId, targetId: "fixture", enabled: true });
+        yield* fs.writeFileString(`${target}/review/script.sh`, "unsaved-local-work");
+        const revocationResult = yield* manager.applyRemoteDefinitions({
+          definitions: [],
+          revocations: [
+            {
+              skillId,
+              clock: {
+                physicalMs: 1_700_000_020_000,
+                logical: 0,
+                environmentId: EnvironmentId.make("env-remote"),
+              },
+              revokedAt: IsoDateTime.make("2026-01-01T00:01:00.000Z"),
+            },
+          ],
+        });
+        expect(revocationResult.revokedSkillIds).toEqual([skillId]);
+        expect(yield* fs.exists(`${target}/review`)).toBe(false);
+        expect(yield* manager.syncSummary).toEqual([]);
+        const revokedBackups = yield* fs.readDirectory(
+          `${stateDir}/skills/backups/revoked/${skillId}`,
+        );
+        expect(revokedBackups).toHaveLength(1);
+        expect(
+          yield* fs.readFileString(
+            `${stateDir}/skills/backups/revoked/${skillId}/${revokedBackups[0]}/script.sh`,
+          ),
+        ).toBe("unsaved-local-work");
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

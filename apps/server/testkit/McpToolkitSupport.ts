@@ -85,6 +85,8 @@ import * as WorkspaceRepositoryResolver from "../src/workspace/WorkspaceReposito
 import * as SkillHost from "../src/skills/SkillHost.ts";
 import * as SkillManager from "../src/skills/SkillManager.ts";
 import * as SkillPackages from "../src/skills/SkillPackages.ts";
+import * as SkillProjectionRegistry from "../src/skills/SkillProjectionRegistry.ts";
+import * as SkillSyncStore from "../src/skills/SkillSyncStore.ts";
 import * as BranchIssueService from "../src/sourceControl/BranchIssueService.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 
@@ -141,6 +143,8 @@ const layerVcsDerived = Layer.mergeAll(
   SkillManager.layer.pipe(
     Layer.provide(SkillHost.layer.pipe(Layer.provide(SecretResolver.layer))),
     Layer.provide(SkillPackages.layer),
+    Layer.provideMerge(SkillSyncStore.layer),
+    Layer.provideMerge(SkillProjectionRegistry.layer),
   ),
 ).pipe(Layer.provideMerge(layerSourceControlDrivers));
 

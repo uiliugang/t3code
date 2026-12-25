@@ -16,6 +16,8 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as SkillManager from "./skills/SkillManager.ts";
 import * as SkillHost from "./skills/SkillHost.ts";
 import * as SkillPackages from "./skills/SkillPackages.ts";
+import * as SkillProjectionRegistry from "./skills/SkillProjectionRegistry.ts";
+import * as SkillSyncStore from "./skills/SkillSyncStore.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
@@ -905,6 +907,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       SkillManager.layer.pipe(
         Layer.provide(SkillHost.layer.pipe(Layer.provide(SecretResolver.layer))),
         Layer.provide(SkillPackages.layer),
+        Layer.provideMerge(SkillSyncStore.layer),
+        Layer.provideMerge(SkillProjectionRegistry.layer),
+        Layer.provide(layerServerEnvironment),
       ),
     ),
   ),
