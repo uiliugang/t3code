@@ -568,6 +568,110 @@ it.effect(
 );
 
 it.effect(
+  "overlaps listHeadWorkflowRuns with getPullRequestDetail when an open headSha is known",
+  () =>
+    Effect.gen(function* () {
+      const ref = { cwd: "/w", repository: "acme/web", host: "github.com", number: 7 };
+      let headRunsStarted = yield* Deferred.make<void>();
+      const requestedHeadShas: Array<string> = [];
+      let detailHeadSha = "abc123";
+      let detailState: "open" | "merged" = "open";
+      let summaryState: "open" | "closed" = "open";
+      let waitForSpeculativeHeadRuns = true;
+
+      const provider = yield* make.pipe(
+        Effect.provide(
+          mockApi({
+            getPullRequestSummary: () =>
+              Effect.succeed({
+                number: 7,
+                title: "Page",
+                url: "https://github.com/acme/web/pull/7",
+                author: null,
+                headBranch: "feat/page",
+                baseBranch: "main",
+                state: summaryState,
+                isDraft: false,
+                mergeability: "mergeable" as const,
+                additions: 1,
+                deletions: 0,
+                createdAt: "2026-07-01T00:00:00Z",
+                updatedAt: "2026-07-02T00:00:00Z",
+                reviewRequestLogins: [],
+                hasTeamReviewRequest: false,
+                labels: [],
+                reviewDecision: null,
+                checksState: null,
+              }),
+            getPullRequestWatchFingerprint: () =>
+              Effect.succeed({
+                status:
+                  detailState === "open"
+                    ? `OPEN MERGEABLE ${detailHeadSha}   0`
+                    : `MERGED MERGEABLE ${detailHeadSha}   0`,
+                remarks: "0  0  0",
+              }),
+            getPullRequestDetail: () =>
+              Effect.gen(function* () {
+                if (waitForSpeculativeHeadRuns) {
+                  yield* Deferred.await(headRunsStarted);
+                }
+                return { ...openDetail, state: detailState, headSha: detailHeadSha };
+              }),
+            listHeadWorkflowRuns: ({ headSha }) =>
+              Effect.gen(function* () {
+                requestedHeadShas.push(headSha);
+                yield* Deferred.succeed(headRunsStarted, undefined);
+                return {
+                  unfinished: [
+                    {
+                      pullRequestNumbers: [],
+                      id: headSha === "abc123" ? 501 : 502,
+                      name: `CI-${headSha}`,
+                      url: `https://github.com/acme/web/actions/runs/${headSha}`,
+                    },
+                  ],
+                  pullRequestRuns: [],
+                };
+              }),
+            listWorkflowRunsRequiringApproval: () => Effect.succeed([]),
+          }),
+        ),
+      );
+
+      yield* provider.getChangeRequestWatchFingerprint!(ref);
+      // An open summary that omits headSha must keep the previously cached open headSha hint.
+      yield* provider.getChangeRequestSummary!(ref);
+      const first = yield* provider.getChangeRequest(ref);
+      expect(requestedHeadShas).toEqual(["abc123"]);
+      expect(first.checks).toContainEqual(expect.objectContaining({ name: "CI-abc123" }));
+
+      // If headSha moved since the cached hint, discard the speculative read and fetch the new head.
+      headRunsStarted = yield* Deferred.make<void>();
+      detailHeadSha = "def456";
+      const second = yield* provider.getChangeRequest(ref);
+      expect(requestedHeadShas).toEqual(["abc123", "abc123", "def456"]);
+      expect(second.checks).toContainEqual(expect.objectContaining({ name: "CI-def456" }));
+
+      // A closed summary clears the open head hint so the follow-up read skips speculation.
+      waitForSpeculativeHeadRuns = false;
+      summaryState = "closed";
+      detailState = "merged";
+      yield* provider.getChangeRequestSummary!(ref);
+      yield* provider.getChangeRequest(ref);
+      expect(requestedHeadShas).toEqual(["abc123", "abc123", "def456"]);
+
+      // A merged fingerprint also clears any cached open head hint.
+      detailState = "open";
+      yield* provider.getChangeRequestWatchFingerprint!(ref);
+      detailState = "merged";
+      yield* provider.getChangeRequestWatchFingerprint!(ref);
+      yield* provider.getChangeRequest(ref);
+      expect(requestedHeadShas).toEqual(["abc123", "abc123", "def456"]);
+    }),
+);
+
+it.effect(
   "skips listHeadWorkflowRuns when KnownWorkflowRuns already supplies unfinished runs for the head",
   () =>
     Effect.gen(function* () {
