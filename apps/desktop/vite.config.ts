@@ -110,12 +110,15 @@ export default defineConfig({
     },
     {
       format: "cjs",
-      outDir: "dist-electron/backend",
+      outDir: "dist-electron",
       dts: false,
       sourcemap: true,
       outExtensions: () => ({ js: ".cjs" }),
       define: publicConfigDefine,
-      entry: ["src/backend/DesktopBackendRecoveryWorker.ts"],
+      entry: [
+        "src/app/DesktopWaylandOutputWorker.ts",
+        "src/backend/DesktopBackendRecoveryWorker.ts",
+      ],
       clean: false,
       deps: {
         alwaysBundle: (id) => !id.startsWith("node:") && !isMainProcessExternal(id),
