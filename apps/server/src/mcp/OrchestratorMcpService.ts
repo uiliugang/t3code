@@ -3660,16 +3660,18 @@ const make = Effect.gen(function* () {
           ...(title === undefined ? {} : { title }),
           target: { ...input.target, environmentId },
         });
-        return yield* input.mode === "wait"
-          ? awaitTask(scope, taskId, taskId, input.timeoutMs)
-          : readTask(
-              scope,
-              taskId,
-              false,
-              true,
-              "task-status-acknowledge",
-              initialRunStatus === undefined ? undefined : { remoteRunStatus: initialRunStatus },
-            );
+        if (input.mode === "wait") {
+          yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+          return yield* awaitTask(scope, taskId, taskId, input.timeoutMs);
+        }
+        return yield* readTask(
+          scope,
+          taskId,
+          false,
+          true,
+          "task-status-acknowledge",
+          initialRunStatus === undefined ? undefined : { remoteRunStatus: initialRunStatus },
+        );
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
       const targetProjectId = input.target?.projectId ?? parent.thread.projectId;
@@ -4070,9 +4072,11 @@ const make = Effect.gen(function* () {
               runId: childRunEvent.event.payload.id,
             });
           }
-          return yield* input.mode === "wait"
-            ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
-            : restore(readTask(scope, taskId, false, true));
+          if (input.mode === "wait") {
+            yield* Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+            return yield* awaitTask(scope, taskId, key, input.timeoutMs, restore);
+          }
+          return yield* restore(readTask(scope, taskId, false, true));
         }),
       );
     }),

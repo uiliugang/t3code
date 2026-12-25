@@ -2320,6 +2320,107 @@ describe("TraceDiagnostics", () => {
       );
     }),
   );
+
+  it.effect(
+    "excludes blocking delegate_task(mode=wait) chains while keeping slow async delegate_task calls",
+    () =>
+      Effect.sync(() => {
+        const diagnostics = aggregateLines([
+          // Blocking delegate_task(mode=wait) emits child-first spans without requiring long_poll attrs.
+          record({
+            name: "OrchestratorMcpService.waitForTask",
+            traceId: "trace-wait-task",
+            spanId: "span-wait-for-task",
+            parentSpanId: "span-await-task",
+            startMs: 1_000,
+            durationMs: 45_000,
+          }),
+          record({
+            name: "OrchestratorMcpService.awaitTask",
+            traceId: "trace-wait-task",
+            spanId: "span-await-task",
+            parentSpanId: "span-delegate-task-wait",
+            startMs: 1_000,
+            durationMs: 46_000,
+          }),
+          record({
+            name: "OrchestratorMcpService.delegateTask",
+            traceId: "trace-wait-task",
+            spanId: "span-delegate-task-wait",
+            parentSpanId: "span-mcp-delegate-wait",
+            startMs: 1_000,
+            durationMs: 48_000,
+          }),
+          record({
+            name: "mcp.tool.delegate_task",
+            traceId: "trace-wait-task",
+            spanId: "span-mcp-delegate-wait",
+            parentSpanId: "span-tools-delegate-wait",
+            startMs: 1_000,
+            durationMs: 48_005,
+          }),
+          record({
+            name: "tools/call delegate_task",
+            traceId: "trace-wait-task",
+            spanId: "span-tools-delegate-wait",
+            parentSpanId: "span-post-mcp-wait",
+            startMs: 1_000,
+            durationMs: 48_010,
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-wait-task",
+            spanId: "span-post-mcp-wait",
+            startMs: 1_000,
+            durationMs: 48_015,
+            attributes: { "http.route": "/mcp", "url.path": "/mcp" },
+          }),
+          // Async delegate_task (no awaitTask) still surfaces as a real slow request.
+          record({
+            name: "OrchestratorMcpService.delegateTask",
+            traceId: "trace-async-task",
+            spanId: "span-delegate-task-async",
+            parentSpanId: "span-mcp-delegate-async",
+            startMs: 60_000,
+            durationMs: 2_600,
+          }),
+          record({
+            name: "mcp.tool.delegate_task",
+            traceId: "trace-async-task",
+            spanId: "span-mcp-delegate-async",
+            parentSpanId: "span-tools-delegate-async",
+            startMs: 60_000,
+            durationMs: 2_605,
+          }),
+          record({
+            name: "tools/call delegate_task",
+            traceId: "trace-async-task",
+            spanId: "span-tools-delegate-async",
+            parentSpanId: "span-post-mcp-async",
+            startMs: 60_000,
+            durationMs: 2_610,
+          }),
+          record({
+            name: "POST",
+            traceId: "trace-async-task",
+            spanId: "span-post-mcp-async",
+            startMs: 60_000,
+            durationMs: 2_615,
+            attributes: { "http.route": "/mcp", "url.path": "/mcp" },
+          }),
+        ]);
+
+        assert.equal(diagnostics.slowSpanCount, 1);
+        assert.deepEqual(
+          diagnostics.slowestSpans.map((span) => ({
+            name: span.name,
+            traceId: span.traceId,
+            durationMs: span.durationMs,
+          })),
+          [{ name: "POST", traceId: "trace-async-task", durationMs: 2_615 }],
+        );
+      }),
+  );
 });
 
 describe("BrowserTraceCollector", () => {
