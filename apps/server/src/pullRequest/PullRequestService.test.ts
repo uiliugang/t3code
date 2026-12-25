@@ -42,7 +42,7 @@ import {
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import * as PullRequestService from "./PullRequestService.ts";
-import { resolveTarget } from "./pullRequestTarget.ts";
+import { projectForNamedPullRequest, resolveTarget } from "./pullRequestTarget.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 // This fork bundles only the GitHub, GitLab and Meituan source-control definitions, so the
@@ -698,6 +698,62 @@ it.effect("lists GitHub Enterprise PRs for a stored unknown repository after hos
       yield* service.addressedProject("p1" as ProjectId),
     );
     assert.strictEqual(target.url, "https://code.example.test/team/project/pull/42");
+
+    // A self-hosted fork keeps the dynamically refined provider when switching to origin for bare numbers.
+    const forkService = yield* makeService({
+      projects: [
+        {
+          id: "p-fork" as ProjectId,
+          title: "fork",
+          workspaceRoot: "/fork",
+          defaultModelSelection: null,
+          scripts: [],
+          repositoryIdentity: {
+            canonicalKey: "code.example.test/team/project",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "git@code.example.test:team/project.git",
+            },
+            provider: SourceControlProviderKind.make("unknown"),
+            displayName: "team/project",
+            origin: {
+              canonicalKey: "code.example.test/contributor/project",
+              remoteUrl: "git@code.example.test:contributor/project.git",
+              displayName: "contributor/project",
+            },
+          },
+          createdAt: "2026-07-01T00:00:00Z",
+          updatedAt: "2026-07-01T00:00:00Z",
+        },
+      ],
+      providers: [fakePullRequestProvider(SourceControlProviderKind.make("github"))],
+      sourceControlRegistrations: [
+        {
+          kind: SourceControlProviderKind.make("github"),
+          provider: fakeSourceControlProvider("github"),
+          discovery: {
+            type: "managed-cli",
+            kind: SourceControlProviderKind.make("github"),
+            label: "GitHub",
+            installHint: "Install gh.",
+            probe: () => Effect.die("unused"),
+            refineUnknownRemote: ({ context }) =>
+              Effect.succeed({
+                ...context.provider,
+                kind: SourceControlProviderKind.make("github"),
+                name: "GitHub Self-Hosted",
+              }),
+          },
+        },
+      ],
+    });
+    const addressedFork = yield* forkService.addressedProject("p-fork" as ProjectId);
+    const bareForkTarget = yield* resolveTarget(
+      { number: 42 },
+      projectForNamedPullRequest({ number: 42 }, addressedFork),
+    );
+    assert.strictEqual(bareForkTarget.url, "https://code.example.test/contributor/project/pull/42");
   }),
 );
 

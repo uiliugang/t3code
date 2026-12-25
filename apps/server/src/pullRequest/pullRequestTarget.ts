@@ -108,19 +108,39 @@ export function isProjectPullRequest(
 export function projectForPullRequestListing(
   project: OrchestrationProjectShell,
 ): OrchestrationProjectShell {
-  const origin = project.repositoryIdentity?.origin;
-  if (origin === undefined) return project;
+  const identity = project.repositoryIdentity;
+  const origin = identity?.origin;
+  if (identity == null || origin === undefined) return project;
   const remoteUrl = origin.remoteUrl ?? `https://${origin.canonicalKey}`;
-  const provider = sourceControlDefinitions.recognizeRemote(remoteUrl);
+  const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
+  const sameHost =
+    origin.canonicalKey.split("/")[0]?.toLowerCase() ===
+    identity.canonicalKey.split("/")[0]?.toLowerCase();
+  const provider =
+    recognized !== null && recognized.kind !== "unknown"
+      ? recognized.kind
+      : sameHost && identity.provider !== undefined && identity.provider !== "unknown"
+        ? identity.provider
+        : recognized?.kind;
   return {
     ...project,
     repositoryIdentity: {
       canonicalKey: origin.canonicalKey,
       locator: { source: "git-remote", remoteName: "origin", remoteUrl },
       displayName: origin.displayName ?? origin.canonicalKey.split("/").slice(1).join("/"),
-      ...(provider === null ? {} : { provider: provider.kind }),
+      ...(provider === undefined ? {} : { provider }),
     },
   };
+}
+
+/** A bare PR number defaults to a fork's `origin` repository rather than its upstream. */
+export function projectForNamedPullRequest(
+  input: PullRequestTarget,
+  project: OrchestrationProjectShell | undefined,
+): OrchestrationProjectShell | undefined {
+  return input.url === undefined && input.repository === undefined && project !== undefined
+    ? projectForPullRequestListing(project)
+    : project;
 }
 
 function projectHostAndProvider(project: OrchestrationProjectShell | undefined): {

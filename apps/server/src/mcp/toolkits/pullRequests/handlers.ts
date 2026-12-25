@@ -37,7 +37,7 @@ import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchS
 import {
   isProjectPullRequest,
   namesPullRequest,
-  projectForPullRequestListing,
+  projectForNamedPullRequest,
   resolveBranchTarget,
   resolveTarget,
   type ResolvedTarget,
@@ -579,9 +579,7 @@ const make = Effect.gen(function* () {
             { host: input.host, repository: input.repository },
             callerProject,
           ) ?? callerProject)
-        : input.repository === undefined && callerProject !== undefined
-          ? projectForPullRequestListing(callerProject)
-          : callerProject;
+        : projectForNamedPullRequest(input, callerProject);
     return yield* Effect.forEach(targets, (input) =>
       resolveTarget(input, urlProject(input)).pipe(
         Effect.map((target) => ({
@@ -730,9 +728,17 @@ const make = Effect.gen(function* () {
   const branchTarget = (
     thread: OrchestrationV2ThreadShell,
     project: OrchestrationProjectShell | undefined,
+    checkoutRoot?: string,
   ) =>
     resolveBranchTarget(thread, project, (ref) =>
-      pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure)),
+      pullRequests
+        .summary({
+          ...ref,
+          ...(checkoutRoot === undefined
+            ? {}
+            : { [PullRequestService.checkoutRoot]: checkoutRoot }),
+        })
+        .pipe(Effect.mapError(forgeFailure)),
     );
 
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
@@ -746,10 +752,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new PullRequestForgeError({ cause })));
     let target: ResolvedTarget;
     if (input.number !== undefined) {
-      const targetProject =
-        input.repository === undefined && project !== undefined
-          ? projectForPullRequestListing(project)
-          : project;
+      const targetProject = projectForNamedPullRequest(input, project);
       const branchRepository =
         targetProject?.repositoryIdentity == null
           ? undefined
@@ -1052,7 +1055,7 @@ const make = Effect.gen(function* () {
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {};
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
-        const target = yield* resolveTarget(input, project);
+        const target = yield* resolveTarget(input, projectForNamedPullRequest(input, project));
         const identity = identityOf(target);
         const existing = threadPullRequestsOf(thread).find((link) =>
           threadPullRequestKeysEqual(link, target),
@@ -1128,7 +1131,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestUnlinkFailedError, input.threadId);
         const project = yield* projectOf(thread, PullRequestUnlinkFailedError);
-        const target = yield* resolveTarget(input, project);
+        const target = yield* resolveTarget(input, projectForNamedPullRequest(input, project));
         if (
           !threadPullRequestsOf(thread).some(
             (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
@@ -1265,7 +1268,13 @@ const make = Effect.gen(function* () {
         let named: Parameters<typeof locateAll>[0][number] = input;
         if (scope.thread !== undefined && !namesPullRequest(input)) {
           const thread = yield* requireThread(PullRequestForgeError, undefined, false);
-          named = yield* branchTarget(thread, yield* projectOf(thread, PullRequestForgeError));
+          const checkoutRoot =
+            boundRepository(thread)?.resource.checkoutRoot ?? thread.projectWorkspaceRoot;
+          named = yield* branchTarget(
+            thread,
+            yield* projectOf(thread, PullRequestForgeError, checkoutRoot),
+            checkoutRoot,
+          );
         }
         const [entry] = yield* locateAll([named]);
         if (entry !== undefined && entry.target === null) {

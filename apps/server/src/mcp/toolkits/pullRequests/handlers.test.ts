@@ -2530,5 +2530,46 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(result.assignedDefaultReviewers).toEqual(["bob", "carol"]);
       }),
     );
+
+    it.effect("links and unlinks a bare PR number against a fork's origin repository", () =>
+      Effect.gen(function* () {
+        const baseProject = makeProject();
+        const forkProject: OrchestrationProjectShell = {
+          ...baseProject,
+          repositoryIdentity: {
+            ...baseProject.repositoryIdentity!,
+            origin: {
+              canonicalKey: "github.com/contributor/web",
+              remoteUrl: "git@github.com:contributor/web.git",
+              displayName: "contributor/web",
+            },
+          },
+        };
+        const linkHarness = yield* makeHarness({ project: forkProject });
+        const linked = yield* linkHarness.call("link_pull_request", { number: 7 });
+        expect(linked.repository).toBe("contributor/web");
+        expect(linked.number).toBe(7);
+        expect(yield* Ref.get(linkHarness.commands)).toMatchObject([
+          { type: "thread.pull-request.link", repository: "contributor/web", number: 7 },
+        ]);
+
+        const unlinkHarness = yield* makeHarness({
+          project: forkProject,
+          thread: makeThread([
+            {
+              ...makeLink(7),
+              repository: "contributor/web",
+              url: "https://github.com/contributor/web/pull/7",
+            },
+          ]),
+        });
+        const unlinked = yield* unlinkHarness.call("unlink_pull_request", { number: 7 });
+        expect(unlinked.repository).toBe("contributor/web");
+        expect(unlinked.wasLinked).toBe(true);
+        expect(yield* Ref.get(unlinkHarness.commands)).toMatchObject([
+          { type: "thread.pull-request.unlink", repository: "contributor/web", number: 7 },
+        ]);
+      }),
+    );
   });
 });

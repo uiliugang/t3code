@@ -34,7 +34,7 @@ import * as PullRequestService from "./PullRequestService.ts";
 import {
   isProjectPullRequest,
   namesPullRequest,
-  projectForPullRequestListing,
+  projectForNamedPullRequest,
   resolveBranchTarget,
   resolveTarget,
   type PullRequestBranchHasNoneError,
@@ -181,7 +181,7 @@ const make = Effect.gen(function* () {
         : thread.workspace?.resources.find((entry) => entry.id === summaryBinding.resourceId)
             ?.checkoutRoot;
     const checkoutRoot =
-      input.projectId === undefined
+      initialProjectId === thread.projectId
         ? (boundCheckoutRoot ?? thread.projectWorkspaceRoot)
         : undefined;
     const initialProject = yield* pullRequests
@@ -189,6 +189,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
     let target: ResolvedTarget;
     let forgeProjectId: ProjectId = initialProject?.id ?? initialProjectId;
+    let matchedWorkspaceRoot: string | undefined;
     if (!namesPullRequest(input.target)) {
       target = yield* resolveBranchTarget(thread, initialProject, (ref) =>
         pullRequests
@@ -206,11 +207,10 @@ const make = Effect.gen(function* () {
           ),
       );
     } else if (input.projectId !== undefined || initialProject?.repositoryIdentity != null) {
-      const targetProject =
-        input.target.repository === undefined && initialProject !== undefined
-          ? projectForPullRequestListing(initialProject)
-          : initialProject;
-      target = yield* resolveTarget(input.target, targetProject);
+      target = yield* resolveTarget(
+        input.target,
+        projectForNamedPullRequest(input.target, initialProject),
+      );
     } else {
       const known = yield* projects
         .listShells()
@@ -226,12 +226,18 @@ const make = Effect.gen(function* () {
               }),
             ) ?? initialProject)
           : initialProject;
-      target = yield* resolveTarget(input.target, urlProject);
+      target = yield* resolveTarget(
+        input.target,
+        projectForNamedPullRequest(input.target, urlProject),
+      );
       const matched = known.find((candidate) => isProjectPullRequest(candidate, target));
       if (matched !== undefined) {
         forgeProjectId = matched.id;
+        matchedWorkspaceRoot = matched.workspaceRoot;
       }
     }
+    const resolvedCheckoutRoot =
+      forgeProjectId === initialProjectId ? checkoutRoot : matchedWorkspaceRoot;
     const visibleLinks = threadPullRequestsOf(thread).filter(
       (link) => link.source !== "stack-dismissed",
     );
@@ -285,6 +291,9 @@ const make = Effect.gen(function* () {
             repository: target.repository,
             number: target.number,
             allowStale: false,
+            ...(resolvedCheckoutRoot === undefined
+              ? {}
+              : { [PullRequestService.checkoutRoot]: resolvedCheckoutRoot }),
           },
           { recoverTransientFailure: false, bypassCache: true },
         )
@@ -492,11 +501,19 @@ const make = Effect.gen(function* () {
     }
 
     const initialProjectId = input.projectId ?? fallbackLinked?.projectId ?? thread.projectId;
+    const summaryBinding =
+      thread.workspace !== undefined ? resolveWorkspaceSummaryBinding(thread.workspace) : undefined;
+    const boundCheckoutRoot =
+      summaryBinding === undefined
+        ? undefined
+        : thread.workspace?.resources.find((entry) => entry.id === summaryBinding.resourceId)
+            ?.checkoutRoot;
+    const checkoutRoot =
+      initialProjectId === thread.projectId
+        ? (boundCheckoutRoot ?? thread.projectWorkspaceRoot)
+        : undefined;
     const initialProject = yield* pullRequests
-      .addressedProject(
-        initialProjectId,
-        input.projectId === undefined ? thread.projectWorkspaceRoot : undefined,
-      )
+      .addressedProject(initialProjectId, checkoutRoot)
       .pipe(
         Effect.mapError(
           (cause) =>
@@ -509,6 +526,7 @@ const make = Effect.gen(function* () {
       );
     let target: ResolvedTarget;
     let forgeProjectId: ProjectId = initialProject?.id ?? initialProjectId;
+    let matchedWorkspaceRoot: string | undefined;
     const mapTargetError = (cause: PullRequestTargetError) =>
       new PullRequestOperationError({
         operation: "setAutoMergeSettle",
@@ -516,13 +534,10 @@ const make = Effect.gen(function* () {
         cause,
       });
     if (input.projectId !== undefined || initialProject?.repositoryIdentity != null) {
-      const targetProject =
-        requestedTarget.repository === undefined && initialProject !== undefined
-          ? projectForPullRequestListing(initialProject)
-          : initialProject;
-      target = yield* resolveTarget(requestedTarget, targetProject).pipe(
-        Effect.mapError(mapTargetError),
-      );
+      target = yield* resolveTarget(
+        requestedTarget,
+        projectForNamedPullRequest(requestedTarget, initialProject),
+      ).pipe(Effect.mapError(mapTargetError));
     } else {
       const known = yield* projects.listShells().pipe(
         Effect.mapError(
@@ -545,12 +560,18 @@ const make = Effect.gen(function* () {
               }),
             ) ?? initialProject)
           : initialProject;
-      target = yield* resolveTarget(requestedTarget, urlProject).pipe(
-        Effect.mapError(mapTargetError),
-      );
+      target = yield* resolveTarget(
+        requestedTarget,
+        projectForNamedPullRequest(requestedTarget, urlProject),
+      ).pipe(Effect.mapError(mapTargetError));
       const matched = known.find((candidate) => isProjectPullRequest(candidate, target));
-      if (matched !== undefined) forgeProjectId = matched.id;
+      if (matched !== undefined) {
+        forgeProjectId = matched.id;
+        matchedWorkspaceRoot = matched.workspaceRoot;
+      }
     }
+    const resolvedCheckoutRoot =
+      forgeProjectId === initialProjectId ? checkoutRoot : matchedWorkspaceRoot;
 
     const before =
       visibleLinks.find((link) => threadPullRequestKeysEqual(link, target)) ??
@@ -604,6 +625,9 @@ const make = Effect.gen(function* () {
       target: target.target,
       repository: target.repository,
       number: target.number,
+      ...(resolvedCheckoutRoot === undefined
+        ? {}
+        : { [PullRequestService.checkoutRoot]: resolvedCheckoutRoot }),
     };
     yield* pullRequests.invalidate({ reference }, { notifyReaders: false }).pipe(Effect.ignore);
     const detail = yield* pullRequests.detail({ ...reference, allowStale: false });

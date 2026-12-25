@@ -1015,6 +1015,14 @@ body:
         readonly data: {
           readonly repository: {
             readonly issue: {
+              readonly comments: {
+                readonly pageInfo: {
+                  readonly hasPreviousPage: boolean;
+                  readonly startCursor: string | null;
+                };
+                readonly totalCount: number;
+                readonly nodes: ReadonlyArray<unknown>;
+              };
               readonly labels: {
                 readonly pageInfo: {
                   readonly hasNextPage: boolean;
@@ -1045,6 +1053,11 @@ body:
             ...base.data.repository,
             issue: {
               ...base.data.repository.issue,
+              // Keep comment pagination opposite from timeline pagination so the two cannot be confused.
+              comments: {
+                ...base.data.repository.issue.comments,
+                pageInfo: { hasPreviousPage: false, startCursor: null },
+              },
               labels: {
                 ...base.data.repository.issue.labels,
                 pageInfo: { hasNextPage: false, endCursor: null },
@@ -1061,8 +1074,29 @@ body:
           },
         },
       };
+      const notTruncated = {
+        ...truncated,
+        data: {
+          ...truncated.data,
+          repository: {
+            ...truncated.data.repository,
+            issue: {
+              ...truncated.data.repository.issue,
+              comments: {
+                ...truncated.data.repository.issue.comments,
+                pageInfo: { hasPreviousPage: true, startCursor: "comments-prev" },
+              },
+              timelineItems: {
+                ...truncated.data.repository.issue.timelineItems,
+                pageInfo: { hasPreviousPage: false },
+              },
+            },
+          },
+        },
+      };
+      let responseBody: unknown = truncated;
       const http = HttpClient.make((request) =>
-        Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(truncated))),
+        Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(responseBody))),
       );
       const api = yield* GitHubIssueTracker.make.pipe(Effect.provide(transport(http)));
       const detail = yield* api.getIssue({
@@ -1072,6 +1106,15 @@ body:
         key: "42",
       });
       expect(detail.timelineTruncated).toBe(true);
+
+      responseBody = notTruncated;
+      const fullDetail = yield* api.getIssue({
+        cwd: "/w",
+        host: "github.com",
+        scope: "acme/web",
+        key: "42",
+      });
+      expect(fullDetail.timelineTruncated).toBeUndefined();
     }),
   );
 });

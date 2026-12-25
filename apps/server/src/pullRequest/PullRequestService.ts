@@ -2151,7 +2151,9 @@ const make = Effect.gen(function* () {
         const own = supported.find((candidate) => candidate.project === root);
         if (own === undefined) return rawRoot;
         const identity = rawRoot.repositoryIdentity;
-        return identity == null || identity.provider === own.kind
+        const ownHost = own.project.repositoryIdentity?.canonicalKey.split("/")[0]?.toLowerCase();
+        const rawHost = identity?.canonicalKey.split("/")[0]?.toLowerCase();
+        return identity == null || identity.provider === own.kind || rawHost !== ownHost
           ? rawRoot
           : { ...rawRoot, repositoryIdentity: { ...identity, provider: own.kind } };
       }),

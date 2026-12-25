@@ -136,6 +136,7 @@ function makeLink(
 
 interface HarnessOptions {
   readonly project?: OrchestrationProjectShell;
+  readonly checkoutProject?: OrchestrationProjectShell;
   readonly extraProjects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly thread?: OrchestrationV2AppThread;
   readonly readFailure?: PullRequestProviderError;
@@ -148,6 +149,8 @@ interface HarnessOptions {
   readonly detailRelease?: Deferred.Deferred<void>;
   readonly mergeActionSummary?: ProviderChangeRequestSummary;
   readonly snoozedUntil?: string;
+  readonly onSummaryCwd?: (cwd: string) => void;
+  readonly onDetailCwd?: (cwd: string) => void;
   readonly summaryGate?:
     | {
         readonly started: Deferred.Deferred<void>;
@@ -200,6 +203,7 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   const mergeActions = yield* Ref.make<ReadonlyArray<unknown>>([]);
   const prHarness = yield* makePullRequestServiceHarness({
     projects: [options.project ?? makeProject(), ...(options.extraProjects ?? [])],
+    ...(options.checkoutProject === undefined ? {} : { checkoutProject: options.checkoutProject }),
     providers: [
       fakePullRequestProvider("github", {
         capabilities: {
@@ -211,8 +215,9 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
           review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
           reviewers: { request: false, listCandidates: false },
         },
-        getChangeRequestSummary: ({ number, repository }) =>
+        getChangeRequestSummary: ({ cwd, number, repository }) =>
           Effect.gen(function* () {
+            options.onSummaryCwd?.(cwd);
             if (options.summaryGate !== undefined) {
               yield* Deferred.succeed(options.summaryGate.started, undefined);
               yield* Deferred.await(options.summaryGate.release);
@@ -235,8 +240,9 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
                 : { checksState: options.readChecksState }),
             };
           }),
-        getChangeRequest: ({ number, repository }) =>
+        getChangeRequest: ({ cwd, number, repository }) =>
           Effect.gen(function* () {
+            options.onDetailCwd?.(cwd);
             if (options.detailEntered !== undefined) {
               yield* Deferred.succeed(options.detailEntered, undefined);
             }
@@ -1070,6 +1076,57 @@ describe("PullRequestWatchService", () => {
           });
           const ambiguousError = yield* Effect.flip(ambiguousHarness.setWatching(true, {}));
           expect(ambiguousError._tag).toBe("PullRequestBranchHasNoneError");
+        }),
+      ),
+  );
+
+  it.effect(
+    "propagates pinned projectWorkspaceRoot to watch refresh and auto-merge reads after project move",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const movedProject: OrchestrationProjectShell = {
+            ...makeProject(),
+            workspaceRoot: "/workspace/moved-project",
+            repositoryIdentity: {
+              canonicalKey: "github.com/other/moved-repo",
+              locator: {
+                source: "git-remote",
+                remoteName: "origin",
+                remoteUrl: "git@github.com:other/moved-repo.git",
+              },
+              displayName: "other/moved-repo",
+              provider: SourceControlProviderKind.make("github"),
+            },
+          };
+          const pinnedCheckoutProject: OrchestrationProjectShell = {
+            ...makeProject(),
+            workspaceRoot: "/workspace/pinned-thread-root",
+          };
+          const summaryCwds: Array<string> = [];
+          const detailCwds: Array<string> = [];
+          const harness = yield* makeHarness({
+            project: movedProject,
+            checkoutProject: pinnedCheckoutProject,
+            thread: makeThread([makeLink(12, { source: "created", headBranch: "feature" })], {
+              projectWorkspaceRoot: "/workspace/pinned-thread-root",
+              branch: "feature",
+              branchPullRequest: null,
+            }),
+            onSummaryCwd: (cwd) => summaryCwds.push(cwd),
+            onDetailCwd: (cwd) => detailCwds.push(cwd),
+          });
+
+          const watched = yield* harness.setWatching(true, {});
+          expect(watched.repository).toBe("t3tools/t3code");
+          expect(watched.number).toBe(12);
+          expect(summaryCwds.length).toBeGreaterThan(0);
+          expect(summaryCwds.every((cwd) => cwd === "/workspace/pinned-thread-root")).toBe(true);
+
+          const armed = yield* harness.setAutoMergeSettle({ enabled: true });
+          expect(armed).toMatchObject({ status: "armed", number: 12 });
+          expect(detailCwds.length).toBeGreaterThan(0);
+          expect(detailCwds.every((cwd) => cwd === "/workspace/pinned-thread-root")).toBe(true);
         }),
       ),
   );
