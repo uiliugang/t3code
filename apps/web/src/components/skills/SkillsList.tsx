@@ -74,6 +74,7 @@ export function SkillsList({
   environmentLabels,
   tagRegistry,
   hasActiveFilters,
+  canInstall = true,
   onSelect,
   onClearFilters,
   onOpenInstall,
@@ -84,6 +85,7 @@ export function SkillsList({
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
   readonly tagRegistry: Pick<MergedTagRegistry, "tagsById" | "activeTagsById">;
   readonly hasActiveFilters: boolean;
+  readonly canInstall?: boolean;
   readonly onSelect: (key: string) => void;
   readonly onClearFilters: () => void;
   readonly onOpenInstall: () => void;
@@ -114,7 +116,7 @@ export function SkillsList({
               {gt`Clear filters`}
             </Button>
           ) : (
-            <Button size="sm" variant="default" onClick={onOpenInstall}>
+            <Button size="sm" variant="default" disabled={!canInstall} onClick={onOpenInstall}>
               <PlusIcon />
               {gt`Install`}
             </Button>
@@ -140,7 +142,7 @@ export function SkillsList({
                 data-skill-badge={status.badge ?? "healthy"}
                 onClick={() => onSelect(item.key)}
                 className={cn(
-                  "flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                  "flex w-full cursor-pointer flex-col gap-2 rounded-lg px-3 py-3 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                   selected ? "bg-secondary text-foreground" : "hover:bg-secondary/60",
                 )}
               >
@@ -159,8 +161,7 @@ export function SkillsList({
                   <span className="truncate">{scopeSummary}</span>
                   {status.hasCliExport ? (
                     <Badge variant="secondary" size="sm">
-                      {}
-                      CLI
+                      {gt`CLI`}
                     </Badge>
                   ) : null}
                 </div>

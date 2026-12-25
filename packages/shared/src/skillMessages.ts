@@ -107,7 +107,7 @@ export const skillMessages: Readonly<Record<string, string>> = {
   "All selected skills will use automatic updates. Unknown sources stay visible until you connect an upstream.":
     "所选技能默认自动更新。来源未知时会持续提示，关联真实来源后继续更新。",
   "Original locations are backed up before switching to managed files. You can restore them when stopping management.":
-    "先备份原位置，再切换到受管理文件。停止纳管时可以恢复原位置。",
+    "先备份原位置，再切换到受管理文件。停止托管时可以恢复原位置。",
   "Original files stay in place. Agents keep using them until you assign the managed copy to another location.":
     "保留原文件。将受管理副本分配到其他位置前，智能体仍使用原文件。",
   "Source unknown. A takeover is saved as a local snapshot until a source is connected.":
@@ -248,13 +248,13 @@ export const skillMessages: Readonly<Record<string, string>> = {
   "Local storage is available.": "本地存储可用。",
   "Installer is available. Authentication and package access are checked during download.":
     "安装器可用。登录状态和具体技能访问权限将在下载时验证。",
-  "Stop managing": "停止纳管",
-  "Stop managing, keep files": "停止纳管，保留文件",
+  "Stop managing": "停止托管",
+  "Stop managing, keep files": "停止托管，保留文件",
   "Stop managing {name} and keep its files at the linked locations?":
-    "停止纳管 {name}，并在已关联位置保留文件？",
+    "停止托管 {name}，并在已关联位置保留文件？",
   "Restore original locations": "恢复原位置",
   "Restore the original locations of {name} and stop managing it?":
-    "恢复 {name} 的原位置，并停止纳管？",
+    "恢复 {name} 的原位置，并停止托管？",
   Uninstall: "卸载",
   "Uninstall {name} and its managed links? Original adoption backups will be restored.":
     "卸载 {name} 及其受管理链接？接管前的原位置将从备份恢复。",

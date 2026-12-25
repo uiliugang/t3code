@@ -2234,6 +2234,7 @@ export default function ChatView(props: ChatViewProps) {
     cwd: gitCwd,
     activeProjectId: activeProject?.id ?? null,
     activeThreadShell,
+    inheritedParentTagIds: serverProjection?.thread.inheritedTagIds,
     draftId,
     serverSettings: settings,
   });
@@ -5088,6 +5089,7 @@ export default function ChatView(props: ChatViewProps) {
                                 activeThreadId={activeThreadId}
                                 activeThread={activeThread}
                                 activeThreadShell={activeThreadShell}
+                                inheritedParentTagIds={serverProjection?.thread.inheritedTagIds}
                                 threadSyncPhase={
                                   activeEnvironmentUnavailable ? null : threadSyncPhase
                                 }

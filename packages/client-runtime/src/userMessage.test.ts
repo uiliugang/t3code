@@ -165,4 +165,120 @@ describe("resolveUserMessagePresentation", () => {
       scheduledTaskId: undefined,
     });
   });
+
+  it("M5: ignores protocol-like tags inside fenced code blocks and inline backticks", () => {
+    const fencedBackticks = [
+      "Explain this snippet:",
+      "```xml",
+      '<t3_invoked_skill name="demo" dir="/tmp" local_execution_available="true">',
+      "Example body",
+      "</t3_invoked_skill>",
+      "```",
+    ].join("\n");
+    expect(
+      resolveUserMessagePresentation({ role: "user", createdBy: "user", text: fencedBackticks }),
+    ).toEqual({
+      text: fencedBackticks,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+
+    const fencedTildes = [
+      "Tilde block:",
+      "~~~xml",
+      '<t3_invoked_skill name="demo" dir="" local_execution_available="false">',
+      "Example body",
+      "</t3_invoked_skill>",
+      "~~~",
+    ].join("\n");
+    expect(
+      resolveUserMessagePresentation({ role: "user", createdBy: "user", text: fencedTildes }),
+    ).toEqual({
+      text: fencedTildes,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+
+    const inlineBackticks =
+      'Keep `<t3_invoked_skill name="demo" dir="/tmp" local_execution_available="true">body</t3_invoked_skill>` literal.';
+    expect(
+      resolveUserMessagePresentation({ role: "user", createdBy: "user", text: inlineBackticks }),
+    ).toEqual({
+      text: inlineBackticks,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+
+    const leadingWrapperWithFencedExample =
+      '<t3_invoked_skill name="review" dir="/state" local_execution_available="true">\nReal body\n</t3_invoked_skill>\n\n' +
+      fencedBackticks;
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: leadingWrapperWithFencedExample,
+      }),
+    ).toEqual({
+      text: `/review ${fencedBackticks}`,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+  });
+
+  it("M5: preserves tags with data-name or missing required protocol attributes verbatim", () => {
+    const dataNameTag =
+      '<t3_invoked_skill data-name="fake" dir="/tmp" local_execution_available="true">\nKeep me\n</t3_invoked_skill>';
+    expect(
+      resolveUserMessagePresentation({ role: "user", createdBy: "user", text: dataNameTag }),
+    ).toEqual({
+      text: dataNameTag,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+
+    const noNameTag =
+      '<t3_invoked_skill dir="/tmp" local_execution_available="true">\nNo name\n</t3_invoked_skill>';
+    expect(
+      resolveUserMessagePresentation({ role: "user", createdBy: "user", text: noNameTag }),
+    ).toEqual({
+      text: noNameTag,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+
+    const incompleteProtocolTag =
+      '<t3_invoked_skill name="demo">\nNot protocol\n</t3_invoked_skill>';
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        text: incompleteProtocolTag,
+      }),
+    ).toEqual({
+      text: incompleteProtocolTag,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+  });
+
+  it("M5: preserves user body indentation and intentional blank lines when stripping adjacent wrapper newlines", () => {
+    const body = "/deploy-prod\n  step 1\n\n\n    step 2 indented";
+    const wrapped = `<t3_invoked_skill name="deploy-prod" dir="/state" local_execution_available="true">\nSkill instructions\n</t3_invoked_skill>\n\n${body}`;
+    expect(
+      resolveUserMessagePresentation({ role: "user", createdBy: "user", text: wrapped }),
+    ).toEqual({
+      text: body,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+
+    const trailingWrapped = `${body}\n\n<t3_invoked_skill name="deploy-prod" dir="/state" local_execution_available="true">\nSkill instructions\n</t3_invoked_skill>`;
+    expect(
+      resolveUserMessagePresentation({ role: "user", createdBy: "user", text: trailingWrapped }),
+    ).toEqual({
+      text: body,
+      attribution: null,
+      scheduledTaskId: undefined,
+    });
+  });
 });

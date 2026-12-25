@@ -59,6 +59,7 @@ export interface MergedSkillsRegistry {
   readonly localOnlyByKey: ReadonlyMap<string, LocalOnlySkillEntry>;
   readonly localOnlyByEnvironment: ReadonlyMap<EnvironmentId, ReadonlyArray<LocalOnlySkillEntry>>;
   readonly conflicts: ReadonlyArray<SkillReleaseConflict>;
+  readonly definitionEnvironmentIdsBySkillId: ReadonlyMap<SkillId, ReadonlySet<EnvironmentId>>;
   readonly installationsBySkillId: ReadonlyMap<
     SkillId,
     ReadonlyMap<EnvironmentId, SkillInstallation>
@@ -103,6 +104,7 @@ const EMPTY_MERGED_SKILLS_REGISTRY: MergedSkillsRegistry = Object.freeze({
   localOnlyByKey: new Map<string, LocalOnlySkillEntry>(),
   localOnlyByEnvironment: new Map<EnvironmentId, ReadonlyArray<LocalOnlySkillEntry>>(),
   conflicts: [],
+  definitionEnvironmentIdsBySkillId: new Map<SkillId, ReadonlySet<EnvironmentId>>(),
   installationsBySkillId: new Map<SkillId, ReadonlyMap<EnvironmentId, SkillInstallation>>(),
   releasesByKey: new Map<string, SkillRelease>(),
   latestReleaseBySkillId: new Map<SkillId, SkillRelease>(),
@@ -152,6 +154,7 @@ export function deriveMergedSkillsRegistry(
     string,
     { readonly originEnvironmentId: EnvironmentId; readonly definition: SkillDefinition }
   >();
+  const definitionEnvironmentIdsBySkillId = new Map<SkillId, Set<EnvironmentId>>();
   const installationsBySkillId = new Map<SkillId, Map<EnvironmentId, SkillInstallation>>();
   const localOnlyInstallationsByEnv = new Map<EnvironmentId, Map<SkillId, SkillInstallation>>();
   const releasesByKey = new Map<string, SkillRelease>();
@@ -183,6 +186,12 @@ export function deriveMergedSkillsRegistry(
       } else {
         sharedSkillIdsInEnv.add(definition.id);
         sharedFromEnv.push(definition);
+        let holderEnvs = definitionEnvironmentIdsBySkillId.get(definition.id);
+        if (holderEnvs === undefined) {
+          holderEnvs = new Set<EnvironmentId>();
+          definitionEnvironmentIdsBySkillId.set(definition.id, holderEnvs);
+        }
+        holderEnvs.add(state.environmentId);
       }
     }
 
@@ -378,6 +387,7 @@ export function deriveMergedSkillsRegistry(
     localOnlyByKey,
     localOnlyByEnvironment,
     conflicts,
+    definitionEnvironmentIdsBySkillId,
     installationsBySkillId,
     releasesByKey,
     latestReleaseBySkillId,
@@ -391,9 +401,9 @@ export function deriveMergedSkillsRegistry(
   };
 }
 
-const DEFAULT_SKILL_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS = 5_000;
+export const DEFAULT_SKILL_SUBSCRIPTION_FIRST_FRAME_TIMEOUT_MS = 5_000;
 
-const awaitSubscriptionAtomValue = <A, E>(
+export const awaitSubscriptionAtomValue = <A, E>(
   atomRegistry: AtomRegistry.AtomRegistry,
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>>,
   timeoutMs: number,
@@ -444,11 +454,15 @@ export interface CreateSkillAtomsOptions {
   readonly getTagSnapshot?: (
     atomRegistry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
-  ) => TagRegistrySnapshot | undefined;
+  ) => TagRegistrySnapshot | undefined | Effect.Effect<TagRegistrySnapshot | undefined>;
   readonly getTrustedPeerEnvironmentIds?: (
     atomRegistry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
-  ) => ReadonlySet<EnvironmentId> | ReadonlyArray<EnvironmentId> | undefined;
+  ) =>
+    | ReadonlySet<EnvironmentId>
+    | ReadonlyArray<EnvironmentId>
+    | undefined
+    | Effect.Effect<ReadonlySet<EnvironmentId> | ReadonlyArray<EnvironmentId> | undefined>;
   readonly subscriptionFirstFrameTimeoutMs?: number;
   readonly generateUuid?: () => string;
 }
@@ -704,15 +718,28 @@ export function createSkillAtoms<R, E>(
                   skillSyncSet.has(environmentId),
             repositoryTags: resolvedCaps?.repositoryTags === true,
           };
-          const tagSnapshot = options?.getTagSnapshot?.(atomRegistry, environmentId);
-          const trustedPeerEnvironmentIds = options?.getTrustedPeerEnvironmentIds?.(
-            atomRegistry,
-            environmentId,
+          const resolveMaybeEffect = <A>(value: A | Effect.Effect<A>): Effect.Effect<A> =>
+            Effect.isEffect(value) ? value : Effect.succeed(value);
+          const [tagSnapshot, trustedPeerEnvironmentIds, skillState] = yield* Effect.all(
+            [
+              hasTagWritePermission &&
+              capabilities.repositoryTags === true &&
+              options?.getTagSnapshot !== undefined
+                ? resolveMaybeEffect(options.getTagSnapshot(atomRegistry, environmentId))
+                : Effect.undefined,
+              hasSkillManagePermission &&
+              capabilities.skillSync === true &&
+              options?.getTrustedPeerEnvironmentIds !== undefined
+                ? resolveMaybeEffect(
+                    options.getTrustedPeerEnvironmentIds(atomRegistry, environmentId),
+                  )
+                : Effect.undefined,
+              hasSkillManagePermission && capabilities.skillSync === true
+                ? awaitSkillState(atomRegistry, environmentId)
+                : Effect.undefined,
+            ],
+            { concurrency: "unbounded" },
           );
-          const skillState =
-            hasSkillManagePermission && capabilities.skillSync === true
-              ? yield* awaitSkillState(atomRegistry, environmentId)
-              : undefined;
           return {
             environmentId,
             capabilities,

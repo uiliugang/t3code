@@ -11,6 +11,7 @@ import {
   IsoDateTime,
   SkillId,
   TagId,
+  type ManagedSkill,
   type SkillDefinition,
   type SkillInstallation,
   type SkillRelease,
@@ -20,11 +21,12 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { SidebarChromeFooter } from "../sidebar/SidebarChrome";
 import { SIDEBAR_PREFERENCES_KEY } from "../sidebar/sidebarPreferences";
 import { SidebarProvider } from "../ui/sidebar";
@@ -33,6 +35,7 @@ import type { SkillsWorkbenchOverrides } from "./skillsWorkbenchOverrides";
 
 const ENV_MAC = EnvironmentId.make("env-mac");
 const ENV_LINUX = EnvironmentId.make("env-linux");
+const ENV_OFFLINE = EnvironmentId.make("env-offline");
 const ENV_LEGACY = EnvironmentId.make("env-legacy");
 const TAG_DCIM = TagId.make("tag-dcim");
 const NOW = IsoDateTime.make("2026-12-20T00:00:00.000Z");
@@ -142,6 +145,11 @@ function makeRelease(skillId: SkillId, declaredName: string, digest: string): Sk
 function buildWorkbenchFixture(options?: {
   readonly includeConflict?: boolean;
   readonly includeLegacy?: boolean;
+  readonly managedSkills?: ReadonlyArray<ManagedSkill>;
+  readonly linuxStatus?: SkillInstallation["status"];
+  readonly propagation?: SkillDefinition["propagation"]["value"];
+  readonly envScope?: SkillDefinition["scope"]["value"]["environments"];
+  readonly permissions?: SkillsWorkbenchOverrides["permissions"];
 }) {
   __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, uiLanguage: "en" });
   localStorage.removeItem(SIDEBAR_PREFERENCES_KEY);
@@ -150,16 +158,27 @@ function buildWorkbenchFixture(options?: {
     updatePolicyOrScope: vi.fn(async () => AsyncResult.success({})),
     resolveConflict: vi.fn(async () => AsyncResult.success({})),
     setCliExport: vi.fn(async () => AsyncResult.success({})),
-    readPackageFile: vi.fn(async () =>
-      AsyncResult.success({
-        skillId: SkillId.make("sk-dcim"),
-        digest: "dig-dcim-2",
-        file: "SKILL.md",
-        directory: "/state/skills/versions/sk-dcim/dig-dcim-2",
-        text: "# DCIM Triage\nCheck rack alarms first.",
-        truncated: false,
-        files: ["SKILL.md", "scripts/check.py"],
-      }),
+    readPackageFile: vi.fn(
+      async (
+        _args?: {
+          readonly environmentId: EnvironmentId;
+          readonly input: {
+            readonly skillId: SkillId;
+            readonly digest?: string;
+            readonly file?: string;
+          };
+        },
+        _call?: { readonly signal?: AbortSignal },
+      ) =>
+        AsyncResult.success({
+          skillId: SkillId.make("sk-dcim"),
+          digest: "dig-dcim-2",
+          file: "SKILL.md",
+          directory: "/state/skills/versions/sk-dcim/dig-dcim-2",
+          text: "# DCIM Triage\nCheck rack alarms first.",
+          truncated: false,
+          files: ["SKILL.md", "scripts/check.py"],
+        }),
     ),
     mutate: vi.fn(async () => AsyncResult.success({})),
     inspect: vi.fn(async () => AsyncResult.success(null)),
@@ -190,6 +209,8 @@ function buildWorkbenchFixture(options?: {
     name: "alpha-healthy",
     description: "Healthy shared skill across all environments",
     digest: "dig-healthy-1",
+    ...(options?.propagation !== undefined ? { propagation: options.propagation } : {}),
+    ...(options?.envScope !== undefined ? { environments: options.envScope } : {}),
   });
   const dcimDef = makeDefinition({
     id: dcimId,
@@ -231,7 +252,7 @@ function buildWorkbenchFixture(options?: {
     environmentId: ENV_LINUX,
     definitions: [healthyDef, dcimDef],
     installations: [
-      makeInstallation(healthyId, ENV_LINUX, "dig-healthy-1", "installed"),
+      makeInstallation(healthyId, ENV_LINUX, "dig-healthy-1", options?.linuxStatus ?? "installed"),
       makeInstallation(dcimId, ENV_LINUX, "dig-dcim-2", "installed"),
     ],
     releases: [
@@ -263,7 +284,7 @@ function buildWorkbenchFixture(options?: {
         registry: "https://registry.npmjs.org",
       },
     ],
-    skills: [],
+    skills: [...(options?.managedSkills ?? [])],
     customTargets: [],
     targets: [
       {
@@ -298,6 +319,7 @@ function buildWorkbenchFixture(options?: {
     environmentLabels: new Map<EnvironmentId, string>([
       [ENV_MAC, "MacBook Pro"],
       [ENV_LINUX, "GM3Pro"],
+      [ENV_OFFLINE, "Offline Server"],
       [ENV_LEGACY, "Legacy Box"],
     ]),
     actions: actions as unknown as NonNullable<SkillsWorkbenchOverrides["actions"]>,
@@ -309,7 +331,7 @@ function buildWorkbenchFixture(options?: {
       [ENV_MAC, false],
       [ENV_LINUX, true],
     ]),
-    permissions: {
+    permissions: options?.permissions ?? {
       canManage: true,
       canUpdatePolicy: true,
       canResolveConflict: true,
@@ -431,14 +453,17 @@ it("keeps healthy skills silent, highlights conflicts and local-only rows, block
   });
 
   await userEvent.click(screen.getByRole("tab", { name: "Content & Versions" }));
-  expect(actions.readPackageFile).toHaveBeenCalledWith({
-    environmentId: ENV_MAC,
-    input: {
-      skillId: SkillId.make("sk-dcim"),
-      digest: "dig-dcim-2",
-      file: "SKILL.md",
+  expect(actions.readPackageFile).toHaveBeenCalledWith(
+    {
+      environmentId: ENV_MAC,
+      input: {
+        skillId: SkillId.make("sk-dcim"),
+        digest: "dig-dcim-2",
+        file: "SKILL.md",
+      },
     },
-  });
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
   await expect.element(screen.getByText(/Check rack alarms first\./)).toBeVisible();
   await expect.element(screen.getByText("Manual invocation only")).toBeVisible();
 
@@ -452,11 +477,39 @@ it("keeps healthy skills silent, highlights conflicts and local-only rows, block
   });
 });
 
-it("opens Manage submode with an explicit Back button and displays unmanaged local discoveries", async () => {
-  const { overrides } = buildWorkbenchFixture({ includeConflict: false });
+it("B1 & M4: Manage submode uses non-destructive unmanage for Stop managing, offers Restore original locations and destructive Uninstall, and shows legacy banner", async () => {
+  const managedWithBackup: ManagedSkill = {
+    id: "managed-sk-1",
+    name: "team-lint",
+    description: "Team lint workflow",
+    sourceId: "community",
+    sourceLabel: "Git / HTTP",
+    locator: "org/skills",
+    requestedSkill: "team-lint",
+    policy: "automatic",
+    status: "installed",
+    activeDigest: "dig-lint-1",
+    availableDigest: null,
+    failureReason: null,
+    failureDetail: null,
+    bindings: [],
+    versions: [],
+    backups: [
+      { targetId: "directory:shared", originalPath: "/home/user/.agents/skills/team-lint" },
+    ],
+    installedAt: NOW,
+    updatedAt: NOW,
+  } as unknown as ManagedSkill;
+
+  const { overrides, actions } = buildWorkbenchFixture({
+    includeConflict: false,
+    includeLegacy: true,
+    managedSkills: [managedWithBackup],
+  });
   await using screen = await render(
     <AppAtomRegistryProvider>
       <SidebarProvider>
+        <ConfirmDialogHost />
         <SkillsPage overrides={overrides} />
       </SidebarProvider>
     </AppAtomRegistryProvider>,
@@ -467,9 +520,273 @@ it("opens Manage submode with an explicit Back button and displays unmanaged loc
   const backButton = screen.getByRole("button", { name: "Back" });
   await expect.element(backButton).toBeVisible();
 
+  // M4: legacy server upgrade banner & /settings/skills entry are visible in Manage submode.
+  await expect
+    .element(
+      screen.getByText("Upgrade server on Legacy Box to enable cross-environment skill sync."),
+    )
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("link", { name: "Open legacy settings" }))
+    .toHaveAttribute("href", "/settings/skills");
+
   await userEvent.click(screen.getByRole("button", { name: "Local discovery" }));
   await expect.element(screen.getByText("unmanaged-local-tool")).toBeVisible();
+  await expect.element(screen.getByText("team-lint")).toBeVisible();
+
+  // B1: Stop managing submits non-destructive `{ type: "unmanage", restore: false }`, NEVER `remove`.
+  await userEvent.click(screen.getByRole("button", { name: "Stop managing" }));
+  await userEvent.click(page.getByRole("button", { name: "Confirm" }));
+  expect(actions.mutate).toHaveBeenLastCalledWith({
+    environmentId: ENV_MAC,
+    input: { type: "unmanage", id: "managed-sk-1", restore: false },
+  });
+
+  // B1: Restore original locations submits `{ type: "unmanage", restore: true }`.
+  await userEvent.click(screen.getByRole("button", { name: "Restore original locations" }));
+  await userEvent.click(page.getByRole("button", { name: "Confirm" }));
+  expect(actions.mutate).toHaveBeenLastCalledWith({
+    environmentId: ENV_MAC,
+    input: { type: "unmanage", id: "managed-sk-1", restore: true },
+  });
+
+  // B1: Explicit destructive Uninstall submits `{ type: "remove" }`.
+  await userEvent.click(screen.getByRole("button", { name: "Uninstall" }));
+  await userEvent.click(page.getByRole("button", { name: "Confirm" }));
+  expect(actions.mutate).toHaveBeenLastCalledWith({
+    environmentId: ENV_MAC,
+    input: { type: "remove", id: "managed-sk-1" },
+  });
 
   await userEvent.click(backButton);
   await expect.element(screen.getByRole("tab", { name: "My Skills" })).toBeVisible();
+});
+
+it("M2 & m2: blocks empty selected-environments allowlist, validates save-as-copy names, guards file-switch races, disables CLI export for not-in-scope, and shows offline allowlist chips", async () => {
+  const { overrides, actions } = buildWorkbenchFixture({
+    includeConflict: true,
+    linuxStatus: "not-in-scope",
+    propagation: { mode: "selected-environments", environmentIds: [ENV_MAC, ENV_OFFLINE] },
+    envScope: { mode: "selected", ids: [ENV_MAC, ENV_OFFLINE] },
+  });
+
+  // Set up controlled deferred responses for file-switch race test.
+  let resolveSlowScript:
+    | ((value: ReturnType<typeof AsyncResult.success<ReadPackageFileMockValue>>) => void)
+    | null = null;
+  type ReadPackageFileMockValue = {
+    skillId: SkillId;
+    digest: string;
+    file: string;
+    directory: string;
+    text: string;
+    truncated: boolean;
+    files: string[];
+  };
+  let scriptAbortSignal: AbortSignal | undefined;
+  actions.readPackageFile.mockImplementation(
+    async (
+      args?: {
+        readonly environmentId: EnvironmentId;
+        readonly input: {
+          readonly skillId: SkillId;
+          readonly digest?: string;
+          readonly file?: string;
+        };
+      },
+      call?: { readonly signal?: AbortSignal },
+    ) => {
+      const requested = args?.input.file ?? "SKILL.md";
+      if (requested === "scripts/check.py") {
+        scriptAbortSignal = call?.signal;
+        return new Promise((resolve) => {
+          resolveSlowScript = resolve;
+        });
+      }
+      return AsyncResult.success({
+        skillId: SkillId.make("sk-dcim"),
+        digest: "dig-dcim-2",
+        file: requested,
+        directory: "/state/skills/versions/sk-dcim/dig-dcim-2",
+        text: requested === "SKILL.md" ? "# SKILL_MD_FRESH" : `# ${requested}`,
+        truncated: false,
+        files: ["SKILL.md", "scripts/check.py"],
+      });
+    },
+  );
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <SidebarProvider>
+        <SkillsPage overrides={overrides} />
+      </SidebarProvider>
+    </AppAtomRegistryProvider>,
+    { router: "/skills" },
+  );
+
+  // Open alpha-healthy detail drawer (compact browser viewport opens it inside a Sheet).
+  await userEvent.click(
+    screen.container.querySelector<HTMLElement>('[data-skill-row="shared:sk-healthy"]')!,
+  );
+
+  // m2: alpha-healthy displays saved offline environment chip.
+  const offlinePropagationChip = page
+    .getByRole("button", { name: "Offline Server (offline)" })
+    .first();
+  await expect.element(offlinePropagationChip).toBeVisible();
+  await expect.element(offlinePropagationChip).toHaveAttribute("aria-pressed", "true");
+
+  // M2: Unchecking all environments in selected-environments mode shows warning and disables Save scope.
+  await userEvent.click(page.getByRole("button", { name: "MacBook Pro" }).first());
+  await userEvent.click(offlinePropagationChip);
+  await expect
+    .element(
+      page.getByText("Select at least one environment for selected-environments propagation."),
+    )
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Save scope" })).toBeDisabled();
+
+  // m2: On Sync tab for alpha-healthy, GM3Pro has status not-in-scope -> CLI export disabled with reason.
+  await userEvent.click(page.getByRole("tab", { name: "Environment Sync & CLI Export" }));
+  await expect
+    .element(
+      page.getByText(
+        "CLI export is disabled because this skill is not in scope on this environment.",
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("switch", { name: "Export to Shared skills on GM3Pro" }))
+    .toBeDisabled();
+
+  // Close sheet if compact, then open conflicting skill dcim-triage to test M2 save-as-copy validation & file-switch race.
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(
+    screen.container.querySelector<HTMLElement>('[data-skill-row="shared:sk-dcim"]')!,
+  );
+  await userEvent.click(page.getByRole("tab", { name: "Environment Sync & CLI Export" }));
+  await userEvent.click(page.getByRole("button", { name: "Save as copy" }));
+
+  const nameInput = page.getByRole("textbox", { name: "Local copy name" });
+  await expect.element(nameInput).toHaveValue("dcim-triage-local");
+
+  // Invalid characters disable confirmation and show error.
+  await userEvent.clear(nameInput);
+  await userEvent.fill(nameInput, "../bad name");
+  await expect
+    .element(
+      page.getByText(
+        'Use 1–128 letters, digits, ".", "_", or "-", starting with a letter or digit.',
+      ),
+    )
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Create local copy" })).toBeDisabled();
+
+  // Valid name submits `{ mode: "save-as-copy", newName }`.
+  await userEvent.clear(nameInput);
+  await userEvent.fill(nameInput, "dcim-triage-copy");
+  await userEvent.click(page.getByRole("button", { name: "Create local copy" }));
+  expect(actions.resolveConflict).toHaveBeenCalledWith({
+    environmentId: ENV_MAC,
+    input: {
+      skillId: SkillId.make("sk-dcim"),
+      resolution: { mode: "save-as-copy", newName: "dcim-triage-copy" },
+    },
+  });
+
+  // M2: File-switch race: slow scripts/check.py request aborted & late response must NOT overwrite SKILL.md.
+  await userEvent.click(page.getByRole("tab", { name: "Content & Versions" }));
+  await expect.element(page.getByText("# SKILL_MD_FRESH")).toBeVisible();
+
+  await userEvent.click(page.getByRole("option", { name: "scripts/check.py" }));
+  expect(resolveSlowScript).not.toBeNull();
+  expect(scriptAbortSignal?.aborted).toBe(false);
+
+  // Quickly switch back to SKILL.md before scripts/check.py resolves.
+  await userEvent.click(page.getByRole("option", { name: "SKILL.md" }));
+  expect(scriptAbortSignal?.aborted).toBe(true);
+  await expect.element(page.getByText("# SKILL_MD_FRESH")).toBeVisible();
+
+  // Resolve the stale scripts/check.py response late; preview must remain SKILL_MD_FRESH.
+  resolveSlowScript!(
+    AsyncResult.success({
+      skillId: SkillId.make("sk-dcim"),
+      digest: "dig-dcim-2",
+      file: "scripts/check.py",
+      directory: "/state/skills/versions/sk-dcim/dig-dcim-2",
+      text: "# STALE_SCRIPT_SHOULD_NOT_WIN",
+      truncated: false,
+      files: ["SKILL.md", "scripts/check.py"],
+    }),
+  );
+  await expect.element(page.getByText("# SKILL_MD_FRESH")).toBeVisible();
+  expect(document.body.textContent).not.toContain("STALE_SCRIPT_SHOULD_NOT_WIN");
+});
+
+it("M3: aggregates write permissions across environments, keeps install target selector visible after load, and prefers writable skill holder for policy updates", async () => {
+  // MacBook Pro is read-only; GM3Pro is writable.
+  const { overrides, actions } = buildWorkbenchFixture({
+    includeConflict: false,
+    permissions: {
+      canManageByEnvironment: new Map([
+        [ENV_MAC, false],
+        [ENV_LINUX, true],
+      ]),
+      canUpdatePolicyByEnvironment: new Map([
+        [ENV_MAC, false],
+        [ENV_LINUX, true],
+      ]),
+      canResolveConflict: true,
+      canSetCliExport: true,
+      canSetBridgeOptIn: true,
+      canReadPackageFile: true,
+    },
+  });
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <SidebarProvider>
+        <SkillsPage overrides={overrides} />
+      </SidebarProvider>
+    </AppAtomRegistryProvider>,
+    { router: "/skills" },
+  );
+
+  // Install button is enabled because GM3Pro has write permission even though MacBook Pro does not.
+  const installButton = screen.getByRole("button", { name: "Install" });
+  await expect.element(installButton).toBeEnabled();
+
+  // Open alpha-healthy detail drawer and update scope -> targets writable GM3Pro, not read-only MacBook Pro.
+  await userEvent.click(
+    screen.container.querySelector<HTMLElement>('[data-skill-row="shared:sk-healthy"]')!,
+  );
+  await userEvent.click(page.getByRole("button", { name: "Selected environments" }));
+  await userEvent.click(page.getByRole("button", { name: "Save scope" }));
+  expect(actions.updatePolicyOrScope).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId: ENV_LINUX,
+      input: expect.objectContaining({ skillId: SkillId.make("sk-healthy") }),
+    }),
+  );
+
+  // Close sheet if compact, then open Install modal -> keeps Target environment selector visible after load.
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(installButton);
+  const envSelect = page.getByRole("combobox", { name: "Target environment" });
+  await expect.element(envSelect).toBeVisible();
+  await expect.element(envSelect).toHaveTextContent("GM3Pro");
+
+  // Fill location, then switch target environment to read-only MacBook Pro -> Install submit becomes disabled.
+  await userEvent.fill(page.getByRole("textbox", { name: "Skill location" }), "owner/repo");
+  await userEvent.click(envSelect);
+  await userEvent.click(page.getByRole("option", { name: "MacBook Pro" }));
+  await expect
+    .element(
+      page.getByText(
+        "Provider management permission is required to install skills on MacBook Pro.",
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("dialog").getByRole("button", { name: "Install" }))
+    .toBeDisabled();
 });

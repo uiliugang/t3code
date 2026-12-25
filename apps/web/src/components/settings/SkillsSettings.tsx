@@ -1,5 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { Link } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import {
@@ -363,11 +365,15 @@ export function InstallDialog({
   mutate,
   onClose,
   initialDraft,
+  topContent,
+  submitDisabled = false,
 }: {
   data: SkillSnapshot;
   mutate: Mutate;
   onClose: () => void;
   initialDraft?: InstallDraft | undefined;
+  topContent?: ReactNode | undefined;
+  submitDisabled?: boolean | undefined;
 }) {
   const t = useUiTranslation();
   const gt = useGT();
@@ -434,7 +440,7 @@ export function InstallDialog({
     const effectiveNeedsSkill =
       effectiveSource?.kind === "skills" ||
       (effectiveSource?.kind === "mtskills" && effectiveLocator === "mt");
-    if (!effectiveSource?.enabled || !effectiveLocator) return;
+    if (submitDisabled || !effectiveSource?.enabled || !effectiveLocator) return;
     setSaving(true);
     const accepted = await mutate({
       type: "install",
@@ -456,6 +462,7 @@ export function InstallDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-6">
+            {topContent}
             <div className="space-y-3">
               <h3 className="text-sm font-medium">{t("Choose a skill")}</h3>
               <SourceSelect data={data} value={sourceId} onChange={setSourceId} />
@@ -560,7 +567,7 @@ export function InstallDialog({
             {t("Cancel")}
           </Button>
           <Button
-            disabled={saving || !source?.enabled || !locator.trim()}
+            disabled={submitDisabled || saving || !source?.enabled || !locator.trim()}
             onClick={() => void submit()}
           >
             {t(saving ? "Queuing..." : targetIds.length ? "Install" : "Save to library")}
@@ -3420,6 +3427,7 @@ function SyncedEnvironmentSkillsSettings({
 }) {
   const t = useUiTranslation();
   const gt = useGT();
+  const resolve = useMessages();
   const tabsId = useId();
   const [tab, setTab] = useState<"sources" | "targets">("sources");
   const [savingBridgeOptIn, setSavingBridgeOptIn] = useState(false);
@@ -3461,9 +3469,11 @@ function SyncedEnvironmentSkillsSettings({
     });
     setSavingBridgeOptIn(false);
     if (result._tag === "Failure") {
+      const detail = thrownErrorMessage(squashAtomCommandFailure(result), resolve);
       toastManager.add({
         type: "error",
         title: gt`Could not update sync participation`,
+        description: detail ?? undefined,
       });
     }
   };
@@ -3517,7 +3527,7 @@ function SyncedEnvironmentSkillsSettings({
             aria-label={gt`Local skill host operations`}
             className="flex shrink-0 gap-4 border-b border-border"
           >
-            {(["sources", "targets"] as const).map((item) => (
+            {(["sources", "targets"] as const).map((item, index, list) => (
               <button
                 key={item}
                 type="button"
@@ -3525,7 +3535,21 @@ function SyncedEnvironmentSkillsSettings({
                 id={`${tabsId}-${item}`}
                 aria-controls={`${tabsId}-${item}-panel`}
                 aria-selected={tab === item}
+                tabIndex={tab === item ? 0 : -1}
                 onClick={() => setTab(item)}
+                onKeyDown={(event) => {
+                  const offset =
+                    event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+                  if (!offset) return;
+                  event.preventDefault();
+                  const nextIndex = (index + offset + list.length) % list.length;
+                  setTab(list[nextIndex]!);
+                  (
+                    event.currentTarget.parentElement?.children[nextIndex] as
+                      | HTMLElement
+                      | undefined
+                  )?.focus();
+                }}
                 className={
                   tab === item
                     ? "cursor-pointer border-b-2 border-primary py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-ring"

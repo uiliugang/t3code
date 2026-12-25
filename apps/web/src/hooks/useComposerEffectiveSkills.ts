@@ -1,10 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  buildProjectRepositoryLookup,
-  resolveProjectRepositoryKeys,
-} from "@t3tools/client-runtime/state/repository-scope-picker";
-import {
-  resolveRepositoryKey,
   type EnvironmentId,
   type ProjectId,
   type ServerProvider,
@@ -17,6 +12,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import {
   resolveComposerEffectiveSkills,
+  resolveComposerThreadSkillContext,
   type ComposerEffectiveSkill,
 } from "../lib/composerEffectiveSkills";
 import { useProjects } from "../state/entities";
@@ -29,7 +25,6 @@ const NO_SKILL_SYNC_STATE_ATOM = Atom.make<AsyncResult.AsyncResult<
   SkillSyncedState,
   unknown
 > | null>(null);
-const EMPTY_TAG_IDS: ReadonlyArray<TagId> = [];
 
 export function useComposerEffectiveSkills(input: {
   readonly environmentId: EnvironmentId;
@@ -37,6 +32,7 @@ export function useComposerEffectiveSkills(input: {
   readonly cwd: string | null | undefined;
   readonly activeProjectId: ProjectId | null;
   readonly activeThreadShell: ThreadShell | null;
+  readonly inheritedParentTagIds?: ReadonlyArray<TagId> | undefined;
   readonly draftId: DraftId | null;
   readonly serverSettings:
     | Pick<
@@ -67,55 +63,15 @@ export function useComposerEffectiveSkills(input: {
     input.draftId ? store.getDraftSession(input.draftId) : undefined,
   );
 
-  const repositoryKeys = (() => {
-    const keys = new Set<string>();
-    const envProjects = projects.filter((project) => project.environmentId === input.environmentId);
-    const lookup = buildProjectRepositoryLookup(envProjects);
-
-    const addProjectById = (projectId: ProjectId | null | undefined) => {
-      if (projectId == null) return;
-      const project = envProjects.find((candidate) => candidate.id === projectId);
-      if (project === undefined || project.isScratch) return;
-      for (const key of resolveProjectRepositoryKeys(project, lookup)) {
-        keys.add(key);
-      }
-    };
-
-    addProjectById(input.activeProjectId);
-
-    for (const resource of input.activeThreadShell?.workspace?.resources ?? []) {
-      if (resource.checkoutRoot) {
-        const matchingProject = envProjects.find(
-          (candidate) => candidate.workspaceRoot === resource.checkoutRoot,
-        );
-        if (matchingProject !== undefined) {
-          addProjectById(matchingProject.id);
-        } else {
-          keys.add(
-            resolveRepositoryKey({
-              environmentId: input.environmentId,
-              workspaceRoot: resource.checkoutRoot,
-              repositoryIdentity: null,
-            }),
-          );
-        }
-      }
-    }
-
-    if (input.activeThreadShell === null && draftSession?.selectedProjectIds) {
-      for (const selectedId of draftSession.selectedProjectIds) {
-        addProjectById(selectedId);
-      }
-    }
-
-    return Array.from(keys);
-  })();
-
-  const scratchTagIds =
-    input.activeThreadShell?.scratchTags?.tagIds ??
-    input.activeThreadShell?.source?.scratchTags?.tagIds ??
-    draftSession?.initialScratchTagIds ??
-    EMPTY_TAG_IDS;
+  const threadContext = resolveComposerThreadSkillContext({
+    environmentId: input.environmentId,
+    projects,
+    activeProjectId: input.activeProjectId,
+    activeThreadShell: input.activeThreadShell,
+    draftSelectedProjectIds: draftSession?.selectedProjectIds,
+    draftInitialScratchTagIds: draftSession?.initialScratchTagIds,
+    inheritedParentTagIds: input.inheritedParentTagIds,
+  });
 
   return resolveComposerEffectiveSkills({
     environmentId: input.environmentId,
@@ -124,8 +80,9 @@ export function useComposerEffectiveSkills(input: {
     providerStatus: input.providerStatus,
     cwd: input.cwd,
     tagRegistry,
-    repositoryKeys,
-    scratchTagIds,
+    repositoryKeys: threadContext.repositoryKeys,
+    scratchTagIds: threadContext.scratchTagIds,
+    inheritedParentTagIds: threadContext.inheritedParentTagIds,
     serverSettings: input.serverSettings,
     projectId: input.activeProjectId,
     threadToolOverrides: input.activeThreadShell?.source?.toolOverrides ?? null,

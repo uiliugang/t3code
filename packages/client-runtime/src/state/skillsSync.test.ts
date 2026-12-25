@@ -3789,4 +3789,232 @@ describe("createSkillSyncBridgeCoordinator & createSkillAtoms", () => {
         assert.equal(coordinator.isRunning(), false);
       }),
   );
+
+  it.effect(
+    "M1: createSkillAtoms awaits Effect-returning getTagSnapshot and getTrustedPeerEnvironmentIds for cold-connect environments",
+    () =>
+      Effect.gen(function* () {
+        const dcimTag = makeTag({
+          id: "tag-async-dcim",
+          name: "dcim",
+          updatedByEnvironmentId: envCoreA,
+        });
+        const trustedDef = makeDefinition({
+          id: "sk-async-peer-trusted",
+          digest: "d-async-peer",
+          propagation: { mode: "trusted-all" },
+          updatedBy: envCoreA,
+        });
+
+        const stateA: SkillSyncedState = {
+          environmentId: envCoreA,
+          definitions: [trustedDef],
+          installations: [
+            makeInstallation({
+              skillId: trustedDef.id,
+              environmentId: envCoreA,
+              status: "installed",
+              installedDigest: "d-async-peer",
+            }),
+          ],
+          releases: [],
+        };
+        const stateB: SkillSyncedState = {
+          environmentId: envEdgeB,
+          definitions: [],
+          installations: [],
+          releases: [],
+        };
+
+        const tagAppliedTo: Array<EnvironmentId> = [];
+        const skillAppliedToB: Array<SkillId> = [];
+
+        const makeAsyncSupervisor = (
+          environmentId: EnvironmentId,
+          state: SkillSyncedState,
+          summaryItems: ReadonlyArray<{
+            readonly skillId: SkillId;
+            readonly maxClock: SkillClock;
+            readonly desiredDigest: SkillDigest;
+            readonly deletedAt: IsoDateTime | null;
+          }>,
+        ) =>
+          Effect.gen(function* () {
+            const session = yield* SubscriptionRef.make(
+              Option.some({
+                transport: "noise",
+                authSessionState: {
+                  authenticated: true,
+                  permissions: [AuthProvidersManageScope, AuthOrchestrationOperateScope],
+                },
+                initialConfig: Effect.succeed({
+                  environment: {
+                    environmentId,
+                    capabilities: { skillSync: true, repositoryTags: true },
+                  },
+                }),
+                client: {
+                  [WS_METHODS.tagsSyncApply]: (input: { readonly payload: TagRegistrySnapshot }) =>
+                    Effect.sync(() => {
+                      tagAppliedTo.push(environmentId);
+                      return { changed: input.payload, snapshot: input.payload };
+                    }),
+                  [WS_METHODS.skillsSyncSubscribe]: () => Stream.succeed(state),
+                  [WS_METHODS.skillsSyncSummary]: () =>
+                    Effect.succeed({
+                      environmentId,
+                      items: summaryItems,
+                      // Both hosts have bridgeOptIn=false; trusted-all must rely on async peer trust!
+                      skillSyncBridgeOptIn: false,
+                    }),
+                  [WS_METHODS.skillsSyncApply]: (input: {
+                    readonly definitions: ReadonlyArray<SkillDefinition>;
+                  }) =>
+                    Effect.sync(() => {
+                      if (environmentId === envEdgeB) {
+                        skillAppliedToB.push(...input.definitions.map((d) => d.id));
+                      }
+                      return {
+                        changed: { definitions: input.definitions },
+                        snapshot: { definitions: input.definitions },
+                        conflicts: [],
+                        revokedSkillIds: [],
+                        clockSkewWarnings: 0,
+                      };
+                    }),
+                  [WS_METHODS.skillsBlobReadChunk]: (input: {
+                    readonly skillId: SkillId;
+                    readonly digest: SkillDigest;
+                  }) =>
+                    Effect.succeed({
+                      skillId: input.skillId,
+                      digest: input.digest,
+                      chunkIndex: 0,
+                      totalChunks: 1,
+                      totalBytes: 8,
+                      dataBase64: "QQ==",
+                    }),
+                  [WS_METHODS.skillsBlobWriteChunk]: (input: { readonly chunk: SkillBlobChunk }) =>
+                    Effect.succeed({
+                      completed: true,
+                      receivedChunks: 1,
+                      totalChunks: 1,
+                      installedDigest: input.chunk.digest,
+                    }),
+                  [WS_METHODS.skillsBlobAbortTransfer]: () => Effect.void,
+                },
+              } as unknown as RpcSession.RpcSession),
+            );
+            return EnvironmentSupervisor.EnvironmentSupervisor.of({
+              target: new PrimaryConnectionTarget({
+                environmentId,
+                label: environmentId,
+                httpBaseUrl: "https://skills.example.test",
+                wsBaseUrl: "wss://skills.example.test",
+              }),
+              state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+                ...AVAILABLE_CONNECTION_STATE,
+                desired: true,
+                network: "online",
+                phase: "connected",
+                attempt: 1,
+                generation: 1,
+              }),
+              session,
+              prepared: yield* SubscriptionRef.make<Option.Option<PreparedConnection>>(
+                Option.some({ transport: "noise" } as unknown as PreparedConnection),
+              ),
+              connect: Effect.void,
+              disconnect: Effect.void,
+              retryNow: Effect.void,
+            } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+          });
+
+        const supervisors = new Map([
+          [
+            envCoreA,
+            yield* makeAsyncSupervisor(envCoreA, stateA, [
+              {
+                skillId: trustedDef.id,
+                maxClock: maxSkillDefinitionClock(trustedDef),
+                desiredDigest: SkillDigest.make("d-async-peer"),
+                deletedAt: null,
+              },
+            ]),
+          ],
+          [envEdgeB, yield* makeAsyncSupervisor(envEdgeB, stateB, [])],
+        ]);
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (
+          environmentId,
+          effect,
+        ) =>
+          Effect.provideService(
+            effect,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisors.get(environmentId)!,
+          );
+        const followStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["followStream"] = (
+          environmentId,
+          stream,
+        ) =>
+          Stream.provideService(
+            stream,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            supervisors.get(environmentId)!,
+          );
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          followStream,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        const atomRegistry = AtomRegistry.make();
+        yield* Effect.addFinalizer(() => Effect.sync(() => atomRegistry.dispose()));
+        const runtime = Atom.runtime(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+        );
+
+        const tagFrameBStarted = yield* Deferred.make<void>();
+        const tagFrameBRelease = yield* Deferred.make<TagRegistrySnapshot>();
+        const peersStarted = yield* Deferred.make<void>();
+        const peersRelease = yield* Deferred.make<ReadonlySet<EnvironmentId>>();
+
+        const asyncSkillAtoms = createSkillAtoms(runtime, {
+          skillSyncEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
+            envCoreA,
+            envEdgeB,
+          ]),
+          connectedEnvironmentIdsAtom: Atom.make<ReadonlyArray<EnvironmentId>>([
+            envCoreA,
+            envEdgeB,
+          ]),
+          getTagSnapshot: (_reg, envId) =>
+            envId === envCoreA
+              ? Effect.succeed({ tags: [dcimTag], repositoryTags: [] })
+              : Deferred.succeed(tagFrameBStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(tagFrameBRelease)),
+                ),
+          getTrustedPeerEnvironmentIds: (_reg, envId) =>
+            envId === envCoreA
+              ? Deferred.succeed(peersStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(peersRelease)),
+                )
+              : Effect.succeed(new Set([envCoreA])),
+        });
+
+        const reconcileFiber = yield* Effect.forkChild(
+          asyncSkillAtoms.reconcileNow.run(atomRegistry, undefined),
+        );
+        yield* Deferred.await(tagFrameBStarted);
+        yield* Deferred.await(peersStarted);
+
+        // Release async first frames for env B tags and full-access peer links.
+        yield* Deferred.succeed(tagFrameBRelease, { tags: [], repositoryTags: [] });
+        yield* Deferred.succeed(peersRelease, new Set([envEdgeB]));
+
+        const result = yield* Fiber.join(reconcileFiber);
+        assert.deepEqual(tagAppliedTo, [envEdgeB]);
+        assert.deepEqual(result.tagResult.appliedEnvironmentIds, [envEdgeB]);
+        assert.deepEqual(skillAppliedToB, [trustedDef.id]);
+      }),
+  );
 });

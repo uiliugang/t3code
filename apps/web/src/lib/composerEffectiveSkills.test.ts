@@ -4,6 +4,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  resolveRepositoryKey,
   SkillId,
   TagId,
   type ServerProvider,
@@ -15,7 +16,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { isComposerManagedSkill, resolveComposerEffectiveSkills } from "./composerEffectiveSkills";
+import {
+  isComposerManagedSkill,
+  resolveComposerEffectiveSkills,
+  resolveComposerThreadSkillContext,
+} from "./composerEffectiveSkills";
 
 const ENV_A = EnvironmentId.make("env-a");
 const ENV_B = EnvironmentId.make("env-b");
@@ -400,5 +405,280 @@ describe("resolveComposerEffectiveSkills", () => {
       threadToolOverrides: { managedSkillIds: { [skId]: true } },
     });
     expect(enabledByThread.find((s) => s.name === "review")?.enabled).toBe(true);
+  });
+
+  it("B3: ignores auto scratch tags, honors manual scratch tags and inheritedParentTagIds, and resolves worktree bindings via sourcePathAtBind", () => {
+    const repoIdentity = {
+      canonicalKey: "github.com/acme/dcim-service",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/acme/dcim-service.git",
+      },
+      displayName: "acme/dcim-service",
+    };
+    const otherIdentity = {
+      canonicalKey: "github.com/acme/unrelated-project",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/acme/unrelated-project.git",
+      },
+      displayName: "acme/unrelated-project",
+    };
+    const projectDcimId = ProjectId.make("proj-dcim");
+    const projectUnrelatedId = ProjectId.make("proj-unrelated");
+    const canonicalDcimKey = resolveRepositoryKey({
+      environmentId: ENV_A,
+      workspaceRoot: "/repos/dcim-service",
+      repositoryIdentity: repoIdentity,
+    });
+    const projects = [
+      {
+        id: projectDcimId,
+        environmentId: ENV_A,
+        title: "dcim-service",
+        workspaceRoot: "/repos/dcim-service",
+        repositoryIdentity: repoIdentity,
+      },
+      {
+        id: projectUnrelatedId,
+        environmentId: ENV_A,
+        title: "unrelated",
+        workspaceRoot: "/repos/unrelated",
+        repositoryIdentity: otherIdentity,
+      },
+    ];
+
+    // 1. Auto scratch tags must NEVER authorize tag-scoped skills.
+    const autoCtx = resolveComposerThreadSkillContext({
+      environmentId: ENV_A,
+      projects,
+      activeProjectId: null,
+      activeThreadShell: {
+        scratchTags: { tagIds: [TAG_DCIM], source: "auto", updatedAt: NOW },
+      },
+      draftInitialScratchTagIds: [TAG_DCIM],
+    });
+    expect(autoCtx.scratchTagIds).toEqual([]);
+
+    // 2. Manual scratch tags authorize skills; inheritedParentTagIds also propagate.
+    const manualCtx = resolveComposerThreadSkillContext({
+      environmentId: ENV_A,
+      projects,
+      activeProjectId: null,
+      activeThreadShell: {
+        scratchTags: { tagIds: [TAG_DCIM], source: "manual", updatedAt: NOW },
+      },
+      inheritedParentTagIds: [TAG_OTHER],
+    });
+    expect(manualCtx.scratchTagIds).toEqual([TAG_DCIM]);
+    expect(manualCtx.inheritedParentTagIds).toEqual([TAG_OTHER]);
+
+    // 3. Worktree bindings resolve via sourcePathAtBind -> single-repo canonical key,
+    //    never checkoutRoot and without overlaying activeProjectId's unrelated root.
+    const boundCtx = resolveComposerThreadSkillContext({
+      environmentId: ENV_A,
+      projects,
+      activeProjectId: projectUnrelatedId,
+      activeThreadShell: {
+        projectId: projectUnrelatedId,
+        workspace: {
+          mode: "worktree",
+          resources: [
+            {
+              id: "res-1",
+              alias: "dcim",
+              sourcePath: "/repos/dcim-service",
+              checkoutRoot: "/tmp/worktrees/dcim-wt-123",
+              mode: "worktree",
+              status: "ready",
+            },
+          ],
+          bindings: [
+            {
+              resourceId: "res-1",
+              alias: "dcim",
+              sourcePathAtBind: "/repos/dcim-service/",
+              checkoutRootAtBind: "/tmp/worktrees/dcim-wt-123",
+            },
+          ],
+        } as unknown as NonNullable<
+          Parameters<typeof resolveComposerThreadSkillContext>[0]["activeThreadShell"]
+        >["workspace"],
+      },
+    });
+    expect(boundCtx.repositoryKeys).toEqual([canonicalDcimKey]);
+
+    // Verify end-to-end effective skill resolution with auto vs manual vs inherited tags.
+    const dcimSkillId = SkillId.make("sk-dcim-b3");
+    const parentSkillId = SkillId.make("sk-parent-b3");
+    const syncedState: SkillSyncedState = {
+      environmentId: ENV_A,
+      definitions: [
+        makeManagedDefinition({
+          id: dcimSkillId,
+          name: "dcim-only",
+          digest: "dig-dcim-b3",
+          tags: { mode: "selected", ids: [TAG_DCIM] },
+        }),
+        makeManagedDefinition({
+          id: parentSkillId,
+          name: "parent-only",
+          digest: "dig-parent-b3",
+          tags: { mode: "selected", ids: [TAG_OTHER] },
+        }),
+      ],
+      installations: [
+        makeInstallation(dcimSkillId, "dig-dcim-b3"),
+        makeInstallation(parentSkillId, "dig-parent-b3"),
+      ],
+      releases: [
+        makeRelease(dcimSkillId, "dcim-only", "dig-dcim-b3"),
+        makeRelease(parentSkillId, "parent-only", "dig-parent-b3"),
+      ],
+    };
+    const provider = makeProvider(ProviderDriverKind.make("codex"), []);
+    const customTagRegistry = {
+      tagsById: tagRegistry.tagsById,
+      tagIdsByRepositoryKey: new Map<string, ReadonlyArray<TagId>>([
+        [canonicalDcimKey, [TAG_DCIM]],
+      ]),
+    };
+
+    const withAuto = resolveComposerEffectiveSkills({
+      environmentId: ENV_A,
+      skillSyncSupported: true,
+      skillSyncedState: syncedState,
+      providerStatus: provider,
+      cwd: null,
+      tagRegistry: customTagRegistry,
+      repositoryKeys: autoCtx.repositoryKeys,
+      scratchTagIds: autoCtx.scratchTagIds,
+      inheritedParentTagIds: autoCtx.inheritedParentTagIds,
+      serverSettings: null,
+      projectId: null,
+      threadToolOverrides: null,
+    });
+    expect(withAuto.find((s) => s.name === "dcim-only")?.enabled).toBe(false);
+
+    const withManualAndInherited = resolveComposerEffectiveSkills({
+      environmentId: ENV_A,
+      skillSyncSupported: true,
+      skillSyncedState: syncedState,
+      providerStatus: provider,
+      cwd: null,
+      tagRegistry: customTagRegistry,
+      repositoryKeys: manualCtx.repositoryKeys,
+      scratchTagIds: manualCtx.scratchTagIds,
+      inheritedParentTagIds: manualCtx.inheritedParentTagIds,
+      serverSettings: null,
+      projectId: null,
+      threadToolOverrides: null,
+    });
+    expect(withManualAndInherited.find((s) => s.name === "dcim-only")?.enabled).toBe(true);
+    expect(withManualAndInherited.find((s) => s.name === "parent-only")?.enabled).toBe(true);
+
+    const withWorktreeBinding = resolveComposerEffectiveSkills({
+      environmentId: ENV_A,
+      skillSyncSupported: true,
+      skillSyncedState: syncedState,
+      providerStatus: provider,
+      cwd: "/tmp/worktrees/dcim-wt-123",
+      tagRegistry: customTagRegistry,
+      repositoryKeys: boundCtx.repositoryKeys,
+      scratchTagIds: boundCtx.scratchTagIds,
+      inheritedParentTagIds: boundCtx.inheritedParentTagIds,
+      serverSettings: null,
+      projectId: projectUnrelatedId,
+      threadToolOverrides: null,
+    });
+    expect(withWorktreeBinding.find((s) => s.name === "dcim-only")?.enabled).toBe(true);
+  });
+
+  it("B4: excludes internal managed paths before project classification and falls back to cwd containment when scope is absent", () => {
+    const deployId = SkillId.make("sk-deploy");
+    const reviewId = SkillId.make("sk-review-b4");
+    const syncedState: SkillSyncedState = {
+      environmentId: ENV_A,
+      definitions: [
+        makeManagedDefinition({ id: deployId, name: "deploy", digest: "dig-deploy" }),
+        makeManagedDefinition({ id: reviewId, name: "review", digest: "dig-review" }),
+      ],
+      installations: [
+        makeInstallation(deployId, "dig-deploy"),
+        makeInstallation(reviewId, "dig-review"),
+      ],
+      releases: [
+        makeRelease(deployId, "deploy", "dig-deploy"),
+        makeRelease(reviewId, "review", "dig-review"),
+      ],
+    };
+
+    const provider = makeProvider(ProviderDriverKind.make("claudeAgent"), [
+      // Projection & internal storage dirs reported with scope: "local" must NEVER shadow managed skills.
+      {
+        name: "deploy",
+        path: "/home/user/.t3/userdata/skills/projections/claude-1/deploy/SKILL.md",
+        scope: "local",
+        enabled: true,
+      },
+      {
+        name: "active-leak",
+        path: "/home/user/.t3/userdata/skills/active/active-leak/SKILL.md",
+        scope: "local",
+        enabled: true,
+      },
+      {
+        name: "working-leak",
+        path: "/home/user/.t3/userdata/skills/working/working-leak/SKILL.md",
+        scope: "local",
+        enabled: true,
+      },
+      {
+        name: "custom-state-leak",
+        path: "/custom/state/skills/temp-cache/custom-state-leak/SKILL.md",
+        scope: "local",
+        enabled: true,
+      },
+      // Missing scope inside input.cwd must be treated as a project skill and shadow managed `review`.
+      {
+        name: "review",
+        path: "/workspace/app/.claude/skills/review/SKILL.md",
+        enabled: true,
+      },
+    ]);
+
+    const skills = resolveComposerEffectiveSkills({
+      environmentId: ENV_A,
+      skillSyncSupported: true,
+      skillSyncedState: syncedState,
+      providerStatus: provider,
+      cwd: "/workspace/app",
+      stateDir: "/custom/state",
+      tagRegistry,
+      repositoryKeys: [],
+      scratchTagIds: [],
+      serverSettings: null,
+      projectId: PROJECT_ID,
+      threadToolOverrides: null,
+    });
+
+    const deployEntries = skills.filter((s) => s.name === "deploy");
+    expect(deployEntries).toHaveLength(1);
+    expect(deployEntries[0]?.enabled).toBe(true);
+    expect(isComposerManagedSkill(deployEntries[0]!)).toBe(true);
+
+    expect(skills.find((s) => s.name === "active-leak")).toBeUndefined();
+    expect(skills.find((s) => s.name === "working-leak")).toBeUndefined();
+    expect(skills.find((s) => s.name === "custom-state-leak")).toBeUndefined();
+
+    // Project skill (missing scope, inside cwd) shadows the managed `review` skill.
+    const enabledReview = skills.filter((s) => s.name === "review" && s.enabled);
+    expect(enabledReview).toHaveLength(1);
+    expect(isComposerManagedSkill(enabledReview[0]!)).toBe(false);
+    expect(enabledReview[0]?.managedOrigin).toBe("project");
+    const managedReview = skills.find((s) => s.name === "review" && isComposerManagedSkill(s));
+    expect(managedReview?.enabled).toBe(false);
   });
 });

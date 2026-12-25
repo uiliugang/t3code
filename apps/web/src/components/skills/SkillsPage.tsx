@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, SkillMutation, TagId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
 import { AlertTriangleIcon, PlusIcon, SearchIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useState } from "react";
@@ -10,11 +9,12 @@ import { isElectron } from "../../env";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import {
-  skillAtoms,
+  skillMutatePermissionsAtom,
   useMergedSkillsRegistry,
   useSkillActions,
   useSkillSyncBridgeStatus,
@@ -55,15 +55,14 @@ import {
 
 type WorkbenchTab = "installed" | "discover";
 
-const ALLOW_PERMISSION_ATOM = Atom.make(true);
-const NO_PERMISSION_ATOM = Atom.make(false);
-
 function WorkbenchInstallModal({
   environments,
+  writableEnvIds,
   initialEnvironmentId,
   onClose,
 }: {
   readonly environments: ReadonlyArray<SkillWorkbenchEnvironment>;
+  readonly writableEnvIds: ReadonlySet<EnvironmentId>;
   readonly initialEnvironmentId: EnvironmentId | null;
   readonly onClose: () => void;
 }) {
@@ -72,7 +71,11 @@ function WorkbenchInstallModal({
   const liveActions = useSkillActions();
   const actions = overrides?.actions ?? liveActions;
   const [targetEnvId, setTargetEnvId] = useState<EnvironmentId | null>(
-    () => initialEnvironmentId ?? environments[0]?.environmentId ?? null,
+    () =>
+      initialEnvironmentId ??
+      environments.find((env) => writableEnvIds.has(env.environmentId))?.environmentId ??
+      environments[0]?.environmentId ??
+      null,
   );
   const activeEnv =
     environments.find((env) => env.environmentId === targetEnvId) ?? environments[0] ?? null;
@@ -99,18 +102,21 @@ function WorkbenchInstallModal({
     );
   }
 
+  const canInstallOnTarget = activeEnv.connected && writableEnvIds.has(activeEnv.environmentId);
+
   return (
     <WorkbenchInstallForEnvironment
       key={activeEnv.environmentId}
       environment={activeEnv}
       environments={environments}
+      canInstallOnTarget={canInstallOnTarget}
       onSelectEnvironment={setTargetEnvId}
       onClose={onClose}
-      mutate={(input) =>
-        actions
-          .mutate({ environmentId: activeEnv.environmentId, input })
-          .then((result) => result._tag === "Success")
-      }
+      mutate={async (input) => {
+        if (!canInstallOnTarget) return false;
+        const result = await actions.mutate({ environmentId: activeEnv.environmentId, input });
+        return result._tag === "Success";
+      }}
     />
   );
 }
@@ -118,12 +124,14 @@ function WorkbenchInstallModal({
 function WorkbenchInstallForEnvironment({
   environment,
   environments,
+  canInstallOnTarget,
   onSelectEnvironment,
   mutate,
   onClose,
 }: {
   readonly environment: SkillWorkbenchEnvironment;
   readonly environments: ReadonlyArray<SkillWorkbenchEnvironment>;
+  readonly canInstallOnTarget: boolean;
   readonly onSelectEnvironment: (environmentId: EnvironmentId) => void;
   readonly mutate: (input: SkillMutation) => Promise<boolean>;
   readonly onClose: () => void;
@@ -144,6 +152,39 @@ function WorkbenchInstallForEnvironment({
     (settings) => settings.meituanIntegrationEnabled,
   );
 
+  const environmentSelector =
+    environments.length > 1 || !canInstallOnTarget ? (
+      <div className="flex flex-col gap-2">
+        {environments.length > 1 ? (
+          <div className="flex flex-col gap-2">
+            <span className="text-sm font-medium text-foreground">{gt`Target environment`}</span>
+            <Select
+              value={environment.environmentId}
+              onValueChange={(next) => {
+                if (next) onSelectEnvironment(next as EnvironmentId);
+              }}
+            >
+              <SelectTrigger aria-label={gt`Target environment`}>
+                <SelectValue>{environment.label}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup alignItemWithTrigger={false}>
+                {environments.map((env) => (
+                  <SelectItem key={env.environmentId} value={env.environmentId}>
+                    {env.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+        ) : null}
+        {!canInstallOnTarget ? (
+          <p role="alert" className="text-xs text-warning-foreground">
+            {gt`Provider management permission is required to install skills on ${{ environment: environment.label }}.`}
+          </p>
+        ) : null}
+      </div>
+    ) : null;
+
   if (!snapshotData) {
     return (
       <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -153,25 +194,7 @@ function WorkbenchInstallForEnvironment({
           </DialogHeader>
           <DialogPanel>
             <div className="flex flex-col gap-3">
-              {environments.length > 1 ? (
-                <Select
-                  value={environment.environmentId}
-                  onValueChange={(next) => {
-                    if (next) onSelectEnvironment(next as EnvironmentId);
-                  }}
-                >
-                  <SelectTrigger aria-label={gt`Target environment`}>
-                    <SelectValue>{environment.label}</SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup alignItemWithTrigger={false}>
-                    {environments.map((env) => (
-                      <SelectItem key={env.environmentId} value={env.environmentId}>
-                        {env.label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              ) : null}
+              {environmentSelector}
               <p role="status" className="text-sm text-muted-foreground">
                 {gt`Loading sources for ${{ environment: environment.label }}...`}
               </p>
@@ -194,7 +217,15 @@ function WorkbenchInstallForEnvironment({
     ),
   };
 
-  return <InstallDialog data={normalizedData} mutate={mutate} onClose={onClose} />;
+  return (
+    <InstallDialog
+      data={normalizedData}
+      mutate={mutate}
+      onClose={onClose}
+      topContent={environmentSelector}
+      submitDisabled={!canInstallOnTarget}
+    />
+  );
 }
 
 export function SkillsPage(props?: { readonly overrides?: SkillsWorkbenchOverrides }) {
@@ -283,15 +314,26 @@ function SkillsPageContent() {
   const effectiveSelectedItem =
     filteredItems.find((item) => item.key === selectedSkillKey) ?? filteredItems[0] ?? null;
 
-  const canInstallAnywhere = useAtomValue(
-    overrides?.permissions?.canManage !== undefined
-      ? overrides.permissions.canManage
-        ? ALLOW_PERMISSION_ATOM
-        : NO_PERMISSION_ATOM
-      : fallbackRegistryEnvironments[0] !== undefined
-        ? skillAtoms.mutate.permissionAtom(fallbackRegistryEnvironments[0].environmentId)
-        : skillAtoms.mutate.permissionAtom(null),
+  const fallbackEnvIds = fallbackRegistryEnvironments.map((env) => env.environmentId);
+  const useLiveMutatePermissions =
+    overrides?.permissions?.canManage === undefined &&
+    overrides?.permissions?.canManageByEnvironment === undefined;
+  const liveMutatePermissions = useAtomValue(
+    skillMutatePermissionsAtom(useLiveMutatePermissions ? environmentIdsKey(fallbackEnvIds) : ""),
   );
+  const writableInstallEnvIds = new Set<EnvironmentId>();
+  for (let index = 0; index < fallbackRegistryEnvironments.length; index += 1) {
+    const env = fallbackRegistryEnvironments[index]!;
+    if (!env.connected) continue;
+    const allowed =
+      overrides?.permissions?.canManageByEnvironment?.get(env.environmentId) ??
+      overrides?.permissions?.canManage ??
+      liveMutatePermissions[index] === true;
+    if (allowed) {
+      writableInstallEnvIds.add(env.environmentId);
+    }
+  }
+  const canInstallAnywhere = writableInstallEnvIds.size > 0;
 
   const hasActiveFilters =
     search.trim().length > 0 || environmentFilter !== null || tagFilter !== null || onlyAttention;
@@ -310,6 +352,7 @@ function SkillsPageContent() {
           environments={fallbackRegistryEnvironments}
           initialEnvironmentId={environmentFilter}
           environmentLabels={environmentLabels}
+          legacyEnvironmentLabels={legacyEnvironmentLabels}
           onBack={() => setMode("workbench")}
         />
       </SidebarInset>
@@ -327,7 +370,7 @@ function SkillsPageContent() {
           <div
             role="tablist"
             aria-label={gt`Skills views`}
-            className="inline-flex items-center gap-0.5 rounded-lg bg-secondary p-0.5"
+            className="inline-flex items-center gap-1 rounded-lg bg-secondary p-1"
           >
             <button
               type="button"
@@ -335,7 +378,7 @@ function SkillsPageContent() {
               aria-selected={activeTab === "installed"}
               onClick={() => setActiveTab("installed")}
               className={cn(
-                "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                "cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                 activeTab === "installed"
                   ? "bg-background text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -349,7 +392,7 @@ function SkillsPageContent() {
               aria-selected={activeTab === "discover"}
               onClick={() => setActiveTab("discover")}
               className={cn(
-                "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                "cursor-pointer rounded-md px-3 py-1 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                 activeTab === "discover"
                   ? "bg-background text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -387,7 +430,7 @@ function SkillsPageContent() {
       </WorkspacePageHeader>
 
       {legacyEnvironmentLabels.length > 0 ? (
-        <div className="border-b border-border px-4 py-2.5">
+        <div className="border-b border-border px-4 py-3">
           <Alert variant="info">
             <AlertTriangleIcon aria-hidden="true" />
             <AlertDescription>
@@ -542,6 +585,7 @@ function SkillsPageContent() {
                 environmentLabels={environmentLabels}
                 tagRegistry={tagRegistry}
                 hasActiveFilters={hasActiveFilters}
+                canInstall={fallbackRegistryEnvironments.length > 0 && canInstallAnywhere}
                 onSelect={(key) => {
                   setSelectedSkillKey(key);
                   if (isCompactViewport) setMobileDetailOpen(true);
@@ -558,6 +602,7 @@ function SkillsPageContent() {
                     key={effectiveSelectedItem.key}
                     item={effectiveSelectedItem}
                     connectedEnvironments={fallbackRegistryEnvironments}
+                    environmentLabels={environmentLabels}
                     tagRegistry={tagRegistry}
                   />
                 ) : (
@@ -582,6 +627,7 @@ function SkillsPageContent() {
                           key={effectiveSelectedItem.key}
                           item={effectiveSelectedItem}
                           connectedEnvironments={fallbackRegistryEnvironments}
+                          environmentLabels={environmentLabels}
                           tagRegistry={tagRegistry}
                         />
                       </div>
@@ -597,6 +643,7 @@ function SkillsPageContent() {
       {installOpen ? (
         <WorkbenchInstallModal
           environments={fallbackRegistryEnvironments}
+          writableEnvIds={writableInstallEnvIds}
           initialEnvironmentId={environmentFilter}
           onClose={() => setInstallOpen(false)}
         />

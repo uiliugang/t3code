@@ -56,6 +56,7 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
   ServerProvider,
+  TagId,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -550,6 +551,7 @@ export interface ChatComposerProps {
   activeThreadId: ThreadId | null;
   activeThread: Thread | undefined;
   activeThreadShell: ThreadShell | null;
+  inheritedParentTagIds?: ReadonlyArray<TagId> | undefined;
   threadSyncPhase: ThreadSyncPhase | null;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   readPromptHistory: () => ComposerPromptHistory;
@@ -695,6 +697,12 @@ export interface ChatComposerProps {
   onExpandImage: (preview: ExpandedImagePreview) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;
 }
+
+const buildComposerSkillSessionKey = (
+  environmentId: EnvironmentId,
+  gitCwd: string | null,
+  composerSessionKey: string,
+): string => `${environmentId}:${gitCwd ?? ""}:${composerSessionKey}`;
 
 const LazyComposerAddProviderDialog = lazy(() =>
   import("./ComposerAddProviderDialog").then((module) => ({
@@ -1419,6 +1427,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     cwd: gitCwd,
     activeProjectId,
     activeThreadShell: props.activeThreadShell,
+    inheritedParentTagIds: props.inheritedParentTagIds,
     draftId,
     serverSettings: settings,
   });
@@ -2665,7 +2674,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }) => {
       if (
         !composerEditorRef.current ||
-        input.sessionKey !== `${environmentId}:${gitCwd}:${composerSessionKey}` ||
+        input.sessionKey !==
+          buildComposerSkillSessionKey(environmentId, gitCwd, composerSessionKey) ||
         input.targetKey !== attachmentTargetKey ||
         promptRef.current !== input.prompt
       )
@@ -2859,7 +2869,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               result._tag === "Success" ? providerSkillInstructions(result.value) : null;
           }
           insertSkillText({
-            sessionKey: `${environmentId}:${gitCwd ?? ""}:${composerSessionKey}`,
+            sessionKey: buildComposerSkillSessionKey(environmentId, gitCwd, composerSessionKey),
             targetKey: workKey,
             prompt: snapshot.value,
             trigger,

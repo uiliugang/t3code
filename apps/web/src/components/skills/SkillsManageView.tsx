@@ -7,9 +7,10 @@ import type {
   SkillMutation,
 } from "@t3tools/contracts";
 import { skillTargetGroups } from "@t3tools/shared/skillsUi";
+import { Link } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import { useGT } from "gt-react";
-import { ArrowLeftIcon, BanIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
+import { AlertTriangleIcon, ArrowLeftIcon, BanIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -32,6 +33,7 @@ import {
   type AdoptionPreview,
   type InstallDraft,
 } from "../settings/SkillsSettings";
+import { Alert, AlertAction, AlertDescription } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
@@ -51,11 +53,13 @@ export function SkillsManageView({
   environments,
   initialEnvironmentId,
   environmentLabels,
+  legacyEnvironmentLabels = [],
   onBack,
 }: {
   readonly environments: ReadonlyArray<SkillWorkbenchEnvironment>;
   readonly initialEnvironmentId: EnvironmentId | null;
   readonly environmentLabels: ReadonlyMap<EnvironmentId, string>;
+  readonly legacyEnvironmentLabels?: ReadonlyArray<string>;
   readonly onBack: () => void;
 }) {
   const gt = useGT();
@@ -116,10 +120,10 @@ export function SkillsManageView({
         ) : null}
       </WorkspacePageHeader>
 
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col">
         <nav
           aria-label={gt`Skill management sections`}
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-2 md:w-52 md:flex-col md:border-e md:border-b-0 md:p-3"
+          className="flex shrink-0 items-center gap-2 overflow-x-auto border-b border-border px-4 py-2"
         >
           {navItems.map((item) => {
             const active = section === item.id;
@@ -141,6 +145,22 @@ export function SkillsManageView({
             );
           })}
         </nav>
+
+        {legacyEnvironmentLabels.length > 0 ? (
+          <div className="border-b border-border px-4 py-3">
+            <Alert variant="info">
+              <AlertTriangleIcon aria-hidden="true" />
+              <AlertDescription>
+                {gt`Upgrade server on ${{ environments: legacyEnvironmentLabels.join(", ") }} to enable cross-environment skill sync.`}
+              </AlertDescription>
+              <AlertAction>
+                <Button size="xs" variant="outline" render={<Link to="/settings/skills" />}>
+                  {gt`Open legacy settings`}
+                </Button>
+              </AlertAction>
+            </Alert>
+          </div>
+        ) : null}
 
         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
           {section === "logs" ? (
@@ -189,9 +209,16 @@ export function SkillsManageView({
           ) : null}
 
           {activeEnvironment === null ? (
-            <p className="text-sm text-muted-foreground">
-              {gt`Connect an environment that supports skill sync to manage local sources, targets, and discoveries.`}
-            </p>
+            <div className="flex max-w-xl flex-col items-start gap-3">
+              <p className="text-sm text-muted-foreground">
+                {gt`Connect an environment that supports skill sync to manage local sources, targets, and discoveries.`}
+              </p>
+              {legacyEnvironmentLabels.length > 0 ? (
+                <Button size="sm" variant="outline" render={<Link to="/settings/skills" />}>
+                  {gt`Open legacy settings`}
+                </Button>
+              ) : null}
+            </div>
           ) : (
             <ManageEnvironmentBody
               key={activeEnvironment.environmentId}
@@ -346,7 +373,7 @@ function ManageEnvironmentBody({
                         </Badge>
                       ) : null}
                     </div>
-                    <p className="mt-0.5 font-mono text-xs text-muted-foreground wrap-anywhere">
+                    <p className="mt-1 font-mono text-xs text-muted-foreground wrap-anywhere">
                       {group.directory}
                     </p>
                   </div>
@@ -457,27 +484,62 @@ function ManageEnvironmentBody({
                 {data.skills.map((skill) => (
                   <div
                     key={skill.id}
-                    className="flex flex-wrap items-center justify-between gap-3 py-2.5"
+                    className="flex flex-wrap items-center justify-between gap-3 py-3"
                   >
                     <div className="min-w-0">
                       <p className="font-mono text-sm font-medium text-foreground">{skill.name}</p>
                       <p className="truncate text-xs text-muted-foreground">{skill.description}</p>
                     </div>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={!canManage}
-                      onClick={async () => {
-                        const confirmed = await requestConfirmDialog(
-                          gt`Stop managing ${{ name: skill.name }} and restore any original backups?`,
-                        );
-                        if (confirmed) {
-                          await mutate({ type: "remove", id: skill.id });
-                        }
-                      }}
-                    >
-                      {gt`Stop managing`}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={!canManage}
+                        onClick={async () => {
+                          const confirmed = await requestConfirmDialog(
+                            gt`Stop managing ${{ name: skill.name }} and keep its files at the linked locations?`,
+                          );
+                          if (confirmed) {
+                            await mutate({ type: "unmanage", id: skill.id, restore: false });
+                          }
+                        }}
+                      >
+                        {gt`Stop managing`}
+                      </Button>
+                      {(skill.backups?.length ?? 0) > 0 ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={!canManage}
+                          onClick={async () => {
+                            const confirmed = await requestConfirmDialog(
+                              gt`Restore the original locations of ${{ name: skill.name }} and stop managing it?`,
+                            );
+                            if (confirmed) {
+                              await mutate({ type: "unmanage", id: skill.id, restore: true });
+                            }
+                          }}
+                        >
+                          {gt`Restore original locations`}
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="destructive-outline"
+                        disabled={!canManage}
+                        onClick={async () => {
+                          const confirmed = await requestConfirmDialog(
+                            gt`Uninstall ${{ name: skill.name }} across synced environments and remove its managed links? Original adoption backups will be restored.`,
+                            { variant: "destructive" },
+                          );
+                          if (confirmed) {
+                            await mutate({ type: "remove", id: skill.id });
+                          }
+                        }}
+                      >
+                        {gt`Uninstall`}
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>

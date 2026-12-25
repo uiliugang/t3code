@@ -25,11 +25,14 @@ export interface SkillsWorkbenchOverrides {
   readonly bridgeOptInByEnvironment?: ReadonlyMap<EnvironmentId, boolean>;
   readonly permissions?: {
     readonly canManage?: boolean;
+    readonly canManageByEnvironment?: ReadonlyMap<EnvironmentId, boolean>;
     readonly canUpdatePolicy?: boolean;
+    readonly canUpdatePolicyByEnvironment?: ReadonlyMap<EnvironmentId, boolean>;
     readonly canResolveConflict?: boolean;
     readonly canSetCliExport?: boolean;
     readonly canSetBridgeOptIn?: boolean;
     readonly canReadPackageFile?: boolean;
+    readonly canReadPackageFileByEnvironment?: ReadonlyMap<EnvironmentId, boolean>;
   };
 }
 

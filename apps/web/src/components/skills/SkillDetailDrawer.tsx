@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { MergedTagRegistry } from "@t3tools/client-runtime/state/tags";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   type EnvironmentId,
   type SkillDigest,
@@ -15,15 +15,22 @@ import { skillPolicies, skillTargetGroups } from "@t3tools/shared/skillsUi";
 import { Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react";
 import { AlertTriangleIcon, FileTextIcon, RefreshCwIcon, RotateCcwIcon } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { cn } from "../../lib/utils";
+import { environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { skillAtoms, useSkillActions } from "../../state/skills";
+import {
+  skillAtoms,
+  skillReadPackageFilePermissionsAtom,
+  skillUpdatePolicyPermissionsAtom,
+  useSkillActions,
+} from "../../state/skills";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
@@ -44,6 +51,47 @@ type DetailTab = "scope" | "sync" | "content";
 const NO_PERMISSION_ATOM = Atom.make(false);
 const ALLOW_PERMISSION_ATOM = Atom.make(true);
 const NO_SETTINGS_ATOM = Atom.make(null);
+const SKILL_SAFE_SEGMENT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+function buildDefaultCopySkillName(rawName: string): string {
+  const sanitized = rawName
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^[^a-zA-Z0-9]+/, "");
+  const base = sanitized.length > 0 ? sanitized.slice(0, 121) : "skill";
+  return `${base}-local`;
+}
+
+function mergeEnvironmentChipOptions(
+  connectedEnvironments: ReadonlyArray<SkillWorkbenchEnvironment>,
+  extraIds: ReadonlyArray<EnvironmentId>,
+  environmentLabels: ReadonlyMap<EnvironmentId, string> | undefined,
+): ReadonlyArray<{
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly offline: boolean;
+}> {
+  const options: Array<{
+    readonly environmentId: EnvironmentId;
+    readonly label: string;
+    readonly offline: boolean;
+  }> = [];
+  const seen = new Set<EnvironmentId>();
+  for (const env of connectedEnvironments) {
+    seen.add(env.environmentId);
+    options.push({ environmentId: env.environmentId, label: env.label, offline: false });
+  }
+  for (const envId of extraIds) {
+    if (seen.has(envId)) continue;
+    seen.add(envId);
+    options.push({
+      environmentId: envId,
+      label: environmentLabels?.get(envId) ?? envId,
+      offline: true,
+    });
+  }
+  return options;
+}
 
 function shortDigest(digest: string | null | undefined): string {
   if (!digest) return "-";
@@ -95,13 +143,17 @@ function scopeDraftEquals(
 function SkillScopePropagationSection({
   item,
   connectedEnvironments,
+  environmentLabels,
   tagRegistry,
   primaryActionEnvId,
+  canUpdatePolicy,
 }: {
   readonly item: WorkbenchSkillItem;
   readonly connectedEnvironments: ReadonlyArray<SkillWorkbenchEnvironment>;
+  readonly environmentLabels?: ReadonlyMap<EnvironmentId, string> | undefined;
   readonly tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">;
   readonly primaryActionEnvId: EnvironmentId | null;
+  readonly canUpdatePolicy: boolean;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -137,21 +189,33 @@ function SkillScopePropagationSection({
   const [policy, setPolicy] = useState<SkillUpdatePolicy>(initialPolicy);
   const [saving, setSaving] = useState(false);
 
-  const canUpdatePolicy = useAtomValue(
-    overrides?.permissions?.canUpdatePolicy !== undefined
-      ? overrides.permissions.canUpdatePolicy
-        ? ALLOW_PERMISSION_ATOM
-        : NO_PERMISSION_ATOM
-      : primaryActionEnvId !== null
-        ? skillAtoms.updatePolicyOrScope.permissionAtom(primaryActionEnvId)
-        : NO_PERMISSION_ATOM,
-  );
-
   const originEnvironmentId =
     item.originEnvironmentId ??
     (initialPropagation.mode === "local-only"
       ? initialPropagation.originEnvironmentId
       : primaryActionEnvId);
+
+  const propagationEnvOptions = mergeEnvironmentChipOptions(
+    connectedEnvironments,
+    [
+      ...propagationEnvIds,
+      ...(initialPropagation.mode === "selected-environments"
+        ? initialPropagation.environmentIds
+        : []),
+    ],
+    environmentLabels,
+  );
+  const envScopeOptions = mergeEnvironmentChipOptions(
+    connectedEnvironments,
+    [
+      ...envScopeIds,
+      ...(initialScope.environments.mode === "selected" ? initialScope.environments.ids : []),
+    ],
+    environmentLabels,
+  );
+
+  const hasEmptySelectedPropagation =
+    propagationMode === "selected-environments" && propagationEnvIds.length === 0;
 
   const isDirty =
     !propagationDraftEquals(
@@ -164,7 +228,9 @@ function SkillScopePropagationSection({
     policy !== initialPolicy;
 
   const handleSave = async () => {
-    if (primaryActionEnvId === null || !canUpdatePolicy || saving) return;
+    if (primaryActionEnvId === null || !canUpdatePolicy || saving || hasEmptySelectedPropagation) {
+      return;
+    }
     const nextPropagation: SkillPropagationPolicy =
       propagationMode === "local-only"
         ? {
@@ -216,7 +282,7 @@ function SkillScopePropagationSection({
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           {gt`Propagation policy`}
         </h3>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap gap-2">
           {(
             [
               { value: "local-only", label: gt`Local only` },
@@ -233,7 +299,7 @@ function SkillScopePropagationSection({
                 disabled={!canUpdatePolicy || saving}
                 onClick={() => setPropagationMode(option.value)}
                 className={cn(
-                  "cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                  "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                   active
                     ? "border-foreground bg-foreground text-background"
                     : "border-border bg-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -245,30 +311,37 @@ function SkillScopePropagationSection({
           })}
         </div>
         {propagationMode === "selected-environments" ? (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {connectedEnvironments.map((env) => {
-              const selected = propagationEnvIds.includes(env.environmentId);
-              return (
-                <button
-                  key={env.environmentId}
-                  type="button"
-                  aria-pressed={selected}
-                  disabled={!canUpdatePolicy || saving}
-                  data-privacy="project"
-                  onClick={() =>
-                    setPropagationEnvIds((current) => toggleIdInList(current, env.environmentId))
-                  }
-                  className={cn(
-                    "cursor-pointer rounded-md border px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                    selected
-                      ? "border-primary bg-primary/12 font-medium text-foreground"
-                      : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
-                  )}
-                >
-                  {env.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-col gap-2 pt-1">
+            <div className="flex flex-wrap gap-2">
+              {propagationEnvOptions.map((env) => {
+                const selected = propagationEnvIds.includes(env.environmentId);
+                return (
+                  <button
+                    key={env.environmentId}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={!canUpdatePolicy || saving}
+                    data-privacy="project"
+                    onClick={() =>
+                      setPropagationEnvIds((current) => toggleIdInList(current, env.environmentId))
+                    }
+                    className={cn(
+                      "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                      selected
+                        ? "border-primary bg-primary/12 font-medium text-foreground"
+                        : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
+                    )}
+                  >
+                    {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
+                  </button>
+                );
+              })}
+            </div>
+            {hasEmptySelectedPropagation ? (
+              <p role="alert" className="text-xs text-warning-foreground">
+                {gt`Select at least one environment for selected-environments propagation.`}
+              </p>
+            ) : null}
           </div>
         ) : null}
       </section>
@@ -277,14 +350,14 @@ function SkillScopePropagationSection({
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           {gt`Environment scope`}
         </h3>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             aria-pressed={envScopeMode === "all"}
             disabled={!canUpdatePolicy || saving}
             onClick={() => setEnvScopeMode("all")}
             className={cn(
-              "cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+              "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
               envScopeMode === "all"
                 ? "border-foreground bg-foreground text-background"
                 : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -292,7 +365,7 @@ function SkillScopePropagationSection({
           >
             {gt`All environments`}
           </button>
-          {connectedEnvironments.map((env) => {
+          {envScopeOptions.map((env) => {
             const selected = envScopeMode === "selected" && envScopeIds.includes(env.environmentId);
             return (
               <button
@@ -310,13 +383,13 @@ function SkillScopePropagationSection({
                   setEnvScopeIds((current) => toggleIdInList(current, env.environmentId));
                 }}
                 className={cn(
-                  "cursor-pointer rounded-md border px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                  "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                   selected
                     ? "border-foreground bg-foreground text-background"
                     : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
                 )}
               >
-                {env.label}
+                {env.offline ? gt`${{ environment: env.label }} (offline)` : env.label}
               </button>
             );
           })}
@@ -332,14 +405,14 @@ function SkillScopePropagationSection({
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           {gt`Tag group scope`}
         </h3>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             aria-pressed={tagScopeMode === "all"}
             disabled={!canUpdatePolicy || saving}
             onClick={() => setTagScopeMode("all")}
             className={cn(
-              "cursor-pointer rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+              "cursor-pointer rounded-md border px-3 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
               tagScopeMode === "all"
                 ? "border-foreground bg-foreground text-background"
                 : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -364,7 +437,7 @@ function SkillScopePropagationSection({
                   setTagScopeIds((current) => toggleIdInList(current, tag.id));
                 }}
                 className={cn(
-                  "cursor-pointer rounded-md border px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                  "cursor-pointer rounded-md border px-3 py-1 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-50",
                   selected
                     ? "border-foreground bg-foreground text-background"
                     : "border-border text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -423,7 +496,13 @@ function SkillScopePropagationSection({
         <Button
           size="sm"
           variant="default"
-          disabled={!canUpdatePolicy || !isDirty || saving || primaryActionEnvId === null}
+          disabled={
+            !canUpdatePolicy ||
+            !isDirty ||
+            saving ||
+            primaryActionEnvId === null ||
+            hasEmptySelectedPropagation
+          }
           onClick={() => void handleSave()}
         >
           {saving ? gt`Saving...` : gt`Save scope`}
@@ -511,6 +590,10 @@ function SkillEnvironmentSyncRow({
   const liveActions = useSkillActions();
   const actions = overrides?.actions ?? liveActions;
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [copyFormOpen, setCopyFormOpen] = useState(false);
+  const [copyName, setCopyName] = useState(() =>
+    buildDefaultCopySkillName(item.definition.meta.value.name),
+  );
 
   const canResolve = useAtomValue(
     overrides?.permissions?.canResolveConflict !== undefined
@@ -557,6 +640,15 @@ function SkillEnvironmentSyncRow({
   const installedDigest = installation?.installedDigest ?? null;
   const hasConflict =
     installation?.status === "version-conflict" || installation?.status === "local-modified";
+  const cliExportDisabledByStatus =
+    installation?.status === "not-in-scope" || installation?.status === "metadata-only";
+  const trimmedCopyName = copyName.trim();
+  const copyNameError =
+    trimmedCopyName.length === 0
+      ? gt`Enter a name for the local copy.`
+      : !SKILL_SAFE_SEGMENT_PATTERN.test(trimmedCopyName)
+        ? gt`Use 1–128 letters, digits, ".", "_", or "-", starting with a letter or digit.`
+        : null;
 
   const exportTargets = (() => {
     const byTargetId = new Map<
@@ -606,18 +698,27 @@ function SkillEnvironmentSyncRow({
 
   const handleResolveConflict = async (
     mode: "publish-local" | "accept-remote" | "save-as-copy",
+    newName?: string,
   ) => {
     if (!canResolve || !environment.connected || busyAction !== null) return;
+    if (mode === "save-as-copy") {
+      const candidate = newName?.trim() ?? "";
+      if (candidate.length === 0 || !SKILL_SAFE_SEGMENT_PATTERN.test(candidate)) return;
+    }
     setBusyAction(mode);
     const result = await actions.resolveConflict({
       environmentId: environment.environmentId,
       input: {
         skillId: item.skillId,
-        resolution: { mode },
+        resolution:
+          mode === "save-as-copy" ? { mode: "save-as-copy", newName: newName!.trim() } : { mode },
       },
     });
     setBusyAction(null);
     if (result._tag === "Success") {
+      if (mode === "save-as-copy") {
+        setCopyFormOpen(false);
+      }
       toastManager.add({
         type: "success",
         title:
@@ -656,7 +757,15 @@ function SkillEnvironmentSyncRow({
   };
 
   const handleCliExportToggle = async (targetId: string, enabled: boolean) => {
-    if (tagScoped || !canSetCliExport || !environment.connected || busyAction !== null) return;
+    if (
+      tagScoped ||
+      cliExportDisabledByStatus ||
+      !canSetCliExport ||
+      !environment.connected ||
+      busyAction !== null
+    ) {
+      return;
+    }
     setBusyAction(`cli:${targetId}`);
     const result = await actions.setCliExport({
       environmentId: environment.environmentId,
@@ -677,10 +786,18 @@ function SkillEnvironmentSyncRow({
     }
   };
 
+  const cliExportDescription = tagScoped
+    ? gt`CLI export is disabled for tag-scoped skills because external CLIs cannot enforce tag group isolation.`
+    : installation?.status === "not-in-scope"
+      ? gt`CLI export is disabled because this skill is not in scope on this environment.`
+      : installation?.status === "metadata-only"
+        ? gt`CLI export is disabled because this environment holds metadata only without a materialized package.`
+        : gt`Copy this skill to external terminal CLI directories while keeping T3 sessions deduplicated.`;
+
   return (
     <div
       data-sync-env={environment.environmentId}
-      className="flex flex-col gap-3 border-b border-border py-3.5"
+      className="flex flex-col gap-3 border-b border-border py-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -695,9 +812,9 @@ function SkillEnvironmentSyncRow({
       </div>
 
       {hasConflict ? (
-        <div className="flex flex-col gap-2 rounded-lg bg-warning/8 px-3 py-2.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-warning-foreground">
-            <AlertTriangleIcon className="size-3.5 shrink-0" aria-hidden="true" />
+        <div className="flex flex-col gap-2 rounded-lg bg-warning/8 px-3 py-3">
+          <div className="flex items-center gap-2 text-xs font-medium text-warning-foreground">
+            <AlertTriangleIcon className="size-4 shrink-0" aria-hidden="true" />
             <span>
               {installation?.status === "local-modified"
                 ? gt`Local edits differ from the synced release.`
@@ -725,11 +842,56 @@ function SkillEnvironmentSyncRow({
               size="xs"
               variant="outline"
               disabled={!canResolve || !environment.connected || busyAction !== null}
-              onClick={() => void handleResolveConflict("save-as-copy")}
+              onClick={() => {
+                setCopyName(buildDefaultCopySkillName(item.definition.meta.value.name));
+                setCopyFormOpen((open) => !open);
+              }}
             >
               {gt`Save as copy`}
             </Button>
           </div>
+          {copyFormOpen ? (
+            <div className="flex flex-col gap-2 border-t border-border/60 pt-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-44 flex-1">
+                  <Input
+                    size="sm"
+                    aria-label={gt`Local copy name`}
+                    placeholder={buildDefaultCopySkillName(item.definition.meta.value.name)}
+                    value={copyName}
+                    disabled={!canResolve || !environment.connected || busyAction !== null}
+                    onChange={(event) => setCopyName(event.target.value)}
+                  />
+                </div>
+                <Button
+                  size="xs"
+                  variant="default"
+                  disabled={
+                    !canResolve ||
+                    !environment.connected ||
+                    busyAction !== null ||
+                    copyNameError !== null
+                  }
+                  onClick={() => void handleResolveConflict("save-as-copy", trimmedCopyName)}
+                >
+                  {gt`Create local copy`}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busyAction !== null}
+                  onClick={() => setCopyFormOpen(false)}
+                >
+                  {gt`Cancel`}
+                </Button>
+              </div>
+              {copyNameError !== null ? (
+                <p role="alert" className="text-xs text-destructive">
+                  {copyNameError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -748,17 +910,13 @@ function SkillEnvironmentSyncRow({
         />
       </div>
 
-      <div className="flex flex-col gap-2 border-t border-border/60 pt-2.5">
+      <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-xs font-medium text-foreground">{gt`Local CLI export`}</p>
-            <p className="text-xs text-muted-foreground">
-              {tagScoped
-                ? gt`CLI export is disabled for tag-scoped skills because external CLIs cannot enforce tag group isolation.`
-                : gt`Copy this skill to external terminal CLI directories while keeping T3 sessions deduplicated.`}
-            </p>
+            <p className="text-xs text-muted-foreground">{cliExportDescription}</p>
           </div>
-          {tagScoped ? (
+          {tagScoped || (cliExportDisabledByStatus && exportTargets.length === 0) ? (
             <Switch
               aria-label={gt`CLI export disabled on ${{ environment: environment.label }}`}
               checked={false}
@@ -775,7 +933,7 @@ function SkillEnvironmentSyncRow({
                 className="flex items-center justify-between gap-3 text-xs"
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     <span className="truncate font-medium text-foreground">{target.label}</span>
                     {target.conflict ? (
                       <Badge variant="warning" size="sm">
@@ -789,6 +947,7 @@ function SkillEnvironmentSyncRow({
                   aria-label={gt`Export to ${{ target: target.label }} on ${{ environment: environment.label }}`}
                   checked={target.exported}
                   disabled={
+                    cliExportDisabledByStatus ||
                     !canSetCliExport ||
                     !environment.connected ||
                     installedDigest === null ||
@@ -801,7 +960,7 @@ function SkillEnvironmentSyncRow({
               </div>
             ))}
           </div>
-        ) : !tagScoped ? (
+        ) : !tagScoped && !cliExportDisabledByStatus ? (
           <p className="text-xs text-muted-foreground">
             {gt`No local CLI export targets configured on this environment.`}
           </p>
@@ -816,11 +975,13 @@ function SkillContentVersionsSection({
   previewEnvId,
   previewEnvLabel,
   previewInstallation,
+  canReadFile,
 }: {
   readonly item: WorkbenchSkillItem;
   readonly previewEnvId: EnvironmentId | null;
   readonly previewEnvLabel: string | null;
   readonly previewInstallation: SkillInstallation | undefined;
+  readonly canReadFile: boolean;
 }) {
   const gt = useGT();
   const resolve = useMessages();
@@ -838,16 +999,9 @@ function SkillContentVersionsSection({
   const [loadingFile, setLoadingFile] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rollingBackDigest, setRollingBackDigest] = useState<SkillDigest | null>(null);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
-  const canReadFile = useAtomValue(
-    overrides?.permissions?.canReadPackageFile !== undefined
-      ? overrides.permissions.canReadPackageFile
-        ? ALLOW_PERMISSION_ATOM
-        : NO_PERMISSION_ATOM
-      : previewEnvId !== null
-        ? skillAtoms.readPackageFile.permissionAtom(previewEnvId)
-        : NO_PERMISSION_ATOM,
-  );
   const canRollback = useAtomValue(
     overrides?.permissions?.canResolveConflict !== undefined
       ? overrides.permissions.canResolveConflict
@@ -871,18 +1025,28 @@ function SkillContentVersionsSection({
 
   const fetchFile = async (fileName: string) => {
     if (previewEnvId === null || !canReadFile) return;
+    requestSeqRef.current += 1;
+    const seq = requestSeqRef.current;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setSelectedFile(fileName);
     setLoadingFile(fileName);
     setLoadError(null);
-    const result = await actions.readPackageFile({
-      environmentId: previewEnvId,
-      input: {
-        skillId: item.skillId,
-        digest: activeDigest,
-        file: fileName,
+    const result = await actions.readPackageFile(
+      {
+        environmentId: previewEnvId,
+        input: {
+          skillId: item.skillId,
+          digest: activeDigest,
+          file: fileName,
+        },
       },
-    });
-    setLoadingFile((current) => (current === fileName ? null : current));
+      { signal: controller.signal },
+    );
+    if (requestSeqRef.current !== seq || controller.signal.aborted) return;
+    setLoadingFile(null);
     if (result._tag === "Success") {
       setSelectedFile(result.value.file);
       setLoadedPreview({
@@ -899,21 +1063,30 @@ function SkillContentVersionsSection({
     );
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches initial SKILL.md preview via skills.readPackageFile on mount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches initial SKILL.md preview via skills.readPackageFile on mount with abort and sequence guard
   useEffect(() => {
     if (previewEnvId === null || !canReadFile) return;
-    let cancelled = false;
+    requestSeqRef.current += 1;
+    const seq = requestSeqRef.current;
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     void actions
-      .readPackageFile({
-        environmentId: previewEnvId,
-        input: {
-          skillId: item.skillId,
-          digest: activeDigest,
-          file: "SKILL.md",
+      .readPackageFile(
+        {
+          environmentId: previewEnvId,
+          input: {
+            skillId: item.skillId,
+            digest: activeDigest,
+            file: "SKILL.md",
+          },
         },
-      })
+        { signal: controller.signal },
+      )
       .then((result) => {
-        if (cancelled) return;
+        if (requestSeqRef.current !== seq || controller.signal.aborted) return;
+        setLoadingFile(null);
         if (result._tag === "Success") {
           setSelectedFile(result.value.file);
           setLoadedPreview({
@@ -931,7 +1104,9 @@ function SkillContentVersionsSection({
         );
       });
     return () => {
-      cancelled = true;
+      requestSeqRef.current += 1;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
     };
   }, [actions, activeDigest, canReadFile, gt, item.skillId, previewEnvId, resolve]);
 
@@ -967,7 +1142,7 @@ function SkillContentVersionsSection({
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
           {gt`Capabilities`}
         </h3>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap gap-2">
           {capabilities?.hasScripts ? (
             <Badge variant="warning" size="sm">
               {gt`Scripts`}
@@ -1033,7 +1208,7 @@ function SkillContentVersionsSection({
         ) : (
           <>
             {files.length > 0 ? (
-              <div role="listbox" aria-label={gt`Package files`} className="flex flex-wrap gap-1.5">
+              <div role="listbox" aria-label={gt`Package files`} className="flex flex-wrap gap-2">
                 {files.map((fileName) => {
                   const active = fileName === selectedFile;
                   return (
@@ -1067,7 +1242,7 @@ function SkillContentVersionsSection({
                 {loadError}
               </p>
             ) : text !== null ? (
-              <div className="flex flex-col gap-1.5">
+              <div className="flex flex-col gap-2">
                 <pre className="max-h-80 overflow-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground">
                   {text}
                 </pre>
@@ -1136,22 +1311,71 @@ function SkillContentVersionsSection({
 export function SkillDetailDrawer({
   item,
   connectedEnvironments,
+  environmentLabels,
   tagRegistry,
 }: {
   readonly item: WorkbenchSkillItem;
   readonly connectedEnvironments: ReadonlyArray<SkillWorkbenchEnvironment>;
+  readonly environmentLabels?: ReadonlyMap<EnvironmentId, string> | undefined;
   readonly tagRegistry: Pick<MergedTagRegistry, "tags" | "tagsById" | "activeTagsById">;
 }) {
   const gt = useGT();
+  const overrides = useSkillsWorkbenchOverrides();
   const tabsId = useId();
   const [activeTab, setActiveTab] = useState<DetailTab>("scope");
 
   const connectedEnvIds = connectedEnvironments.map((env) => env.environmentId);
-  const primaryActionEnvId = pickPreferredSkillEnvironmentId(item, connectedEnvIds);
+  const envIdsKey = environmentIdsKey(connectedEnvIds);
+  const useLivePolicyPermissions =
+    overrides?.permissions?.canUpdatePolicy === undefined &&
+    overrides?.permissions?.canUpdatePolicyByEnvironment === undefined;
+  const useLiveReadPermissions =
+    overrides?.permissions?.canReadPackageFile === undefined &&
+    overrides?.permissions?.canReadPackageFileByEnvironment === undefined;
+
+  const livePolicyPermissions = useAtomValue(
+    skillUpdatePolicyPermissionsAtom(useLivePolicyPermissions ? envIdsKey : ""),
+  );
+  const liveReadPermissions = useAtomValue(
+    skillReadPackageFilePermissionsAtom(useLiveReadPermissions ? envIdsKey : ""),
+  );
+
+  const writablePolicyEnvIds = new Set<EnvironmentId>();
+  const readableFileEnvIds = new Set<EnvironmentId>();
+  for (let index = 0; index < connectedEnvironments.length; index += 1) {
+    const env = connectedEnvironments[index]!;
+    if (!env.connected) continue;
+    const canWritePolicy =
+      overrides?.permissions?.canUpdatePolicyByEnvironment?.get(env.environmentId) ??
+      overrides?.permissions?.canUpdatePolicy ??
+      livePolicyPermissions[index] === true;
+    if (canWritePolicy) {
+      writablePolicyEnvIds.add(env.environmentId);
+    }
+    const canRead =
+      overrides?.permissions?.canReadPackageFileByEnvironment?.get(env.environmentId) ??
+      overrides?.permissions?.canReadPackageFile ??
+      liveReadPermissions[index] === true;
+    if (canRead) {
+      readableFileEnvIds.add(env.environmentId);
+    }
+  }
+
+  const policyActionEnvId = pickPreferredSkillEnvironmentId(item, connectedEnvIds, {
+    writableEnvironmentIds: writablePolicyEnvIds,
+    definitionEnvironmentIds: item.definitionEnvironmentIds,
+  });
+  const canUpdatePolicy = policyActionEnvId !== null && writablePolicyEnvIds.has(policyActionEnvId);
+
+  const previewEnvId = pickPreferredSkillEnvironmentId(item, connectedEnvIds, {
+    writableEnvironmentIds: readableFileEnvIds,
+    definitionEnvironmentIds: item.definitionEnvironmentIds,
+  });
+  const canReadPreviewFile = previewEnvId !== null && readableFileEnvIds.has(previewEnvId);
   const previewEnv =
-    connectedEnvironments.find((env) => env.environmentId === primaryActionEnvId) ?? null;
+    connectedEnvironments.find((env) => env.environmentId === previewEnvId) ?? null;
   const previewInstallation =
-    primaryActionEnvId !== null ? item.installations.get(primaryActionEnvId) : undefined;
+    previewEnvId !== null ? item.installations.get(previewEnvId) : undefined;
   const tagScoped = isCliExportBlockedByTagScope(item.definition);
 
   const visibleSyncEnvironments =
@@ -1168,8 +1392,8 @@ export function SkillDetailDrawer({
   ];
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 p-4 sm:p-5">
-      <header className="flex flex-col gap-1.5 border-b border-border pb-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 p-4 sm:p-6">
+      <header className="flex flex-col gap-2 border-b border-border pb-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-mono text-base font-semibold text-foreground wrap-anywhere">
             {item.definition.meta.value.name}
@@ -1247,8 +1471,10 @@ export function SkillDetailDrawer({
             key={scopeDraftKey}
             item={item}
             connectedEnvironments={connectedEnvironments}
+            environmentLabels={environmentLabels}
             tagRegistry={tagRegistry}
-            primaryActionEnvId={primaryActionEnvId}
+            primaryActionEnvId={policyActionEnvId}
+            canUpdatePolicy={canUpdatePolicy}
           />
         </div>
       ) : null}
@@ -1293,11 +1519,12 @@ export function SkillDetailDrawer({
           className="min-w-0"
         >
           <SkillContentVersionsSection
-            key={`${item.key}:${primaryActionEnvId ?? ""}:${previewInstallation?.installedDigest ?? ""}`}
+            key={`${item.key}:${previewEnvId ?? ""}:${previewInstallation?.installedDigest ?? ""}`}
             item={item}
-            previewEnvId={primaryActionEnvId}
+            previewEnvId={previewEnvId}
             previewEnvLabel={previewEnv?.label ?? null}
             previewInstallation={previewInstallation}
+            canReadFile={canReadPreviewFile}
           />
         </div>
       ) : null}

@@ -23,6 +23,7 @@ export type WorkbenchSkillItem =
       readonly skillId: SkillId;
       readonly originEnvironmentId: null;
       readonly definition: SkillDefinition;
+      readonly definitionEnvironmentIds: ReadonlySet<EnvironmentId>;
       readonly installations: ReadonlyMap<EnvironmentId, SkillInstallation>;
       readonly latestRelease: SkillRelease | null;
     }
@@ -32,6 +33,7 @@ export type WorkbenchSkillItem =
       readonly skillId: SkillId;
       readonly originEnvironmentId: EnvironmentId;
       readonly definition: SkillDefinition;
+      readonly definitionEnvironmentIds: ReadonlySet<EnvironmentId>;
       readonly installations: ReadonlyMap<EnvironmentId, SkillInstallation>;
       readonly latestRelease: SkillRelease | null;
     };
@@ -81,6 +83,7 @@ function toLocalOnlyWorkbenchItem(entry: LocalOnlySkillEntry): WorkbenchSkillIte
     skillId: entry.skillId,
     originEnvironmentId: entry.originEnvironmentId,
     definition: entry.definition,
+    definitionEnvironmentIds: new Set([entry.originEnvironmentId]),
     installations,
     latestRelease: entry.latestRelease,
   };
@@ -97,6 +100,8 @@ export function buildWorkbenchSkillItems(
       skillId: definition.id,
       originEnvironmentId: null,
       definition,
+      definitionEnvironmentIds:
+        registry.definitionEnvironmentIdsBySkillId.get(definition.id) ?? new Set(),
       installations: registry.installationsBySkillId.get(definition.id) ?? new Map(),
       latestRelease: registry.latestReleaseBySkillId.get(definition.id) ?? null,
     });
@@ -296,18 +301,48 @@ export function formatWorkbenchScopeSummary(
 export function pickPreferredSkillEnvironmentId(
   item: WorkbenchSkillItem,
   connectedSkillSyncEnvironmentIds: ReadonlyArray<EnvironmentId>,
+  options?: {
+    readonly writableEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
+    readonly definitionEnvironmentIds?: ReadonlySet<EnvironmentId> | undefined;
+  },
 ): EnvironmentId | null {
   if (item.kind === "local-only") {
     return item.originEnvironmentId;
   }
-  for (const envId of connectedSkillSyncEnvironmentIds) {
+  const writable = options?.writableEnvironmentIds;
+  const definitionHolders = options?.definitionEnvironmentIds ?? item.definitionEnvironmentIds;
+  const isWritable = (envId: EnvironmentId) => writable === undefined || writable.has(envId);
+  const hasInstalled = (envId: EnvironmentId) => {
     const inst = item.installations.get(envId);
-    if (inst?.installedDigest !== null && inst !== undefined) {
+    return inst !== undefined && inst.installedDigest !== null;
+  };
+  const holdsSkill = (envId: EnvironmentId) =>
+    definitionHolders.has(envId) || item.installations.has(envId);
+
+  if (writable !== undefined) {
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (isWritable(envId) && hasInstalled(envId)) {
+        return envId;
+      }
+    }
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (isWritable(envId) && holdsSkill(envId)) {
+        return envId;
+      }
+    }
+    for (const envId of connectedSkillSyncEnvironmentIds) {
+      if (isWritable(envId)) {
+        return envId;
+      }
+    }
+  }
+  for (const envId of connectedSkillSyncEnvironmentIds) {
+    if (hasInstalled(envId)) {
       return envId;
     }
   }
   for (const envId of connectedSkillSyncEnvironmentIds) {
-    if (item.installations.has(envId)) {
+    if (holdsSkill(envId)) {
       return envId;
     }
   }

@@ -39,6 +39,7 @@ import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
 import { hasMcpFailuresAtom } from "../../state/presentation";
 import { cn } from "../../lib/utils";
 import { setPrivacyModeEnabled, usePrivacyModeEnabled } from "../../privacy/privacyMode";
@@ -55,7 +56,7 @@ import { serverEnvironment } from "../../state/server";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type { MergedSkillsRegistry } from "@t3tools/client-runtime/state/skills";
 import { issueEnvironment } from "../../state/issues";
-import { useMergedSkillsRegistry } from "../../state/skills";
+import { hasSkillAttentionAtom } from "../../state/skills";
 import { sourceControlEnvironment } from "../../state/sourceControl";
 import { SidebarShortcut, type SidebarShortcutIndicator } from "./SidebarShortcut";
 import { computeVisibleSidebarShortcutCount, useSidebarPreferences } from "./sidebarPreferences";
@@ -220,6 +221,8 @@ interface SidebarShortcutItem {
   readonly onIntent?: (() => void) | undefined;
 }
 
+const NO_SKILL_ATTENTION_ATOM = Atom.make(false);
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   archivedActive = false,
   onToggleArchived,
@@ -259,8 +262,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const pathname = useLocation({ select: (location) => location.pathname });
   const hasMcpFailures = useAtomValue(hasMcpFailuresAtom);
-  const liveMergedSkills = useMergedSkillsRegistry();
-  const mergedSkills = mergedSkillsRegistry ?? liveMergedSkills;
+  const liveHasSkillAttention = useAtomValue(
+    mergedSkillsRegistry === undefined ? hasSkillAttentionAtom : NO_SKILL_ATTENTION_ATOM,
+  );
+  const hasSkillAttention =
+    mergedSkillsRegistry !== undefined
+      ? mergedSkillsRegistry.conflictCount > 0 || mergedSkillsRegistry.failedCount > 0
+      : liveHasSkillAttention;
   const pullRequestsSupported = usePullRequestsSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const environmentIds = useConnectedEnvironmentIds();
@@ -338,8 +346,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
   const BotShortcutIcon = BOT_ICON_COMPONENTS[botTarget?.settings.botIcon ?? DEFAULT_BOT_ICON];
   const botShortcutIndicator: SidebarShortcutIndicator | undefined =
     botIndicator === "attention" ? "warning" : botIndicator === "working" ? "primary" : undefined;
-  const skillsShortcutIndicator: SidebarShortcutIndicator | undefined =
-    mergedSkills.conflictCount > 0 || mergedSkills.failedCount > 0 ? "warning" : undefined;
+  const skillsShortcutIndicator: SidebarShortcutIndicator | undefined = hasSkillAttention
+    ? "warning"
+    : undefined;
   const shortcuts: SidebarShortcutItem[] = [
     {
       id: "settings",
