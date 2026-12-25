@@ -45,7 +45,11 @@ const lastThreadFocus = new Map<
 >();
 // One request at a time: the newest terminal the user asked for wins, so an
 // older request never fires later and steals focus.
-let pendingFocus: { readonly threadKey: string; readonly terminalId: string } | null = null;
+let pendingFocus: {
+  readonly threadKey: string;
+  readonly terminalId: string;
+  readonly owner?: TerminalFocusOwner;
+} | null = null;
 // The thread ChatView currently shows, and the thread a navigating handler
 // asked to focus a terminal in. The mark outlives `pendingFocus`: the new
 // thread's viewports mount and consume the handler's request in the commit's
@@ -60,15 +64,30 @@ const reentryTargets = new Set<{
   readonly restore: () => void;
 }>();
 
+function targetMatchesOwner(
+  target: TerminalFocusTarget,
+  owner: TerminalFocusOwner | undefined,
+): boolean {
+  if (owner === undefined) return true;
+  return (
+    target.element?.closest<HTMLElement>("[data-terminal-owner]")?.dataset.terminalOwner === owner
+  );
+}
+
 function isPending(threadKey: string, terminalId: string): boolean {
   return pendingFocus?.threadKey === threadKey && pendingFocus.terminalId === terminalId;
 }
 
-function focusMountedTarget(threadKey: string, terminalId: string): boolean {
+function focusMountedTarget(
+  threadKey: string,
+  terminalId: string,
+  owner?: TerminalFocusOwner,
+): boolean {
   for (const target of focusTargets) {
     if (
       target.terminalId === terminalId &&
       scopedThreadKey(target.threadRef) === threadKey &&
+      targetMatchesOwner(target, owner) &&
       target.focus()
     ) {
       return true;
@@ -82,9 +101,15 @@ function focusMountedTarget(threadKey: string, terminalId: string): boolean {
  * Opening, creating or switching to a terminal usually mounts or shows its
  * viewport after the handler returns, so the request waits for the viewport.
  */
-export function focusTerminal(threadRef: ScopedThreadRef, terminalId: string): void {
+export function focusTerminal(
+  threadRef: ScopedThreadRef,
+  terminalId: string,
+  owner?: TerminalFocusOwner,
+): void {
   const threadKey = scopedThreadKey(threadRef);
-  pendingFocus = focusMountedTarget(threadKey, terminalId) ? null : { threadKey, terminalId };
+  pendingFocus = focusMountedTarget(threadKey, terminalId, owner)
+    ? null
+    : { threadKey, terminalId, ...(owner === undefined ? {} : { owner }) };
 }
 
 /**
@@ -278,14 +303,21 @@ function cancelTerminalFocus(threadRef: ScopedThreadRef): void {
  */
 export function consumePendingTerminalFocus(threadRef: ScopedThreadRef, terminalId: string): void {
   const threadKey = scopedThreadKey(threadRef);
-  if (isPending(threadKey, terminalId) && focusMountedTarget(threadKey, terminalId)) {
+  if (
+    isPending(threadKey, terminalId) &&
+    focusMountedTarget(threadKey, terminalId, pendingFocus?.owner)
+  ) {
     pendingFocus = null;
   }
 }
 
 export function registerTerminalFocusTarget(target: TerminalFocusTarget): () => void {
   focusTargets.add(target);
-  if (isPending(scopedThreadKey(target.threadRef), target.terminalId) && target.focus()) {
+  if (
+    isPending(scopedThreadKey(target.threadRef), target.terminalId) &&
+    targetMatchesOwner(target, pendingFocus?.owner) &&
+    target.focus()
+  ) {
     pendingFocus = null;
   }
   return () => {

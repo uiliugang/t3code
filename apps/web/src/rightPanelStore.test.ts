@@ -900,6 +900,92 @@ describe("rightPanelStore", () => {
     });
   });
 
+  it("opens single and split terminal groups atomically, reuses matching surfaces, and forgets stale observations", () => {
+    const store = useRightPanelStore.getState();
+    const state = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+
+    store.openTerminalGroup(refA, ["term-1"], "term-1");
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "terminal:term-1",
+      kind: "terminal",
+      resourceId: "term-1",
+      terminalIds: ["term-1"],
+      activeTerminalId: "term-1",
+    });
+
+    // Opening a group containing an already-hosted id reuses the surface and preserves direction.
+    store.reconcileTerminalSurfaces(refA, ["term-1"], "manager-1");
+    store.openTerminalGroup(refA, ["term-1", "term-2"], "term-2", "vertical");
+    expect(state().surfaces).toEqual([
+      {
+        id: "terminal:term-1",
+        kind: "terminal",
+        resourceId: "term-1",
+        terminalIds: ["term-1", "term-2"],
+        activeTerminalId: "term-2",
+        splitDirection: "vertical",
+      },
+    ]);
+    expect(state().activeSurfaceId).toBe("terminal:term-1");
+
+    // Stale reconciliation without the ids must not drop the newly opened group because old observations were cleared.
+    store.reconcileTerminalSurfaces(refA, [], "manager-1");
+    expect(state().surfaces).toHaveLength(1);
+    expect(state().surfaces[0]).toMatchObject({
+      id: "terminal:term-1",
+      terminalIds: ["term-1", "term-2"],
+      activeTerminalId: "term-2",
+      splitDirection: "vertical",
+    });
+  });
+
+  it("detaches a terminal surface without recording a closed view and supports repeated round-trips", () => {
+    const store = useRightPanelStore.getState();
+    const state = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+
+    store.open(refA, "diff");
+    store.openTerminalGroup(refA, ["term-1", "term-2"], "term-2", "vertical");
+    store.reconcileTerminalSurfaces(refA, ["term-1", "term-2"], "manager-1");
+
+    // Detaching while another tab exists switches to the neighbor and leaves closedViewStore empty.
+    store.detachTerminalSurface(refA, "terminal:term-1");
+    expect(state()).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "diff",
+      surfaces: [{ id: "diff", kind: "diff" }],
+    });
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+    // Non-terminal surfaces are ignored by detachTerminalSurface.
+    store.detachTerminalSurface(refA, "diff");
+    expect(state().surfaces).toEqual([{ id: "diff", kind: "diff" }]);
+
+    // Detaching the only surface closes the panel consistently with closeSurface.
+    store.closeSurface(refA, "diff");
+    useClosedViewStore.setState({ entries: [] });
+    store.openTerminalGroup(refA, ["term-1", "term-2"], "term-2", "vertical");
+    store.reconcileTerminalSurfaces(refA, ["term-1", "term-2"], "manager-1");
+    store.detachTerminalSurface(refA, "terminal:term-1");
+    expect(state()).toEqual({
+      isOpen: false,
+      activeSurfaceId: null,
+      surfaces: [],
+    });
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+
+    // Repeated round-trip back into the panel stays intact through reconciliation.
+    store.openTerminalGroup(refA, ["term-1", "term-2"], "term-1", "horizontal");
+    store.reconcileTerminalSurfaces(refA, [], "manager-1");
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "terminal:term-1",
+      kind: "terminal",
+      resourceId: "term-1",
+      terminalIds: ["term-1", "term-2"],
+      activeTerminalId: "term-1",
+    });
+  });
+
   it("closing the active surface activates a neighboring surface", () => {
     useRightPanelStore.getState().openBrowser(refA, "tab-a");
     useRightPanelStore.getState().openTerminal(refA, "term-1");

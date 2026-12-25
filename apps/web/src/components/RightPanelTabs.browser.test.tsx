@@ -304,6 +304,62 @@ describe("preview file tab context menu", () => {
     const keptItems = showContextMenu.mock.calls[1]?.[0] as Array<{ id: string; label: string }>;
     expect(keptItems.some((item) => item.id === "keep-open")).toBe(false);
   });
+
+  it("offers Move to bottom drawer on terminal tabs and invokes the callback", async () => {
+    showContextMenu.mockReset();
+    const terminalSurface: RightPanelSurface = {
+      id: "terminal:term-1",
+      kind: "terminal",
+      resourceId: "term-1",
+      terminalIds: ["term-1", "term-2"],
+      activeTerminalId: "term-2",
+      splitDirection: "vertical",
+    };
+    const onMoveTerminalToDrawer = vi.fn();
+    await using screen = await render(
+      <RightPanelTabs
+        {...(panel(terminalSurface).props as RightPanelTabsProps)}
+        surfaces={[terminalSurface, DIFF_SURFACE]}
+        activeSurfaceId={terminalSurface.id}
+        terminalLabelsById={new Map([["term-2", "Shell 2"]])}
+        onMoveTerminalToDrawer={onMoveTerminalToDrawer}
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+
+    showContextMenu.mockResolvedValueOnce("move-to-drawer");
+    await act(async () => {
+      screen
+        .getByRole("button", { name: "Shell 2" })
+        .element()
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(onMoveTerminalToDrawer).toHaveBeenCalledWith(terminalSurface);
+    });
+    const terminalItems = showContextMenu.mock.calls[0]?.[0] as Array<{
+      id: string;
+      label: string;
+    }>;
+    expect(terminalItems).toContainEqual({
+      id: "move-to-drawer",
+      label: "Move to bottom drawer",
+    });
+
+    showContextMenu.mockResolvedValueOnce(null);
+    await act(async () => {
+      screen
+        .getByRole("button", { name: "Diff" })
+        .element()
+        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => {
+      expect(showContextMenu).toHaveBeenCalledTimes(2);
+    });
+    const diffItems = showContextMenu.mock.calls[1]?.[0] as Array<{ id: string; label: string }>;
+    expect(diffItems.some((item) => item.id === "move-to-drawer")).toBe(false);
+  });
 });
 
 describe("side chat tab", () => {

@@ -172,6 +172,9 @@ export interface RightPanelTabsProps {
   onOpenInMainView?: (
     surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>,
   ) => void;
+  onMoveTerminalToDrawer?:
+    | ((surface: Extract<RightPanelSurface, { kind: "terminal" }>) => void)
+    | undefined;
   onCloseOtherSurfaces: (surface: RightPanelSurface) => void;
   onCloseSurfacesToRight: (surface: RightPanelSurface) => void;
   onCloseAllSurfaces: () => void;
@@ -263,6 +266,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
 
 type TabContextMenuAction =
   | "open-in-main-view"
+  | "move-to-drawer"
   | "keep-open"
   | "rename"
   | "copy-path"
@@ -1574,6 +1578,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     if ((surface.kind === "thread" || surface.kind === "linked-thread") && props.onOpenInMainView) {
       items.push({ id: "open-in-main-view", label: gt`Open in main view` });
     }
+    if (surface.kind === "terminal" && props.onMoveTerminalToDrawer) {
+      items.push({ id: "move-to-drawer", label: gt`Move to bottom drawer` });
+    }
     if (isPreviewFileSurface(surface) && props.onKeepFile) {
       items.push({ id: "keep-open", label: gt`Keep open` });
     }
@@ -1632,6 +1639,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       case "open-in-main-view":
         if (surface.kind === "thread" || surface.kind === "linked-thread") {
           props.onOpenInMainView?.(surface);
+        }
+        break;
+      case "move-to-drawer":
+        if (surface.kind === "terminal") {
+          props.onMoveTerminalToDrawer?.(surface);
         }
         break;
       case "keep-open":

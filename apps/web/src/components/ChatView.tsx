@@ -255,6 +255,7 @@ import { useRightPanelSheetLayout } from "../hooks/useRightPanelSheetLayout";
 import { Button } from "./ui/button";
 import { PopoverCreateHandle } from "./ui/popover";
 import {
+  type RightPanelSurface,
   selectThreadPanelOpen,
   selectThreadRightPanelState,
   withoutConversationSurfaces,
@@ -2619,6 +2620,8 @@ export default function ChatView(props: ChatViewProps) {
     addTerminalSurfaceStable,
     closePanelTerminalStable,
     lastInvokedScriptByProjectId,
+    moveDrawerTerminalToRightPanelStable,
+    movePanelTerminalToDrawerStable,
     runProjectScriptStable,
     runShellCommandStable,
     setTerminalOpenStable,
@@ -2644,6 +2647,15 @@ export default function ChatView(props: ChatViewProps) {
     setTerminalUiLaunchContext,
     setThreadError,
   });
+  const canDockTerminal = !embedded && !botPage && activeProject !== null && canOperateTerminal;
+  const movePanelTerminalSurfaceToDrawer = (
+    surface: Extract<RightPanelSurface, { kind: "terminal" }>,
+  ) => {
+    movePanelTerminalToDrawerStable(surface.id);
+  };
+  const movePanelTerminalSurfaceToDrawerStable = useStableCallback(
+    movePanelTerminalSurfaceToDrawer,
+  );
   const {
     saveProjectScript: saveProjectScriptStable,
     updateProjectScript: updateProjectScriptStable,
@@ -4372,6 +4384,7 @@ export default function ChatView(props: ChatViewProps) {
         onNewTerminal: addTerminalSurfaceStable,
         onActiveTerminalChange: activatePanelTerminalStable,
         onCloseTerminal: closePanelTerminalStable,
+        onMoveToDrawer: canDockTerminal ? movePanelTerminalToDrawerStable : undefined,
         splitShortcutLabel: splitTerminalShortcutLabel ?? undefined,
         splitVerticalShortcutLabel: splitTerminalVerticalShortcutLabel ?? undefined,
         newShortcutLabel: newTerminalShortcutLabel ?? undefined,
@@ -5542,6 +5555,7 @@ export default function ChatView(props: ChatViewProps) {
             composerHeight={composerReservedHeight}
             launchContext={activeTerminalLaunchContext ?? null}
             onTerminalOpenChange={setTerminalOpenStable}
+            onMoveToRightPanel={canDockTerminal ? moveDrawerTerminalToRightPanelStable : undefined}
             toggleShortcutLabel={toggleTerminalShortcutLabel ?? undefined}
             splitShortcutLabel={splitTerminalShortcutLabel ?? undefined}
             splitVerticalShortcutLabel={splitTerminalVerticalShortcutLabel ?? undefined}
@@ -5595,6 +5609,9 @@ export default function ChatView(props: ChatViewProps) {
           onCloseSurface={closeRightPanelSurfaceStable}
           onCloseSelectedSurfaces={closeSelectedRightPanelSurfaces}
           onOpenInMainView={openSurfaceInMainView}
+          onMoveTerminalToDrawer={
+            canDockTerminal ? movePanelTerminalSurfaceToDrawerStable : undefined
+          }
           onRenameDevice={(surfaceId, title) => {
             if (activeThreadRef)
               useRightPanelStore

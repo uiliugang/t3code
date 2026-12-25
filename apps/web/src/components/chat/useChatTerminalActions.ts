@@ -7,7 +7,6 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import type { Dispatch } from "react";
 import type { ComposerHandleRef } from "../../composerHandleContext";
-import type { selectThreadTerminalUiState } from "../../terminalUiStateStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useUiTranslation } from "../../hooks/useUiTranslation";
 import { useThreadTerminalActions } from "../terminal/useThreadTerminalActions";
@@ -48,7 +47,7 @@ import {
   focusActivePanelTerminal,
   focusTerminal,
 } from "../../lib/terminalFocus";
-import { useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
 import {
   LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
   LastInvokedScriptByProjectSchema,
@@ -438,6 +437,67 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     focusActivePanelTerminal(target);
   };
   const closePanelTerminalStable = useStableCallback(closePanelTerminal);
+  const moveDrawerTerminalToRightPanel = (groupId?: string) => {
+    if (!activeThreadRef || !activeProject || !hasTerminalWriteAccess()) return;
+    const drawerState = selectThreadTerminalUiState(
+      useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+      activeThreadRef,
+    );
+    const targetGroup =
+      (groupId !== undefined
+        ? drawerState.terminalGroups.find((group) => group.id === groupId)
+        : undefined) ??
+      drawerState.terminalGroups.find((group) => group.id === drawerState.activeTerminalGroupId) ??
+      drawerState.terminalGroups.find((group) =>
+        group.terminalIds.includes(drawerState.activeTerminalId),
+      ) ??
+      drawerState.terminalGroups[0] ??
+      null;
+    if (!targetGroup || targetGroup.terminalIds.length === 0) return;
+    const activeId = targetGroup.terminalIds.includes(drawerState.activeTerminalId)
+      ? drawerState.activeTerminalId
+      : targetGroup.terminalIds[0]!;
+    useRightPanelStore
+      .getState()
+      .openTerminalGroup(
+        activeThreadRef,
+        targetGroup.terminalIds,
+        activeId,
+        targetGroup.splitDirection,
+      );
+    useTerminalUiStateStore.getState().detachTerminals(activeThreadRef, targetGroup.terminalIds);
+    focusTerminal(activeThreadRef, activeId, "right-panel");
+  };
+  const moveDrawerTerminalToRightPanelStable = useStableCallback(moveDrawerTerminalToRightPanel);
+  const movePanelTerminalToDrawer = (surfaceId?: string) => {
+    if (!activeThreadRef || !activeProject || !hasTerminalWriteAccess()) return;
+    const panelStore = useRightPanelStore.getState();
+    const panelState = selectThreadRightPanelState(panelStore.byThreadKey, activeThreadRef);
+    const targetSurfaceId =
+      surfaceId ??
+      (activeRightPanelSurface?.kind === "terminal"
+        ? activeRightPanelSurface.id
+        : panelState.activeSurfaceId);
+    const surface = panelState.surfaces.find(
+      (entry): entry is Extract<RightPanelSurface, { kind: "terminal" }> =>
+        entry.id === targetSurfaceId && entry.kind === "terminal",
+    );
+    if (!surface || surface.terminalIds.length === 0) return;
+    useTerminalUiStateStore
+      .getState()
+      .attachTerminalGroup(
+        activeThreadRef,
+        surface.terminalIds,
+        surface.activeTerminalId,
+        surface.splitDirection,
+      );
+    panelStore.detachTerminalSurface(activeThreadRef, surface.id);
+    if (panelState.maximized) {
+      panelStore.setMaximized(activeThreadRef, false);
+    }
+    focusTerminal(activeThreadRef, surface.activeTerminalId, "drawer");
+  };
+  const movePanelTerminalToDrawerStable = useStableCallback(movePanelTerminalToDrawer);
   const requestCloseTerminal = (terminalId: string) => {
     if (!hasTerminalWriteAccess()) return;
     const label = activeTerminalLabelsById.get(terminalId) ?? getTerminalLabel(terminalId, m);
@@ -515,6 +575,8 @@ export function useChatTerminalActions(input: ChatTerminalActionsInput) {
     closePanelTerminalStable,
     createNewTerminalStable,
     lastInvokedScriptByProjectId,
+    moveDrawerTerminalToRightPanelStable,
+    movePanelTerminalToDrawerStable,
     requestClosePanelTerminalStable,
     requestCloseTerminalStable,
     runProjectScriptStable,

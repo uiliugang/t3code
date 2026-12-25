@@ -337,10 +337,13 @@ vi.mock("../hooks/useSettings", async () => {
 });
 
 function Drawer(props: {
+  mode?: "drawer" | "panel";
   threadRef: ScopedThreadRef;
   cwd?: string;
   visible?: boolean;
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
+  onMoveToRightPanel?: () => void;
+  onMoveToDrawer?: () => void;
   keybindings?: ResolvedKeybindingsConfig;
   terminalIds?: string[];
   activeTerminalId?: string;
@@ -350,6 +353,7 @@ function Drawer(props: {
   const activeTerminalId = props.activeTerminalId ?? "term-1";
   return (
     <ThreadTerminalDrawer
+      {...(props.mode === undefined ? {} : { mode: props.mode })}
       threadRef={props.threadRef}
       threadId={props.threadRef.threadId}
       cwd={props.cwd ?? "/repo"}
@@ -361,6 +365,8 @@ function Drawer(props: {
       onSplitTerminal={() => {}}
       onSplitTerminalVertical={() => {}}
       onNewTerminal={() => {}}
+      onMoveToRightPanel={props.onMoveToRightPanel}
+      onMoveToDrawer={props.onMoveToDrawer}
       onActiveTerminalChange={props.onActiveTerminalChange ?? (() => {})}
       onCloseTerminal={props.onCloseTerminal}
       onHeightChange={() => {}}
@@ -936,4 +942,74 @@ it("keeps the terminal find shortcut inside an open find bar", async () => {
   } finally {
     document.removeEventListener("keydown", onKeyDown);
   }
+});
+
+it("shows the dock button in drawer and panel modes across single and multi-terminal toolbars", async () => {
+  const { other: threadRef } = setup();
+  const onMoveToRightPanel = vi.fn();
+  const onMoveToDrawer = vi.fn();
+
+  await using screen = await render(
+    <Drawer
+      mode="drawer"
+      threadRef={threadRef}
+      terminalIds={["term-1"]}
+      onCloseTerminal={() => {}}
+      onMoveToRightPanel={onMoveToRightPanel}
+      onMoveToDrawer={onMoveToDrawer}
+    />,
+  );
+  const moveToPanelSingle = screen.getByRole("button", { name: "Move terminal to right panel" });
+  await expect.element(moveToPanelSingle).toBeVisible();
+  expect(
+    screen.container.querySelector('[aria-label="Move terminal to bottom drawer"]'),
+  ).toBeNull();
+  await userEvent.click(moveToPanelSingle);
+  expect(onMoveToRightPanel).toHaveBeenCalledTimes(1);
+
+  await screen.rerender(
+    <Drawer
+      mode="drawer"
+      threadRef={threadRef}
+      terminalIds={["term-1", "term-2"]}
+      onCloseTerminal={() => {}}
+      onMoveToRightPanel={onMoveToRightPanel}
+      onMoveToDrawer={onMoveToDrawer}
+    />,
+  );
+  const moveToPanelMulti = screen.getByRole("button", { name: "Move terminal to right panel" });
+  await expect.element(moveToPanelMulti).toBeVisible();
+  await userEvent.click(moveToPanelMulti);
+  expect(onMoveToRightPanel).toHaveBeenCalledTimes(2);
+
+  await screen.rerender(
+    <Drawer
+      mode="panel"
+      threadRef={threadRef}
+      terminalIds={["term-1"]}
+      onCloseTerminal={() => {}}
+      onMoveToRightPanel={onMoveToRightPanel}
+      onMoveToDrawer={onMoveToDrawer}
+    />,
+  );
+  const moveToDrawerSingle = screen.getByRole("button", { name: "Move terminal to bottom drawer" });
+  await expect.element(moveToDrawerSingle).toBeVisible();
+  expect(screen.container.querySelector('[aria-label="Move terminal to right panel"]')).toBeNull();
+  await userEvent.click(moveToDrawerSingle);
+  expect(onMoveToDrawer).toHaveBeenCalledTimes(1);
+
+  await screen.rerender(
+    <Drawer
+      mode="panel"
+      threadRef={threadRef}
+      terminalIds={["term-1", "term-2"]}
+      onCloseTerminal={() => {}}
+      onMoveToRightPanel={onMoveToRightPanel}
+      onMoveToDrawer={onMoveToDrawer}
+    />,
+  );
+  const moveToDrawerMulti = screen.getByRole("button", { name: "Move terminal to bottom drawer" });
+  await expect.element(moveToDrawerMulti).toBeVisible();
+  await userEvent.click(moveToDrawerMulti);
+  expect(onMoveToDrawer).toHaveBeenCalledTimes(2);
 });

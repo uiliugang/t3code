@@ -50,6 +50,7 @@ interface PersistentThreadTerminalDrawerProps {
   composerHeight: number;
   launchContext: PersistentTerminalLaunchContext | null;
   onTerminalOpenChange: (open: boolean) => void;
+  onMoveToRightPanel?: (() => void) | undefined;
   toggleShortcutLabel: string | undefined;
   splitShortcutLabel: string | undefined;
   splitVerticalShortcutLabel: string | undefined;
@@ -66,6 +67,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
   composerHeight,
   launchContext,
   onTerminalOpenChange,
+  onMoveToRightPanel,
   toggleShortcutLabel,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
@@ -238,6 +240,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
             onSplitTerminalVertical={splitTerminalVertical}
             onNewTerminal={createNewTerminal}
             onHideTerminal={() => onTerminalOpenChange(false)}
+            onMoveToRightPanel={onMoveToRightPanel}
             toggleShortcutLabel={visible ? toggleShortcutLabel : undefined}
             splitShortcutLabel={visible ? splitShortcutLabel : undefined}
             splitVerticalShortcutLabel={visible ? splitVerticalShortcutLabel : undefined}
@@ -269,6 +272,7 @@ export interface PersistentThreadTerminalPanelProps {
   onNewTerminal: () => void;
   onActiveTerminalChange: (terminalId: string) => void;
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
+  onMoveToDrawer?: ((surfaceId?: string) => void) | undefined;
   splitShortcutLabel?: string | undefined;
   splitVerticalShortcutLabel?: string | undefined;
   newShortcutLabel?: string | undefined;
@@ -287,6 +291,7 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
   onNewTerminal,
   onActiveTerminalChange,
   onCloseTerminal,
+  onMoveToDrawer,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
   newShortcutLabel,
@@ -378,6 +383,7 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
         onSplitTerminal={onSplitTerminal}
         onSplitTerminalVertical={onSplitTerminalVertical}
         onNewTerminal={onNewTerminal}
+        onMoveToDrawer={onMoveToDrawer ? () => onMoveToDrawer(surface.id) : undefined}
         splitShortcutLabel={splitShortcutLabel}
         splitVerticalShortcutLabel={splitVerticalShortcutLabel}
         newShortcutLabel={newShortcutLabel}

@@ -341,6 +341,13 @@ interface RightPanelStoreState {
   /** Clears the surface's pending link only while it is still `revealUrl`. */
   settlePullRequestReveal: (ref: ScopedThreadRef, surfaceId: string, revealUrl: string) => void;
   openTerminal: (ref: ScopedThreadRef, terminalId: string) => void;
+  openTerminalGroup: (
+    ref: ScopedThreadRef,
+    terminalIds: readonly string[],
+    activeTerminalId: string,
+    splitDirection?: "horizontal" | "vertical",
+  ) => void;
+  detachTerminalSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   splitTerminal: (
     ref: ScopedThreadRef,
     surfaceId: string,
@@ -483,6 +490,38 @@ const terminalSurface = (terminalId: string): RightPanelSurface => ({
   terminalIds: [terminalId],
   activeTerminalId: terminalId,
 });
+
+function normalizePanelTerminalIds(terminalIds: readonly string[]): string[] {
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const id of terminalIds) {
+    const trimmed = id.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
+function forgetObservedPanelTerminalIds(
+  terminalObservationsByThreadKey: Record<string, PanelTerminalObservation>,
+  threadKey: string,
+  terminalIds: readonly string[],
+): Record<string, PanelTerminalObservation> {
+  const observation = terminalObservationsByThreadKey[threadKey];
+  if (!observation || terminalIds.length === 0) return terminalObservationsByThreadKey;
+  const forgotten = new Set(terminalIds);
+  if (!observation.ids.some((id) => forgotten.has(id))) return terminalObservationsByThreadKey;
+  const ids = observation.ids.filter((id) => !forgotten.has(id));
+  if (ids.length === 0) {
+    const { [threadKey]: _removed, ...rest } = terminalObservationsByThreadKey;
+    return rest;
+  }
+  return {
+    ...terminalObservationsByThreadKey,
+    [threadKey]: { ...observation, ids },
+  };
+}
 
 export type PullRequestSurface = Extract<RightPanelSurface, { kind: "pull-request" }>;
 
@@ -1765,6 +1804,111 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             upsertSurface(current, terminalSurface(terminalId)),
           ),
         ),
+      openTerminalGroup: (ref, terminalIds, activeTerminalId, splitDirection) =>
+        set((state) => {
+          const nextTerminalIds = normalizePanelTerminalIds(terminalIds);
+          if (nextTerminalIds.length === 0) return state;
+          const nextActiveTerminalId = nextTerminalIds.includes(activeTerminalId)
+            ? activeTerminalId
+            : nextTerminalIds[0]!;
+          const hostThreadKey = scopedThreadKey(rightPanelHostRef(ref));
+          const incomingIdSet = new Set(nextTerminalIds);
+          const updated = userAction(state, scopedThreadKey(ref), (current) => {
+            const existing = current.surfaces.find(
+              (surface): surface is Extract<RightPanelSurface, { kind: "terminal" }> =>
+                surface.kind === "terminal" &&
+                surface.terminalIds.some((id) => incomingIdSet.has(id)),
+            );
+            if (existing) {
+              const mergedTerminalIds = [
+                ...nextTerminalIds,
+                ...existing.terminalIds.filter((id) => !incomingIdSet.has(id)),
+              ];
+              const updatedSurface: Extract<RightPanelSurface, { kind: "terminal" }> = {
+                id: existing.id,
+                kind: "terminal",
+                resourceId: existing.resourceId,
+                terminalIds: mergedTerminalIds,
+                activeTerminalId: nextActiveTerminalId,
+                ...(splitDirection === "vertical" ? { splitDirection: "vertical" as const } : {}),
+              };
+              const surfaces = current.surfaces.flatMap<RightPanelSurface>((surface) => {
+                if (surface.id === existing.id) return [updatedSurface];
+                if (surface.kind !== "terminal") return [surface];
+                const remaining = surface.terminalIds.filter((id) => !incomingIdSet.has(id));
+                if (remaining.length === surface.terminalIds.length) return [surface];
+                if (remaining.length === 0) return [];
+                return [
+                  {
+                    ...surface,
+                    terminalIds: remaining,
+                    activeTerminalId: remaining.includes(surface.activeTerminalId)
+                      ? surface.activeTerminalId
+                      : remaining[0]!,
+                  },
+                ];
+              });
+              return {
+                ...current,
+                isOpen: true,
+                surfaces,
+                activeSurfaceId: existing.id,
+              };
+            }
+
+            const usedSurfaceIds = new Set(current.surfaces.map((surface) => surface.id));
+            let resourceId =
+              nextTerminalIds.find((id) => !usedSurfaceIds.has(`terminal:${id}`)) ??
+              nextTerminalIds[0]!;
+            if (usedSurfaceIds.has(`terminal:${resourceId}`)) {
+              let suffix = 2;
+              while (usedSurfaceIds.has(`terminal:${resourceId}-${suffix}`)) {
+                suffix += 1;
+              }
+              resourceId = `${resourceId}-${suffix}`;
+            }
+            const surface: Extract<RightPanelSurface, { kind: "terminal" }> = {
+              id: `terminal:${resourceId}`,
+              kind: "terminal",
+              resourceId,
+              terminalIds: nextTerminalIds,
+              activeTerminalId: nextActiveTerminalId,
+              ...(splitDirection === "vertical" ? { splitDirection: "vertical" as const } : {}),
+            };
+            return upsertSurface(current, surface);
+          });
+          const terminalObservationsByThreadKey = forgetObservedPanelTerminalIds(
+            state.terminalObservationsByThreadKey,
+            hostThreadKey,
+            nextTerminalIds,
+          );
+          return terminalObservationsByThreadKey === state.terminalObservationsByThreadKey
+            ? updated
+            : { ...updated, terminalObservationsByThreadKey };
+        }),
+      detachTerminalSurface: (ref, surfaceId) =>
+        set((state) => {
+          const hostThreadKey = scopedThreadKey(rightPanelHostRef(ref));
+          const existing = (state.byThreadKey[hostThreadKey] ?? EMPTY_THREAD_STATE).surfaces.find(
+            (surface): surface is Extract<RightPanelSurface, { kind: "terminal" }> =>
+              surface.id === surfaceId && surface.kind === "terminal",
+          );
+          if (!existing) return state;
+          const updated = userAction(
+            state,
+            scopedThreadKey(ref),
+            (current) => withoutSurfaces(current, new Set([surfaceId])),
+            false,
+          );
+          const terminalObservationsByThreadKey = forgetObservedPanelTerminalIds(
+            state.terminalObservationsByThreadKey,
+            hostThreadKey,
+            existing.terminalIds,
+          );
+          return terminalObservationsByThreadKey === state.terminalObservationsByThreadKey
+            ? updated
+            : { ...updated, terminalObservationsByThreadKey };
+        }),
       splitTerminal: (ref, surfaceId, terminalId, direction = "horizontal") =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => ({
