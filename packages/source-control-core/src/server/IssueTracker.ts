@@ -141,14 +141,19 @@ export interface IssueTrackerApi {
     input: IssueScopeTarget & { readonly keys: ReadonlyArray<string> },
   ) => Effect.Effect<ReadonlyArray<TrackerIssueSummary>, IssueTrackerError>;
 
-  /** The issue with its first page of conversation, in one read where the tracker allows. */
-  readonly getIssue: (input: IssueTarget) => Effect.Effect<TrackerIssueDetail, IssueTrackerError>;
+  /**
+   * The issue with its first page of conversation, in one read where the tracker allows. A `brief`
+   * read may leave out reactions, events and permissions, which only the issue page uses.
+   */
+  readonly getIssue: (
+    input: IssueTarget & { readonly brief?: boolean },
+  ) => Effect.Effect<TrackerIssueDetail, IssueTrackerError>;
 
   /**
    * Optional cacheable read. The read must use the same credential that supplied the
    * fingerprint, with no fallback to another credential. Null opts out of caching.
    */
-  readonly snapshotIssueRead?: (input: IssueTarget) => Effect.Effect<{
+  readonly snapshotIssueRead?: (input: GetIssueInput) => Effect.Effect<{
     readonly credentialFingerprint: string;
     readonly read: Effect.Effect<TrackerIssueDetail, IssueTrackerError>;
   } | null>;

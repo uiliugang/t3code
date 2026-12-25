@@ -33,7 +33,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as PullRequestService from "./PullRequestService.ts";
 import { ownPullRequestRepositories, pullRequestSyncKey } from "./pullRequestSyncKey.ts";
 import {
+  namesPullRequest,
+  resolveBranchTarget,
   resolveTarget,
+  type PullRequestBranchHasNoneError,
   type PullRequestTarget,
   type PullRequestTargetError,
   type ResolvedTarget,
@@ -78,6 +81,7 @@ export class PullRequestWatchService extends Context.Service<
     readonly setWatching: (input: {
       readonly threadId: ThreadId;
       readonly projectId?: ProjectId | undefined;
+      /** Default: the PR of the thread's branch. */
       readonly target: PullRequestTarget;
       readonly watching: boolean;
       readonly until?: PullRequestWatchUntil | undefined;
@@ -99,6 +103,7 @@ export class PullRequestWatchService extends Context.Service<
       | PullRequestWatchFromSubagentError
       | PullRequestWatchThreadNotFoundError
       | PullRequestTargetError
+      | PullRequestBranchHasNoneError
       | PullRequestUnavailableError
     >;
     readonly setAutoMergeSettle: (
@@ -186,7 +191,16 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
     let target: ResolvedTarget;
     let forgeProjectId: ProjectId = initialProject?.id ?? initialProjectId;
-    if (input.projectId !== undefined || initialProject?.repositoryIdentity != null) {
+    if (!namesPullRequest(input.target)) {
+      target = yield* resolveBranchTarget(thread, initialProject, (ref) =>
+        pullRequests.summary(ref).pipe(
+          Effect.catchTags({
+            PullRequestOperationError: (cause) =>
+              Effect.fail(new PullRequestWatchFailedError({ cause })),
+          }),
+        ),
+      );
+    } else if (input.projectId !== undefined || initialProject?.repositoryIdentity != null) {
       target = yield* resolveTarget(input.target, initialProject);
     } else {
       const known = yield* projects

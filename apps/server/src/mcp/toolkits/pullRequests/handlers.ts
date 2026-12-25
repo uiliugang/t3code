@@ -4,6 +4,7 @@ import {
   type ProviderApprovalPushHooks,
   type PullRequestActivity,
   PullRequestListCursors,
+  type PullRequestDiffResult,
   type PullRequestRef,
   type PullRequestReviewCommentDraft,
   type PullRequestCheck,
@@ -27,12 +28,16 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../../../config.ts";
 import * as GitManager from "../../../git/GitManager.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import {
+  namesPullRequest,
   projectForPullRequestListing,
+  PullRequestBranchHasNoneError,
+  resolveBranchTarget,
   resolveTarget,
   type ResolvedTarget,
 } from "../../../pullRequest/pullRequestTarget.ts";
@@ -62,7 +67,6 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { threadNotFound } from "../../threadAccess.ts";
 import {
   type ListThreadPullRequestsResult,
-  PullRequestBranchHasNoneError,
   PullRequestCursorInvalidError,
   PullRequestForgeError,
   PullRequestNothingToDoError,
@@ -84,9 +88,17 @@ import {
   snoozedUnwatchNext,
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
+import { INLINE_PATCH_MAX_CHARS, patchFileName, patchFiles, savePatch } from "./patchFile.ts";
+import { shortenStatusComment } from "./shortenStatusComment.ts";
+
+/** Only the agent knows whether its reply leaves something open once the thread can settle. */
+const PULL_REQUEST_ENDED_CLOSING =
+  "A merged or closed PR can settle this thread when your turn ends. If you leave work unfinished or need the user's answer, first call t3_thread_organize with action unsettle to keep it open. A later wake clears that, so call it again if that turn also leaves something open.";
 
 const ReadCursor = Schema.Union([
   Schema.Struct({ diff: TrimmedNonEmptyString }),
+  Schema.Struct({ checks: Schema.Literal("all") }),
+  Schema.Struct({ fullComment: TrimmedNonEmptyString }),
   // Null marks a list the read did not ask for.
   Schema.Struct({
     threads: Schema.NullOr(NonNegativeInt),
@@ -136,6 +148,30 @@ const THREAD_COMMENT_PAGES = 4;
 /** Diff pages searched for review comment lines; a PR past this is too big to review by line. */
 const REVIEW_DIFF_PAGES = 10;
 
+function readComment(comment: PullRequestActivity["comments"][number], full: boolean) {
+  // Only a bot's comment on the PR itself is a status report. Its reviews and threads hold findings.
+  const body =
+    full || comment.kind !== "issue-comment" || comment.author?.isBot !== true
+      ? comment.body
+      : shortenStatusComment(comment.body);
+  return {
+    id: comment.id,
+    kind: comment.kind,
+    author: comment.author?.login ?? null,
+    body,
+    ...(body === comment.body
+      ? {}
+      : { fullTextCursor: readCursors.encode({ fullComment: comment.id }) }),
+    createdAt: comment.createdAt,
+    ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
+    path: comment.path,
+    reviewState: comment.reviewState,
+    ...(comment.approvalConfirmed === undefined
+      ? {}
+      : { approvalConfirmed: comment.approvalConfirmed }),
+  };
+}
+
 function conversationPage(
   activity: PullRequestActivity,
   start: { readonly threads: number | null; readonly comments: number | null },
@@ -144,7 +180,7 @@ function conversationPage(
   // Offsets index the unfiltered lists, whose order resolving a thread does not change.
   const { reviewThreads, comments } = activity;
   const pageThreads: Array<PullRequestReviewThread> = [];
-  const pageComments: Array<PullRequestActivity["comments"][number]> = [];
+  const pageComments: Array<ReturnType<typeof readComment>> = [];
   let size = 0;
   let thread = start.threads === null ? null : Math.min(start.threads, reviewThreads.length);
   let comment = start.comments === null ? null : Math.min(start.comments, comments.length);
@@ -167,8 +203,11 @@ function conversationPage(
   }
   const threadsDone = thread === null || thread === reviewThreads.length;
   if (threadsDone) {
-    while (comment !== null && comment < comments.length && fits(comments[comment])) {
-      pageComments.push(comments[comment++]!);
+    while (comment !== null && comment < comments.length) {
+      const next = readComment(comments[comment]!, false);
+      if (!fits(next)) break;
+      pageComments.push(next);
+      comment += 1;
     }
   }
   const done = threadsDone && (comment === null || comment === comments.length);
@@ -178,6 +217,11 @@ function conversationPage(
     next: done ? null : { threads: thread, comments: comment, includeResolved },
   };
 }
+
+/** The check runs an agent may have to act on or wait for; `checks` counts the others. */
+const isOpenCheck = (check: PullRequestCheck) =>
+  check.placeholder === true ||
+  (check.status !== "success" && check.status !== "skipped" && check.status !== "neutral");
 
 function checksSummary(checks: ReadonlyArray<PullRequestCheck>) {
   let passed = 0;
@@ -404,6 +448,7 @@ const make = Effect.gen(function* () {
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const { attachmentsDir } = yield* ServerConfig.ServerConfig;
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
@@ -702,6 +747,14 @@ const make = Effect.gen(function* () {
     return comments.map((comment) => placed.get(comment)!);
   });
 
+  const branchTarget = (
+    thread: OrchestrationV2ThreadShell,
+    project: OrchestrationProjectShell | undefined,
+  ) =>
+    resolveBranchTarget(thread, project, (ref) =>
+      pullRequests.summary(ref).pipe(Effect.mapError(forgeFailure)),
+    );
+
   /** The thread's checkout, its project, and the PR the input names (default: the branch's). */
   const locate = Effect.fn("PullRequestsToolkit.locate")(function* (input: ThreadPullRequestInput) {
     const thread = yield* requireThread(PullRequestForgeError, undefined, false);
@@ -722,7 +775,30 @@ const make = Effect.gen(function* () {
           ? undefined
           : (sourceControlDefinitions.repositorySelector(targetProject.repositoryIdentity) ??
             undefined);
-      const named = { number: input.number, repository: input.repository ?? branchRepository };
+      const targetRepository = input.repository ?? branchRepository;
+      const projectHost =
+        targetProject?.repositoryIdentity == null
+          ? null
+          : sourceControlDefinitions
+              .changeRequestHost(
+                targetProject.repositoryIdentity,
+                targetProject.repositoryIdentity.provider,
+              )
+              ?.toLowerCase();
+      // A number names a PR on the project's own host when it has one; links only fill a missing host.
+      const matchedLinks = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
+        (link) =>
+          link.number === input.number &&
+          (projectHost == null || link.host.toLowerCase() === projectHost) &&
+          (targetRepository === undefined ||
+            link.repository.toLowerCase() === targetRepository.toLowerCase()),
+      );
+      // A known PR's own URL names its host, which a project without a recognised remote cannot.
+      const knownLink = matchedLinks.length === 1 ? matchedLinks[0] : undefined;
+      const named =
+        knownLink !== undefined
+          ? { url: knownLink.url, repository: knownLink.repository, number: knownLink.number }
+          : { number: input.number, repository: targetRepository };
       if (project !== undefined && project.repositoryIdentity != null) {
         target = yield* resolveTarget(named, targetProject);
         if (input.repository !== undefined && !isProjectPullRequest(project, target)) {
@@ -821,6 +897,33 @@ const make = Effect.gen(function* () {
     return { comments, moreComments: cursor !== undefined };
   });
 
+  // Only a thread on this machine gets here (see `locate`), so its agent can open the file.
+  const readDiff = Effect.fn("PullRequestsToolkit.readDiff")(function* (
+    ref: PullRequestRef,
+    headSha: string | null,
+    cursor: string | undefined,
+    diff: PullRequestDiffResult,
+  ) {
+    const page = {
+      truncated: diff.truncated,
+      nextCursor: diff.nextCursor === null ? null : readCursors.encode({ diff: diff.nextCursor }),
+    };
+    const inline = { patch: diff.patch, ...page };
+    if (diff.patch.length <= INLINE_PATCH_MAX_CHARS) return inline;
+    const name = patchFileName({ repository: ref.repository, number: ref.number, headSha, cursor });
+    return yield* savePatch(attachmentsDir, name, diff.patch).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.map((patchFile) => ({
+        files: patchFiles(diff.patch, diff.omittedFileStats),
+        patchFile,
+        ...page,
+      })),
+      Effect.catch((cause) =>
+        Effect.logWarning("failed to save a pull request patch", { cause }).pipe(Effect.as(inline)),
+      ),
+    );
+  });
   const readSections = Effect.fn("PullRequestsToolkit.readSections")(function* (
     ref: PullRequestRef,
     cwd: string,
@@ -839,23 +942,37 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(forgeFailure));
     const wantsThreads = wants("threads");
     const wantsComments = wants("comments");
+    const fullComment =
+      cursor !== undefined && "fullComment" in cursor ? cursor.fullComment : undefined;
     const page =
-      wantsThreads || wantsComments
-        ? Option.some(
-            conversationPage(
-              activity,
-              cursor !== undefined && "threads" in cursor
-                ? cursor
-                : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
-              includeResolved,
-            ),
-          )
-        : Option.none();
+      fullComment !== undefined
+        ? Option.some({
+            threads: [],
+            comments: activity.comments
+              .filter((comment) => comment.id === fullComment)
+              .map((comment) => readComment(comment, true)),
+            next: null,
+          })
+        : wantsThreads || wantsComments
+          ? Option.some(
+              conversationPage(
+                activity,
+                cursor !== undefined && "threads" in cursor
+                  ? cursor
+                  : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
+                includeResolved,
+              ),
+            )
+          : Option.none();
     const threadRests = Option.isSome(page)
       ? yield* Effect.forEach(page.value.threads, (thread) => restOfThread(ref, thread), {
           concurrency: 4,
         })
       : [];
+    const checkRuns =
+      cursor !== undefined && "checks" in cursor
+        ? detail.checks
+        : detail.checks.filter(isOpenCheck);
     const result: Omit<ReadPullRequestResult, "host" | "repository" | "number" | "url"> = {
       title: detail.title,
       state: detail.state,
@@ -872,7 +989,16 @@ const make = Effect.gen(function* () {
       unresolvedThreads: activity.reviewThreads.filter((thread) => !thread.isResolved).length,
       ...(activity.reviewThreadsTruncated === true ? { unresolvedThreadsTruncated: true } : {}),
       ...(wants("body") ? { body: detail.body } : {}),
-      ...(wants("checks") ? { checkRuns: detail.checks } : {}),
+      ...(wants("checks")
+        ? {
+            checkRuns: checkRuns.map(({ description, ...check }) =>
+              description === null ? check : { ...check, description },
+            ),
+            ...(checkRuns.length === detail.checks.length
+              ? {}
+              : { passedAndSkippedRunsCursor: readCursors.encode({ checks: "all" }) }),
+          }
+        : {}),
       ...(Option.isSome(page)
         ? {
             conversation: {
@@ -903,19 +1029,7 @@ const make = Effect.gen(function* () {
                       : {
                           currentApprovers: activity.currentApprovers.map((actor) => actor.login),
                         }),
-                    comments: page.value.comments.map((comment) => ({
-                      id: comment.id,
-                      kind: comment.kind,
-                      author: comment.author?.login ?? null,
-                      body: comment.body,
-                      createdAt: comment.createdAt,
-                      ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
-                      path: comment.path,
-                      reviewState: comment.reviewState,
-                      ...(comment.approvalConfirmed === undefined
-                        ? {}
-                        : { approvalConfirmed: comment.approvalConfirmed }),
-                    })),
+                    comments: page.value.comments,
                   }
                 : {}),
               truncated:
@@ -926,16 +1040,7 @@ const make = Effect.gen(function* () {
           }
         : {}),
       ...(Option.isSome(diff)
-        ? {
-            diff: {
-              patch: diff.value.patch,
-              truncated: diff.value.truncated,
-              nextCursor:
-                diff.value.nextCursor === null
-                  ? null
-                  : readCursors.encode({ diff: diff.value.nextCursor }),
-            },
-          }
+        ? { diff: yield* readDiff(ref, detail.headSha ?? null, diffCursor, diff.value) }
         : {}),
     };
     return result;
@@ -1184,7 +1289,13 @@ const make = Effect.gen(function* () {
     ),
     read_pull_request_guide: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const [entry] = yield* locateAll([input]);
+        const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
+        let named: Parameters<typeof locateAll>[0][number] = input;
+        if (scope.thread !== undefined && !namesPullRequest(input)) {
+          const thread = yield* requireThread(PullRequestForgeError, undefined, false);
+          named = yield* branchTarget(thread, yield* projectOf(thread, PullRequestForgeError));
+        }
+        const [entry] = yield* locateAll([named]);
         if (entry !== undefined && entry.target === null) {
           return yield* new PullRequestGuideFailedError({ detail: entry.failure ?? "" });
         }
@@ -1238,10 +1349,14 @@ const make = Effect.gen(function* () {
             ? (input.include ?? [])
             : "diff" in cursor
               ? ["diff"]
-              : [
-                  ...(cursor.threads === null ? [] : (["threads"] as const)),
-                  ...(cursor.comments === null ? [] : (["comments"] as const)),
-                ];
+              : "checks" in cursor
+                ? ["checks"]
+                : "fullComment" in cursor
+                  ? ["comments"]
+                  : [
+                      ...(cursor.threads === null ? [] : (["threads"] as const)),
+                      ...(cursor.comments === null ? [] : (["comments"] as const)),
+                    ];
         const includeResolved =
           cursor !== undefined && "includeResolved" in cursor
             ? cursor.includeResolved
@@ -1692,12 +1807,17 @@ const make = Effect.gen(function* () {
             ...stack,
           })
           .pipe(Effect.mapError(forgeFailure));
-        if (summary?.state === "merged") return { ...identityOf(target), state: summary.state };
+        const mergeResult = (state: PullRequestState) => ({
+          ...identityOf(target),
+          state,
+          ...(state === "merged" ? { next: PULL_REQUEST_ENDED_CLOSING } : {}),
+        });
+        if (summary?.state === "merged") return mergeResult(summary.state);
         // The host has acted by now, so a failed read is not a failed merge: an error here
         // would invite a second merge.
         return yield* pullRequests.summary({ ...ref, allowStale: false }).pipe(
           Effect.match({
-            onSuccess: (after) => ({ ...identityOf(target), state: after.state }),
+            onSuccess: ({ state }) => mergeResult(state),
             onFailure: (error) => ({
               ...identityOf(target),
               state: null,
