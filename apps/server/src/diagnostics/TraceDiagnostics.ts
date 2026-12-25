@@ -78,6 +78,8 @@ const LIFECYCLE_SPAN_NAMES: ReadonlySet<string> = new Set([
   "AcpAdapter.requestUserInputWithAdmission",
   "ThreadManagementService.waitForThread",
   "OrchestratorMcpService.waitForThread",
+  "OrchestratorMcpService.awaitTask",
+  "OrchestratorMcpService.waitForTask",
   "RemoteDelegation.followOnce",
   "mcp.notifyWhenLaunchEnds",
   "mcp.tool.t3_thread_wait",
@@ -99,8 +101,14 @@ const UPGRADE_CONNECTION_CHILD_SPAN_NAMES: ReadonlySet<string> = new Set([
 const MCP_LONG_POLL_TOOL_SPAN_NAMES: ReadonlySet<string> = new Set([
   "mcp.tool.t3_thread_wait",
   "tools/call t3_thread_wait",
+  "OrchestratorMcpService.awaitTask",
 ]);
-const MCP_DEFERRED_TOOL_CALL_SPAN_NAME = "tools/call tool_call";
+const MCP_LONG_POLL_WRAPPER_SPAN_NAMES: ReadonlySet<string> = new Set([
+  "tools/call tool_call",
+  "OrchestratorMcpService.delegateTask",
+  "mcp.tool.delegate_task",
+  "tools/call delegate_task",
+]);
 const SSH_BRIDGE_HTTP_ROUTE = "/api/ssh-bridge/*";
 const SSH_BRIDGE_URL_PATH_PREFIX = "/api/ssh-bridge/";
 const MCP_HTTP_PATH = "/mcp";
@@ -512,7 +520,7 @@ export function makeTraceDiagnosticsAggregator(
     const isLongPollHttp = isLongPollHttpCandidate(name, attributes);
     const isUpgradeWrapper = UPGRADE_WRAPPER_SPAN_NAMES.has(name);
     const isUpgradeChild = UPGRADE_CONNECTION_CHILD_SPAN_NAMES.has(name);
-    const isDeferredToolCall = name === MCP_DEFERRED_TOOL_CALL_SPAN_NAME;
+    const isLongPollWrapper = MCP_LONG_POLL_WRAPPER_SPAN_NAMES.has(name);
     if (isWorkflowSpan(name)) {
       excludedWorkflowSpanKeys.add(spanKey);
     }
@@ -547,9 +555,9 @@ export function makeTraceDiagnosticsAggregator(
     if (MCP_LONG_POLL_TOOL_SPAN_NAMES.has(name)) {
       confirmLongPollTargets(collectSpanTargets(parentSpanKey, parsed.links));
     }
-    if (isDeferredToolCall) {
+    if (isLongPollWrapper) {
       const targets = collectSpanTargets(parentSpanKey, parsed.links);
-      if (longPollHttpParentSpanKeys.has(spanKey)) {
+      if (isLongPoll || longPollHttpParentSpanKeys.has(spanKey)) {
         confirmLongPollTargets(targets);
       } else if (targets.length > 0) {
         pendingDeferredToolCallTargetsBySpanKey.set(spanKey, targets);
@@ -569,7 +577,7 @@ export function makeTraceDiagnosticsAggregator(
       !isWorkflowSpan(name) &&
       !(isUpgradeWrapper && upgradeWrapperSpanKeys.has(spanKey)) &&
       !(isUpgradeChild && parentSpanKey !== null && upgradeWrapperSpanKeys.has(parentSpanKey)) &&
-      !((isLongPollHttp || isDeferredToolCall) && longPollHttpParentSpanKeys.has(spanKey))
+      !((isLongPollHttp || isLongPollWrapper) && longPollHttpParentSpanKeys.has(spanKey))
     ) {
       const candidate: SlowSpanCandidate = {
         occurrence: spanItem,
@@ -585,7 +593,7 @@ export function makeTraceDiagnosticsAggregator(
           slowEligibleBySpanKey.set(spanKey, { durationMs, startNs, endNs });
         }
         slowCandidates.push(candidate);
-      } else if (isUpgradeWrapper || isUpgradeChild || isDeferredToolCall || isLongPollHttp) {
+      } else if (isUpgradeWrapper || isUpgradeChild || isLongPollWrapper || isLongPollHttp) {
         subThresholdPendingCandidates.push(candidate);
       } else {
         insertBounded(
@@ -668,7 +676,7 @@ export function makeTraceDiagnosticsAggregator(
         candidate.parentSpanKey !== null &&
         upgradeWrapperSpanKeys.has(candidate.parentSpanKey)) ||
       ((candidate.isLongPollHttp === true ||
-        candidate.occurrence.name === MCP_DEFERRED_TOOL_CALL_SPAN_NAME) &&
+        MCP_LONG_POLL_WRAPPER_SPAN_NAMES.has(candidate.occurrence.name)) &&
         longPollHttpParentSpanKeys.has(candidate.spanKey));
 
     const excludedDeferredSpanKeys = new Set<string>(upgradeWrapperSpanKeys);

@@ -134,6 +134,8 @@ interface BoxThread {
   readonly waitedFor: Ref.Ref<ReadonlyArray<RunId | undefined>>;
   /** The thread's run ends with a task of its own still running, whose result wakes it again. */
   readonly nested: Ref.Ref<boolean>;
+  /** Completed once a wait there starts. */
+  readonly waitStarted: Deferred.Deferred<void>;
   /** Completed once a wait there blocks on that task. */
   readonly nestedWaiting: Deferred.Deferred<void>;
   /** That task settled and the run it woke answered, with `laterReply`. */
@@ -183,6 +185,7 @@ const makeBoxThread = Effect.gen(function* () {
     executedModel: yield* Ref.make<string | null>(null),
     waitedFor: yield* Ref.make<ReadonlyArray<RunId | undefined>>([]),
     nested: yield* Ref.make(false),
+    waitStarted: yield* Deferred.make<void>(),
     nestedWaiting: yield* Deferred.make<void>(),
     nestedSettled: yield* Deferred.make<void>(),
     gone: yield* Ref.make(false),
@@ -376,6 +379,7 @@ const boxToolkitLayer = (
     waitForThread: (input) =>
       Effect.gen(function* () {
         yield* Ref.update(thread.waitedFor, (seen) => [...seen, input.runId]);
+        yield* Deferred.succeed(thread.waitStarted, undefined);
         // A thread with no run has nothing to wait for.
         if (yield* Ref.get(thread.runless)) {
           return { threadId: input.threadId, run: null, timedOut: false };
@@ -1998,6 +2002,7 @@ it.effect("cancel ends the task here even when the link is gone", () =>
       const { thread, a } = yield* setupDelegation();
 
       const delegated = yield* delegateToBox(a);
+      yield* Deferred.await(thread.waitStarted);
       yield* a.links.unlink(box.environmentId);
       const cancel = yield* a.call("task_cancel", { taskId: delegated.taskId });
       expect(cancel.structuredContent).toEqual({

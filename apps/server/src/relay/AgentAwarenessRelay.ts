@@ -260,7 +260,10 @@ const UNLISTED_THREAD_ID_LIMIT = 4_096;
 const DELEGATED_THREAD_ID_PREFIX = "thread:delegated-task:";
 
 function isTransportFailure(value: unknown): boolean {
-  return HttpClientError.isHttpClientError(value) && value.reason._tag === "TransportError";
+  return (
+    Cause.isTimeoutError(value) ||
+    (HttpClientError.isHttpClientError(value) && value.reason._tag === "TransportError")
+  );
 }
 
 function causeHasTransportFailure(cause: Cause.Cause<unknown>): boolean {
@@ -670,6 +673,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     ThreadId,
     { readonly attempts: number; timer: Fiber.Fiber<void> | undefined }
   >();
+  const forcedPublishes = new Set<ThreadId>();
   const cancelPublishRetry = Effect.fnUntraced(function* (threadId: ThreadId) {
     const retry = publishRetries.get(threadId);
     publishRetries.delete(threadId);
@@ -891,6 +895,7 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     linkGeneration += 1;
     pendingRemovals.clear();
     pausedThreads.clear();
+    forcedPublishes.clear();
     return Effect.all(
       [
         cancelPublishRetries,
@@ -1261,8 +1266,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
 
   const processThreadPublish = Effect.fnUntraced(function* (threadId: ThreadId) {
     const generation = linkGeneration;
+    const forced = forcedPublishes.delete(threadId);
     const retry = publishRetries.get(threadId);
     if (retry?.timer !== undefined) {
+      // Stream events queued while an attempt was in flight must not preempt its newly armed backoff.
+      if (!forced) return;
       const timer = retry.timer;
       retry.timer = undefined;
       yield* Fiber.interrupt(timer);
@@ -1317,7 +1325,8 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
           if (Option.isSome(error) && isRelayPublishRateLimitedError(error.value)) {
             return yield* pausePublishing(threadId, error.value.retryAfterSeconds);
           }
-          if (causeHasTransportFailure(cause)) {
+          const transportFailure = causeHasTransportFailure(cause);
+          if (transportFailure) {
             transportBlockedUntilNanos =
               (yield* Clock.monotonicTimeNanos) +
               BigInt(RELAY_AGENT_ACTIVITY_TRANSPORT_COOLDOWN_MS) * 1_000_000n;
@@ -1326,7 +1335,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
             threadId,
             cause: Cause.pretty(cause),
           });
-          yield* schedulePublishRetry(threadId);
+          yield* schedulePublishRetry(
+            threadId,
+            transportFailure ? RELAY_AGENT_ACTIVITY_TRANSPORT_COOLDOWN_MS : undefined,
+          );
         });
       }),
       Effect.withSpan("AgentAwarenessRelay.publishThread", { attributes: routineSpan }),
@@ -1345,7 +1357,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
   enqueueTopLevelPublish = enqueueThreadPublish;
   // An explicit publish is user- or catch-up-driven, so it supersedes a pending backoff.
   const publishThread: AgentAwarenessRelay["Service"]["publishThread"] = (threadId) =>
-    cancelPublishRetry(threadId).pipe(
+    Effect.sync(() => {
+      forcedPublishes.add(threadId);
+    }).pipe(
+      Effect.andThen(cancelPublishRetry(threadId)),
       Effect.andThen(worker.enqueue(threadId)),
       Effect.andThen(worker.drain),
     );
