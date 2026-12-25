@@ -1172,9 +1172,17 @@ describe("pullCurrentBranch", () => {
 
         const driver = yield* makeGitVcsDriverCore();
         let waitFailures = 0;
+        let listRemoteRefsCalls = 0;
+        let statusFetchCalls = 0;
         const tracer = Tracer.make({
           span(options) {
             const span = new Tracer.NativeSpan(options);
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus.listRemoteRefs") {
+              listRemoteRefsCalls += 1;
+            }
+            if (options.name === "GitVcsDriver.fetchRemoteForStatus") {
+              statusFetchCalls += 1;
+            }
             if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
               const end = span.end.bind(span);
               span.end = (endTime, exit) => {
@@ -1189,10 +1197,37 @@ describe("pullCurrentBranch", () => {
         const status = yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
         assert.equal(status.behindCount, 1);
         assert.equal(waitFailures, 0);
+        assert.equal(listRemoteRefsCalls, 1);
         assert.deepEqual(
           (yield* git(cwd, ["config", "--get-all", "remote.origin.fetch"])).split(/\r?\n/u),
           [survivingRefspec, deletedRefspec],
         );
+
+        // Subsequent polls within TTL with unchanged config reuse the cached surviving refspecs
+        // directly, skipping both the doomed full fetch and ls-remote re-probing.
+        const fetchesAfterFirst = statusFetchCalls;
+        yield* TestClock.adjust("31 seconds");
+        const secondStatus = yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        assert.equal(secondStatus.behindCount, 1);
+        assert.equal(waitFailures, 0);
+        assert.equal(listRemoteRefsCalls, 1);
+        assert.equal(statusFetchCalls - fetchesAfterFirst, 1);
+
+        // Changing remote.<name>.fetch invalidates the cached surviving refspecs and re-probes.
+        const secondDeletedRefspec =
+          "+refs/heads/deleted-feature-2:refs/remotes/origin/deleted-feature-2";
+        yield* git(cwd, ["config", "--add", "remote.origin.fetch", secondDeletedRefspec]);
+        yield* TestClock.adjust("31 seconds");
+        yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        assert.equal(waitFailures, 0);
+        assert.equal(listRemoteRefsCalls, 2);
+
+        // After the surviving-refspec cache TTL expires, the next poll re-probes so recreated
+        // remote branches are picked up again.
+        yield* TestClock.adjust("16 minutes");
+        yield* driver.statusDetailsRemote(cwd).pipe(Effect.withTracer(tracer));
+        assert.equal(waitFailures, 0);
+        assert.equal(listRemoteRefsCalls, 3);
 
         // When every configured exact refspec is deleted on the remote, treat it as a clean no-op.
         yield* git(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
