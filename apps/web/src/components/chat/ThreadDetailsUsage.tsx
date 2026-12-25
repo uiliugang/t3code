@@ -22,7 +22,7 @@ import { groupBy } from "effect/Array";
 import * as Schema from "effect/Schema";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, TrendingUpIcon } from "lucide-react";
-import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
@@ -342,6 +342,7 @@ function UsageAccessRow({
 /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
 export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
   const t = useUiTranslation();
+  const gt = useGT();
   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
   const used =
     maxTokens !== null && usage.usedPercentage !== null
@@ -356,6 +357,28 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
   const m = useMessages();
   const locale = useFormattingLocale();
   const usedTokens = formatContextWindowTokens(usage.usedTokens, locale);
+  // NVDA splits browse mode lines at 100 characters, so the spoken details stay shorter than the tooltip.
+  const description = [
+    maxTokens !== null
+      ? gt`${{ used: usedTokens }} of ${{ max: formatContextWindowTokens(maxTokens, locale) }} tokens`
+      : null,
+    inputTokens !== null
+      ? gt`Input: ${{ tokens: formatContextWindowTokens(inputTokens, locale) }}`
+      : null,
+    inputTokens !== null && cachedInputTokens !== null && cachedInputTokens > 0
+      ? gt({
+          context: "input tokens read from the cache",
+        })`Cached: ${{ tokens: formatContextWindowTokens(cachedInputTokens, locale) }}`
+      : null,
+    outputTokens !== null
+      ? gt`Output: ${{ tokens: formatContextWindowTokens(outputTokens, locale) }}`
+      : null,
+    threshold !== null && threshold > 0
+      ? gt({
+          context: "token count at which the context is compacted automatically",
+        })`Compacts at ${{ tokens: formatContextWindowTokens(threshold, locale) }}`
+      : null,
+  ].filter((detail) => detail !== null);
   return (
     <ThreadDetailsSection
       headingId="thread-details-context-heading"
@@ -380,6 +403,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
               ? t("{percentage}% used", { percentage: used })
               : t("{count} tokens used", { count: usedTokens })
           }
+          description={description}
           tooltip={
             <>
               <span className="text-foreground">
@@ -581,7 +605,7 @@ function LimitRow({
           {displayed}%
         </span>
       </TooltipTrigger>
-      <TooltipPopup anchor={anchor} side="left" sideOffset={16}>
+      <TooltipPopup anchor={anchor} side="left" sideOffset={16} describesTrigger={false}>
         <div className="flex flex-col gap-0.5 text-muted-foreground">
           <span className="text-foreground">{title}</span>
           {details.map((detail) => (
@@ -622,11 +646,9 @@ export function UsageRow({
   readonly opensUsage?: boolean;
 }) {
   const gt = useGT();
-  const descriptionId = useId();
   // A description is only read on focus, so NVDA browse mode would skip these details.
   const rowProps = {
-    "aria-label": gt`${{ label }}: ${{ value: ariaValue }}`,
-    "aria-describedby": description.length > 0 ? descriptionId : undefined,
+    "aria-label": [gt`${{ label }}: ${{ value: ariaValue }}`, ...description].join(". "),
     className: cn(
       "col-span-3 grid h-6 grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
       opensUsage
@@ -641,7 +663,8 @@ export function UsageRow({
           opensUsage ? (
             <Link to="/usage" onClick={openUsageLimits} {...rowProps} />
           ) : (
-            <div tabIndex={0} {...rowProps} />
+            // Without a role, NVDA browse mode ignores the label and reads the visible text.
+            <div role="img" tabIndex={0} {...rowProps} />
           )
         }
       >
@@ -691,14 +714,9 @@ export function UsageRow({
         >
           {value}
         </span>
-        {description.length > 0 ? (
-          <span id={descriptionId} hidden>
-            {description.join(". ")}
-          </span>
-        ) : null}
       </TooltipTrigger>
       {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
-      <TooltipPopup side="left" sideOffset={16}>
+      <TooltipPopup side="left" sideOffset={16} describesTrigger={description.length === 0}>
         <div className="flex flex-col gap-0.5">
           {tooltip}
           {opensUsage ? <span className="text-muted-foreground">{gt`Open usage`}</span> : null}

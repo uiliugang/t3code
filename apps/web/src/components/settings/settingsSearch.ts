@@ -1121,7 +1121,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "time-format",
     title: msg("Time format"),
     to: "/settings/general",
-    searchTerms: [msg("timestamp clock locale system browser os 12 hour 24 hour")],
+    searchTerms: [
+      msg("timestamp clock locale system browser os 12 hour 24 hour"),
+      msg("System default"),
+      msg("12-hour"),
+      msg("24-hour"),
+    ],
   },
   {
     id: "response-streaming",
@@ -1792,6 +1797,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/source-control",
     scope: "environment-defaults",
     searchTerms: [
+      msg("Source control providers"),
       msg("Version Control"),
       msg("Server environment"),
       `version control git ${SOURCE_CONTROL_HOST_TERMS} hosting integrations credentials scan server environment`,

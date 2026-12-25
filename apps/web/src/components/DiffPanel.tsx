@@ -97,7 +97,7 @@ import { AnnotatableCodeView, type AnnotatableCodeViewHandle } from "./diffs/Ann
 import { DiffFileTree } from "./diffs/DiffFileTree";
 import { FileExplorerPane } from "./files/FileExplorerPane";
 import { diffFileTreeEntries } from "./diffs/diffFileTree.logic";
-import { getDiffHeaderClickAction } from "./diffs/diffHeaderClick";
+import { getDiffHeaderClickAction, getDiffHeaderTitle } from "./diffs/diffHeaderClick";
 import { Button } from "./ui/button";
 import {
   Empty,
@@ -1986,12 +1986,7 @@ export default function DiffPanel({
                     if (action?.type === "open") openDiffFile(action.filePath);
                   }}
                   onContextMenuCapture={(event) => {
-                    const composedPath = event.nativeEvent.composedPath?.() ?? [];
-                    const header = composedPath.find(
-                      (node): node is HTMLElement =>
-                        node instanceof HTMLElement && node.hasAttribute("data-diffs-header"),
-                    );
-                    const filePath = header?.querySelector("[data-title]")?.textContent;
+                    const filePath = getDiffHeaderTitle(event.nativeEvent);
                     if (!filePath) return;
                     event.preventDefault();
                     showDiffFileContextMenu(filePath, { x: event.clientX, y: event.clientY });

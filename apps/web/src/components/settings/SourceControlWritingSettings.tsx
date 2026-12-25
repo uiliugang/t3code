@@ -13,7 +13,7 @@ import {
   resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
 } from "@t3tools/shared/serverSettings";
-import { msg, useGT, useMessages } from "gt-react";
+import { T, msg, useGT, useMessages } from "gt-react";
 
 import {
   useScopedSettings,
@@ -79,7 +79,7 @@ export function SourceControlWritingSettingsSection() {
   const updateSettings = useUpdateScopedSettings();
   const mixedReviewGuidesEnabled = useScopedSettingsMixed(["reviewGuidesEnabled"]);
   const navigate = useNavigate();
-  const { environment, connectedEnvironments, targets, target } = useSettingsScope();
+  const { environment, connectedEnvironments, targets, target, configPending } = useSettingsScope();
   const environmentId = environment?.environmentId ?? null;
   const hasServerTargets = connectedEnvironments.length > 0;
   const providersByEnvironment = useEnvironmentProviders();
@@ -364,7 +364,11 @@ export function SourceControlWritingSettingsSection() {
             control={
               !hasServerTargets ? (
                 <span className="text-sm text-muted-foreground">
-                  {t("Connect an environment to choose its review guide model.")}
+                  {configPending ? (
+                    <T>Loading…</T>
+                  ) : (
+                    t("Connect an environment to choose its review guide model.")
+                  )}
                 </span>
               ) : settings.virtualModels ? (
                 <VirtualModelPicker role="reviewGuideModelSelection" />
@@ -571,7 +575,11 @@ export function SourceControlWritingSettingsSection() {
           control={
             !hasServerTargets ? (
               <span className="text-sm text-muted-foreground">
-                {t("Connect an environment to choose its source control writer model.")}
+                {configPending ? (
+                  <T>Loading…</T>
+                ) : (
+                  t("Connect an environment to choose its source control writer model.")
+                )}
               </span>
             ) : settings.virtualModels ? (
               <VirtualModelPicker role="sourceControlWriterModelSelection" />
