@@ -578,13 +578,16 @@ const make = Effect.gen(function* () {
     // A pull request named by host and repository builds its URL through the project that holds
     // it, which need not be the caller's.
     const urlProject = (input: PullRequestTargetInput) =>
-      input.url === undefined && input.host !== undefined && input.repository !== undefined
-        ? (projectForPullRequest(
-            known,
-            { host: input.host, repository: input.repository },
-            callerProject,
-          ) ?? callerProject)
-        : projectForNamedPullRequest(input, callerProject);
+      projectForNamedPullRequest(
+        input,
+        input.url === undefined && input.host !== undefined && input.repository !== undefined
+          ? (projectForPullRequest(
+              known,
+              { host: input.host, repository: input.repository },
+              callerProject,
+            ) ?? callerProject)
+          : callerProject,
+      );
     return yield* Effect.forEach(targets, (input) =>
       resolveTarget(input, urlProject(input)).pipe(
         Effect.map((target) => ({
@@ -1246,7 +1249,7 @@ const make = Effect.gen(function* () {
                 };
               }
               const checkoutRoot =
-                entry.project.id === entry.callerProject?.id ? entry.callerCheckoutRoot : undefined;
+                entry.project === entry.callerProject ? entry.callerCheckoutRoot : undefined;
               return yield* reviewGuides
                 .generate(guideReference(entry.project, entry.target, checkoutRoot))
                 .pipe(
@@ -1297,8 +1300,7 @@ const make = Effect.gen(function* () {
           });
         }
         const target = entry.target;
-        const checkoutRoot =
-          project.id === entry.callerProject?.id ? entry.callerCheckoutRoot : undefined;
+        const checkoutRoot = project === entry.callerProject ? entry.callerCheckoutRoot : undefined;
         const result = yield* reviewGuides
           .get(guideReference(project, target, checkoutRoot), { includeHeadShaWithoutGuide: true })
           .pipe(

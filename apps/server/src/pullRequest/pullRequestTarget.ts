@@ -93,16 +93,22 @@ export function isProjectPullRequest(
   project: OrchestrationProjectShell,
   target: { readonly host: string; readonly repository: string },
 ): boolean {
-  const own = pullRequestSyncKey(
-    { projectId: project.id, host: target.host, repository: target.repository, number: 1 },
-    project.repositoryIdentity,
-  );
-  return (
-    own !== null &&
-    ownPullRequestRepositories(project.repositoryIdentity).some(
-      ({ key }) => own.host === key.host && own.repository === key.repository,
-    )
-  );
+  const candidates =
+    project.repositoryIdentity?.origin === undefined
+      ? [project]
+      : [project, projectForPullRequestListing(project)];
+  return candidates.some((candidate) => {
+    const own = pullRequestSyncKey(
+      { projectId: candidate.id, host: target.host, repository: target.repository, number: 1 },
+      candidate.repositoryIdentity,
+    );
+    return (
+      own !== null &&
+      ownPullRequestRepositories(candidate.repositoryIdentity).some(
+        ({ key }) => own.host === key.host && own.repository === key.repository,
+      )
+    );
+  });
 }
 
 const listingProvider = Symbol.for("@t3tools/pullRequest/listingProvider");
@@ -151,6 +157,10 @@ export function projectForPullRequestListing(
   };
 }
 
+function normalizedHost(host: string): string {
+  return URL.parse(`https://${host}`)?.hostname.toLowerCase() ?? host.toLowerCase();
+}
+
 /** A bare PR number defaults to a fork's `origin` repository rather than its upstream. */
 export function projectForNamedPullRequest(
   input: PullRequestTarget,
@@ -162,7 +172,7 @@ export function projectForNamedPullRequest(
   const listing = projectForPullRequestListing(project);
   const originHost = identity.origin.canonicalKey.split("/")[0]?.toLowerCase();
   const upstreamHost = identity.canonicalKey.split("/")[0]?.toLowerCase();
-  const wantedHost = input.host?.toLowerCase();
+  const wantedHost = input.host === undefined ? undefined : normalizedHost(input.host);
   if (input.repository === undefined) {
     return wantedHost !== undefined && wantedHost === upstreamHost && wantedHost !== originHost
       ? project

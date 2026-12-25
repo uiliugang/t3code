@@ -55,6 +55,7 @@ import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import { withListingProvider } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../../../pullRequest/PullRequestWatchService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -992,7 +993,60 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         expect(result.url).toBe("https://gitlab.test/t3tools/t3code/-/merge_requests/7");
         const readCalls = yield* Ref.get(harness.guideReadCalls);
         expect(readCalls[0]?.reference[PullRequestService.checkoutRoot]).toBe(workspaceRoot);
+
+        // Explicitly targeting the moved project's current repository must not carry the old checkoutRoot.
+        const movedGuides = yield* harness.call("write_pull_request_guides", {
+          pullRequests: [{ url: "https://github.com/t3tools/t3code/pull/9" }],
+        });
+        expect(movedGuides.guides).toMatchObject([{ number: 9, outcome: "started" }]);
+        const writeCalls = yield* Ref.get(harness.guideRequests);
+        expect(writeCalls[0]?.[PullRequestService.checkoutRoot]).toBeUndefined();
       }),
+    );
+
+    it.effect(
+      "resolves explicit host and repository on a cross-host self-hosted fork guide lookup",
+      () =>
+        Effect.gen(function* () {
+          const crossFork = withListingProvider(
+            makeProject({
+              canonicalKey: "gitlab.com/team/project",
+              locator: {
+                source: "git-remote",
+                remoteName: "upstream",
+                remoteUrl: "git@gitlab.com:team/project.git",
+              },
+              provider: SourceControlProviderKind.make("gitlab"),
+              origin: {
+                canonicalKey: "code.example.test/contributor/project",
+                remoteUrl: "git@code.example.test:contributor/project.git",
+                displayName: "contributor/project",
+              },
+            }),
+            SourceControlProviderKind.make("github"),
+          );
+          const harness = yield* makeHarness({ project: crossFork });
+          const read = yield* harness.call("read_pull_request_guide", {
+            host: "code.example.test",
+            repository: "contributor/project",
+            number: 42,
+          });
+          expect(read.url).toBe("https://code.example.test/contributor/project/pull/42");
+          const generated = yield* harness.call("write_pull_request_guides", {
+            pullRequests: [
+              { host: "code.example.test", repository: "contributor/project", number: 42 },
+            ],
+          });
+          expect(generated.guides).toMatchObject([
+            {
+              host: "code.example.test",
+              repository: "contributor/project",
+              number: 42,
+              url: "https://code.example.test/contributor/project/pull/42",
+              outcome: "started",
+            },
+          ]);
+        }),
     );
   });
 
