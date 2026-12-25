@@ -19,6 +19,7 @@ import {
   OrchestrationV2ThreadReference,
 } from "./orchestrationV2.ts";
 import { ProviderInteractionMode, RuntimeMode } from "./providerPolicy.ts";
+import { TagId } from "./tags.ts";
 
 const TimeOfDay = TrimmedNonEmptyString.check(
   Schema.isPattern(/^([01]?\d|2[0-3]):([0-5]\d)$/),
@@ -271,6 +272,7 @@ export const ScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   projectId: ProjectId,
   threadId: Schema.NullOr(ThreadId),
+  tagIds: Schema.optional(Schema.Array(TagId)),
   threadMode: Schema.optional(ScheduledTaskThreadMode),
   // Older servers omit it; they always queue.
   sendMode: ScheduledTaskSendMode.pipe(
@@ -339,6 +341,7 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   projectId: ProjectId,
   /** Omitted or null: keep the stored thread, which a first run may have bound since the form opened. */
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
+  tagIds: Schema.optional(Schema.Array(TagId)),
   /** True with no `threadId`: the user cleared the thread, so the next run starts one. */
   unbindThread: Schema.optional(Schema.Boolean),
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */

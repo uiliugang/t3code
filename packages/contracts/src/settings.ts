@@ -73,6 +73,8 @@ import {
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
 import {
+  DisabledManagedSkillIds,
+  DisabledManagedSkillIdsProjectOverride,
   DisabledSkills,
   DisabledSkillsProjectOverride,
   McpServerConfig,
@@ -1370,6 +1372,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
+  "disabledManagedSkillIds",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1420,6 +1423,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
+  disabledManagedSkillIds: ForwardCompatibleOptional(DisabledManagedSkillIdsProjectOverride),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -2198,6 +2202,10 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  disabledManagedSkillIds: DisabledManagedSkillIds.pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  skillSyncBridgeOptIn: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   botEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   botThreadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   botName: TrimmedString.check(Schema.isMaxLength(80)).pipe(
@@ -3057,6 +3065,8 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({ projectId: ProjectId, name: McpServerName, server: McpServerProjectOverride }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  disabledManagedSkillIds: Schema.optionalKey(DisabledManagedSkillIds),
+  skillSyncBridgeOptIn: Schema.optionalKey(Schema.Boolean),
   botEnabled: Schema.optionalKey(Schema.Boolean),
   botThreadId: Schema.optionalKey(Schema.NullOr(ThreadId)),
   botName: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(80))),

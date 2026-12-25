@@ -188,6 +188,8 @@ const applicationServerSettingsTransferPolicy = {
   setProjectMcpServer: "local",
   removeProjectMcpServer: "local",
   disabledSkills: "portable",
+  disabledManagedSkillIds: "portable",
+  skillSyncBridgeOptIn: "local",
   usageHistoryRetentionDays: "local",
   usagePriceOverrides: "portable",
   usageModelAliases: "portable",

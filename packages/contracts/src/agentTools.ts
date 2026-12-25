@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
+import { SkillId } from "./skillsSync.ts";
 
 /**
  * MCP servers and skill switches that T3 applies to every provider session.
@@ -146,6 +147,13 @@ export type DisabledSkills = typeof DisabledSkills.Type;
 export const DisabledSkillsProjectOverride = Schema.Record(TrimmedNonEmptyString, Schema.Boolean);
 export type DisabledSkillsProjectOverride = typeof DisabledSkillsProjectOverride.Type;
 
+export const DisabledManagedSkillIds = ForwardCompatibleArray(SkillId);
+export type DisabledManagedSkillIds = typeof DisabledManagedSkillIds.Type;
+
+export const DisabledManagedSkillIdsProjectOverride = Schema.Record(SkillId, Schema.Boolean);
+export type DisabledManagedSkillIdsProjectOverride =
+  typeof DisabledManagedSkillIdsProjectOverride.Type;
+
 /**
  * A thread's own switches, by name. `true` turns a server or skill on for the
  * thread even where settings have it off; `false` turns it off. An absent
@@ -155,6 +163,7 @@ export type DisabledSkillsProjectOverride = typeof DisabledSkillsProjectOverride
 export const ThreadToolOverrides = Schema.Struct({
   mcpServers: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
   skills: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, Schema.Boolean)),
+  managedSkillIds: Schema.optionalKey(Schema.Record(SkillId, Schema.Boolean)),
 });
 export type ThreadToolOverrides = typeof ThreadToolOverrides.Type;
 

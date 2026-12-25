@@ -19,6 +19,13 @@ describe("ExecutionEnvironmentDescriptor", () => {
     expect(decodeDescriptor(descriptor).capabilities.threadTerminalCleanup).toBeUndefined();
     expect(decodeDescriptor(descriptor).capabilities.assetsBatchCreateUrls).toBeUndefined();
     expect(decodeDescriptor(descriptor).capabilities.meituanIntegration).toBeUndefined();
+    expect(decodeDescriptor(descriptor).capabilities.skillSync).toBeUndefined();
+    expect(
+      decodeDescriptor({
+        ...descriptor,
+        capabilities: { ...descriptor.capabilities, skillSync: true },
+      }).capabilities.skillSync,
+    ).toBe(true);
     expect(
       decodeDescriptor({
         ...descriptor,

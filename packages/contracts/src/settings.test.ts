@@ -2,7 +2,9 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import { AuthProvidersManageScope } from "./auth.ts";
+import { ThreadToolOverrides } from "./agentTools.ts";
 import { type CommandId, ProjectId, WorkspaceRootId } from "./baseSchemas.ts";
+import { SkillId } from "./skillsSync.ts";
 import { ProjectMutation } from "./project.ts";
 import {
   ProviderDriverKind,
@@ -1005,5 +1007,47 @@ describe("native subagent defaults and profile routing", () => {
     expect("sidebarThreadGroupTint" in client).toBe(false);
     const serverPatch = decodeServerSettingsPatch({ threadGroupsEnabled: true });
     expect("threadGroupsEnabled" in serverPatch).toBe(false);
+  });
+
+  it("decodes managed skill switches and skillSyncBridgeOptIn defaults and overrides", () => {
+    const skillA = SkillId.make("550e8400-e29b-41d4-a716-446655440001");
+    const projectId = ProjectId.make("project-skills");
+    const defaults = decodeServerSettings({});
+    expect(defaults.disabledManagedSkillIds).toEqual([]);
+    expect(defaults.skillSyncBridgeOptIn).toBe(false);
+
+    const patched = decodeClientServerSettingsPatch({
+      disabledManagedSkillIds: [skillA],
+      skillSyncBridgeOptIn: true,
+      projectSettingsOverrides: {
+        [projectId]: {
+          disabledManagedSkillIds: { [skillA]: true },
+        },
+      },
+    });
+    expect(patched.disabledManagedSkillIds).toEqual([skillA]);
+    expect(patched.skillSyncBridgeOptIn).toBe(true);
+    expect(patched.projectSettingsOverrides?.[projectId]?.disabledManagedSkillIds).toEqual({
+      [skillA]: true,
+    });
+
+    expect(
+      decodeServerSettings({
+        projectSettingsOverrides: {
+          [projectId]: { disabledManagedSkillIds: "invalid-shape" },
+        },
+      }).projectSettingsOverrides[projectId]?.disabledManagedSkillIds,
+    ).toBeUndefined();
+
+    const decodeThreadToolOverrides = Schema.decodeUnknownSync(ThreadToolOverrides);
+    expect(
+      decodeThreadToolOverrides({
+        skills: { review: false },
+        managedSkillIds: { [skillA]: true },
+      }),
+    ).toEqual({
+      skills: { review: false },
+      managedSkillIds: { [skillA]: true },
+    });
   });
 });
