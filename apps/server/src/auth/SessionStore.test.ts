@@ -246,6 +246,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       if ("revokeBeforeExpiry" in testCase) yield* sessions.revoke(renewal.sessionId);
       yield* TestClock.adjust(Duration.millis((testCase.closesAtMinute - 59) * 60_000 - 1));
       expect(yield* Deferred.isDone(invalidated)).toBe(false);
+      expect(yield* sessions.isSessionActive(watched.sessionId)).toBe(true);
       yield* TestClock.adjust(Duration.millis(1));
       if ("revoke" in testCase) {
         yield* sessions.revoke(
@@ -253,6 +254,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
         );
       }
       yield* Fiber.join(watcher);
+      expect(yield* sessions.isSessionActive(watched.sessionId)).toBe(false);
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 
