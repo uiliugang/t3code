@@ -105,11 +105,11 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
       data-tag-group-key={groupKey}
       data-tag-id={tagId ?? undefined}
       data-group-kind={kind}
-      className="group/tag-group relative mt-2 list-none first:mt-0"
+      className="group/tag-group relative mt-4 list-none first:mt-0"
     >
       <div
         className={cn(
-          "flex h-8 w-full items-center gap-1 rounded-(--control-radius) pe-1",
+          "isolate relative flex h-7 w-full items-center rounded-(--control-radius) transition-colors hover:bg-sidebar-row-hover",
           showDropHighlight && "bg-sidebar-row-hover ring-1 ring-inset ring-primary/70",
         )}
       >
@@ -130,65 +130,95 @@ export const SidebarTagGroupHeader = memo(function SidebarTagGroupHeader({
                 }
               : undefined
           }
-          className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="relative z-10 flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          {isTag ? (
-            <span
-              aria-hidden
-              className={cn(
-                "size-2.5 shrink-0 rounded-full",
-                projectIconSwatchClassName(tag.color),
-              )}
-            />
-          ) : (
-            <FolderIcon
-              aria-hidden
-              className={cn(
-                "size-3.5 shrink-0",
-                isScratch ? "text-sidebar-muted-foreground/70" : "text-(--sidebar-icon-color)",
-              )}
-            />
-          )}
+          <span aria-hidden className="inline-flex size-3.5 shrink-0 items-center justify-center">
+            {isTag ? (
+              <span
+                className={cn(
+                  "size-2 shrink-0 rounded-full",
+                  projectIconSwatchClassName(tag.color),
+                )}
+              />
+            ) : (
+              <FolderIcon
+                className={cn(
+                  "size-3.5 shrink-0",
+                  isScratch ? "text-sidebar-muted-foreground/70" : "text-(--sidebar-icon-color)",
+                )}
+              />
+            )}
+          </span>
           <span
             className={cn(
-              "min-w-0 flex-1 truncate text-sm font-medium",
-              isScratch ? "text-sidebar-muted-foreground" : "text-sidebar-foreground/90",
+              "min-w-0 flex-1 truncate text-xs",
+              isScratch
+                ? "font-medium text-sidebar-muted-foreground"
+                : "font-semibold text-sidebar-foreground/85",
             )}
             data-privacy={isScratch || isTag ? undefined : "project"}
             dir={textDirection(label)}
           >
-            {isTag ? `#${label}` : label}
-          </span>
-          {pinned ? (
-            <PinIcon
-              aria-label={gt`Pinned tag`}
-              className="size-3 shrink-0 text-sidebar-muted-foreground/70"
-            />
-          ) : null}
-          {dotClass ? (
-            <span
-              data-testid="sidebar-tag-group-dot"
-              data-dot-kind={dot}
-              className={cn("size-2 shrink-0 rounded-full", dotClass)}
-              aria-label={dotLabel ?? undefined}
-            />
-          ) : null}
-          <span
-            data-testid="sidebar-tag-group-count"
-            className="shrink-0 text-xs tabular-nums text-sidebar-muted-foreground/80"
-          >
-            {totalCount}
-          </span>
-          <ChevronDownIcon
-            aria-hidden
-            className={cn(
-              "size-3.5 shrink-0 text-sidebar-muted-foreground/70 transition-transform duration-150 motion-reduce:transition-none",
-              collapsed && "-rotate-90",
+            {isTag ? (
+              <>
+                <span aria-hidden className="me-px font-medium text-sidebar-muted-foreground/60">
+                  #
+                </span>
+                {label}
+              </>
+            ) : (
+              label
             )}
-          />
+          </span>
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            <span
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1.5 transition-opacity",
+                canCreate &&
+                  onNewThread &&
+                  "pointer-fine:group-hover/tag-group:opacity-0 pointer-fine:group-focus-within/tag-group:opacity-0",
+              )}
+            >
+              {pinned ? (
+                <PinIcon
+                  aria-label={gt`Pinned tag`}
+                  className="size-3 shrink-0 text-sidebar-muted-foreground/70"
+                />
+              ) : null}
+              {dotClass ? (
+                <span
+                  data-testid="sidebar-tag-group-dot"
+                  data-dot-kind={dot}
+                  className={cn("size-2 shrink-0 rounded-full", dotClass)}
+                  aria-label={dotLabel ?? undefined}
+                />
+              ) : null}
+              <span
+                data-testid="sidebar-tag-group-count"
+                className="shrink-0 text-2xs font-medium tabular-nums text-sidebar-muted-foreground/80"
+              >
+                {totalCount}
+              </span>
+            </span>
+            <ChevronDownIcon
+              aria-hidden
+              className={cn(
+                "size-3.5 shrink-0 text-sidebar-muted-foreground/70 transition-transform duration-150 motion-reduce:transition-none",
+                collapsed && "-rotate-90",
+              )}
+            />
+          </span>
         </button>
         {canCreate && onNewThread ? (
-          <span className="shrink-0 opacity-0 transition-opacity group-hover/tag-group:opacity-100 focus-within:opacity-100">
+          <span
+            className={cn(
+              "shrink-0 transition-opacity",
+              "pointer-fine:pointer-events-none pointer-fine:absolute pointer-fine:end-7 pointer-fine:top-1/2 pointer-fine:z-20 pointer-fine:-translate-y-1/2 pointer-fine:opacity-0",
+              "pointer-fine:group-hover/tag-group:pointer-events-auto pointer-fine:group-hover/tag-group:opacity-100",
+              "pointer-fine:group-focus-within/tag-group:pointer-events-auto pointer-fine:group-focus-within/tag-group:opacity-100",
+              "not-pointer-fine:me-1",
+            )}
+          >
             <Button
               type="button"
               size="icon-micro"

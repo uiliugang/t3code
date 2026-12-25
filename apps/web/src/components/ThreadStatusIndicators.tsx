@@ -525,7 +525,7 @@ function resolveThreadPullRequestBadgePresentation(
       Icon: aggregate.Icon,
       toneClassName: aggregate.toneClassName,
       label: moreLinkedBadgeLabel(badge.state, tooltip, badge.others, resolve),
-      text: `+${badge.others + 1}`,
+      text: badge.others + 1,
       more: badge.others,
     };
   }

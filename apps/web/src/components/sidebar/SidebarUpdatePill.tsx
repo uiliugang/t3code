@@ -753,7 +753,7 @@ function SidebarUpdateControl({ placement }: { readonly placement: "footer" | "b
           {showUpdateIconState && !isDownloading ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary"
+              className="pointer-events-none absolute top-1.5 right-1.5 size-1.5 rounded-full bg-primary ring-2 ring-sidebar"
             />
           ) : null}
         </button>

@@ -16,7 +16,7 @@ import {
   type TagEntity,
 } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../test/render";
 import { SidebarTagGroupHeader } from "./sidebar/SidebarTagGroupHeader";
@@ -171,25 +171,28 @@ describe("Sidebar tag grouping integration", () => {
     expect(computeScratchTagDropUpdate([], null, TAG_C)).toEqual([TAG_C]);
   });
 
-  it("renders tag header with pin, count, status dot, and opens #tagA + entry", async () => {
+  it("renders tag header with pin, count, status dot, and keeps toggle separate from + on mouse and touch", async () => {
+    const onToggle = vi.fn();
     const onNewThread = vi.fn();
     await using screen = await render(
-      <ul>
-        <SidebarTagGroupHeader
-          groupKey={`tag:${TAG_C}`}
-          kind="tag"
-          tagId={TAG_C}
-          tag={TAGS[2]!}
-          repositoryKey={null}
-          label="PinnedEmpty"
-          pinned
-          collapsed={false}
-          totalCount={0}
-          dot="attention"
-          onToggle={() => {}}
-          onNewThread={onNewThread}
-        />
-      </ul>,
+      <div className="w-64">
+        <ul>
+          <SidebarTagGroupHeader
+            groupKey={`tag:${TAG_C}`}
+            kind="tag"
+            tagId={TAG_C}
+            tag={TAGS[2]!}
+            repositoryKey={null}
+            label="PinnedEmpty"
+            pinned
+            collapsed={false}
+            totalCount={0}
+            dot="attention"
+            onToggle={onToggle}
+            onNewThread={onNewThread}
+          />
+        </ul>
+      </div>,
     );
 
     await expect.element(page.getByText("#PinnedEmpty")).toBeVisible();
@@ -197,9 +200,33 @@ describe("Sidebar tag grouping integration", () => {
     await expect
       .element(page.getByTestId("sidebar-tag-group-dot"))
       .toHaveAttribute("data-dot-kind", "attention");
+
+    const toggleButton = screen.getByRole("button", { expanded: true }).element();
+    const toggleRect = toggleButton.getBoundingClientRect();
+    // Clicking the trailing chevron area must collapse/expand the group, never fire onNewThread.
+    const chevronHit = document
+      .elementFromPoint(toggleRect.right - 14, toggleRect.top + toggleRect.height / 2)
+      ?.closest("button");
+    expect(chevronHit).toBe(toggleButton);
+
+    await userEvent.hover(toggleButton);
     await userEvent.click(page.getByRole("button", { name: "New thread in #PinnedEmpty" }));
     expect(onNewThread).toHaveBeenCalledWith(TAG_C, null);
-    void screen;
+    expect(onToggle).not.toHaveBeenCalled();
+
+    const touch = async (enabled: boolean) => {
+      await cdp().send("Emulation.setTouchEmulationEnabled", { enabled, maxTouchPoints: 1 });
+    };
+    await touch(true);
+    await using _touch = { [Symbol.asyncDispose]: () => touch(false) };
+    const touchToggleRect = toggleButton.getBoundingClientRect();
+    const touchChevronHit = document
+      .elementFromPoint(
+        touchToggleRect.right - 10,
+        touchToggleRect.top + touchToggleRect.height / 2,
+      )
+      ?.closest("button");
+    expect(touchChevronHit).toBe(toggleButton);
   });
 
   it("allows multi-selecting or clearing tags in ScratchThreadTagDialog", async () => {

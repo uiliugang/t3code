@@ -288,14 +288,15 @@ export function SidebarProviderStack(props: {
       acpRegistryIconUrl={currentEntry.acpRegistryIconUrl}
       showBadge={showInstanceBadge}
       size="compact"
-      iconClassName="opacity-60"
+      indicatorBackground="var(--sidebar)"
+      iconClassName="opacity-65"
     />
   );
   if (stack.length === 1) {
     return <span className="inline-flex shrink-0 items-center">{current}</span>;
   }
   return (
-    <span className="inline-flex shrink-0 items-center gap-0.5">
+    <span className="inline-flex shrink-0 items-center gap-1.5">
       {current}
       <span
         aria-hidden="true"
@@ -1884,7 +1885,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <div
       className={cn(
         // A kept line holds its height with nothing on it.
-        "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
+        "flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
+        inFolderVariant ? "mt-1" : "mt-0.5",
         // Clipped across only: the line can be shorter than the badge's reach below the icon.
         LINE_BADGE_ROOM_CLASS_NAME,
         titleLine === "bottom" &&
@@ -2009,8 +2011,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   multiline
                     ? "flex flex-col justify-center px-(--sidebar-row-content-inset) py-1.5"
                     : "flex h-9 items-center gap-2.5 px-(--sidebar-row-content-inset)",
-                  // Lines titles up with the folder name, past its chevron and icon.
-                  outline ? "ps-3" : inFolder && "ps-9",
+                  // Aligns titles with the group label past its 14px leading icon slot and 6px gap.
+                  outline ? "ps-3" : inFolder && "ps-7.5",
                 )}
                 onClick={handleClick}
                 onPointerEnter={intentPrefetch.onPointerEnter}
@@ -2023,7 +2025,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             }
           >
             {/* `contents` keeps one-line rows a single flex row. */}
-            <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
+            <div className={multiline ? "flex h-5 min-w-0 items-center gap-3" : "contents"}>
               {inFolder ? null : (
                 <span
                   className={cn(
