@@ -114,6 +114,7 @@ describe("V2 preview upgrade", () => {
           [205, "RefreshEscapeSearchText"],
           [206, "RepositoryTags"],
           [207, "DropActiveThreadGroupIndex"],
+          [208, "WorkflowStepMessage"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -199,6 +200,7 @@ describe("V2 preview upgrade", () => {
             { name: "RefreshEscapeSearchText" },
             { name: "RepositoryTags" },
             { name: "DropActiveThreadGroupIndex" },
+            { name: "WorkflowStepMessage" },
           ],
         );
         assert.deepStrictEqual(
@@ -300,6 +302,7 @@ describe("V2 preview upgrade", () => {
                 [205, "RefreshEscapeSearchText"],
                 [206, "RepositoryTags"],
                 [207, "DropActiveThreadGroupIndex"],
+                [208, "WorkflowStepMessage"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -369,6 +372,7 @@ describe("V2 preview upgrade", () => {
                 [205, "RefreshEscapeSearchText"],
                 [206, "RepositoryTags"],
                 [207, "DropActiveThreadGroupIndex"],
+                [208, "WorkflowStepMessage"],
               ],
         );
         assert.deepStrictEqual(
@@ -442,6 +446,7 @@ describe("V2 preview upgrade", () => {
             { name: "RefreshEscapeSearchText" },
             { name: "RepositoryTags" },
             { name: "DropActiveThreadGroupIndex" },
+            { name: "WorkflowStepMessage" },
           ],
         );
         assert.deepStrictEqual(
@@ -616,6 +621,7 @@ describe("V2 preview upgrade", () => {
         [205, "RefreshEscapeSearchText"],
         [206, "RepositoryTags"],
         [207, "DropActiveThreadGroupIndex"],
+        [208, "WorkflowStepMessage"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -851,6 +857,7 @@ describe("V2 preview upgrade", () => {
         [205, "RefreshEscapeSearchText"],
         [206, "RepositoryTags"],
         [207, "DropActiveThreadGroupIndex"],
+        [208, "WorkflowStepMessage"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

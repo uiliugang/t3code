@@ -128,7 +128,6 @@
   "apps/web/src/components/settings/ZenCookieSyncSettings.browser.test.tsx": 7,
   "apps/web/src/components/settings/colorPickers.browser.test.tsx": 1,
   "apps/web/src/components/sidebar/SidebarArchivedThreads.browser.test.tsx": 3,
-  "apps/web/src/components/sidebar/SidebarEnvironmentPicker.browser.test.tsx": 1,
   "apps/web/src/components/sidebar/SidebarPrivacyMode.browser.test.tsx": 5,
   "apps/web/src/components/sidebar/SidebarThreadHeader.browser.test.tsx": 1,
   "apps/web/src/components/usage/UsageQuotaLogin.browser.test.tsx": 7,
