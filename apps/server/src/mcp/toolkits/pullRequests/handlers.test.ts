@@ -205,10 +205,10 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const realThreads = yield* ThreadManagement.ThreadManagementService;
   const realWorkspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
-  const guideRequests = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
+  const guideRequests = yield* Ref.make<ReadonlyArray<PullRequestService.CheckoutRef>>([]);
   const guideReadCalls = yield* Ref.make<
     ReadonlyArray<{
-      readonly reference: PullRequestRef;
+      readonly reference: PullRequestService.CheckoutRef;
       readonly options: { readonly includeHeadShaWithoutGuide?: boolean } | undefined;
     }>
   >([]);
@@ -990,6 +990,8 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           number: 7,
         });
         expect(result.url).toBe("https://gitlab.test/t3tools/t3code/-/merge_requests/7");
+        const readCalls = yield* Ref.get(harness.guideReadCalls);
+        expect(readCalls[0]?.reference[PullRequestService.checkoutRoot]).toBe(workspaceRoot);
       }),
     );
   });

@@ -105,6 +105,21 @@ export function isProjectPullRequest(
   );
 }
 
+const listingProvider = Symbol.for("@t3tools/pullRequest/listingProvider");
+
+type ProjectWithListingProvider = OrchestrationProjectShell & {
+  readonly [listingProvider]?: SourceControlProviderKind | undefined;
+};
+
+/** Keeps an origin remote's dynamically discovered provider without altering the upstream identity. */
+export function withListingProvider(
+  project: OrchestrationProjectShell,
+  provider: SourceControlProviderKind,
+): OrchestrationProjectShell {
+  const tagged: ProjectWithListingProvider = { ...project, [listingProvider]: provider };
+  return tagged;
+}
+
 export function projectForPullRequestListing(
   project: OrchestrationProjectShell,
 ): OrchestrationProjectShell {
@@ -113,15 +128,18 @@ export function projectForPullRequestListing(
   if (identity == null || origin === undefined) return project;
   const remoteUrl = origin.remoteUrl ?? `https://${origin.canonicalKey}`;
   const recognized = sourceControlDefinitions.recognizeRemote(remoteUrl);
+  const refined = (project as ProjectWithListingProvider)[listingProvider];
   const sameHost =
     origin.canonicalKey.split("/")[0]?.toLowerCase() ===
     identity.canonicalKey.split("/")[0]?.toLowerCase();
   const provider =
-    recognized !== null && recognized.kind !== "unknown"
-      ? recognized.kind
-      : sameHost && identity.provider !== undefined && identity.provider !== "unknown"
-        ? identity.provider
-        : recognized?.kind;
+    refined !== undefined && refined !== "unknown"
+      ? refined
+      : recognized !== null && recognized.kind !== "unknown"
+        ? recognized.kind
+        : sameHost && identity.provider !== undefined && identity.provider !== "unknown"
+          ? identity.provider
+          : recognized?.kind;
   return {
     ...project,
     repositoryIdentity: {
@@ -138,8 +156,20 @@ export function projectForNamedPullRequest(
   input: PullRequestTarget,
   project: OrchestrationProjectShell | undefined,
 ): OrchestrationProjectShell | undefined {
-  return input.url === undefined && input.repository === undefined && project !== undefined
-    ? projectForPullRequestListing(project)
+  if (input.url !== undefined || project === undefined) return project;
+  const identity = project.repositoryIdentity;
+  if (identity?.origin === undefined) return project;
+  const listing = projectForPullRequestListing(project);
+  const originHost = identity.origin.canonicalKey.split("/")[0]?.toLowerCase();
+  const upstreamHost = identity.canonicalKey.split("/")[0]?.toLowerCase();
+  const wantedHost = input.host?.toLowerCase();
+  if (input.repository === undefined) {
+    return wantedHost !== undefined && wantedHost === upstreamHost && wantedHost !== originHost
+      ? project
+      : listing;
+  }
+  return wantedHost !== undefined && wantedHost === originHost && wantedHost !== upstreamHost
+    ? listing
     : project;
 }
 

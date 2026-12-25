@@ -552,6 +552,7 @@ const make = Effect.gen(function* () {
 
   const locateAll = Effect.fn("PullRequestsToolkit.locateAll")(function* (
     targets: ReadonlyArray<Omit<PullRequestTargetInput, "threadId">>,
+    callerCheckoutRootOverride?: string,
   ) {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
     const callerThread =
@@ -564,11 +565,15 @@ const make = Effect.gen(function* () {
     const known = yield* projects
       .listShells()
       .pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
+    const callerCheckoutRoot =
+      callerThread === undefined
+        ? undefined
+        : (callerCheckoutRootOverride ?? callerThread.projectWorkspaceRoot);
     const callerProject =
       callerThread === undefined
         ? undefined
         : yield* pullRequests
-            .addressedProject(callerThread.projectId, callerThread.projectWorkspaceRoot)
+            .addressedProject(callerThread.projectId, callerCheckoutRoot)
             .pipe(Effect.mapError((cause) => new PullRequestListFailedError({ cause })));
     // A pull request named by host and repository builds its URL through the project that holds
     // it, which need not be the caller's.
@@ -587,6 +592,7 @@ const make = Effect.gen(function* () {
           target,
           project: projectForPullRequest(known, target, callerProject),
           callerProject,
+          callerCheckoutRoot,
           failure: null,
         })),
         Effect.catch((error) =>
@@ -595,6 +601,7 @@ const make = Effect.gen(function* () {
             target: null,
             project: undefined,
             callerProject,
+            callerCheckoutRoot,
             failure: error.message,
           }),
         ),
@@ -602,12 +609,17 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const guideReference = (project: OrchestrationProjectShell, target: ResolvedTarget) => ({
+  const guideReference = (
+    project: OrchestrationProjectShell,
+    target: ResolvedTarget,
+    checkoutRoot?: string,
+  ): PullRequestService.CheckoutRef => ({
     projectId: project.id,
     host: target.host,
     target: target.target,
     repository: target.repository,
     number: target.number,
+    ...(checkoutRoot === undefined ? {} : { [PullRequestService.checkoutRoot]: checkoutRoot }),
   });
 
   const guideFailureDetail = (error: { readonly message: string }) =>
@@ -812,16 +824,7 @@ const make = Effect.gen(function* () {
       if (project === undefined) {
         return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
       }
-      target = yield* resolveBranchTarget(thread, project, (ref) =>
-        pullRequests
-          .summary({
-            ...ref,
-            ...(checkoutRoot === undefined
-              ? {}
-              : { [PullRequestService.checkoutRoot]: checkoutRoot }),
-          })
-          .pipe(Effect.mapError(forgeFailure)),
-      );
+      target = yield* branchTarget(thread, project, checkoutRoot);
       const ref: PullRequestService.CheckoutRef = {
         projectId: project.id,
         host: target.host,
@@ -1242,20 +1245,24 @@ const make = Effect.gen(function* () {
                   }).message,
                 };
               }
-              return yield* reviewGuides.generate(guideReference(entry.project, entry.target)).pipe(
-                Effect.map((result) => ({
-                  ...identity,
-                  outcome: result.started ? ("started" as const) : ("running" as const),
-                  detail: null,
-                })),
-                Effect.catch((error) =>
-                  Effect.succeed({
+              const checkoutRoot =
+                entry.project.id === entry.callerProject?.id ? entry.callerCheckoutRoot : undefined;
+              return yield* reviewGuides
+                .generate(guideReference(entry.project, entry.target, checkoutRoot))
+                .pipe(
+                  Effect.map((result) => ({
                     ...identity,
-                    outcome: "failed" as const,
-                    detail: guideFailureDetail(error),
-                  }),
-                ),
-              );
+                    outcome: result.started ? ("started" as const) : ("running" as const),
+                    detail: null,
+                  })),
+                  Effect.catch((error) =>
+                    Effect.succeed({
+                      ...identity,
+                      outcome: "failed" as const,
+                      detail: guideFailureDetail(error),
+                    }),
+                  ),
+                );
             }),
           { concurrency: 4 },
         );
@@ -1266,17 +1273,18 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
         let named: Parameters<typeof locateAll>[0][number] = input;
+        let branchCheckoutRoot: string | undefined;
         if (scope.thread !== undefined && !namesPullRequest(input)) {
           const thread = yield* requireThread(PullRequestForgeError, undefined, false);
-          const checkoutRoot =
+          branchCheckoutRoot =
             boundRepository(thread)?.resource.checkoutRoot ?? thread.projectWorkspaceRoot;
           named = yield* branchTarget(
             thread,
-            yield* projectOf(thread, PullRequestForgeError, checkoutRoot),
-            checkoutRoot,
+            yield* projectOf(thread, PullRequestForgeError, branchCheckoutRoot),
+            branchCheckoutRoot,
           );
         }
-        const [entry] = yield* locateAll([named]);
+        const [entry] = yield* locateAll([named], branchCheckoutRoot);
         if (entry !== undefined && entry.target === null) {
           return yield* new PullRequestGuideFailedError({ detail: entry.failure ?? "" });
         }
@@ -1289,8 +1297,10 @@ const make = Effect.gen(function* () {
           });
         }
         const target = entry.target;
+        const checkoutRoot =
+          project.id === entry.callerProject?.id ? entry.callerCheckoutRoot : undefined;
         const result = yield* reviewGuides
-          .get(guideReference(project, target), { includeHeadShaWithoutGuide: true })
+          .get(guideReference(project, target, checkoutRoot), { includeHeadShaWithoutGuide: true })
           .pipe(
             Effect.mapError((error) =>
               entry.project === undefined &&

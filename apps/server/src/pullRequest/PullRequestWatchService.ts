@@ -237,7 +237,7 @@ const make = Effect.gen(function* () {
       }
     }
     const resolvedCheckoutRoot =
-      forgeProjectId === initialProjectId ? checkoutRoot : matchedWorkspaceRoot;
+      matchedWorkspaceRoot ?? (forgeProjectId === initialProjectId ? checkoutRoot : undefined);
     const visibleLinks = threadPullRequestsOf(thread).filter(
       (link) => link.source !== "stack-dismissed",
     );
@@ -571,7 +571,7 @@ const make = Effect.gen(function* () {
       }
     }
     const resolvedCheckoutRoot =
-      forgeProjectId === initialProjectId ? checkoutRoot : matchedWorkspaceRoot;
+      matchedWorkspaceRoot ?? (forgeProjectId === initialProjectId ? checkoutRoot : undefined);
 
     const before =
       visibleLinks.find((link) => threadPullRequestKeysEqual(link, target)) ??

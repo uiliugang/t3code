@@ -131,7 +131,7 @@ import * as PullRequestProviderRegistry from "./PullRequestProviderRegistry.ts";
 import * as ViewedFiles from "./pullRequestViewedFiles.ts";
 import * as RepositoryReviewers from "./pullRequestRepositoryReviewers.ts";
 import { toChangeBreakdown } from "./pullRequestChangeBreakdown.ts";
-import { projectForPullRequestListing } from "./pullRequestTarget.ts";
+import { projectForPullRequestListing, withListingProvider } from "./pullRequestTarget.ts";
 
 export interface PullRequestMergeEvent extends PullRequestRef {
   readonly mergedAt: string;
@@ -2151,11 +2151,16 @@ const make = Effect.gen(function* () {
         const own = supported.find((candidate) => candidate.project === root);
         if (own === undefined) return rawRoot;
         const identity = rawRoot.repositoryIdentity;
+        if (identity == null) return rawRoot;
         const ownHost = own.project.repositoryIdentity?.canonicalKey.split("/")[0]?.toLowerCase();
-        const rawHost = identity?.canonicalKey.split("/")[0]?.toLowerCase();
-        return identity == null || identity.provider === own.kind || rawHost !== ownHost
-          ? rawRoot
-          : { ...rawRoot, repositoryIdentity: { ...identity, provider: own.kind } };
+        const rawHost = identity.canonicalKey.split("/")[0]?.toLowerCase();
+        const refinedRoot =
+          identity.provider === own.kind || rawHost !== ownHost
+            ? rawRoot
+            : { ...rawRoot, repositoryIdentity: { ...identity, provider: own.kind } };
+        return identity.origin === undefined
+          ? refinedRoot
+          : withListingProvider(refinedRoot, own.kind);
       }),
     );
 

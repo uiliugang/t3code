@@ -754,6 +754,79 @@ it.effect("lists GitHub Enterprise PRs for a stored unknown repository after hos
       projectForNamedPullRequest({ number: 42 }, addressedFork),
     );
     assert.strictEqual(bareForkTarget.url, "https://code.example.test/contributor/project/pull/42");
+
+    // A cross-host self-hosted fork keeps the dynamically refined origin provider without clobbering upstream.
+    const crossHostService = yield* makeService({
+      projects: [
+        {
+          id: "p-cross-fork" as ProjectId,
+          title: "cross-fork",
+          workspaceRoot: "/cross-fork",
+          defaultModelSelection: null,
+          scripts: [],
+          repositoryIdentity: {
+            canonicalKey: "gitlab.com/team/project",
+            locator: {
+              source: "git-remote",
+              remoteName: "upstream",
+              remoteUrl: "git@gitlab.com:team/project.git",
+            },
+            provider: SourceControlProviderKind.make("gitlab"),
+            displayName: "team/project",
+            origin: {
+              canonicalKey: "code.example.test/contributor/project",
+              remoteUrl: "git@code.example.test:contributor/project.git",
+              displayName: "contributor/project",
+            },
+          },
+          createdAt: "2026-07-01T00:00:00Z",
+          updatedAt: "2026-07-01T00:00:00Z",
+        },
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github")),
+        fakePullRequestProvider(SourceControlProviderKind.make("gitlab")),
+      ],
+      sourceControlRegistrations: [
+        {
+          kind: SourceControlProviderKind.make("github"),
+          provider: fakeSourceControlProvider("github"),
+          discovery: {
+            type: "managed-cli",
+            kind: SourceControlProviderKind.make("github"),
+            label: "GitHub",
+            installHint: "Install gh.",
+            probe: () => Effect.die("unused"),
+            refineUnknownRemote: ({ context }) =>
+              Effect.succeed({
+                ...context.provider,
+                kind: SourceControlProviderKind.make("github"),
+                name: "GitHub Self-Hosted",
+              }),
+          },
+        },
+      ],
+    });
+    const addressedCrossFork = yield* crossHostService.addressedProject(
+      "p-cross-fork" as ProjectId,
+    );
+    assert.strictEqual(addressedCrossFork?.repositoryIdentity?.provider, "gitlab");
+    const crossBareTarget = yield* resolveTarget(
+      { number: 42 },
+      projectForNamedPullRequest({ number: 42 }, addressedCrossFork),
+    );
+    assert.strictEqual(
+      crossBareTarget.url,
+      "https://code.example.test/contributor/project/pull/42",
+    );
+    const crossUpstreamTarget = yield* resolveTarget(
+      { repository: "team/project", number: 7 },
+      projectForNamedPullRequest({ repository: "team/project", number: 7 }, addressedCrossFork),
+    );
+    assert.strictEqual(
+      crossUpstreamTarget.url,
+      "https://gitlab.com/team/project/-/merge_requests/7",
+    );
   }),
 );
 
