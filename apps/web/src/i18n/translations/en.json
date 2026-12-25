@@ -8431,6 +8431,8 @@
     ["environments"],
     ". Kept the existing selection there."
   ],
+  "ff56417bdb195448": ["Environment: ", ["environment"]],
+  "5d43b696c498ec9b": "Show all environments",
   "e52765b6de6e856c": "Apply to all",
   "5ddd22b70b76ed3e": "Open in side panel",
   "d8110806b37e275e": "Could not create thread",
@@ -17521,7 +17523,10 @@
       }
     ]
   ],
+  "f453877f8d8b38e0": [["online"], "/", ["total"], " online"],
   "2a75a0477e58f02c": ["Projects: ", ["projects"]],
+  "c0eff1a4ad9abbae": "No environments selected",
+  "ea2a5319a98234dd": [["selected"], "/", ["total"], " environments · all online"],
   "055d31a92a3431ab": [["projects"], " · ", ["environments"]],
   "a39800db88f2d5c6": ["Project settings for ", ["project"]],
   "e2d530b6975f1016": "Dismiss provider update notice",

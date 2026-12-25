@@ -293,11 +293,8 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
-import {
-  SidebarChromeFooter,
-  SidebarChromeHeader,
-  SidebarEnvironmentPicker,
-} from "./sidebar/SidebarChrome";
+import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { useEnvironmentFilterLabel } from "./sidebar/SidebarEnvironmentFilter";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
@@ -1463,7 +1460,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const keys = filterSidebarProjectScopeKeysByEnvironment({
       groups: projectGroups,
       environmentIds: environments.map((environment) => environment.environmentId),
-      keys: persistedProjectScopeKeys,
+      keys: useUiStateStore.getState().sidebarProjectScopeKeys,
       settings: projectGroupingSettings,
       excludedEnvironmentIds: next,
     });
@@ -1471,7 +1468,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     clearSelection();
     setSearchHighlightKey(null);
     scrollSidebarToTop(sidebarContentRef.current);
-    if (environmentFilterId !== null) {
+    if (sidebarPreferences.environmentId !== undefined) {
       setSidebarPreferences(({ environmentId: _old, ...preferences }) => preferences);
     }
     useUiStateStore.setState({
@@ -1530,6 +1527,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setArchivedQuery("");
     setShowArchivedView(false);
   };
+  const menuExcludedEnvironmentIds =
+    environmentFilterId === null
+      ? excludedEnvironmentIds
+      : new Set([
+          ...excludedEnvironmentIds,
+          ...environments
+            .filter((environment) => environment.environmentId !== environmentFilterId)
+            .map((environment) => environment.environmentId),
+        ]);
+  const {
+    selected: selectedEnvironments,
+    filtered: hasActiveEnvironmentFilter,
+    label: activeEnvironmentLabel,
+  } = useEnvironmentFilterLabel(environments, menuExcludedEnvironmentIds);
+  const activeEnvironmentScopeLabel = hasActiveEnvironmentFilter ? activeEnvironmentLabel : null;
+  const activeEnvironmentScopeIsPrivacySensitive =
+    hasActiveEnvironmentFilter && selectedEnvironments.length === 1;
   // Archived snapshots load only while the view is open, so the regular list never fetches them.
   const archivedThreadsView = useSidebarArchivedThreads({
     environmentIds: showArchivedView
@@ -1538,9 +1552,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     environmentLabelById,
     projectKeys: scopedProjectKeys,
     scopedProjectNames,
+    environmentScopeLabel: activeEnvironmentScopeLabel,
+    environmentScopeIsPrivacySensitive: activeEnvironmentScopeIsPrivacySensitive,
     query: archivedQuery,
     onQueryChange: setArchivedQuery,
     onClearProjectScope: () => setProjectScopeKeys([]),
+    onClearEnvironmentScope: showAllEnvironments,
     onExit: exitArchivedView,
     onOpenThread: (target) => {
       if (isMobile) setOpenMobile(false);
@@ -3984,15 +4001,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     activeThread: newThreadContext.activeThread ?? undefined,
   });
   const hasEnvironmentFilter = environmentFilterId !== null || excludedEnvironmentIds.size > 0;
-  const menuExcludedEnvironmentIds =
-    environmentFilterId === null
-      ? excludedEnvironmentIds
-      : new Set([
-          ...excludedEnvironmentIds,
-          ...environments
-            .filter((environment) => environment.environmentId !== environmentFilterId)
-            .map((environment) => environment.environmentId),
-        ]);
   const canReuseCurrentProject = shouldCreateNewThreadInCurrentProject(
     hasEnvironmentFilter,
     visibleScopeGroupsCount,
@@ -4007,6 +4015,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const effectiveEnvironmentId =
     environmentFilterId ??
     (remainingEnvironmentIds?.length === 1 ? remainingEnvironmentIds[0]! : null);
+  const footerPreferredEnvironmentId =
+    effectiveEnvironmentId ??
+    (remainingEnvironmentIds !== null
+      ? primaryEnvironmentId !== null && remainingEnvironmentIds.includes(primaryEnvironmentId)
+        ? primaryEnvironmentId
+        : (remainingEnvironmentIds[0] ?? null)
+      : null);
   const openNewThreadPicker = () => setRepoPickerState({ open: true, initialTagFilter: null });
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
@@ -4074,35 +4089,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
   return (
     <SidebarFolderDrop>
-      <SidebarChromeHeader
-        isElectron={isElectron}
-        environmentFilter={
-          <SidebarEnvironmentPicker
-            environments={environments}
-            selectedId={environmentFilterId}
-            excludedEnvironmentIds={excludedEnvironmentIds}
-            onSelect={(environmentId) => {
-              if (
-                environmentId === environmentFilterId &&
-                excludedEnvironmentIds.size === 0 &&
-                excludedIds.length === 0
-              )
-                return;
-              suppressSidebarRouteScopeWiden(routeReveal);
-              clearSelection();
-              setSidebarPreferences(({ environmentId: _old, ...preferences }) => ({
-                ...preferences,
-                ...(environmentId === null ? {} : { environmentId }),
-              }));
-              if (excludedIds.length > 0) {
-                useUiStateStore.setState({ sidebarExcludedEnvironmentIds: [] });
-              }
-              scrollSidebarToTop(sidebarContentRef.current);
-              setSearchHighlightKey(null);
-            }}
-          />
-        }
-      />
+      <SidebarChromeHeader isElectron={isElectron} />
       <SidebarContent
         ref={sidebarContentRef}
         className={cn(
@@ -4125,9 +4112,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   <SidebarProjectScopeMenu
                     environments={environments}
                     excludedEnvironmentIds={menuExcludedEnvironmentIds}
-                    showEnvironmentFilterIndicator={
-                      environmentFilterId === null && excludedEnvironmentIds.size > 0
-                    }
                     onChangeEnvironmentFilter={changeEnvironmentFilter}
                     scopeGroups={visibleScopeGroups}
                     scopedProjectGroups={scopedProjectGroups}
@@ -4147,6 +4131,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 activeProjectScopeLabel={scopedProjectGroups.length > 0 ? scopedProjectNames : null}
                 onClearProjectScope={
                   scopedProjectGroups.length > 0 ? () => setProjectScopeKeys([]) : undefined
+                }
+                activeEnvironmentScopeLabel={activeEnvironmentScopeLabel}
+                activeEnvironmentScopeIsPrivacySensitive={activeEnvironmentScopeIsPrivacySensitive}
+                onClearEnvironmentScope={
+                  hasActiveEnvironmentFilter ? showAllEnvironments : undefined
                 }
                 onNewThread={handleNewThreadClick}
                 newThreadDisabled={projects.length === 0}
@@ -4790,6 +4779,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           else setShowArchivedView(true);
         }}
         isElectron={isElectron}
+        preferredEnvironmentId={footerPreferredEnvironmentId}
+        visibleEnvironmentIds={
+          hasActiveEnvironmentFilter
+            ? selectedEnvironments.map((environment) => environment.environmentId)
+            : null
+        }
       />
       <RepositoryScopePicker
         open={repoPickerState.open}

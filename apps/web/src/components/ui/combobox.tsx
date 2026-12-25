@@ -185,6 +185,7 @@ function ComboboxTrigger({ className, children, ...props }: ComboboxPrimitive.Tr
 
 function ComboboxPopup({
   className,
+  style,
   children,
   side = "bottom",
   sideOffset = 4,
@@ -194,7 +195,8 @@ function ComboboxPopup({
   anchor: anchorProp,
   maxHeight = "default",
   ...props
-}: ComboboxPrimitive.Popup.Props & {
+}: Omit<ComboboxPrimitive.Popup.Props, "style"> & {
+  style?: React.CSSProperties | undefined;
   align?: ComboboxPrimitive.Positioner.Props["align"];
   sideOffset?: ComboboxPrimitive.Positioner.Props["sideOffset"];
   alignOffset?: ComboboxPrimitive.Positioner.Props["alignOffset"];
@@ -224,6 +226,7 @@ function ComboboxPopup({
             "dropdown-glass relative flex max-h-full min-w-(--anchor-width) max-w-(--available-width) origin-(--transform-origin) rounded-lg shadow-[0_16px_40px_-18px_rgb(0_0_0/55%)] transition-[scale,opacity] dark:shadow-[0_18px_44px_-18px_rgb(0_0_0/80%)]",
             className,
           )}
+          style={style}
         >
           <ComboboxPrimitive.Popup
             // Electron drag hit-testing ignores z-index; items over a drag region would swallow clicks.

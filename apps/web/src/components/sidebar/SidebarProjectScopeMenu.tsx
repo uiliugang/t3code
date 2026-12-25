@@ -11,6 +11,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  useEffect,
+  useId,
   useReducer,
   useRef,
   useState,
@@ -19,7 +21,10 @@ import {
 import { useOrderWhileOpen } from "~/hooks/useOrderWhileOpen";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { shortcutLabelForCommand } from "~/keybindings";
+import { observeResize } from "~/lib/observeResize";
+import { cn } from "~/lib/utils";
 import { usePrivacyModeEnabled } from "~/privacy/privacyMode";
+import { useConnectedEnvironmentIds } from "~/state/environments";
 import {
   buildProjectDisambiguatorMap,
   formatDisambiguatedProjectName,
@@ -41,6 +46,7 @@ import {
   ComboboxSearchInput,
   ComboboxTrigger,
 } from "../ui/combobox";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TooltipScrollDismissArea } from "../ui/tooltip";
 import { SidebarEnvironmentFilter, useEnvironmentFilterLabel } from "./SidebarEnvironmentFilter";
 import { SidebarScopeTrigger } from "./SidebarChrome";
@@ -52,6 +58,20 @@ const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 function identityKey(value: string) {
   return value;
+}
+
+function measureSidebarPopupWidth(trigger: HTMLElement | null): number | null {
+  const sidebar = trigger?.closest<HTMLElement>('[data-slot="sidebar-inner"]');
+  if (!trigger || !sidebar) return null;
+  const sidebarRect = sidebar.getBoundingClientRect();
+  if (sidebarRect.width <= 0) return null;
+  const triggerRect = trigger.getBoundingClientRect();
+  const isRtl = getComputedStyle(sidebar).direction === "rtl";
+  const rawInset = isRtl
+    ? sidebarRect.right - triggerRect.right
+    : triggerRect.left - sidebarRect.left;
+  const inset = Math.max(8, Math.round(rawInset));
+  return Math.min(320, Math.max(184, Math.floor(sidebarRect.width - inset * 2)));
 }
 
 function ProjectScopeRowIcon(props: {
@@ -73,7 +93,6 @@ function ProjectScopeRowIcon(props: {
 export interface SidebarProjectScopeMenuProps {
   readonly environments: readonly { environmentId: EnvironmentId; label: string }[];
   readonly excludedEnvironmentIds: ReadonlySet<EnvironmentId>;
-  readonly showEnvironmentFilterIndicator?: boolean;
   readonly onChangeEnvironmentFilter: (next: ReadonlySet<EnvironmentId>) => void;
   readonly scopeGroups: readonly SidebarProjectSnapshot[];
   readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
@@ -96,7 +115,6 @@ export interface SidebarProjectScopeMenuProps {
 export function SidebarProjectScopeMenu({
   environments,
   excludedEnvironmentIds,
-  showEnvironmentFilterIndicator,
   onChangeEnvironmentFilter,
   scopeGroups,
   scopedProjectGroups,
@@ -114,6 +132,7 @@ export function SidebarProjectScopeMenu({
   const t = useUiTranslation();
   const gt = useGT();
   const privacyModeEnabled = usePrivacyModeEnabled();
+  const connectedEnvironmentIds = new Set(useConnectedEnvironmentIds());
   const {
     selected,
     filtered,
@@ -125,7 +144,20 @@ export function SidebarProjectScopeMenu({
     query: "",
   });
   const [popupMounted, setPopupMounted] = useState(false);
+  const [popupWidth, setPopupWidth] = useState<number | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const statusDescriptionId = useId();
   const hasPopupContent = menuState.open || popupMounted;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks sidebar resizes while the scope menu is open via ResizeObserver
+  useEffect(() => {
+    if (!menuState.open) return;
+    const sidebar = triggerRef.current?.closest<HTMLElement>('[data-slot="sidebar-inner"]');
+    if (!sidebar) return;
+    const syncWidth = () => setPopupWidth(measureSidebarPopupWidth(triggerRef.current));
+    syncWidth();
+    return observeResize(sidebar, syncWidth);
+  }, [menuState.open]);
   const baseFilter = ComboboxPrimitive.useFilter();
   const combobox = useVirtualizedCombobox();
   // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
@@ -230,7 +262,75 @@ export function SidebarProjectScopeMenu({
     scopedProjectGroups.length > 0
       ? gt`Projects: ${{ projects: scopedProjectNames }}`
       : t("All projects");
-  const showIndicator = showEnvironmentFilterIndicator ?? filtered;
+  const onlineSelectedCount = selected.filter((environment) =>
+    connectedEnvironmentIds.has(environment.environmentId),
+  ).length;
+  const onlineState =
+    selected.length === 0 || onlineSelectedCount === 0
+      ? "offline"
+      : onlineSelectedCount === selected.length
+        ? "online"
+        : "partial";
+  const statusDotClassName =
+    onlineState === "online"
+      ? "bg-success"
+      : onlineState === "partial"
+        ? "bg-warning"
+        : "bg-destructive";
+  const statusBadgeText =
+    selected.length === 0
+      ? "0"
+      : onlineState === "offline"
+        ? gt`Offline`
+        : onlineState === "partial"
+          ? `${onlineSelectedCount}/${selected.length}`
+          : filtered
+            ? `${selected.length}/${environments.length}`
+            : null;
+  const statusTextClassName =
+    onlineState === "online"
+      ? "text-sidebar-muted-foreground"
+      : onlineState === "partial"
+        ? "text-warning-foreground"
+        : "text-destructive-foreground";
+  const statusTooltip =
+    selected.length === 0
+      ? gt`No environments selected`
+      : onlineState === "offline"
+        ? gt`Offline`
+        : onlineState === "partial"
+          ? gt`${{ online: onlineSelectedCount }}/${{ total: selected.length }} online`
+          : filtered
+            ? gt`${{ selected: selected.length }}/${{ total: environments.length }} environments · all online`
+            : selected.length === 1
+              ? gt`Connected`
+              : gt`${{ online: onlineSelectedCount }}/${{ total: selected.length }} online`;
+  const statusIndicator =
+    environments.length > 0 ? (
+      <>
+        <span id={statusDescriptionId} className="sr-only">
+          {statusTooltip}
+        </span>
+        <SharedTooltipTrigger
+          label={statusTooltip}
+          render={
+            <span
+              data-environment-status={onlineState}
+              className="inline-flex shrink-0 items-center gap-1"
+            />
+          }
+        >
+          <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", statusDotClassName)} />
+          {statusBadgeText ? (
+            <span
+              className={cn("text-2xs leading-none font-medium tabular-nums", statusTextClassName)}
+            >
+              {statusBadgeText}
+            </span>
+          ) : null}
+        </SharedTooltipTrigger>
+      </>
+    ) : null;
   return (
     <Combobox
       items={orderedKeys}
@@ -244,6 +344,7 @@ export function SidebarProjectScopeMenu({
         if (open) {
           suppressNextScopeChangeRef.current = false;
           setPopupMounted(true);
+          setPopupWidth(measureSidebarPopupWidth(triggerRef.current));
         }
         if (!open) combobox.clearHighlight();
         dispatchMenu({ type: "open-changed", open });
@@ -277,11 +378,13 @@ export function SidebarProjectScopeMenu({
       <ComboboxTrigger
         render={
           <SidebarScopeTrigger
+            ref={triggerRef}
             aria-label={
-              showIndicator
+              filtered
                 ? gt`${{ projects: projectAriaLabel }} · ${{ environments: environmentLabel }}`
                 : projectAriaLabel
             }
+            aria-describedby={environments.length > 0 ? statusDescriptionId : undefined}
             icon={
               selectedProject ? (
                 <ProjectFavicon
@@ -296,6 +399,7 @@ export function SidebarProjectScopeMenu({
                 <FolderIcon />
               )
             }
+            trailing={statusIndicator}
           >
             {selectedProject ? (
               <ProjectLabel
@@ -307,9 +411,6 @@ export function SidebarProjectScopeMenu({
             ) : (
               t("All projects")
             )}
-            {showIndicator ? (
-              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning" />
-            ) : null}
           </SidebarScopeTrigger>
         }
       />
@@ -318,7 +419,11 @@ export function SidebarProjectScopeMenu({
         maxHeight={showEnvironmentFilter ? "available" : "default"}
         align="start"
         collisionAvoidance={{ side: "flip", align: "shift" }}
-        className="w-[min(18rem,var(--available-width))] overflow-hidden"
+        style={popupWidth !== null ? { width: `${popupWidth}px` } : undefined}
+        className={cn(
+          "overflow-hidden",
+          popupWidth === null && "w-[min(18rem,var(--available-width))]",
+        )}
         finalFocus={(closeType) => closeType === "keyboard"}
         render={<TooltipScrollDismissArea holdPositionOnExit />}
       >
@@ -460,6 +565,7 @@ export function SidebarProjectScopeMenu({
             label={environmentLabel}
             selectedCount={selected.length}
             environments={environments}
+            connectedEnvironmentIds={connectedEnvironmentIds}
             excludedEnvironmentIds={excludedEnvironmentIds}
             machineByEnvironmentId={environmentMachineById}
             primaryEnvironmentId={primaryEnvironmentId}

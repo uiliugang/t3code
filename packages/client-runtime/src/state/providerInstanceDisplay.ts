@@ -85,16 +85,16 @@ export function providerAccentForegroundColor(accentColor: string) {
 export function providerInstanceTabMetrics(iconSize: number) {
   const large = iconSize >= 18;
   return {
-    height: large ? 13 : 12,
+    height: large ? 13 : 11,
     fontSize: large ? 10 : 9,
     paddingHorizontal: 3,
     /** Fixed width in a "corner" slot, so the space kept beside the slot fits any initials. */
     cornerWidth: 22,
-    borderRadius: 4,
+    borderRadius: large ? 4 : 3.5,
     /** How far the tab sits over the logo's right edge. */
-    overlap: 4,
+    overlap: large ? 4 : 3,
     /** How far the tab hangs below the logo. */
-    drop: 3,
+    drop: large ? 3 : 2,
     /** Width of the surface-colored ring that separates the tab from the logo. */
     ring: 1.5,
   } as const;
