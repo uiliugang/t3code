@@ -177,6 +177,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly failTransport?: () => boolean;
+    readonly onAttempt?: (attempt: number) => Effect.Effect<void>;
     readonly hangAttempt?: (attempt: number) => boolean;
     readonly sharedSecrets?: ServerSecretStore.ServerSecretStore["Service"];
   } = {},
@@ -251,6 +252,9 @@ const makeTestRelay = Effect.fnUntraced(function* (
   const http = HttpClient.make((request) =>
     Effect.gen(function* () {
       httpAttempts.count += 1;
+      if (options.onAttempt !== undefined) {
+        yield* options.onAttempt(httpAttempts.count);
+      }
       if (options.hangAttempt?.(httpAttempts.count)) {
         return yield* Effect.never;
       }
@@ -816,6 +820,7 @@ describe("AgentAwarenessRelay", () => {
         const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
         const pulls = yield* Queue.unbounded<void>();
         const primaryShell = yield* Ref.make<OrchestrationV2ThreadShell>(shell());
+        const firstAttemptStarted = yield* Deferred.make<void>();
         const { relay, publications, httpAttempts } = yield* makeTestRelay({
           domainEvents: Stream.fromEffectRepeat(
             Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
@@ -824,6 +829,10 @@ describe("AgentAwarenessRelay", () => {
             threadId === THREAD_ID
               ? Ref.get(primaryShell)
               : Effect.succeed(shell({ id: threadId })),
+          onAttempt: (attempt) =>
+            attempt === 1
+              ? Deferred.succeed(firstAttemptStarted, undefined).pipe(Effect.asVoid)
+              : Effect.void,
           hangAttempt: (attempt) => attempt === 1,
         });
         yield* relay.start();
@@ -874,7 +883,7 @@ describe("AgentAwarenessRelay", () => {
 
         // Start attempt 1 (hangs until 10s timeout), then emit another event while it is in flight.
         yield* emit("InFlight1");
-        yield* TestClock.adjust("500 millis");
+        yield* Deferred.await(firstAttemptStarted);
         assert.equal(httpAttempts.count, 1);
         yield* emit("InFlight2");
 
