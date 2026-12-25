@@ -381,7 +381,6 @@ export const evaluateManagedSkillsForSession = Effect.fn(
     }
   } else if (providerKind === "codex") {
     const enabledRootSet = new Set<string>();
-    const ownAndInstalledRootSet = new Set<string>();
 
     const fileExists = (filePath: string) =>
       input.fileSystem.exists(filePath).pipe(Effect.orElseSucceed(() => false));
@@ -394,7 +393,6 @@ export const evaluateManagedSkillsForSession = Effect.fn(
           entry.packageDir,
         );
         enabledRootSet.add(canonical);
-        ownAndInstalledRootSet.add(canonical);
       }
     }
 
@@ -409,11 +407,12 @@ export const evaluateManagedSkillsForSession = Effect.fn(
       if (yield* fileExists(pathApi.join(dir, "SKILL.md"))) {
         const canonical = yield* canonicalDirectoryPath(input.fileSystem, pathApi, dir);
         installedRootBySkillId.set(definition.id, canonical);
-        ownAndInstalledRootSet.add(canonical);
       }
     }
 
-    const sortedRoots = Array.from(ownAndInstalledRootSet).sort(compareStrings);
+    // Only mount roots actually enabled & leased by this thread so every mounted Codex extraRoot
+    // corresponds to an active SkillProjectionRegistry lease.
+    const sortedRoots = Array.from(enabledRootSet).sort(compareStrings);
     if (sortedRoots.length > 0) {
       codexExtraRoots = sortedRoots;
     }
@@ -461,7 +460,14 @@ export const evaluateManagedSkillsForSession = Effect.fn(
       for (const cliExport of installation.cliExports) {
         if (!isCodexCliExport(cliExport, input.providerInstanceId)) continue;
         const exportSkillFile = pathApi.join(cliExport.directory, cliExport.entryName, "SKILL.md");
-        disabledPathSet.add(yield* canonicalFilePath(input.fileSystem, pathApi, exportSkillFile));
+        const canonicalExportPath = yield* canonicalFilePath(
+          input.fileSystem,
+          pathApi,
+          exportSkillFile,
+        );
+        // Legacy migrated symlink exports may resolve to an active enabled version root; skip those.
+        if (enabledRootSet.has(pathApi.dirname(canonicalExportPath))) continue;
+        disabledPathSet.add(canonicalExportPath);
       }
     });
 

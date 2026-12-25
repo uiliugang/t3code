@@ -292,7 +292,6 @@ describe("EffectiveSkillResolver", () => {
 
         const realCommonV1File = yield* fs.realPath(path.join(commonV1Dir, "SKILL.md"));
         const realCommonV2Dir = yield* fs.realPath(commonV2Dir);
-        const realDcimV1Dir = yield* fs.realPath(dcimV1Dir);
         const realDcimV1File = yield* fs.realPath(path.join(dcimV1Dir, "SKILL.md"));
         const realLocalExportFile = yield* fs.realPath(path.join(localExportDir, "SKILL.md"));
 
@@ -392,10 +391,7 @@ describe("EffectiveSkillResolver", () => {
           path,
         });
 
-        assert.deepEqual(
-          noConflict.previewPlan.codexExtraRoots,
-          [realCommonV2Dir, realDcimV1Dir].toSorted(),
-        );
+        assert.deepEqual(noConflict.previewPlan.codexExtraRoots, [realCommonV2Dir]);
         assert.deepEqual(noConflict.previewPlan.codexDisabledNames, ["dcim-ops"]);
         assert.deepEqual(
           noConflict.previewPlan.codexDisabledPaths,

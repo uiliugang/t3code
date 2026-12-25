@@ -10080,6 +10080,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 Effect.onError(() =>
                   Effect.sync(() => {
                     activeLoadedNativeThreads.delete(threadId);
+                    const hasOtherLoadedNativeThread = [
+                      ...activeLoadedNativeThreads.entries(),
+                    ].some(
+                      ([otherNativeId, otherAppThreadId]) =>
+                        otherNativeId !== threadId && otherAppThreadId === turnInput.threadId,
+                    );
+                    if (!hasOtherLoadedNativeThread) {
+                      desiredExtraRootsByThread.delete(turnInput.threadId);
+                      pendingExtraRootsRefresh = true;
+                    }
                   }),
                 ),
                 Effect.ensuring(

@@ -5421,6 +5421,16 @@ it.effect(
         assert.deepEqual(resumedConfigC?.skills, {
           config: [{ path: realV2File, enabled: false }],
         });
+        // Verify shared Codex app-server only mounts active leased v2 root (v1 is never left mounted).
+        const extraRootsCalls = fake.controller
+          .requests()
+          .filter((r) => r.method === "skills/extraRoots/set");
+        const lastExtraRoots = (
+          extraRootsCalls.at(-1)?.params as
+            | { readonly extraRoots?: ReadonlyArray<string> }
+            | undefined
+        )?.extraRoots;
+        assert.deepEqual(lastExtraRoots, [path.dirname(realV2File)]);
 
         yield* manager.close(providerSessionId);
       }).pipe(

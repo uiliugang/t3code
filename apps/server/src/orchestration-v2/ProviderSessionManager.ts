@@ -1006,11 +1006,13 @@ export const layerWithOptions = (
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
             };
           }).pipe(
-            Effect.onInterrupt(() => discardUncommittedSkillLease(pendingSkillLease)),
+            Effect.onError(() => {
+              const toDiscard = pendingSkillLease;
+              pendingSkillLease = undefined;
+              return discardUncommittedSkillLease(toDiscard);
+            }),
             Effect.catch((cause) =>
               Effect.gen(function* () {
-                yield* discardUncommittedSkillLease(pendingSkillLease);
-                pendingSkillLease = undefined;
                 yield* Effect.logWarning(
                   "Could not resolve agent access; withholding browser, device and user MCP servers.",
                   { threadId, cause },
@@ -1111,8 +1113,7 @@ export const layerWithOptions = (
             Array.from(current.values()).some(
               (entry) =>
                 (excludeRuntime === undefined || entry.runtime !== excludeRuntime) &&
-                (entry.attachedThreadIds.has(threadId) ||
-                  entry.mcpCredentialIdByThread.has(threadId)),
+                entry.attachedThreadIds.has(threadId),
             ),
           ),
         );
@@ -3573,14 +3574,18 @@ export const layerWithOptions = (
                 ),
                 Effect.flatMap((detached) =>
                   detached
-                    ? releaseThreadSkillLease(input.threadId).pipe(
-                        Effect.andThen(
-                          writeIdleDetachEvent({
-                            runtime: entry.runtime,
-                            threadId: input.threadId,
-                          }),
-                        ),
-                      )
+                    ? Effect.gen(function* () {
+                        if (
+                          !hasReservedMcpCredentialForThread(input.threadId) &&
+                          !(yield* hasLiveSessionForThread(input.threadId))
+                        ) {
+                          yield* releaseThreadSkillLease(input.threadId);
+                        }
+                        yield* writeIdleDetachEvent({
+                          runtime: entry.runtime,
+                          threadId: input.threadId,
+                        });
+                      })
                     : Effect.void,
                 ),
                 Effect.catchCause((cause) =>
