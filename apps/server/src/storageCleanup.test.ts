@@ -11314,6 +11314,171 @@ it.effect(
 );
 
 it.effect(
+  "skips default parent branches and caches unmerged parent-branch PR lookups for finished subagents",
+  () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeOnMerge: true,
+          worktreeOnDelete: true,
+          worktreeAfterDays: 30,
+          worktreeSettledAfterDays: null,
+          worktreeSubagentSettledAfterDays: null,
+        });
+        const { repo, worktree, command, fs } = fixture;
+        const remote = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+        yield* command(remote, ["init", "--bare", "-b", "main"]);
+        yield* command(repo, ["remote", "add", "origin", remote]);
+        yield* command(repo, ["push", "origin", "main"]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "subagent work\n");
+        yield* command(worktree, ["commit", "-am", "subagent work"]);
+        const headSha = (yield* command(worktree, ["rev-parse", "HEAD"])).stdout.trim();
+
+        const rootId = ThreadId.make("root-thread");
+        const parentId = ThreadId.make("parent-thread");
+        const childId = ThreadId.make("subagent-thread");
+        fixture.setThreads([
+          shell({
+            id: rootId,
+            branch: "main",
+            worktreePath: null,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+            createdAt: at(-3 * DAY_MS),
+            updatedAt: at(-DAY_MS),
+            lineage: {
+              rootThreadId: rootId,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+          }),
+          shell({
+            id: parentId,
+            branch: "parent-feature",
+            worktreePath: null,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+            createdAt: at(-3 * DAY_MS),
+            updatedAt: at(-DAY_MS),
+            lineage: {
+              rootThreadId: rootId,
+              parentThreadId: rootId,
+              relationshipToParent: "subagent",
+            },
+          }),
+          shell({
+            id: childId,
+            branch: "feature",
+            worktreePath: worktree,
+            status: "completed",
+            settledAt: at(-DAY_MS),
+            createdAt: at(-3 * DAY_MS),
+            updatedAt: at(-DAY_MS),
+            lineage: {
+              rootThreadId: rootId,
+              parentThreadId: parentId,
+              relationshipToParent: "subagent",
+            },
+          }),
+        ]);
+
+        const sweepQueue = yield* Queue.unbounded<{
+          readonly event: OrchestrationV2DomainEvent;
+          readonly delivered: Deferred.Deferred<void>;
+        }>();
+        let sweepCounter = 0;
+        const triggerAutomaticSweep = Effect.gen(function* () {
+          sweepCounter += 1;
+          const delivered = yield* Deferred.make<void>();
+          const id = `event:subagent-parent-pr-cache-${sweepCounter}`;
+          yield* Queue.offer(sweepQueue, {
+            event: {
+              id: EventId.make(id),
+              type: "thread.deleted",
+              threadId: ThreadId.make(id),
+              occurredAt: at(0),
+              payload: shell({ id: ThreadId.make(id) }),
+            } as unknown as OrchestrationV2DomainEvent,
+            delivered,
+          });
+          yield* Deferred.await(delivered);
+          yield* fixture.service.drain;
+        });
+        const triggerMerge = yield* Deferred.make<void>();
+        const mergeDelivered = yield* Deferred.make<void>();
+        yield* fixture.activate(
+          Stream.fromQueue(sweepQueue).pipe(
+            Stream.flatMap(({ event, delivered }) =>
+              Stream.make(event).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(delivered, undefined)).pipe(Stream.drain),
+                ),
+              ),
+            ),
+          ),
+          Stream.fromEffect(Deferred.await(triggerMerge)).pipe(
+            Stream.map(() => ({
+              projectId: ProjectId.make("project-1"),
+              repository: "owner/repo",
+              url: "https://github.com/owner/repo/pull/202",
+              number: 202,
+              baseBranch: "main",
+              headBranch: "parent-feature",
+              mergedAt: DateTime.formatIso(at(0)),
+            })),
+            Stream.concat(
+              Stream.fromEffect(Deferred.succeed(mergeDelivered, undefined)).pipe(Stream.drain),
+            ),
+          ),
+        );
+        yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* fixture.service.drain;
+        // Queries subagent and feature parent, but skips root's default branch ("main").
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual([
+          "feature",
+          "parent-feature",
+        ]);
+
+        // Rapid automatic sweep within 15 minutes reuses unmergedWorktreePrCache for both branches.
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.adjust("5 minutes");
+        yield* triggerAutomaticSweep;
+        expect(fixture.branchPullRequestCalls()).toHaveLength(0);
+
+        // Merge event for parent-feature invalidates its cached entry and removes the subagent worktree.
+        fixture.setBranchPullRequests({
+          "parent-feature": {
+            number: 202,
+            title: "Merged Parent Feature",
+            url: "https://github.com/owner/repo/pull/202",
+            baseRef: "main",
+            headRef: "parent-feature",
+            headSha,
+            state: "merged",
+            repositoryKey: null,
+            updatedAt: DateTime.formatIso(at(0)),
+          } as GitManager.GitBranchPullRequest,
+        });
+        fixture.clearBranchPullRequestCalls();
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.succeed(triggerMerge, undefined);
+        yield* Deferred.await(mergeDelivered);
+        yield* fixture.service.drain;
+        expect(fixture.branchPullRequestCalls().map((call) => call.branch)).toEqual([
+          "parent-feature",
+        ]);
+        expect(yield* fs.exists(worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+    ),
+);
+
+it.effect(
   "prewarms workspace worktree integration PR lookups concurrently so batch resolvers coalesce",
   () =>
     runCleanupTest(

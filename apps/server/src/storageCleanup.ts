@@ -2329,9 +2329,8 @@ const make = Effect.gen(function* () {
     );
     const resolveBranchPullRequest = (repositoryCwd: string, branch: string, headSha?: string) =>
       Effect.suspend(() => {
-        const crossSweepKey =
-          headSha === undefined ? null : `${pathKey(repositoryCwd)}\0${branch}\0${headSha}`;
-        if (trigger !== "manual" && crossSweepKey !== null) {
+        const crossSweepKey = `${pathKey(repositoryCwd)}\0${branch}\0${headSha ?? ""}`;
+        if (trigger !== "manual") {
           const crossSweepCached = unmergedWorktreePrCache.get(crossSweepKey);
           if (
             crossSweepCached !== undefined &&
@@ -2345,7 +2344,6 @@ const make = Effect.gen(function* () {
         branchPullRequestInputs.set(key, { repositoryCwd, branch });
         return Effect.tap(Cache.get(branchPullRequestCache, key), (pullRequest) =>
           Effect.sync(() => {
-            if (crossSweepKey === null) return;
             if (pullRequest === null || pullRequest.state !== "merged") {
               unmergedWorktreePrCache.delete(crossSweepKey);
               if (unmergedWorktreePrCache.size >= MAX_UNMERGED_BRANCH_PR_CACHE_ENTRIES) {
@@ -2635,6 +2633,7 @@ const make = Effect.gen(function* () {
           return { eligible: true, reason: "pull request was merged" };
       }
       if (finishedSubagent && !detached) {
+        const defaultBranch = branch;
         const seen = new Set<ThreadId>([settledOwner.id]);
         let child: Pick<OrchestrationV2ThreadShell, "lineage"> = settledOwner;
         while (
@@ -2651,7 +2650,13 @@ const make = Effect.gen(function* () {
             break;
           seen.add(parent.id);
           child = parent;
-          if (parent.branch === null || parent.branch === branchName) continue;
+          // GitManager.branchPullRequest never returns a merged PR for the default branch.
+          if (
+            parent.branch === null ||
+            parent.branch === branchName ||
+            parent.branch === defaultBranch
+          )
+            continue;
           const pullRequest = yield* resolveBranchPullRequest(repositoryCwd, parent.branch);
           const headSha = pullRequest?.headSha;
           if (
