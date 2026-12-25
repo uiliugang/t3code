@@ -556,6 +556,10 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
         ...(queuedMessage.creation?.botSupervision !== undefined
           ? { botSupervision: queuedMessage.creation.botSupervision }
           : {}),
+        ...(queuedMessage.creation?.initialScratchTagIds !== undefined &&
+        queuedMessage.creation.initialScratchTagIds.length > 0
+          ? { initialScratchTagIds: [...queuedMessage.creation.initialScratchTagIds] }
+          : {}),
         ...(queuedMessage.creation
           ? {
               workspaceSelection: {
@@ -1315,6 +1319,7 @@ export function createThreadOutboxDelivery(): {
         threadId: queuedMessage.threadId,
         tagIds: pendingScratchTagIds,
         source: "manual",
+        allowPartial: true,
       }).pipe(Effect.ignore);
     }
     const outcome = yield* completeQueuedMessageDelivery(

@@ -67,9 +67,21 @@ import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 import {
   clearComposerDraftContent,
   getComposerDraftSnapshot,
+  setComposerDraftInitialScratchTagIds,
   updateComposerDraftSettings,
   scheduleUnusedComposerAttachmentCleanup,
+  useComposerDraft,
 } from "../../state/use-composer-drafts";
+import { useMergedTagRegistry } from "../../state/tags";
+import { resolveProjectRepositoryKeys } from "@t3tools/client-runtime/state/repository-scope-picker";
+import {
+  compareTags,
+  getTagsForRepositoryKeys,
+  resolveActiveCanonicalTagIds,
+} from "@t3tools/client-runtime/state/tags";
+import type { TagEntity, TagId } from "@t3tools/contracts";
+import { DraftScratchTagSheet } from "../tags/ScratchThreadTagSheet";
+import { tagDotClassName } from "../tags/tagColors";
 import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { readNewThreadProject } from "../../state/new-thread-project";
 import { useProjectClone } from "../../state/projectClones";
@@ -182,8 +194,11 @@ export function NewTaskDraftScreen(props: {
   const gt = useGT();
   const m = useMessages();
   const [creationMetadata] = useState(makeTurnCommandMetadata);
+  const [scratchTagSheetOpen, setScratchTagSheetOpen] = useState(false);
   const projects = useProjects();
+  const tagRegistry = useMergedTagRegistry();
   const flow = useNewTaskFlow();
+  const draft = useComposerDraft(flow.draftKey);
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const goBack = useWorkspaceBackNavigation();
@@ -779,14 +794,74 @@ export function NewTaskDraftScreen(props: {
             ? t("Choose a base branch before creating a worktree.")
             : null
       : t("Wait for shared content to finish importing.");
-  const chooseProject = () => {
+  const chooseProject = (initialTagFilter?: TagId) => {
     if (isComposerInteractionLocked) {
       return;
     }
     promptInputRef.current?.blur();
     void KeyboardController.dismiss({ animated: true });
-    navigation.navigate("NewTaskProject", { incomingShareId: props.incomingShareId });
+    navigation.navigate("NewTaskProject", {
+      incomingShareId: props.incomingShareId,
+      ...(initialTagFilter !== undefined ? { initialTagFilter } : {}),
+    });
   };
+  const selectedEnvironmentSupportsTags =
+    selectedEnvironmentServerConfig?.environment.capabilities.repositoryTags === true;
+  const scratchTagIds = flow.isScratchDraft
+    ? resolveActiveCanonicalTagIds(draft.initialScratchTagIds ?? [], tagRegistry)
+    : [];
+  const scratchTags: TagEntity[] = [];
+  for (const id of scratchTagIds) {
+    const tag = tagRegistry.activeTagsById.get(id);
+    if (tag) scratchTags.push(tag);
+  }
+  scratchTags.sort(compareTags);
+  const derivedTags: TagEntity[] =
+    flow.isScratchDraft || tagRegistry.tags.length === 0
+      ? []
+      : getTagsForRepositoryKeys(
+          tagRegistry,
+          resolveProjectRepositoryKeys(selectedProject, projects),
+        );
+  const scratchTagControl =
+    flow.isScratchDraft &&
+    selectedEnvironmentSupportsTags &&
+    tagRegistry.tags.length > 0 &&
+    flow.draftKey ? (
+      <ComposerInlineControl
+        accessibilityHint={gt`Opens the tag picker for this thread`}
+        accessibilityLabel={
+          scratchTags.length > 0 ? scratchTags.map((tag) => `#${tag.name}`).join(", ") : gt`Add tag`
+        }
+        chevronDirection="right"
+        disabled={isComposerInteractionLocked}
+        renderIcon={
+          scratchTags.length > 0
+            ? () => (
+                <View
+                  className={cn(
+                    "size-2 shrink-0 rounded-full",
+                    tagDotClassName(scratchTags[0]!.color),
+                  )}
+                />
+              )
+            : undefined
+        }
+        icon={scratchTags.length === 0 ? "tag" : undefined}
+        label={
+          scratchTags.length > 0
+            ? scratchTags.length > 1
+              ? `#${scratchTags[0]!.name} +${scratchTags.length - 1}`
+              : `#${scratchTags[0]!.name}`
+            : gt`Add tag`
+        }
+        onPress={() => {
+          promptInputRef.current?.blur();
+          void KeyboardController.dismiss({ animated: true });
+          setScratchTagSheetOpen(true);
+        }}
+      />
+    ) : null;
   const openContextPicker = (
     routeName: "NewTaskBranch" | "NewTaskEnvironment" | "NewTaskRepositories",
   ) => {
@@ -841,8 +916,9 @@ export function NewTaskDraftScreen(props: {
           disabled={isComposerInteractionLocked}
           icon="folder"
           label={t("No project")}
-          onPress={chooseProject}
+          onPress={() => chooseProject()}
         />
+        {scratchTagControl}
         {environmentControl}
       </View>
       {environmentLockedNotice}
@@ -863,7 +939,7 @@ export function NewTaskDraftScreen(props: {
             accessibilityLabel={selectedProjectLabel ?? selectedProject.title}
             accessibilityRole="button"
             disabled={isComposerInteractionLocked}
-            onPress={chooseProject}
+            onPress={() => chooseProject()}
             className={cn(
               "min-h-[44px] min-w-0 max-w-[250px] justify-center active:opacity-65 android:min-h-[48px]",
               headingLead.length > 0 && !/\s$/.test(headingLead) && "ml-1",
@@ -886,6 +962,24 @@ export function NewTaskDraftScreen(props: {
           </Text>
         </View>
       </View>
+
+      {derivedTags.length > 0 ? (
+        <View className="flex-row flex-wrap items-center justify-center gap-1.5">
+          {derivedTags.map((tag) => (
+            <Pressable
+              key={tag.id}
+              accessibilityRole="button"
+              accessibilityLabel={`#${tag.name}`}
+              disabled={isComposerInteractionLocked}
+              onPress={() => chooseProject(tag.id)}
+              className="flex-row items-center gap-1.5 rounded-full border border-border bg-grouped-card px-2.5 py-1 active:opacity-70"
+            >
+              <View className={cn("size-2 rounded-full", tagDotClassName(tag.color))} />
+              <Text className="text-xs font-t3-medium text-foreground-muted">#{tag.name}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
 
       {environmentControl}
       {environmentLockedNotice}
@@ -933,7 +1027,7 @@ export function NewTaskDraftScreen(props: {
     ? gt`No project`
     : (selectedProjectLabel ?? selectedProject.title);
   const contextControls = (
-    <View className="flex-row items-center gap-1 px-2">
+    <View className="flex-row flex-wrap items-center gap-1 px-2">
       <View className="min-w-0 shrink">
         <ComposerInlineControl
           accessibilityHint={gt`Opens the project picker`}
@@ -943,9 +1037,10 @@ export function NewTaskDraftScreen(props: {
           icon="folder"
           label={contextProjectLabel}
           maxWidth="100%"
-          onPress={chooseProject}
+          onPress={() => chooseProject()}
         />
       </View>
+      {scratchTagControl ? <View className="min-w-0 shrink">{scratchTagControl}</View> : null}
       <View className="min-w-0 shrink">
         <ComposerInlineControl
           accessibilityLabel={
@@ -1266,6 +1361,23 @@ export function NewTaskDraftScreen(props: {
         onSubmitUserInput={async () => {}}
         onDismissUserInput={async () => {}}
       />
+      {scratchTagSheetOpen &&
+      flow.isScratchDraft &&
+      selectedEnvironmentSupportsTags &&
+      flow.draftKey ? (
+        <DraftScratchTagSheet
+          initialTagIds={draft.initialScratchTagIds ?? []}
+          onSave={(nextTagIds) => {
+            if (flow.draftKey) {
+              setComposerDraftInitialScratchTagIds(
+                flow.draftKey,
+                nextTagIds.length > 0 ? nextTagIds : null,
+              );
+            }
+          }}
+          onClose={() => setScratchTagSheetOpen(false)}
+        />
+      ) : null}
     </>
   );
 }

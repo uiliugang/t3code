@@ -16,7 +16,7 @@ export type PickerProject = Pick<
   EnvironmentProject,
   "environmentId" | "id" | "title" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
 > &
-  Partial<Pick<EnvironmentProject, "workspaceConfig" | "archivedAt">>;
+  Partial<Pick<EnvironmentProject, "workspaceConfig" | "archivedAt" | "trackedFolders">>;
 
 export interface PickerRepositoryEntry<TProject extends PickerProject = PickerProject> {
   readonly key: string;
@@ -72,6 +72,84 @@ function resolveRepositoryKey(project: PickerProject): string {
     workspaceRoot: project.workspaceRoot,
     repositoryIdentity: project.repositoryIdentity,
   });
+}
+
+export type ProjectRepositoryLookup = ReadonlyMap<string, PickerProject>;
+
+/**
+ * Builds an environment+normalized-path lookup over single-repo projects so callers resolving
+ * tags across an entire picker catalog avoid O(N) scans per root or tracked folder.
+ */
+export function buildProjectRepositoryLookup(
+  projects: ReadonlyArray<PickerProject>,
+): ProjectRepositoryLookup {
+  const byEnvPath = new Map<string, PickerProject>();
+  for (const project of projects) {
+    if (isScratchLikeProject(project) || isMultiRootProject(project)) continue;
+    const envPathKey = `${project.environmentId}:${normalizeProjectPathForComparison(project.workspaceRoot)}`;
+    byEnvPath.set(envPathKey, project);
+  }
+  return byEnvPath;
+}
+
+/**
+ * Resolves all unique repository keys for a project (single-repo, multi-root workspace, and
+ * tracked folders). Workspace roots and tracked folders resolve against same-environment
+ * single-repo projects so git remote canonical keys match sidebar repository tag bindings.
+ */
+export function resolveProjectRepositoryKeys(
+  project: PickerProject,
+  allProjectsOrLookup: ReadonlyArray<PickerProject> | ProjectRepositoryLookup,
+): string[] {
+  if (isScratchLikeProject(project)) return [];
+  const lookup =
+    "get" in allProjectsOrLookup
+      ? allProjectsOrLookup
+      : buildProjectRepositoryLookup(allProjectsOrLookup);
+  const seen = new Set<string>();
+  const keys: Array<string> = [];
+  const addKey = (key: string) => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    keys.push(key);
+  };
+  const resolvePathKey = (path: string): string => {
+    const normalizedPath = normalizeProjectPathForComparison(path);
+    const matchingSingle = lookup.get(`${project.environmentId}:${normalizedPath}`);
+    if (matchingSingle) {
+      return resolveRepositoryKey(matchingSingle);
+    }
+    if (
+      project.repositoryIdentity != null &&
+      !isMultiRootProject(project) &&
+      normalizedPath === normalizeProjectPathForComparison(project.workspaceRoot)
+    ) {
+      return resolveRepositoryKey(project);
+    }
+    return resolveContractRepositoryKey({
+      environmentId: project.environmentId,
+      workspaceRoot: path,
+      repositoryIdentity: null,
+    });
+  };
+
+  const roots = project.workspaceConfig?.roots;
+  if (roots !== undefined && roots.length > 0) {
+    for (const root of roots) {
+      if (root.defaultSelected === false) continue;
+      addKey(resolvePathKey(root.sourcePath));
+    }
+  } else {
+    addKey(resolveRepositoryKey(project));
+  }
+
+  if (project.trackedFolders !== undefined) {
+    for (const folder of project.trackedFolders) {
+      addKey(resolvePathKey(folder.path));
+    }
+  }
+
+  return keys;
 }
 
 function resolveDisplayName(project: PickerProject): string {

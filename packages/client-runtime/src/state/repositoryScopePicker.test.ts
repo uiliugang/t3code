@@ -15,9 +15,14 @@ import {
   derivePickerRepositories,
   isMultiRootProject,
   resolveNewThreadTagIntent,
+  resolveProjectRepositoryKeys,
   type PickerProject,
 } from "./repositoryScopePicker.ts";
-import { deriveMergedTagRegistry } from "./tags.ts";
+import {
+  deriveMergedTagRegistry,
+  getTagsForRepositoryKeys,
+  resolveActiveCanonicalTagFilter,
+} from "./tags.ts";
 
 const envGM5 = EnvironmentId.make("gm5");
 const envGM3 = EnvironmentId.make("gm3");
@@ -49,6 +54,7 @@ function makeProject(input: {
   root: string;
   canonicalKey?: string | null;
   workspaceConfig?: PickerProject["workspaceConfig"];
+  trackedFolders?: PickerProject["trackedFolders"];
   isScratch?: true;
 }): PickerProject {
   return {
@@ -70,6 +76,7 @@ function makeProject(input: {
             provider: SourceControlProviderKind.make("github"),
           },
     ...(input.workspaceConfig === undefined ? {} : { workspaceConfig: input.workspaceConfig }),
+    ...(input.trackedFolders === undefined ? {} : { trackedFolders: input.trackedFolders }),
     ...(input.isScratch === undefined ? {} : { isScratch: input.isScratch }),
   };
 }
@@ -353,5 +360,221 @@ describe("resolveNewThreadTagIntent", () => {
     expect(resolveNewThreadTagIntent({ initialTagFilter: null, selectedRepoCount: 0 })).toEqual({
       initialScratchTagIds: null,
     });
+  });
+});
+
+describe("resolveProjectRepositoryKeys, getTagsForRepositoryKeys, and resolveActiveCanonicalTagFilter", () => {
+  it("resolves selected roots of a multi-root workspace, skipping defaultSelected: false roots, and unions their tags without duplicates", () => {
+    const tagFrontend = makeTag("tag-fe", "Frontend", 0);
+    const tagBackend = makeTag("tag-be", "Backend", 1);
+    const tagDocs = makeTag("tag-docs", "Docs", 2);
+    const singleFe = makeProject({
+      env: envGM5,
+      id: "p-fe",
+      title: "web",
+      root: "/work/web",
+      canonicalKey: "github.com/org/web",
+    });
+    const singleBe = makeProject({
+      env: envGM5,
+      id: "p-be",
+      title: "api",
+      root: "/work/api",
+      canonicalKey: "github.com/org/api",
+    });
+    const singleDocs = makeProject({
+      env: envGM5,
+      id: "p-docs",
+      title: "docs",
+      root: "/work/docs",
+      canonicalKey: "github.com/org/docs",
+    });
+    const workspace = makeProject({
+      env: envGM5,
+      id: "p-combo",
+      title: "web + api",
+      root: "/state/workspaces/projects/p-combo",
+      canonicalKey: null,
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("r-fe"),
+            alias: "web",
+            sourcePath: "/work/web",
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+          {
+            id: WorkspaceRootId.make("r-be"),
+            alias: "api",
+            sourcePath: "/work/api",
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+          {
+            id: WorkspaceRootId.make("r-docs"),
+            alias: "docs",
+            sourcePath: "/work/docs",
+            description: "",
+            defaultSelected: false,
+            accessIntent: "read_only",
+          },
+        ],
+      },
+    });
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [tagFrontend, tagBackend, tagDocs],
+        repositoryTags: [
+          {
+            repositoryKey: "github.com/org/web",
+            tagId: tagFrontend.id,
+            updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/api",
+            tagId: tagBackend.id,
+            updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/docs",
+            tagId: tagDocs.id,
+            updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    const keys = resolveProjectRepositoryKeys(workspace, [
+      singleFe,
+      singleBe,
+      singleDocs,
+      workspace,
+    ]);
+    expect(keys).toEqual(["github.com/org/web", "github.com/org/api"]);
+    expect(getTagsForRepositoryKeys(registry, keys).map((tag) => tag.name)).toEqual([
+      "Frontend",
+      "Backend",
+    ]);
+  });
+
+  it("includes tracked folders (both known repositories and directly tagged folders) matching sidebar tag derivation", () => {
+    const tagFrontend = makeTag("tag-fe", "Frontend", 0);
+    const tagBackend = makeTag("tag-be", "Backend", 1);
+    const tagDocs = makeTag("tag-docs", "Docs", 2);
+    const singleBe = makeProject({
+      env: envGM5,
+      id: "p-be",
+      title: "api",
+      root: "/work/api",
+      canonicalKey: "github.com/org/api",
+    });
+    const projectWithTracked = makeProject({
+      env: envGM5,
+      id: "p-fe",
+      title: "web",
+      root: "/work/web",
+      canonicalKey: "github.com/org/web",
+      trackedFolders: [
+        { name: "api", path: "/work/api" },
+        { name: "docs", path: "/work/docs" },
+      ],
+    });
+    const registry = deriveMergedTagRegistry([
+      {
+        tags: [tagFrontend, tagBackend, tagDocs],
+        repositoryTags: [
+          {
+            repositoryKey: "github.com/org/web",
+            tagId: tagFrontend.id,
+            updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: "github.com/org/api",
+            tagId: tagBackend.id,
+            updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+          {
+            repositoryKey: `folder:${envGM5}:/work/docs`,
+            tagId: tagDocs.id,
+            updatedAt: IsoDateTime.make("2026-12-01T00:00:00.000Z"),
+            updatedByEnvironmentId: envGM5,
+            deletedAt: null,
+          },
+        ],
+      },
+    ]);
+
+    const keys = resolveProjectRepositoryKeys(projectWithTracked, [singleBe, projectWithTracked]);
+    expect(keys).toEqual([
+      "github.com/org/web",
+      "github.com/org/api",
+      `folder:${envGM5}:/work/docs`,
+    ]);
+    expect(getTagsForRepositoryKeys(registry, keys).map((tag) => tag.name)).toEqual([
+      "Frontend",
+      "Backend",
+      "Docs",
+    ]);
+
+    // When a stale registration (no git identity) precedes a fresh registration at the same path,
+    // lookup keeps the latest single-repo registration to match sidebarTagProjection.
+    const staleBe = makeProject({
+      env: envGM5,
+      id: "p-be-stale",
+      title: "api",
+      root: "/work/api",
+      canonicalKey: null,
+    });
+    const keysWithStaleFirst = resolveProjectRepositoryKeys(projectWithTracked, [
+      staleBe,
+      singleBe,
+      projectWithTracked,
+    ]);
+    expect(keysWithStaleFirst).toEqual([
+      "github.com/org/web",
+      "github.com/org/api",
+      `folder:${envGM5}:/work/docs`,
+    ]);
+    expect(getTagsForRepositoryKeys(registry, keysWithStaleFirst).map((tag) => tag.name)).toEqual([
+      "Frontend",
+      "Backend",
+      "Docs",
+    ]);
+  });
+
+  it("follows mergedIntoTagId redirects, drops deleted tags, and preserves unknown IDs across empty or partially loaded registries", () => {
+    const earlier = IsoDateTime.make("2026-12-01T00:00:00.000Z");
+    const later = IsoDateTime.make("2026-12-02T00:00:00.000Z");
+    const tagWinner = { ...makeTag("tag-a-winner", "Shared", 0), createdAt: earlier };
+    // Duplicate normalizedName with later createdAt merges into tagWinner during registry derivation.
+    const tagMerged = { ...makeTag("tag-b-loser", "Shared", 1), createdAt: later };
+    const tagDeleted = {
+      ...makeTag("tag-deleted", "Deleted", 2),
+      deletedAt: later,
+    };
+    const tagUnloadedRemote = TagId.make("tag-unloaded-remote");
+    const registry = deriveMergedTagRegistry([
+      { tags: [tagWinner, tagMerged, tagDeleted], repositoryTags: [] },
+    ]);
+    const emptyRegistry = deriveMergedTagRegistry([]);
+
+    expect(resolveActiveCanonicalTagFilter(tagMerged.id, registry)).toBe(tagWinner.id);
+    expect(resolveActiveCanonicalTagFilter(tagDeleted.id, registry)).toBeNull();
+    expect(resolveActiveCanonicalTagFilter(tagMerged.id, emptyRegistry)).toBe(tagMerged.id);
+    expect(resolveActiveCanonicalTagFilter(tagUnloadedRemote, registry)).toBe(tagUnloadedRemote);
   });
 });

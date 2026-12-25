@@ -293,8 +293,9 @@ export function buildSidebarProjectPickerEntries(input: {
     if (!defaultTarget) return [];
     const targetProject =
       input.selectionEnvironmentId && input.selectionEnvironmentId !== defaultTarget.environmentId
-        ? (members.find((project) => project.environmentId === input.selectionEnvironmentId) ??
-          defaultTarget)
+        ? (selectGroupDefaultProject(
+            members.filter((project) => project.environmentId === input.selectionEnvironmentId),
+          ) ?? defaultTarget)
         : input.hasReadyProvider
           ? selectProjectWithProvider(defaultTarget, members, input.hasReadyProvider)
           : defaultTarget;
@@ -305,6 +306,77 @@ export function buildSidebarProjectPickerEntries(input: {
   const preferred = entries.find((entry) => entry.isPreferred);
   if (!preferred) return entries;
   return [preferred, ...entries.filter((entry) => entry !== preferred)];
+}
+
+/**
+ * Resolves the checkout a draft picker row represents for tag derivation and single-project
+ * selection, honoring pending multi-repo locks, active non-ad-hoc rows, sidebar machine
+ * filters/exclusions, and provider-ready fallback.
+ */
+export function resolveDraftPickerCheckout(input: {
+  readonly entry: SidebarProjectPickerEntry;
+  readonly selectedMember?: SidebarProjectGroupMember | undefined;
+  readonly lockToTarget: boolean;
+  readonly activeSidebarEnvironmentId: EnvironmentId | null;
+  readonly excludedSidebarEnvironmentIds: ReadonlySet<EnvironmentId>;
+  readonly hasReadyProvider: (project: SidebarProjectGroupMember) => boolean | null;
+}): SidebarProjectGroupMember {
+  const {
+    entry,
+    selectedMember,
+    lockToTarget,
+    activeSidebarEnvironmentId,
+    excludedSidebarEnvironmentIds,
+    hasReadyProvider,
+  } = input;
+  if (selectedMember !== undefined) {
+    return selectedMember;
+  }
+  const baseTarget = entry.targetProject;
+  if (lockToTarget) {
+    return baseTarget;
+  }
+  if (
+    activeSidebarEnvironmentId !== null &&
+    baseTarget.environmentId === activeSidebarEnvironmentId
+  ) {
+    return baseTarget;
+  }
+  const allowedMembers = entry.group.memberProjects.filter((candidate) => {
+    if (!isPickableProjectMember(candidate)) return false;
+    if (activeSidebarEnvironmentId !== null) {
+      return (
+        candidate.environmentId === baseTarget.environmentId ||
+        candidate.environmentId === activeSidebarEnvironmentId
+      );
+    }
+    if (excludedSidebarEnvironmentIds.size > 0) {
+      return (
+        candidate.environmentId === baseTarget.environmentId ||
+        !excludedSidebarEnvironmentIds.has(candidate.environmentId)
+      );
+    }
+    return true;
+  });
+  return selectProjectWithProvider(baseTarget, allowedMembers, hasReadyProvider);
+}
+
+/**
+ * Returns the row's displayed checkout when it is eligible for multi-repo workspace combination,
+ * disabling combination whenever the displayed checkout belongs to a different machine.
+ */
+export function selectCombinableGroupMember(input: {
+  readonly resolvedCheckout: SidebarProjectGroupMember;
+  readonly selectedEnvironmentId: EnvironmentId | null;
+  readonly multiRepoEnvironmentIds: ReadonlySet<EnvironmentId>;
+}): SidebarProjectGroupMember | undefined {
+  const { resolvedCheckout, selectedEnvironmentId, multiRepoEnvironmentIds } = input;
+  if (!isPickableProjectMember(resolvedCheckout)) return undefined;
+  if (!multiRepoEnvironmentIds.has(resolvedCheckout.environmentId)) return undefined;
+  if (selectedEnvironmentId !== null && resolvedCheckout.environmentId !== selectedEnvironmentId) {
+    return undefined;
+  }
+  return resolvedCheckout;
 }
 
 function parentPathHint(cwd: string): string | null {

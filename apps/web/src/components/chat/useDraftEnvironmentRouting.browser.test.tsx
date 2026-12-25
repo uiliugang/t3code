@@ -19,6 +19,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  TagId,
   ThreadId,
 } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
@@ -46,6 +47,7 @@ const resources = vi.hoisted(() => ({
       ) => Atom.Atom<AsyncResult.AsyncResult<ProjectReadFileResult, never>>
     >(),
   refreshSelection: vi.fn<(ids: readonly EnvironmentId[]) => Promise<EnvironmentId | null>>(),
+  openScratchProject: vi.fn<(environmentId: EnvironmentId) => Promise<EnvironmentProject | null>>(),
   links: new Map<EnvironmentId, ReadonlyMap<EnvironmentId, string>>(),
 }));
 // The machines each environment links to, as the composer's send guard reads them.
@@ -92,7 +94,9 @@ vi.mock("../../state/entities", () => ({
       (project) => project.environmentId === ref.environmentId && project.id === ref.projectId,
     ) ?? null,
 }));
-vi.mock("../../hooks/useScratchProject", () => ({ useScratchProject: () => ({}) }));
+vi.mock("../../hooks/useScratchProject", () => ({
+  useScratchProject: () => ({ openScratchProject: resources.openScratchProject }),
+}));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   readEnvironment: (environmentId: EnvironmentId) =>
@@ -683,4 +687,101 @@ it("keeps a remote base the user picked when Auto balance moves the draft to ano
     envMode: "worktree",
     branch: "origin/release/next",
   });
+});
+
+it("preserves scratch draft tags when switching to a tag-capable machine and drops them on an unsupported machine", async () => {
+  const { a, b, draftId, input, store } = setup();
+  const c = EnvironmentId.make("machine-c");
+  const tagId = TagId.make("11111111-1111-4111-8111-111111111111");
+  const baseEnvB = resources.environments.get(b)!;
+  const scratchA: EnvironmentProject = {
+    environmentId: a,
+    id: ProjectId.make("scratch-a"),
+    title: "scratch",
+    workspaceRoot: "/scratch-a",
+    isScratch: true,
+    defaultModelSelection: null,
+    defaultThreadEnvMode: null,
+    autoPull: false,
+    repositoryIdentity: null,
+    faviconPath: null,
+    projectIcon: null,
+    scripts: [],
+    pinnedAt: null,
+    archivedAt: null,
+    createdAt: "2026-11-10T01:00:00.000Z",
+    updatedAt: "2026-11-10T01:00:00.000Z",
+  };
+  const scratchB: EnvironmentProject = {
+    ...scratchA,
+    environmentId: b,
+    id: ProjectId.make("scratch-b"),
+    workspaceRoot: "/scratch-b",
+  };
+  const scratchC: EnvironmentProject = {
+    ...scratchA,
+    environmentId: c,
+    id: ProjectId.make("scratch-c"),
+    workspaceRoot: "/scratch-c",
+  };
+  resources.projects = [scratchA, scratchB, scratchC];
+  resources.environments.set(b, {
+    ...baseEnvB,
+    serverConfig: {
+      ...baseEnvB.serverConfig!,
+      environment: {
+        ...baseEnvB.serverConfig!.environment,
+        capabilities: { ...baseEnvB.serverConfig!.environment.capabilities, repositoryTags: true },
+      },
+    },
+  });
+  resources.environments.set(c, {
+    ...baseEnvB,
+    environmentId: c,
+    label: c,
+    serverConfig: {
+      ...baseEnvB.serverConfig!,
+      environment: {
+        ...baseEnvB.serverConfig!.environment,
+        capabilities: { ...baseEnvB.serverConfig!.environment.capabilities, repositoryTags: false },
+      },
+    },
+  });
+  resources.openScratchProject.mockImplementation(async (envId) =>
+    envId === b ? scratchB : envId === c ? scratchC : scratchA,
+  );
+
+  store.clearDraftThread(draftId);
+  store.setLogicalProjectDraftThreadId(
+    `${a}:/scratch-a`,
+    scopeProjectRef(a, scratchA.id),
+    draftId,
+    { initialScratchTagIds: [tagId] },
+  );
+  store.setPrompt(draftId, "Keep scratch prompt");
+
+  const scratchInput: Parameters<typeof useDraftEnvironmentRouting>[0] = {
+    ...input,
+    automaticEnvironment: false,
+    activeProjectIsScratch: true,
+    environmentById: resources.environments,
+    logicalProjectEnvironments: [
+      { environmentId: a, projectId: scratchA.id, label: a, isPrimary: true, machine: "desktop" },
+      { environmentId: b, projectId: scratchB.id, label: b, isPrimary: false, machine: "desktop" },
+      { environmentId: c, projectId: scratchC.id, label: c, isPrimary: false, machine: "desktop" },
+    ],
+    draftThread: store.getDraftSession(draftId),
+  };
+
+  await using screen = await render(<Harness input={scratchInput} />);
+  await screen.getByRole("button", { name: `Switch to ${b}` }).click();
+  await expect
+    .poll(() => store.getDraftSession(draftId))
+    .toMatchObject({ environmentId: b, projectId: scratchB.id, initialScratchTagIds: [tagId] });
+
+  await screen.getByRole("button", { name: `Switch to ${c}` }).click();
+  await expect
+    .poll(() => store.getDraftSession(draftId))
+    .toMatchObject({ environmentId: c, projectId: scratchC.id });
+  expect(store.getDraftSession(draftId)?.initialScratchTagIds).toBeUndefined();
 });

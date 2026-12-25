@@ -630,6 +630,7 @@ export type ComposerDraftSettingsUpdate = Pick<
   | "botSupervision"
   | "workspaceSelection"
   | "project"
+  | "initialScratchTagIds"
 >;
 
 const ComposerDraftWorkspaceSelectionSchema = Schema.Struct({
@@ -2399,7 +2400,11 @@ export function newWorktreeBase(selection: ComposerDraftWorkspaceSelection | und
 export function retargetNewTaskDraft(
   draftKey: string,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
-  options?: { readonly keepPullRequestWorkspace?: boolean; readonly keepWorktreeBase?: boolean },
+  options?: {
+    readonly keepPullRequestWorkspace?: boolean;
+    readonly keepWorktreeBase?: boolean;
+    readonly keepScratchTags?: boolean;
+  },
 ): void {
   updateComposerDrafts((current) => {
     const existing = current[draftKey];
@@ -2419,12 +2424,9 @@ export function retargetNewTaskDraft(
     ) {
       return current;
     }
-    const {
-      workspaceSelection,
-      botSupervision,
-      initialScratchTagIds: _dropTags,
-      ...retained
-    } = normalizeDraft(existing);
+    const { workspaceSelection, botSupervision, initialScratchTagIds, ...retained } =
+      normalizeDraft(existing);
+    const keptScratchTagIds = options?.keepScratchTags ? initialScratchTagIds : undefined;
     // The PR checkout is recreated on the target machine, so only the old local path is dropped.
     const base = options?.keepWorktreeBase ? newWorktreeBase(workspaceSelection) : null;
     const keptWorkspaceSelection =
@@ -2452,6 +2454,9 @@ export function retargetNewTaskDraft(
       ...current,
       [draftKey]: {
         ...retained,
+        ...(keptScratchTagIds !== undefined && keptScratchTagIds.length > 0
+          ? { initialScratchTagIds: keptScratchTagIds }
+          : {}),
         ...(keptWorkspaceSelection ? { workspaceSelection: keptWorkspaceSelection } : {}),
         // A supervision override belongs to the machine it was chosen on.
         ...(botSupervision !== undefined &&
@@ -2474,6 +2479,7 @@ export async function retargetSavedNewTaskDraft(
   draftKey: string,
   project: { readonly environmentId: EnvironmentId; readonly projectId: ProjectId },
   signal?: AbortSignal,
+  options?: { readonly keepScratchTags?: boolean },
 ): Promise<boolean> {
   await waitForComposerDraftsLoaded();
   const existing = appAtomRegistry.get(composerDraftsAtom)[draftKey];
@@ -2485,7 +2491,7 @@ export async function retargetSavedNewTaskDraft(
   ) {
     return false;
   }
-  retargetNewTaskDraft(draftKey, project);
+  retargetNewTaskDraft(draftKey, project, options);
   return true;
 }
 

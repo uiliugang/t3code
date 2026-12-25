@@ -1,11 +1,10 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { resolveActiveCanonicalTagIds } from "@t3tools/client-runtime/state/tags";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { TagId } from "@t3tools/contracts";
+import { resolveCanonicalTagIds, type TagId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
@@ -21,52 +20,35 @@ import { tagEnvironment, useMergedTagRegistry } from "../../state/tags";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { tagDotClassName } from "./tagColors";
 
-export function ScratchThreadTagSheet(props: {
-  readonly thread: EnvironmentThreadShell;
+function TagMultiSelectSheet(props: {
+  readonly initialTagIds: ReadonlyArray<TagId>;
+  readonly saving?: boolean;
+  readonly onSave: (tagIds: ReadonlyArray<TagId>) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const registry = useMergedTagRegistry();
-  const setScratchThreadTags = useAtomCommand(tagEnvironment.setScratchThreadTags, {
-    reportFailure: false,
-  });
-
+  const saving = props.saving === true;
+  const registryReady = registry.tagsById.size > 0;
   const [selectedIds, setSelectedIds] = useState<ReadonlyArray<TagId>>(() =>
-    resolveActiveCanonicalTagIds(props.thread.scratchTags?.tagIds ?? [], registry),
+    registryReady
+      ? resolveCanonicalTagIds(props.initialTagIds, registry.tagsById)
+      : props.initialTagIds,
   );
-  const [saving, setSaving] = useState(false);
-
-  const selectedSet = new Set(selectedIds);
+  // Follow merge redirects and strip confirmed deletions while preserving unknown IDs from unloaded environments.
+  const canonicalSelectedIds = registryReady
+    ? resolveCanonicalTagIds(selectedIds, registry.tagsById)
+    : selectedIds;
+  const selectedSet = new Set(canonicalSelectedIds);
 
   const toggleTag = (tagId: TagId) => {
-    if (saving) return;
-    setSelectedIds((current) =>
-      current.includes(tagId) ? current.filter((id) => id !== tagId) : [...current, tagId],
-    );
-  };
-
-  const handleSave = async (nextTagIds: ReadonlyArray<TagId>) => {
-    if (saving) return;
-    setSaving(true);
-    const result = await setScratchThreadTags({
-      environmentId: props.thread.environmentId,
-      threadId: props.thread.id,
-      tagIds: [...nextTagIds],
-      source: "manual",
+    if (saving || !registryReady) return;
+    setSelectedIds((current) => {
+      const normalized = resolveCanonicalTagIds(current, registry.tagsById);
+      return normalized.includes(tagId)
+        ? normalized.filter((id) => id !== tagId)
+        : [...normalized, tagId];
     });
-    setSaving(false);
-    if (result._tag === "Success") {
-      props.onClose();
-      return;
-    }
-    if (!isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      Dialog.alert(
-        gt`Could not update tags`,
-        errorDisplayMessage(error, m) ?? gt`The tags for this thread could not be updated.`,
-      );
-    }
   };
 
   return (
@@ -135,7 +117,7 @@ export function ScratchThreadTagSheet(props: {
           <View>
             <Button
               label={gt`Clear`}
-              disabled={saving || selectedIds.length === 0}
+              disabled={saving || !registryReady || canonicalSelectedIds.length === 0}
               onPress={() => setSelectedIds([])}
             />
           </View>
@@ -145,12 +127,73 @@ export function ScratchThreadTagSheet(props: {
               tone="primary"
               fullWidth
               loading={saving}
-              disabled={saving}
-              onPress={() => void handleSave(selectedIds)}
+              disabled={saving || !registryReady}
+              onPress={() => props.onSave(canonicalSelectedIds)}
             />
           </View>
         </View>
       </View>
     </Sheet>
+  );
+}
+
+export function DraftScratchTagSheet(props: {
+  readonly initialTagIds: ReadonlyArray<TagId>;
+  readonly onSave: (tagIds: ReadonlyArray<TagId>) => void;
+  readonly onClose: () => void;
+}) {
+  return (
+    <TagMultiSelectSheet
+      initialTagIds={props.initialTagIds}
+      onSave={(nextTagIds) => {
+        props.onSave(nextTagIds);
+        props.onClose();
+      }}
+      onClose={props.onClose}
+    />
+  );
+}
+
+export function ScratchThreadTagSheet(props: {
+  readonly thread: EnvironmentThreadShell;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const setScratchThreadTags = useAtomCommand(tagEnvironment.setScratchThreadTags, {
+    reportFailure: false,
+  });
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async (nextTagIds: ReadonlyArray<TagId>) => {
+    if (saving) return;
+    setSaving(true);
+    const result = await setScratchThreadTags({
+      environmentId: props.thread.environmentId,
+      threadId: props.thread.id,
+      tagIds: [...nextTagIds],
+      source: "manual",
+    });
+    setSaving(false);
+    if (result._tag === "Success") {
+      props.onClose();
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      Dialog.alert(
+        gt`Could not update tags`,
+        errorDisplayMessage(error, m) ?? gt`The tags for this thread could not be updated.`,
+      );
+    }
+  };
+
+  return (
+    <TagMultiSelectSheet
+      initialTagIds={props.thread.scratchTags?.tagIds ?? []}
+      saving={saving}
+      onSave={(nextTagIds) => void handleSave(nextTagIds)}
+      onClose={props.onClose}
+    />
   );
 }
