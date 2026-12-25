@@ -2474,6 +2474,7 @@ it.effect("paces scheduled compaction while preserving retention state and fixed
       compactionSpans.map((span) => span.status._tag),
       ["Ended"],
     );
+    assert.equal(compactionSpans[0]?.attributes.get("t3.trace.long_lived"), true);
     assert.deepEqual(yield* sql`SELECT sequence FROM orchestration_events ORDER BY sequence`, [
       { sequence: 152 },
     ]);
