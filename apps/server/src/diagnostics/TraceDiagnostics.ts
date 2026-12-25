@@ -70,6 +70,7 @@ const LIFECYCLE_SPAN_NAMES: ReadonlySet<string> = new Set([
   "desktop.backendProcess.awaitExit",
   "LoopbackTunnel.serve",
   "connectNoise.serveMedia",
+  "McpGateway.restWhenAbandoned",
   "speech.runSocket",
   "ServerSshEnvironmentManager.awaitBridgeInvalidation",
   "session/prompt",
@@ -125,6 +126,19 @@ function isUpgradeConnection(attributes: Readonly<Record<string, unknown>>): boo
   return attributes["http.response.status_code"] === 101;
 }
 
+function isMcpGatewayStreamRequest(attributes: Readonly<Record<string, unknown>>): boolean {
+  if (
+    attributes["http.request.method"] !== "GET" ||
+    attributes["http.response.status_code"] !== 200
+  ) {
+    return false;
+  }
+  const route = toStringValue(attributes["http.route"]);
+  if (route === "/mcp/up/*") return true;
+  const urlPath = toStringValue(attributes["url.path"]);
+  return urlPath !== null && urlPath.startsWith("/mcp/up/");
+}
+
 // Only SSH bridge 101 spans can wrap `UPGRADE_WRAPPER_SPAN_NAMES`, so unrelated `/ws` upgrades
 // do not need to be retained while scanning large logs.
 function isTrackedUpgradeWrapperParent(attributes: Readonly<Record<string, unknown>>): boolean {
@@ -145,7 +159,9 @@ function isLongLivedSpan(attributes: Readonly<Record<string, unknown>>): boolean
 
 function isLongPollRequest(attributes: Readonly<Record<string, unknown>>): boolean {
   return (
-    attributes["t3.trace.long_poll"] === true || attributes["url.path"] === "/ilink/bot/getupdates"
+    attributes["t3.trace.long_poll"] === true ||
+    attributes["url.path"] === "/ilink/bot/getupdates" ||
+    isMcpGatewayStreamRequest(attributes)
   );
 }
 

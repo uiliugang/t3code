@@ -457,6 +457,7 @@ const cleanupFixture = (
     let workspaceGroupOverride:
       | { readonly status: ManagedWorktreeGroup["status"]; readonly reason: string | null }
       | undefined;
+    let workspaceResourceHeadsOverride: ReadonlyMap<string, string> | undefined;
     let beforeWorkspaceRemoval: Effect.Effect<void> = Effect.void;
     const activated = yield* Deferred.make<void>();
     const context = yield* Layer.build(StorageCleanup.layer).pipe(
@@ -475,8 +476,13 @@ const cleanupFixture = (
                 Effect.gen(function* () {
                   const resources = yield* Effect.forEach(thread.workspace!.resources, (resource) =>
                     Effect.gen(function* () {
+                      const realPath = yield* fs.realPath(resource.checkoutRoot);
+                      const headSha = workspaceResourceHeadsOverride?.get(realPath);
+                      if (headSha !== undefined) {
+                        input.onResourceHead?.(realPath, headSha);
+                      }
                       return {
-                        path: yield* fs.realPath(resource.checkoutRoot),
+                        path: realPath,
                         name: resource.name,
                         branch: yield* git.resolveBranchName(resource.checkoutRoot, "HEAD"),
                         present: true,
@@ -799,6 +805,9 @@ const cleanupFixture = (
       workspaceListInputs: () => [...workspaceListInputs],
       setWorkspaceGroupOverride: (next: typeof workspaceGroupOverride) => {
         workspaceGroupOverride = next;
+      },
+      setWorkspaceResourceHeadsOverride: (next: ReadonlyMap<string, string> | undefined) => {
+        workspaceResourceHeadsOverride = next;
       },
       beforeWorkspaceRemoval: (effect: Effect.Effect<void>) => {
         beforeWorkspaceRemoval = effect;
@@ -1443,6 +1452,71 @@ it.effect(
       expect(fixture.integratedBranchChecks()).toBe(0);
       expect(fixture.statusCommands()).toBe(0);
       expect(fixture.branchChangedChecks()).toBe(0);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+);
+
+it.effect(
+  "reuses HEAD commits reported by managedWorktrees.list during workspace integration checks",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...disabledCleanup,
+        worktreeOnMerge: true,
+        worktreeUnchanged: true,
+      });
+      const second = `${fixture.config.worktreesDir}/second`;
+      yield* fixture.command(fixture.repo, ["worktree", "add", "-b", "second", second]);
+      const realWorktree = yield* fixture.fs.realPath(fixture.worktree);
+      const realSecond = yield* fixture.fs.realPath(second);
+      const headA = (yield* fixture.command(fixture.worktree, ["rev-parse", "HEAD"])).stdout.trim();
+      const headB = (yield* fixture.command(second, ["rev-parse", "HEAD"])).stdout.trim();
+      const base = workspaceFixture();
+      const workspace = {
+        ...base,
+        projectId: ProjectId.make("project-1"),
+        resources: base.resources.map((resource, index) => ({
+          ...resource,
+          checkoutRoot: index === 0 ? realWorktree : realSecond,
+        })),
+        bindings: base.bindings.map((binding, index) => ({
+          ...binding,
+          sourcePathAtBind: fixture.repo,
+          executionPath: index === 0 ? realWorktree : realSecond,
+          launchBranch: index === 0 ? "feature" : "second",
+        })),
+      };
+      fixture.setThreads([
+        shell({
+          branch: "feature",
+          worktreePath: realWorktree,
+          workspace,
+          status: "completed",
+          settledAt: at(-2 * DAY_MS),
+        }),
+      ]);
+      fixture.setWorkspaceResourceHeadsOverride(
+        new Map([
+          [realWorktree, headA],
+          [realSecond, headB],
+        ]),
+      );
+
+      const report = yield* fixture.service.runNow;
+      expect(report.entries).toContainEqual(
+        expect.objectContaining({
+          kind: "worktree",
+          outcome: "removed",
+        }),
+      );
+      expect(
+        fixture
+          .resolveCommitCalls()
+          .filter(
+            (call) =>
+              call.revision === "HEAD" && (call.cwd === realWorktree || call.cwd === realSecond),
+          ),
+      ).toEqual([]);
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
 );
 

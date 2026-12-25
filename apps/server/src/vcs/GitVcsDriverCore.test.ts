@@ -2357,6 +2357,101 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || !gitAtLeast(
     }).pipe(Effect.provide(layerTest), Effect.scoped),
 );
 
+it.effect(
+  "validates standard linked worktrees without spawning rev-parse and falls back when config.worktree exists",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.realPath(yield* makeTmpDir());
+        const linked = path.join(yield* fs.realPath(yield* makeTmpDir()), "linked-fast");
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const validatedCwds: string[] = [];
+        const spawner = ChildProcessSpawner.make((command) => {
+          if (
+            ChildProcess.isStandardCommand(command) &&
+            command.args.includes("--is-inside-work-tree") &&
+            command.options.cwd !== undefined
+          ) {
+            validatedCwds.push(command.options.cwd);
+          }
+          return delegate.spawn(command);
+        });
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        yield* initRepoWithCommit(cwd).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+        yield* git(cwd, ["worktree", "add", "--detach", linked]).pipe(
+          Effect.provideService(GitVcsDriver.GitVcsDriver, driver),
+        );
+
+        const hasPosixUid = (yield* HostProcess.UserId) !== undefined;
+        assert.deepEqual(
+          yield* driver.listWorktreePaths(cwd, { matchPath: (physical) => physical === linked }),
+          [linked],
+        );
+        assert.deepEqual(validatedCwds, hasPosixUid ? [] : [linked]);
+        validatedCwds.length = 0;
+
+        // When POSIX UID is unavailable (e.g. Windows), fall back to git rev-parse.
+        assert.deepEqual(
+          yield* driver
+            .listWorktreePaths(cwd, { matchPath: (physical) => physical === linked })
+            .pipe(Effect.provideService(HostProcess.UserId, undefined)),
+          [linked],
+        );
+        assert.deepEqual(validatedCwds, [linked]);
+        validatedCwds.length = 0;
+
+        const adminDir = yield* fs.realPath(
+          path.resolve(
+            linked,
+            (yield* fs.readFileString(path.join(linked, ".git"))).trim().slice("gitdir: ".length),
+          ),
+        );
+        yield* fs.writeFileString(
+          path.join(adminDir, "config.worktree"),
+          "[core]\n\tsparseCheckout = true\n",
+        );
+        assert.deepEqual(
+          yield* driver.listWorktreePaths(cwd, { matchPath: (physical) => physical === linked }),
+          [linked],
+        );
+        assert.deepEqual(validatedCwds, hasPosixUid ? [] : [linked]);
+        validatedCwds.length = 0;
+
+        yield* fs.writeFileString(
+          path.join(adminDir, "config.worktree"),
+          "[core] [include] path = /dev/null\n",
+        );
+        assert.deepEqual(
+          yield* driver.listWorktreePaths(cwd, { matchPath: (physical) => physical === linked }),
+          [linked],
+        );
+        assert.deepEqual(validatedCwds, [linked]);
+        validatedCwds.length = 0;
+
+        // Corrupt HEAD must fall back to git rev-parse instead of accepting the worktree.
+        yield* fs.remove(path.join(adminDir, "config.worktree"));
+        yield* fs.writeFileString(path.join(adminDir, "HEAD"), "not-a-valid-head\n");
+        assert.deepEqual(
+          yield* driver.listWorktreePaths(cwd, { matchPath: (physical) => physical === linked }),
+          [],
+        );
+        assert.deepEqual(validatedCwds, [linked]);
+      }),
+    ).pipe(
+      Effect.provide(
+        layerServerConfig.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
 it.effect("lists worktrees when git worktree list output exceeds 1 MB", () =>
   Effect.scoped(
     Effect.gen(function* () {
