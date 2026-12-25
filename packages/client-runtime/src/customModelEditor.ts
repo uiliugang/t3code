@@ -228,7 +228,22 @@ function descriptorsFromCapabilities(
     .map(descriptorToEditor);
 }
 
-export function validateDraft(draft: CustomModelDraft, resolve: M = mSource): string | null {
+export function validateDraft(
+  draft: CustomModelDraft,
+  resolve: M = mSource,
+  reservedSlugs?: ReadonlyArray<string>,
+): string | null {
+  if (reservedSlugs !== undefined) {
+    const slug = draft.slug.trim();
+    if (!slug) return resolve(msg("Enter a request model ID."));
+    if (slug.length > MAX_CUSTOM_MODEL_LENGTH) {
+      return resolve(
+        msg`Request model IDs must be ${{ max: MAX_CUSTOM_MODEL_LENGTH }} characters or less.`,
+      );
+    }
+    if (reservedSlugs.includes(slug))
+      return resolve(msg("That request model ID is already in use."));
+  }
   const seenIds = new Set<string>();
   for (const [index, descriptor] of draft.descriptors.entries()) {
     const position = index + 1;
@@ -285,9 +300,10 @@ export function definitionFromDraft(draft: CustomModelDraft): CustomModelDefinit
     };
   });
   const name = draft.name.trim();
+  const slug = draft.slug.trim();
   return {
-    slug: draft.slug,
-    name: name || draft.slug,
+    slug,
+    name: name || slug,
     capabilities:
       descriptors.length > 0 ? createModelCapabilities({ optionDescriptors: descriptors }) : null,
   };
@@ -328,8 +344,6 @@ export const optionSources = (models: ReadonlyArray<ServerProviderModel>) =>
   models.filter(
     (model) => !model.isCustom && (model.capabilities?.optionDescriptors?.length ?? 0) > 0,
   );
-
-const EMPTY_CUSTOM_MODEL: CustomModelDraft = { slug: "", name: "", descriptors: [] };
 
 export const withOption = (
   draft: CustomModelDraft,
@@ -410,15 +424,6 @@ export const withCopiedOptions = (
   descriptors: descriptorsFromCapabilities(model.capabilities, driver),
 });
 
-export function readInstanceCustomModels(
-  instance: ProviderInstanceConfig,
-): CustomModelDefinition[] {
-  const { config } = instance;
-  return supportsCustomModels(instance.driver) && config !== null && typeof config === "object"
-    ? readCustomModelEntries((config as Record<string, unknown>).customModels)
-    : [];
-}
-
 /** An empty list is kept: clearing it differs from never having had one. */
 export function withCustomModels(
   instance: ProviderInstanceConfig,
@@ -463,45 +468,6 @@ const savedForm = (model: CustomModelDefinition) =>
 export type CustomModelMode =
   | { readonly kind: "add" }
   | { readonly kind: "edit"; readonly entry: CustomModelDefinition };
-
-export const customModelDraft = (mode: CustomModelMode): CustomModelDraft =>
-  mode.kind === "add" ? EMPTY_CUSTOM_MODEL : draftFromDefinition(mode.entry);
-
-/** Whether closing the form would lose something, incomplete options included. */
-function customModelDraftChanged(mode: CustomModelMode, draft: CustomModelDraft): boolean {
-  const content = ({ slug, name, descriptors }: CustomModelDraft) =>
-    JSON.stringify([
-      slug,
-      name,
-      descriptors.map(({ key: _key, choices, ...descriptor }) => [
-        descriptor,
-        choices.map(({ key: _choiceKey, ...choice }) => choice),
-      ]),
-    ]);
-  return content(draft) !== content(customModelDraft(mode));
-}
-
-/** What to ask before the form closes, or null when closing it loses nothing. */
-export const customModelCloseQuestion = (
-  mode: CustomModelMode,
-  draft: CustomModelDraft,
-  saving: boolean,
-) =>
-  saving
-    ? {
-        title: msg("Close while it's being saved?"),
-        message: msg("Closing doesn't stop it. You'll see a message if it fails."),
-        stay: msg("Keep open"),
-        leave: msg("Close"),
-      }
-    : customModelDraftChanged(mode, draft)
-      ? {
-          title: msg("Discard changes?"),
-          message: msg("Your unsaved changes will be lost."),
-          stay: msg("Keep editing"),
-          leave: msg("Discard changes"),
-        }
-      : null;
 
 export type SettledCustomModel =
   | { readonly kind: "problem"; readonly field: "slug" | "options" | "form"; readonly text: string }

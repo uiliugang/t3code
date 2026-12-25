@@ -21,11 +21,11 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useUiTranslation } from "~/hooks/useUiTranslation";
 import { RefreshIcon } from "./ui/refresh-icon";
 import {
-  canOneClickUpdateProviderCandidate,
-  collectProviderUpdateCandidates,
   getProviderUpdateRunToastView,
+  providerUpdateTargets,
   type ProviderUpdateRun,
-} from "./ProviderUpdateLaunchNotification.logic";
+  updateProvidersOn,
+} from "@t3tools/client-runtime/provider-update-all";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -119,29 +119,23 @@ export function useProviderUpdates(environmentIds?: readonly EnvironmentId[]) {
     ) {
       return [];
     }
-    const candidates = collectProviderUpdateCandidates(providers).filter((candidate) =>
-      canOneClickUpdateProviderCandidate(candidate, providers),
-    );
+    const candidates = providerUpdateTargets(providers);
     return candidates.length > 0
       ? [{ environmentId: environment.environmentId, label: environment.label, candidates }]
       : [];
   });
 
-  const updateAll = async ({ quiet = false }: { readonly quiet?: boolean } = {}) => {
-    const runs = await Promise.all(
-      machines.flatMap(({ environmentId, label, candidates }) =>
-        candidates.map(async (candidate): Promise<ProviderUpdateRun> => ({
-          environmentId,
-          machineLabel: label,
-          driver: candidate.driver,
-          instanceId: candidate.instanceId,
-          result: await updateProvider({
-            environmentId,
-            input: { provider: candidate.driver, instanceId: candidate.instanceId },
-          }),
-        })),
-      ),
-    );
+  const updateAll = async ({
+    quiet = false,
+    onMachineFinished,
+  }: {
+    readonly quiet?: boolean;
+    readonly onMachineFinished?: (
+      environmentId: EnvironmentId,
+      runs: readonly ProviderUpdateRun[],
+    ) => void;
+  } = {}) => {
+    const runs = await updateProvidersOn(machines, updateProvider, onMachineFinished);
     const view = quiet ? null : getProviderUpdateRunToastView(runs, m);
     if (view) {
       toastManager.add(

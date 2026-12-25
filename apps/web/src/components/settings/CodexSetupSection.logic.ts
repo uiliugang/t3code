@@ -1,3 +1,4 @@
+import { isProviderInstallActive } from "@t3tools/client-runtime/provider-install";
 import { codexConnectionMode } from "@t3tools/shared/codexByok";
 import type {
   ChatGptHandoffState,
@@ -9,8 +10,6 @@ export function readCodexSetupMode(config: unknown): "managed" | "existing" {
   return codexConnectionMode(config) === "chatgpt" ? "managed" : "existing";
 }
 
-const RUNNING_INSTALL_PHASES = new Set(["downloading", "extracting", "verifying"]);
-
 /**
  * Whether the `started` install left a usable runtime; `undefined` until settled.
  * The subscription can still carry the previous operation's state when start
@@ -20,12 +19,12 @@ export function settleProviderInstall(
   started: ProviderInstallState,
   current: ProviderInstallState | null,
 ): boolean | undefined {
-  const state = RUNNING_INSTALL_PHASES.has(started.phase)
+  const state = isProviderInstallActive(started)
     ? current?.operationId === started.operationId
       ? current
       : null
     : started;
-  if (state === null || RUNNING_INSTALL_PHASES.has(state.phase)) return undefined;
+  if (state === null || isProviderInstallActive(state)) return undefined;
   return state.phase !== "failed" && state.phase !== "cancelled" && state.installedVersion !== null;
 }
 

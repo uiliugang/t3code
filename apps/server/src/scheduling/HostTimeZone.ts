@@ -10,7 +10,6 @@ import * as Stream from "effect/Stream";
  */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
-    if (yield* HostProcess.isWindows) return;
     const fileSystem = yield* FileSystem.FileSystem;
     const environment = yield* HostProcess.Environment;
     // The directory, because changing the zone replaces the `localtime` link.

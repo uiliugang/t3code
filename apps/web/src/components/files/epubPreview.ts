@@ -1,3 +1,5 @@
+import { resolveEpubLocation } from "@t3tools/client-runtime/preview/epub-location";
+import { trimAsciiWhitespace } from "@t3tools/contracts";
 import { sha1 } from "@noble/hashes/legacy";
 import { GENERIC_MIME_TYPES } from "@t3tools/shared/image";
 import { graphemeCutIndex } from "@t3tools/shared/String";
@@ -381,11 +383,20 @@ function supportsCondition(condition: string): { supports?: string; media: strin
   return { media: condition };
 }
 
-function localPath(archive: JSZip, base: string, href: string) {
-  const path = archivePath(base, href.trim());
+function archiveEntryPath(archive: JSZip, base: string, href: string) {
+  const path = archivePath(base, href);
   if (path && archive.file(path)) return path;
-  const literal = archivePath(base, href.trim().replaceAll("%", "%25"));
+  const literal = archivePath(base, href.replaceAll("%", "%25"));
   return literal && archive.file(literal) ? literal : null;
+}
+
+function localPath(archive: JSZip, base: string, href: string) {
+  // Nonbreaking spaces can belong to a filename. Only fall back to the
+  // more permissive trim when the literal name is missing.
+  return (
+    archiveEntryPath(archive, base, trimAsciiWhitespace(href)) ??
+    archiveEntryPath(archive, base, href.trim())
+  );
 }
 
 function dimensions(width: number, height: number) {
@@ -527,21 +538,9 @@ export async function openEpub(archive: JSZip) {
       if (path && !chapterIndex.has(path)) chapterIndex.set(path, index);
     }
   function resolve(base: string, href: string, current?: number): EpubLocation | undefined {
-    const [path, fragment] = href.trim().split(/#(.*)/s);
-    const samePage = !path || path.startsWith("?");
-    const target = samePage ? base : localPath(archive, base, path);
-    const index =
-      samePage && current !== undefined ? current : target ? chapterIndex.get(target) : undefined;
-    if (index === undefined) return;
-    let anchor = fragment;
-    if (anchor) {
-      try {
-        anchor = decodeURIComponent(anchor);
-      } catch {
-        // Some books use unescaped percent signs in IDs.
-      }
-    }
-    return { index, ...(anchor ? { anchor } : {}) };
+    return resolveEpubLocation(base, href, current, chapterIndex, (path) =>
+      archiveEntryPath(archive, base, path),
+    );
   }
 
   const chapterTitles: (string | undefined)[] = Array.from({ length: chapters.length });
@@ -799,14 +798,14 @@ export async function openEpub(archive: JSZip) {
       for (const par of find(overlay, "smil:par").slice(0, 4096)) {
         const audio = par.children.find((child) => child.name === "smil:audio");
         const target = par.children.find((child) => child.name === "smil:text")?.attrs.src;
-        const textPath = target?.split("#", 1)[0];
-        if (!textPath || localPath(archive, narrationPath, textPath) !== path || !audio) continue;
+        const location = target && resolve(narrationPath, target);
+        if (!location || chapters[location.index]?.path !== path || !audio) continue;
         const begin = mediaTime(audio.attrs.clipBegin) ?? 0;
         const end = mediaTime(audio.attrs.clipEnd);
         if (end !== undefined && end <= begin) continue;
         const src = await resource(localPath(archive, narrationPath, audio.attrs.src ?? ""));
         if (!src) continue;
-        const anchor = target && resolve(narrationPath, target)?.anchor;
+        const { anchor } = location;
         cues.push({
           src,
           begin,

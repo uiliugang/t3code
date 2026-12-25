@@ -99,7 +99,6 @@
   "01f591cca48d38b4": "Upgrade the editor to the new API",
   "01fbee32560fd36f": "removed a label",
   "020d18c320e5dd3f": "Move down",
-  "9d72616168a15185": "Move to bottom",
   "02149a5e94cf92b9": "This device can't open localhost pages",
   "021a3f56a0ab6ed8": "Listening for approval links",
   "023665709a4a8cce": "Could not read linked T3 Chat account:",
@@ -692,10 +691,6 @@
   "1076a1951e6b3b7a": "Writing to this tracker needs the source-control write scope.",
   "10a08bee0ec77b65": "Timed out renewing the environment credential.",
   "10da7d087cc8511f": "Close",
-  "1019f7f4e0084b01": "Discard changes?",
-  "93ba9bd4e6aea7c1": "Your unsaved changes will be lost.",
-  "30276660969a337e": "Keep editing",
-  "a96c8598ac960564": "Discard changes",
   "e4bb872214805946": "This custom model no longer exists.",
   "10dd7f02db88e9bd": [
     "Segment ",
@@ -796,8 +791,6 @@
   "0e3706ce246e062c": [["count"], "m left"],
   "0e6324cdcc5494c6": [["count"], "h left"],
   "51d1e328cda18a2f": [["count"], "d left"],
-  "e48527440345225c": "This environment no longer asks for approval, so a waiting device gets in the next time it connects.",
-  "d13c145e3c4c55a2": "Only a device that can manage access to this environment can approve it.",
   "51ff4b14a3664903": ["Can't see clients on ", ["environments"], "."],
   "8fdabcc14086937b": ["Pairing links are off by policy on ", ["environments"], "."],
   "136be6b713d83168": "WeChat bound",
@@ -2620,7 +2613,6 @@
   "381cb077d77f652c": "Cancelled",
   "38333eaa6421616f": "Clear goal",
   "383ec0d25615ca90": ["Use a 1Password reference like ", ["example"], "."],
-  "5f6aaaac8ca19fe2": "Enter a valid secret reference.",
   "385b362d0b1d06ed": ["This browser cannot decode the Duo panel's ", ["codec"], " stream."],
   "38681b9b2bc2d623": [
     [
@@ -6290,9 +6282,6 @@
   "6ac112d1fd762a45": "Signed out",
   "87f474254f5564fe": "Turned off in settings.",
   "2a942f0bc16dcc63": "HTTP quota source",
-  "f20ee2c76af24213": "Enter the address.",
-  "c020430e7b7833a0": "Enter an http:// or https:// URL without a user name or password.",
-  "c1146da2a8d51049": "Enter the management key.",
   "87fb3f6be3f8e816": ["Revoke approval for ", ["tool"]],
   "8802e6b9ae8df7b9": [
     [
@@ -6390,25 +6379,6 @@
       }
     ]
   ],
-  "4cdc2d7b7cd5c7bb": "None yet",
-  "0e59aa604cecfd47": [["shown"], " of ", ["total"], " shown"],
-  "7cd30e259a6d0e7a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Disable ", ["count"], " model?"],
-        "other": ["Disable all ", ["count"], " models?"]
-      }
-    ]
-  ],
-  "806253588c3c3610": [
-    "They leave the model picker on ",
-    ["environment"],
-    ". Which ones you had hidden before isn't kept."
-  ],
-  "6b1b2a61ea19e415": "Disable all",
-  "88a0640fe7a05a52": "These models apply to the whole environment. Select All projects to change them.",
   "883d489d2c10e9c0": ["Accepted for ", ["machine"]],
   "88520f583bd9918c": "Hide details",
   "8860c743bf0b5088": "No weekly limit reported",
@@ -7262,6 +7232,9 @@
   "a78b9776c0784943": "Agent",
   "9c53bd6985434b6b": "Build",
   "6ed51e90d2c55baf": "Plan",
+  "6c9dffea3f905616": "Enter a request model ID.",
+  "b87b3bf6edb67ecd": ["Request model IDs must be ", ["max"], " characters or less."],
+  "ad43de6144248b98": "That request model ID is already in use.",
   "9e38d44d094d1f21": ["Option ", ["position"], " needs an id."],
   "83a7ec0c25191300": ["Option ", ["position"], ": id \"", ["id"], "\" is used twice."],
   "be47f6895a3c32ec": ["Option ", ["position"], " needs a label."],
@@ -7272,9 +7245,6 @@
   "e636ebfc847ff8c6": "That model is already built in.",
   "ce06f2664d54ec51": ["Model slugs must be ", ["max"], " characters or less."],
   "90c8a3431ca24c6e": "That custom model is already saved.",
-  "14ce896054d6b8ed": "Close while it's being saved?",
-  "6d742512a8304825": "Closing doesn't stop it. You'll see a message if it fails.",
-  "5ecf4ad2b003c0c6": "Keep open",
   "951e70898eeb43b4": [
     [
       "count",
@@ -7664,9 +7634,6 @@
     ]
   ],
   "9540ac14fc2ed0ee": "Custom (OpenAI-compatible)",
-  "a4ac071959ee3a5d": "Enter an http:// or https:// address.",
-  "1793f7e5eb11a599": "Enter the API key.",
-  "2440f2872d96a896": "This text generator no longer exists.",
   "9a280fc1cc1ce461": "Or use your own credentials",
   "9a2b73e0ace4bb6b": "Thinking intensity",
   "9a37cdfacc43fef7": [["subtitle"], " ", ["reason"]],
@@ -7761,8 +7728,6 @@
       }
     ]
   ],
-  "bfd1e67fefb16ecf": "Can read and change files",
-  "708b84cb718f782b": "Can let other devices in",
   "9c14882e16c9eef8": "Write in Markdown…",
   "9c1bd163f5d267d7": "Request",
   "9c239cd8bbce4799": "Account name",
@@ -9264,12 +9229,6 @@
   "bc180ba81f137d59": "Update available",
   "de77a717df4b04a4": ["Update available: install ", ["version"], "."],
   "84f8299ec3ca6406": "Update available: install the latest provider version.",
-  "34021b408b41eecb": "Reinstall needed",
-  "33c02c55555d380f": "This installation is missing files it needs to start. Reinstall it to fix it.",
-  "ec1f688f2993ccac": "Starting update",
-  "3cc17a9a8be985ae": ["Install ", ["version"]],
-  "a4678daede86a9b0": "Reinstall",
-  "2029bda2eb50edc2": "Update now",
   "2fd03f62620acaab": "New sessions will use the updated provider.",
   "cb1b1265696a5ca0": "New sessions will use the updated providers.",
   "666af1b83069d690": "Provider update failed.",
@@ -10076,8 +10035,6 @@
   "cb9df5ba8a245f8d": ["Connecting to ", ["environment"], "..."],
   "cbb0ab0547a749c5": "Read only",
   "9fe2138f65f17c92": "Custom",
-  "6c4164f24180e0ec": ["On ", ["environment"]],
-  "bb1270b2126e33f3": ["On ", ["count"], " environments"],
   "7411bdeb7cecff5d": ["Sign out all other clients on ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["Sign out all other clients on ", ["count"], " environments?"],
   "436d833f066e20b7": [
@@ -10329,7 +10286,6 @@
   "cfda2965d282afc2": ["Branch: ", ["branch"]],
   "d014632d87c73079": "Show folder threads with the items you arrange in Thread rows instead of a single line.",
   "d01cbbcbbb3545c6": "Move up",
-  "c91ec63c9409a518": "Move to top",
   "d026e4c5624bd14c": ["Pin ", ["title"]],
   "d0318fa3dbd215cf": [
     [
@@ -11954,8 +11910,6 @@
     ["environment"],
     "'s providers but can't change their settings."
   ],
-  "2b31a6cfb4988b01": "Hold and drag to reorder.",
-  "506a52049f391bdb": ["Saved on ", ["environment"], " for all your devices."],
   "d0e96f3fe761fab8": "Custom API endpoint",
   "8666717172688da8": "Checking provider status",
   "e855a298a345f695": "Waiting for the server to report installation and authentication details.",
@@ -12309,7 +12263,6 @@
     ]
   ],
   "222f13f4adfb81ed": ["Continue as ", ["email"], " on OpenAI."],
-  "804b41d2d3ca3b23": "Disconnect T3 Code in ChatGPT's settings too.",
   "505101204c4bea25": "On OpenAI, sign in with the account you choose here.",
   "6c350cb3d31f0b1f": "Could not read environment cloud link state.",
   "e7ed649228ac3e85": ["Could not read environment cloud link state: ", ["detail"]],
@@ -12722,117 +12675,8 @@
     ]
   ],
   "fdd298e5952bda51": "Answer the question to edit queued messages",
-  "e91952ce5869d80c": "now",
-  "72cd46bcad05b934": "ago",
-  "9f42ea1a264a99bd": [
-    "Opened ",
-    [
-      "unit",
-      "select",
-      {
-        "hours": [["count"], "h ago"],
-        "minutes": [["count"], "m ago"],
-        "now": "just now",
-        "other": [["count"], "d ago"]
-      }
-    ]
-  ],
-  "dd64ea6549b72a54": [
-    "Closed ",
-    [
-      "unit",
-      "select",
-      {
-        "hours": [["count"], "h ago"],
-        "minutes": [["count"], "m ago"],
-        "now": "just now",
-        "other": [["count"], "d ago"]
-      }
-    ]
-  ],
   "0ae5631a48a3f69f": [
     "Updated ",
-    [
-      "unit",
-      "select",
-      {
-        "hours": [["count"], "h ago"],
-        "minutes": [["count"], "m ago"],
-        "now": "just now",
-        "other": [["count"], "d ago"]
-      }
-    ]
-  ],
-  "9da2c420fd6b4f71": [
-    "Requested ",
-    [
-      "unit",
-      "select",
-      {
-        "hours": [["count"], "h ago"],
-        "minutes": [["count"], "m ago"],
-        "now": "just now",
-        "other": [["count"], "d ago"]
-      }
-    ]
-  ],
-  "6788f89a9d8b676d": [
-    "asked ",
-    [
-      "unit",
-      "select",
-      {
-        "hours": [["count"], "h ago"],
-        "minutes": [["count"], "m ago"],
-        "now": "just now",
-        "other": [["count"], "d ago"]
-      }
-    ]
-  ],
-  "82db057fe2984d62": [
-    "answered ",
-    [
-      "unit",
-      "select",
-      {
-        "hours": [["count"], "h ago"],
-        "minutes": [["count"], "m ago"],
-        "now": "just now",
-        "other": [["count"], "d ago"]
-      }
-    ]
-  ],
-  "87b26e723e2264c4": [
-    "by you, ",
-    [
-      "unit",
-      "select",
-      {
-        "hours": [["count"], "h ago"],
-        "minutes": [["count"], "m ago"],
-        "now": "just now",
-        "other": [["count"], "d ago"]
-      }
-    ]
-  ],
-  "f1acf6250b2122a1": [
-    "by ",
-    ["who"],
-    ", ",
-    [
-      "unit",
-      "select",
-      {
-        "hours": [["count"], "h ago"],
-        "minutes": [["count"], "m ago"],
-        "now": "just now",
-        "other": [["count"], "d ago"]
-      }
-    ]
-  ],
-  "0423fedc1a75d222": [
-    ["workflow"],
-    " · started ",
     [
       "unit",
       "select",

@@ -39,7 +39,6 @@ import {
   type MatrixEnvironment,
   type MatrixRow,
   type MatrixState,
-  matrixStateLabel,
   writeToEnvironments,
 } from "./environmentMatrix.ts";
 import { errorDisplayMessage } from "./errors/index.ts";
@@ -299,22 +298,6 @@ export function accessPlaceDetails(
     .join(" · ");
 }
 
-/** `accessPlaceDetails` cut to what fits one line on a phone. */
-export function accessPlaceSummary(
-  { sessions }: AccessPlace,
-  kind: AccessClientRow["kind"],
-  formatDate: (iso: string) => string,
-  resolve: M,
-): string | null {
-  const [session] = sessions;
-  if (session === undefined) return null;
-  return kind === "sessions"
-    ? resolve(msg`Paired ${{ date: formatDate(session.issuedAt) }}`)
-    : sessions.length > 1
-      ? sessionCount(sessions.length, resolve)
-      : (session.client.ipAddress ?? null);
-}
-
 /** What a client's page explains about it, or null when its rows say enough. */
 export function clientPageNote(
   row: AccessClientRow,
@@ -408,7 +391,7 @@ const canOperate = (session: AccessClientSession) =>
   session.scopes.includes(AuthOrchestrationOperateScope);
 
 /** The key of a device's row, for opening its page. */
-export const deviceRowKey = (proofKeyThumbprint: string) => `device:${proofKeyThumbprint}`;
+const deviceRowKey = (proofKeyThumbprint: string) => `device:${proofKeyThumbprint}`;
 
 /**
  * Every client once: what waits for approval, this device, the others by name, then the pairing
@@ -666,22 +649,6 @@ export function openLinkLeft(leftMs: number): string | Msg {
     : msg({
         context: "a pairing link's remaining time, short",
       })`${{ count: Math.floor(hours / 24) }}d left`;
-}
-
-/** Why a waiting device can't be answered from here, or null when it can. */
-export function waitingDevicesNote(access: {
-  readonly canWrite: boolean;
-  readonly approvalRequired: boolean | undefined;
-}): string | Msg | null {
-  // Turning approval off leaves old requests listed, but no longer holds the device back.
-  if (access.approvalRequired !== true) {
-    return msg(
-      "This environment no longer asks for approval, so a waiting device gets in the next time it connects.",
-    );
-  }
-  return access.canWrite
-    ? null
-    : msg("Only a device that can manage access to this environment can approve it.");
 }
 
 /** Why some environments are missing from the clients list, or null when none are. */
@@ -964,21 +931,8 @@ export const permissionRows = (
     };
   });
 
-/** One permission on every environment, for a row whose columns don't fit. */
-export const permissionDetails = (
-  row: MatrixRow,
-  environments: ReadonlyArray<AccessEnvironment>,
-  resolve: M,
-): string =>
-  environments
-    .map(
-      (environment) =>
-        `${environment.label}: ${resolve(matrixStateLabel(row.states.get(environment.environmentId) ?? { kind: "none" }))}`,
-    )
-    .join("\n");
-
 /** What a set of scopes amounts to, in a word. */
-export function grantedPermissionsLabel(scopes: ReadonlyArray<AuthEnvironmentScope>): string | Msg {
+function grantedPermissionsLabel(scopes: ReadonlyArray<AuthEnvironmentScope>): string | Msg {
   const known = AUTH_SCOPE_OPTIONS.map(({ scope }) => scope);
   if (known.every((scope) => scopes.includes(scope))) {
     return msg({ context: "a client with every permission" })`Full`;
@@ -994,32 +948,6 @@ export function grantedPermissionsLabel(scopes: ReadonlyArray<AuthEnvironmentSco
   }
 }
 
-/**
- * A client as the columns of a permission table: its environments with what it was granted there, or
- * the first one alone when all of them agree.
- */
-export function clientPermissions(
-  row: Pick<AccessClientRow, "places" | "link">,
-): ReadonlyArray<AccessEnvironment> {
-  const granted = new Map<EnvironmentId, AccessEnvironment>();
-  for (const { environment, sessions } of row.places) {
-    const scopes =
-      row.link === null ? sessions.flatMap((session) => session.scopes) : row.link.scopes;
-    if (scopes.length === 0) continue;
-    const known = granted.get(environment.environmentId)?.scopes ?? [];
-    const all = new Set([...known, ...scopes]);
-    granted.set(environment.environmentId, {
-      ...environment,
-      scopes: AUTH_SCOPE_OPTIONS.flatMap(({ scope }) => (all.has(scope) ? [scope] : [])),
-    });
-  }
-  const columns = [...granted.values()];
-  const key = ({ scopes }: AccessEnvironment) => scopes?.join();
-  return columns.every((column) => key(column) === key(columns[0]!))
-    ? columns.slice(0, 1)
-    : columns;
-}
-
 /** The environments where "revoke others" has something to revoke and this client may do it. */
 export const otherClientsTargets = (
   environments: ReadonlyArray<AccessEnvironment>,
@@ -1032,12 +960,6 @@ export const otherClientsTargets = (
       read !== "pending" &&
       (canRevokeOtherClients(lists, deviceKey) || (lists?.pairingLinks.length ?? 0) > 0),
   );
-
-/** Where "sign out all other clients" applies, for the line under it. */
-export const otherClientsScope = (environments: ReadonlyArray<AccessEnvironment>): string | Msg =>
-  environments.length === 1
-    ? msg`On ${{ environment: environments[0]!.label }}`
-    : msg`On ${{ count: environments.length }} environments`;
 
 /** Shown before every other client is revoked, which also cancels unused pairing links. */
 export function otherClientsRevocationCopy(

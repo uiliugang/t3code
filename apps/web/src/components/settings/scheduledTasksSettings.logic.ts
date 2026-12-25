@@ -436,28 +436,38 @@ export function scheduledTaskDefaultModel(
       entry.isAvailable &&
       entry.snapshot.auth.status !== "unauthenticated",
   );
+  const hiddenModels = (instanceId: ProviderInstanceEntry["instanceId"]) =>
+    new Set(settings.providerModelPreferences?.[instanceId]?.hiddenModels ?? []);
   const scoped = resolveProjectSettings(settings, project?.id ?? null, project).settings;
+  let hiddenDefaultInstanceId: ModelSelection["instanceId"] | null = null;
   for (const selection of [
     resolveVirtualModel(scoped, scoped.defaultModelSelection),
     resolveVirtualModel(settings, settings.defaultModelSelection),
   ]) {
     if (selection?.virtualModelId) return null;
-    if (
-      selection &&
-      available.some(
-        (entry) =>
-          entry.instanceId === selection.instanceId &&
-          entry.models.find((model) => model.slug === selection.model)?.isLegacy !== true,
-      )
-    )
-      return selection;
+    if (!selection) continue;
+    const entry = available.find((candidate) => candidate.instanceId === selection.instanceId);
+    if (!entry) continue;
+    const model = entry.models.find((candidate) => candidate.slug === selection.model);
+    if (model?.isLegacy === true) continue;
+    if (!model?.isCustom && hiddenModels(entry.instanceId).has(model?.slug ?? selection.model)) {
+      hiddenDefaultInstanceId ??= entry.instanceId;
+      continue;
+    }
+    return selection;
   }
-  const models = available.flatMap((entry) =>
-    entry.models
-      .filter((model) => !model.isLegacy)
-      .map((model) => ({ instanceId: entry.instanceId, model })),
-  );
-  const fallback = models.find(({ model }) => model.isDefault) ?? models[0];
+  const models = available.flatMap((entry) => {
+    const preferences = settings.providerModelPreferences?.[entry.instanceId];
+    const hidden = hiddenModels(entry.instanceId);
+    const order = new Map((preferences?.modelOrder ?? []).map((slug, index) => [slug, index]));
+    return entry.models
+      .filter((model) => !model.isLegacy && (model.isCustom || !hidden.has(model.slug)))
+      .toSorted((a, b) => (order.get(a.slug) ?? Infinity) - (order.get(b.slug) ?? Infinity))
+      .map((model) => ({ instanceId: entry.instanceId, model }));
+  });
+  const sameProvider = models.filter(({ instanceId }) => instanceId === hiddenDefaultInstanceId);
+  const candidates = sameProvider.length > 0 ? sameProvider : models;
+  const fallback = candidates.find(({ model }) => model.isDefault) ?? candidates[0];
   return fallback ? { instanceId: fallback.instanceId, model: fallback.model.slug } : null;
 }
 
