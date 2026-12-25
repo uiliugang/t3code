@@ -1308,4 +1308,92 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         ]);
       }),
   );
+
+  it.effect.each([
+    {
+      name: "historical PR predating the thread",
+      detected: {
+        number: 42,
+        title: "Old merged work",
+        url: "https://github.com/acme/project/pull/42",
+        baseRef: "main",
+        headRef: "feature/reused",
+        state: "merged" as const,
+        repositoryKey: "github.com/acme/project",
+        updatedAt: "2026-09-19T00:00:00.000Z",
+        closedAt: null,
+        mergedAt: "2026-09-19T00:00:00.000Z",
+      },
+      expectedCheckedOutCalls: 1,
+    },
+    {
+      name: "PR belonging to a different repository",
+      detected: {
+        number: 42,
+        title: "Fork PR",
+        url: "https://github.com/other/project/pull/42",
+        baseRef: "main",
+        headRef: "feature/reused",
+        state: "open" as const,
+        repositoryKey: "github.com/other/project",
+        updatedAt: "2026-09-20T00:00:00.000Z",
+        closedAt: null,
+        mergedAt: null,
+      },
+      expectedCheckedOutCalls: 0,
+    },
+  ])(
+    "paces scheduled rechecks when a branch only yields a $name",
+    ({ detected, expectedCheckedOutCalls }) =>
+      Effect.gen(function* () {
+        const thread = makeThread("rejected-pr-thread", {
+          createdAt: NOW,
+          updatedAt: NOW,
+          branch: detected.headRef,
+        });
+        const project = defaultProject({ id: thread.projectId });
+        const activation = yield* Deferred.make<void>();
+        const sweeps = yield* Queue.unbounded<void>();
+        let branchLookups = 0;
+        let checkedOutLookups = 0;
+        const dependencies = makeHarnessLayer({
+          projects: [project],
+          threads: [thread],
+          onPullRequestSnapshot: () => Queue.offer(sweeps, undefined).pipe(Effect.asVoid),
+          gitManager: {
+            branchPullRequest: () =>
+              Effect.sync(() => {
+                branchLookups += 1;
+                return detected;
+              }),
+            checkedOutPullRequest: () =>
+              Effect.sync(() => {
+                checkedOutLookups += 1;
+                return false;
+              }),
+          },
+          resolveRepositoryIdentity: () => Effect.succeed(acmeIdentity),
+          backgroundPolicy: {
+            shouldRunOpportunisticWork: Effect.succeed(true),
+          },
+          activation: Deferred.await(activation),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadPullRequestService.make;
+          yield* service.start();
+          yield* Deferred.succeed(activation, undefined);
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+          expect(checkedOutLookups).toBe(expectedCheckedOutCalls);
+
+          // Next 1-minute scheduled sweep must honor noPullRequestRechecks backoff instead of re-polling.
+          yield* TestClock.adjust("1 minute");
+          yield* Queue.take(sweeps);
+          yield* service.drain;
+          expect(branchLookups).toBe(1);
+          expect(checkedOutLookups).toBe(expectedCheckedOutCalls);
+        }).pipe(Effect.provide(dependencies));
+      }),
+  );
 });

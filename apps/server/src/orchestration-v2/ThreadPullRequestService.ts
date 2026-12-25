@@ -386,7 +386,6 @@ export const make = Effect.gen(function* () {
                   { cwd, branch: first.branch },
                   { refresh: request.refresh, confirmTerminal: false },
                 );
-          if (first.branch !== null) noPullRequestRechecks.record(key, nowMs, detected !== null);
           if (
             detected !== null &&
             !GitManager.branchPullRequestMatchesRepository(
@@ -394,6 +393,7 @@ export const make = Effect.gen(function* () {
               resolvedProject.repositoryIdentity,
             )
           ) {
+            if (first.branch !== null) noPullRequestRechecks.record(key, nowMs, false);
             return finishBackfill(group);
           }
           const detectedReference =
@@ -417,6 +417,11 @@ export const make = Effect.gen(function* () {
             first.branch !== null &&
             group.some(isHistoricalFor) &&
             !(yield* git.checkedOutPullRequest({ cwd, branch: first.branch, url: detected.url }));
+          if (first.branch !== null) {
+            const hasUsableDetection =
+              detected !== null && !(dropsHistorical && group.every(isHistoricalFor));
+            noPullRequestRechecks.record(key, nowMs, hasUsableDetection);
+          }
 
           const plans = yield* Effect.forEach(group, (thread) =>
             Effect.gen(function* () {
