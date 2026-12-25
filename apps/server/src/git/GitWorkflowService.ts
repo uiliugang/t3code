@@ -104,6 +104,7 @@ export class GitWorkflowService extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: GitManager.GitCreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
+    readonly prepareWorktreeCheckout: GitVcsDriver.GitVcsDriver["Service"]["prepareWorktreeCheckout"];
     readonly updateWorktreeSubmodules: GitManager.GitManager["Service"]["updateWorktreeSubmodules"];
     readonly listLocalBranchNames: (cwd: string) => Effect.Effect<string[], GitCommandError>;
     readonly prepareTaskBranch: GitVcsDriver.GitVcsDriver["Service"]["prepareTaskBranch"];
@@ -213,6 +214,7 @@ type GitWorkflowManager = Pick<
   | "runStackedAction"
   | "listRefs"
   | "createWorktree"
+  | "prepareWorktreeCheckout"
   | "updateWorktreeSubmodules"
 >;
 
@@ -542,6 +544,7 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         Effect.andThen(gitManager.createWorktree(input, options)),
       );
     }),
+    prepareWorktreeCheckout: gitManager.prepareWorktreeCheckout,
     updateWorktreeSubmodules: Effect.fn("GitWorkflowService.updateWorktreeSubmodules")(
       function (input) {
         return ensureGitCommand("GitWorkflowService.updateWorktreeSubmodules", input.cwd).pipe(
@@ -682,6 +685,7 @@ export const layerGitOnly = Layer.effect(
       runStackedAction: () => unsupported("runStackedAction"),
       listRefs: (input) => git.listRefs(input),
       createWorktree: (input, options) => git.createWorktree(input, options),
+      prepareWorktreeCheckout: git.prepareWorktreeCheckout,
       updateWorktreeSubmodules: (input) => git.updateWorktreeSubmodules(input.worktreePath),
     });
   }),

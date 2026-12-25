@@ -240,6 +240,8 @@ export class GitManager extends Context.Service<
       input: VcsCreateWorktreeInput,
       options?: GitCreateWorktreeOptions,
     ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
+    /** `GitVcsDriver.prepareWorktreeCheckout`, when the settings ask for a fast checkout. */
+    readonly prepareWorktreeCheckout: GitVcsDriver.GitVcsDriver["Service"]["prepareWorktreeCheckout"];
     /** Completes a recovered worktree's submodules using the repository's settings. */
     readonly updateWorktreeSubmodules: (input: {
       readonly cwd: string;
@@ -1398,7 +1400,7 @@ export const make = Effect.gen(function* () {
       worktreesDirectory: settings.worktreesDirectory,
       fastCheckout: settings.fastWorktreeCheckout,
     })),
-    Effect.orElseSucceed(() => ({ worktreesDirectory: "" })),
+    Effect.orElseSucceed(() => ({ worktreesDirectory: "", fastCheckout: false })),
   );
   // Turning fast checkout off deletes its cache right away, not at the next worktree.
   yield* serverSettingsService.streamChanges.pipe(
@@ -1505,6 +1507,15 @@ export const make = Effect.gen(function* () {
     },
     (effect, input) => Effect.scoped(withWorkspaceLease(input.cwd, effect)),
   );
+
+  const prepareWorktreeCheckout: GitManager["Service"]["prepareWorktreeCheckout"] = Effect.fn(
+    "GitManager.prepareWorktreeCheckout",
+  )(function* (cwd, refName) {
+    const { fastCheckout } = yield* readWorktreeCreationSettings;
+    return fastCheckout === true
+      ? yield* gitCore.prepareWorktreeCheckout(cwd, refName)
+      : Effect.succeed(null);
+  });
 
   const updateWorktreeSubmodules: GitManager["Service"]["updateWorktreeSubmodules"] = Effect.fn(
     "GitManager.updateWorktreeSubmodules",
@@ -6680,6 +6691,7 @@ export const make = Effect.gen(function* () {
       });
     }),
     createWorktree,
+    prepareWorktreeCheckout,
     updateWorktreeSubmodules,
     localStatus,
     remoteStatus,
