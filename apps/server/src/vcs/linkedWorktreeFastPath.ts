@@ -432,3 +432,54 @@ export const resolveWorktreeHeadFastPath = Effect.fnUntraced(
   },
   Effect.orElseSucceed(() => null),
 );
+
+/**
+ * Resolves the shared `<commonDir>` for a standard main checkout or linked worktree so PR lookup
+ * git state (remotes, refs, branch configs) can be shared across worktrees of the same repository.
+ * Returns `null` if git env overrides, unsafe repo config, or any `config.worktree` file is present.
+ */
+// Shared by enclosing GitManager PR lookup spans without emitting per-file child spans.
+export const resolveSharedGitCommonDirForPrLookup = Effect.fnUntraced(
+  function* (physicalCheckoutRoot: string) {
+    const env = yield* HostProcess.Environment;
+    if (env.GIT_DIR || env.GIT_COMMON_DIR || env.GIT_WORK_TREE || hasUnsafeEnvGitConfig(env)) {
+      return null;
+    }
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const linked = yield* resolveLinkedWorktreeFastPath(physicalCheckoutRoot);
+    if (linked !== null) {
+      const [hasWorktreeConfig, hasCommonWorktreeConfig] = yield* Effect.all([
+        fileSystem.exists(path.join(linked.gitDir, "config.worktree")),
+        fileSystem.exists(path.join(linked.commonDir, "config.worktree")),
+      ]);
+      if (hasWorktreeConfig || hasCommonWorktreeConfig) {
+        return null;
+      }
+      return linked.commonDir;
+    }
+    const dotGitPath = path.join(physicalCheckoutRoot, ".git");
+    const dotGitStat = yield* fileSystem.lstat(dotGitPath);
+    if (dotGitStat.type !== "Directory") {
+      return null;
+    }
+    const commonDir = yield* fileSystem.realPath(dotGitPath);
+    const [headContent, hasCommonDirPointer, hasWorktreeConfig, commonDirSafe] = yield* Effect.all([
+      readSmallSingleLineFile(fileSystem, path.join(commonDir, "HEAD")),
+      fileSystem.exists(path.join(commonDir, "commondir")),
+      fileSystem.exists(path.join(commonDir, "config.worktree")),
+      isCommonDirSafeForLinkedWorktreeFastPath(commonDir),
+    ]);
+    if (
+      headContent === null ||
+      !VALID_HEAD_PATTERN.test(headContent) ||
+      hasCommonDirPointer ||
+      hasWorktreeConfig ||
+      !commonDirSafe
+    ) {
+      return null;
+    }
+    return commonDir;
+  },
+  Effect.orElseSucceed(() => null),
+);

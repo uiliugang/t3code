@@ -5,7 +5,7 @@ import {
   ManagedWorktreeError,
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
-  type ProjectId,
+  ProjectId,
   ProviderSessionId,
   ThreadId,
   ThreadWorkspaceRevision,
@@ -142,6 +142,9 @@ const snapshotJson = Schema.fromJsonString(Snapshot);
 const decodeSnapshot = Schema.decodeEffect(snapshotJson);
 const SNAPSHOT_GROUP_BATCH_SIZE = 500;
 const decodeThread = Schema.decodeUnknownEffect(Schema.fromJsonString(CleanupThreadSchema));
+const decodeWorkspaceRoots = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.NonEmptyString)),
+);
 const decodeSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2ProviderSessionJson),
 );
@@ -405,19 +408,138 @@ const make = Effect.gen(function* () {
     }`.pipe(NodeSqliteClient.readOnly);
     return yield* Effect.forEach(rows, (row) => decodeThread(row.payload_json));
   });
+  const readThreadsByIds = Effect.fn("ManagedWorktrees.readThreadsByIds")(function* (
+    threadIds: ReadonlySet<ThreadId>,
+  ) {
+    yield* Effect.annotateCurrentSpan({ "managedWorktrees.threadCount": threadIds.size });
+    if (threadIds.size === 0) return [] as Array<CleanupThread>;
+    const ids = [...threadIds];
+    const results: Array<CleanupThread> = [];
+    for (let start = 0; start < ids.length; start += SNAPSHOT_GROUP_BATCH_SIZE) {
+      const batch = ids.slice(start, start + SNAPSHOT_GROUP_BATCH_SIZE);
+      const rows = yield* sql<{
+        payload_json: string;
+      }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE ${sql.in("thread_id", batch)}`.pipe(
+        NodeSqliteClient.readOnly,
+      );
+      const decoded = yield* Effect.forEach(rows, (row) => decodeThread(row.payload_json));
+      results.push(...decoded);
+    }
+    return results;
+  });
   const threadPaths = (thread: CleanupThread) =>
     thread.workspace
       ? thread.workspace.resources.map((resource) => resource.checkoutRoot)
       : thread.worktreePath
         ? [thread.worktreePath]
         : [];
-  const inventoryWithThreads = Effect.fn("ManagedWorktrees.inventory")(function* (
-    include?: (group: { threads: CleanupThread[]; paths: string[] }) => boolean,
-  ) {
-    const threads = yield* readThreads();
-    const threadEntries = threads
-      .map((thread) => ({ thread, paths: threadPaths(thread) }))
-      .filter((entry) => entry.paths.length > 0);
+  interface ThreadPathIndexEntry {
+    readonly id: ThreadId;
+    readonly projectId: ProjectId;
+    paths: string[];
+  }
+  const readThreadPathIndex = Effect.fn("ManagedWorktrees.readThreadPathIndex")(function* () {
+    const rows = yield* sql<{
+      readonly thread_id: string;
+      readonly project_id: string | null;
+      readonly worktree_path: string | null;
+      readonly workspace_roots_json: string | null;
+      readonly invalid: number;
+    }>`
+      SELECT
+        t.thread_id,
+        CASE
+          WHEN json_valid(t.payload_json) = 1 AND json_type(t.payload_json, '$.projectId') = 'text'
+          THEN json_extract(t.payload_json, '$.projectId')
+          ELSE NULL
+        END AS project_id,
+        CASE
+          WHEN json_valid(t.payload_json) = 1 AND json_type(t.payload_json, '$.worktreePath') = 'text'
+          THEN json_extract(t.payload_json, '$.worktreePath')
+          ELSE NULL
+        END AS worktree_path,
+        CASE
+          WHEN json_valid(t.payload_json) = 1
+            AND json_type(t.payload_json, '$.workspace') = 'object'
+            AND json_type(t.payload_json, '$.workspace.resources') = 'array'
+          THEN (
+            SELECT json_group_array(json_extract(r.value, '$.checkoutRoot'))
+            FROM json_each(t.payload_json, '$.workspace.resources') AS r
+          )
+          ELSE NULL
+        END AS workspace_roots_json,
+        CASE
+          WHEN json_valid(t.payload_json) IS NOT 1 THEN 1
+          WHEN json_type(t.payload_json) IS NOT 'object' THEN 1
+          WHEN json_type(t.payload_json, '$.id') IS NOT 'text'
+            OR json_extract(t.payload_json, '$.id') IS NOT t.thread_id THEN 1
+          WHEN json_type(t.payload_json, '$.projectId') IS NOT 'text' THEN 1
+          WHEN json_type(t.payload_json, '$.workspace') IS NOT NULL
+            AND (
+              json_type(t.payload_json, '$.workspace') IS NOT 'object'
+              OR json_type(t.payload_json, '$.workspace.resources') IS NOT 'array'
+              OR EXISTS (
+                SELECT 1
+                FROM json_each(t.payload_json, '$.workspace.resources') AS r
+                WHERE r.type IS NOT 'object'
+                  OR json_type(r.value, '$.checkoutRoot') IS NOT 'text'
+                  OR trim(json_extract(r.value, '$.checkoutRoot')) = ''
+              )
+            ) THEN 1
+          ELSE 0
+        END AS invalid
+      FROM orchestration_v2_projection_threads AS t
+      WHERE json_valid(t.payload_json) IS NOT 1
+        OR json_extract(t.payload_json, '$.worktreePath') IS NOT NULL
+        OR json_extract(t.payload_json, '$.workspace') IS NOT NULL
+    `.pipe(NodeSqliteClient.readOnly);
+    const invalidIds = new Set<ThreadId>();
+    const entries: Array<ThreadPathIndexEntry> = [];
+    for (const row of rows) {
+      if (row.invalid !== 0 || row.project_id === null) {
+        invalidIds.add(ThreadId.make(row.thread_id));
+        continue;
+      }
+      let paths: string[];
+      if (row.workspace_roots_json !== null) {
+        const parsed = decodeWorkspaceRoots(row.workspace_roots_json);
+        if (Option.isNone(parsed)) {
+          invalidIds.add(ThreadId.make(row.thread_id));
+          continue;
+        }
+        paths = [...parsed.value];
+      } else if (row.worktree_path !== null && row.worktree_path.length > 0) {
+        paths = [row.worktree_path];
+      } else {
+        paths = [];
+      }
+      if (paths.length === 0) continue;
+      entries.push({
+        id: ThreadId.make(row.thread_id),
+        projectId: ProjectId.make(row.project_id),
+        paths,
+      });
+    }
+    if (invalidIds.size > 0) {
+      const fallbackThreads = yield* readThreadsByIds(invalidIds);
+      for (const thread of fallbackThreads) {
+        const paths = threadPaths(thread);
+        if (paths.length === 0) continue;
+        entries.push({ id: thread.id, projectId: thread.projectId, paths });
+      }
+    }
+    return entries;
+  });
+  // Builds worktree groups from lightweight SQLite path projections and hydrates full thread
+  // payloads only for surviving groups, avoiding repeated multi-megabyte JSON decodes per sweep.
+  const inventoryWithThreads = Effect.fn("ManagedWorktrees.inventory")(function* (options?: {
+    readonly include?: (group: {
+      readonly threads: ReadonlyArray<ThreadPathIndexEntry>;
+      readonly paths: ReadonlyArray<string>;
+    }) => boolean;
+    readonly groupIds?: ReadonlySet<string>;
+  }) {
+    const threadEntries = yield* readThreadPathIndex();
     const uniqueRawPaths = [...new Set(threadEntries.flatMap((entry) => entry.paths))];
     const resolved = yield* Effect.forEach(uniqueRawPaths, canonical, { concurrency: 16 });
     const byRawPath = new Map(uniqueRawPaths.map((raw, index) => [raw, resolved[index]!]));
@@ -426,7 +548,7 @@ const make = Effect.gen(function* () {
     }
     const uniquePaths = [...new Set(threadEntries.flatMap((entry) => entry.paths))];
     if (uniquePaths.length === 0) {
-      return { groups: [], threads };
+      return { groups: [], threads: [] as Array<CleanupThread>, threadsComplete: true };
     }
     const parent = Array.from({ length: uniquePaths.length }, (_, index) => index);
     const rank = new Int32Array(uniquePaths.length);
@@ -480,7 +602,7 @@ const make = Effect.gen(function* () {
         cur = parentDir;
       }
     }
-    const grouped = new Map<number, { threads: CleanupThread[]; paths: string[] }>();
+    const grouped = new Map<number, { threads: ThreadPathIndexEntry[]; paths: string[] }>();
     for (let idx = 0; idx < uniquePaths.length; idx += 1) {
       const root = find(idx);
       let group = grouped.get(root);
@@ -492,22 +614,57 @@ const make = Effect.gen(function* () {
     }
     for (const entry of threadEntries) {
       const root = find(pathToIndex.get(entry.paths[0]!)!);
-      grouped.get(root)!.threads.push(entry.thread);
+      grouped.get(root)!.threads.push(entry);
     }
+    const allGroupCount = grouped.size;
     const rawGroups = [...grouped.values()]
-      .filter((group) => !include || include(group))
+      .filter((group) => !options?.include || options.include(group))
       .map((group) => ({
         threads: group.threads.sort((left, right) => left.id.localeCompare(right.id)),
         paths: group.paths.sort(),
       }));
-    const groups = yield* Effect.forEach(
+    const fingerprintedGroups = yield* Effect.forEach(
       rawGroups,
       (group) => fingerprint(group.paths).pipe(Effect.map((id) => ({ id, ...group }))),
       { concurrency: 16 },
     );
-    return { groups, threads };
+    const selectedGroups =
+      options?.groupIds === undefined
+        ? fingerprintedGroups
+        : fingerprintedGroups.filter((group) => options.groupIds!.has(group.id));
+    if (selectedGroups.length === 0) {
+      return {
+        groups: [],
+        threads: [] as Array<CleanupThread>,
+        threadsComplete: allGroupCount === 0,
+      };
+    }
+    const matchedThreadIds = new Set<ThreadId>();
+    for (const group of selectedGroups) {
+      for (const entry of group.threads) {
+        matchedThreadIds.add(entry.id);
+      }
+    }
+    const threads = yield* readThreadsByIds(matchedThreadIds);
+    const threadsById = new Map(threads.map((thread) => [thread.id, thread] as const));
+    const groups = selectedGroups
+      .map((group) => ({
+        id: group.id,
+        paths: group.paths,
+        threads: group.threads
+          .map((entry) => threadsById.get(entry.id))
+          .filter((thread): thread is CleanupThread => thread !== undefined)
+          .sort((left, right) => left.id.localeCompare(right.id)),
+      }))
+      .filter((group) => group.threads.length > 0);
+    return {
+      groups,
+      threads,
+      threadsComplete: selectedGroups.length === allGroupCount,
+    };
   });
-  const inventory = () => inventoryWithThreads().pipe(Effect.map((result) => result.groups));
+  const inventory = (options?: Parameters<typeof inventoryWithThreads>[0]) =>
+    inventoryWithThreads(options).pipe(Effect.map((result) => result.groups));
   type Group = Effect.Success<ReturnType<typeof inventory>>[number];
   interface IdleSnapshot {
     readonly serverDirectory: string;
@@ -827,6 +984,7 @@ const make = Effect.gen(function* () {
   });
   const inspectionContext = Effect.fn("ManagedWorktrees.inspectionContext")(function* (options?: {
     readonly threads?: ReadonlyArray<CleanupThread>;
+    readonly threadsComplete?: boolean;
     readonly targetGroupIds?: ReadonlySet<string>;
     readonly targetThreadIds?: ReadonlySet<string>;
     readonly targetPaths?: ReadonlyArray<string>;
@@ -959,9 +1117,18 @@ const make = Effect.gen(function* () {
           : resource.identity.commonDir,
       ) ?? []),
     ];
-    const collectAllRawSources = () => [
-      ...new Set([...projectRows.flatMap(projectRawSources), ...threads.flatMap(threadRawSources)]),
-    ];
+    const collectAllRawSources = Effect.fn("ManagedWorktrees.collectAllRawSources")(function* () {
+      const allThreads =
+        options?.threads !== undefined && options.threadsComplete !== false
+          ? options.threads
+          : yield* readThreads();
+      return [
+        ...new Set([
+          ...projectRows.flatMap(projectRawSources),
+          ...allThreads.flatMap(threadRawSources),
+        ]),
+      ];
+    });
     const registeredPaths = new Set<string>();
     let registrationsComplete = true;
     const matchPath =
@@ -1061,10 +1228,10 @@ const make = Effect.gen(function* () {
         }
       }
       if (hasUnregisteredExistingTarget) {
-        yield* scanSources(collectAllRawSources(), scanned);
+        yield* scanSources(yield* collectAllRawSources(), scanned);
       }
     } else {
-      yield* scanSources(collectAllRawSources(), scanned);
+      yield* scanSources(yield* collectAllRawSources(), scanned);
     }
     const saved = yield* snapshots(options?.targetGroupIds);
     const commonDirs = [
@@ -1605,17 +1772,22 @@ const make = Effect.gen(function* () {
     return { report, identities, inspectedHeads, saved, excluded };
   });
   const list = Effect.fn("ManagedWorktrees.list")(function* (input: ManagedWorktreesListOptions) {
-    const { groups: filteredGroups, threads } = yield* inventoryWithThreads(
-      (group) =>
+    const {
+      groups: filteredGroups,
+      threads,
+      threadsComplete,
+    } = yield* inventoryWithThreads({
+      include: (group) =>
         (input.projectIds === undefined ||
           group.threads.some((thread) => input.projectIds!.includes(thread.projectId))) &&
         (input.threadIds === undefined ||
           group.threads.some((thread) => input.threadIds!.has(thread.id))),
-    );
+    });
     if (filteredGroups.length === 0) return [];
     const targetPaths = filteredGroups.flatMap((group) => group.paths);
     const context = yield* inspectionContext({
       threads,
+      threadsComplete,
       targetGroupIds: new Set(filteredGroups.map((group) => group.id)),
       targetThreadIds: new Set(
         filteredGroups.flatMap((group) =>
@@ -1680,7 +1852,9 @@ const make = Effect.gen(function* () {
       readonly keepWhen: WorktreeKeepWhen;
     },
   ) {
-    const initialGroups = input.targets.length > 0 ? yield* inventory() : [];
+    const targetGroupIds = new Set(input.targets.map((target) => target.id));
+    const initialGroups =
+      targetGroupIds.size > 0 ? yield* inventory({ groupIds: targetGroupIds }) : [];
     const initialGroupsById = new Map(initialGroups.map((entry) => [entry.id, entry]));
     const removedPaths = new Set<string>();
     return yield* Effect.forEach(
@@ -1710,10 +1884,14 @@ const make = Effect.gen(function* () {
                 withWorkspaceLeases(
                   group.paths,
                   Effect.gen(function* () {
-                    const { groups: currentGroups, threads: currentThreads } =
-                      yield* inventoryWithThreads((candidate) =>
-                        candidate.paths.includes(group.paths[0]!),
-                      );
+                    const {
+                      groups: currentGroups,
+                      threads: currentThreads,
+                      threadsComplete,
+                    } = yield* inventoryWithThreads({
+                      include: (candidate) => candidate.paths.includes(group.paths[0]!),
+                      groupIds: new Set([target.id]),
+                    });
                     const current = currentGroups.find((entry) => entry.id === target.id);
                     if (!current)
                       return yield* new ManagedWorktreeError({
@@ -1721,6 +1899,7 @@ const make = Effect.gen(function* () {
                       });
                     const checkedContext = yield* inspectionContext({
                       threads: currentThreads,
+                      threadsComplete,
                       targetGroupIds: new Set([current.id]),
                       targetThreadIds: new Set(
                         current.threads
@@ -1910,7 +2089,9 @@ const make = Effect.gen(function* () {
   ) {
     const saved = yield* findSnapshotForThread(input.threadId);
     if (!saved) return;
-    const group = (yield* inventory()).find((entry) => entry.id === saved.id);
+    const group = (yield* inventory({ groupIds: new Set([saved.id]) })).find(
+      (entry) => entry.id === saved.id,
+    );
     if (!group)
       return yield* new ManagedWorktreeError({
         detail: "The saved worktree group no longer matches its threads.",

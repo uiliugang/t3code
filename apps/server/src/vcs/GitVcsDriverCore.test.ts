@@ -2683,6 +2683,60 @@ it.effect("retries a fetch that lost a ref update to another Git process", () =>
   ),
 );
 
+it.effect(
+  "retries fetchRemoteTrackingBranch once on ref lock contention without retrying non-lock errors",
+  () =>
+    Effect.gen(function* () {
+      const refLockAttempts = yield* Ref.make(0);
+      const authAttempts = yield* Ref.make(0);
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.gen(function* () {
+          if (!ChildProcess.isStandardCommand(command))
+            return yield* Effect.die("expected Git command");
+          if (command.args[0] !== "fetch") return makeNonRepositoryHandle();
+          const refspec = command.args.at(-1);
+          if (typeof refspec === "string" && refspec.includes("refs/heads/main:")) {
+            const attempt = yield* Ref.updateAndGet(refLockAttempts, (count) => count + 1);
+            if (attempt > 1) return makeSuccessfulHandle("");
+            return ChildProcessSpawner.makeHandle({
+              ...makeNonRepositoryHandle(),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+              stderr: Stream.encodeText(
+                Stream.make(
+                  "error: cannot lock ref 'refs/remotes/origin/main': Unable to create '.git/refs/remotes/origin/main.lock': File exists.",
+                ),
+              ),
+            });
+          }
+          yield* Ref.update(authAttempts, (count) => count + 1);
+          return ChildProcessSpawner.makeHandle({
+            ...makeNonRepositoryHandle(),
+            exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+            stderr: Stream.encodeText(Stream.make("remote: Repository not found.")),
+          });
+        }),
+      );
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const cwd = yield* makeTmpDir();
+      yield* driver.fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: "main" });
+      assert.equal(yield* Ref.get(refLockAttempts), 2);
+
+      const error = yield* driver
+        .fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: "missing" })
+        .pipe(Effect.flip);
+      assert.include(error.detail, "could not access the remote repository");
+      assert.equal(yield* Ref.get(authAttempts), 1);
+    }).pipe(
+      Effect.provide(
+        layerServerConfig.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
+
 it.effect("shares a worktree base fetch across sibling worktrees", () =>
   Effect.scoped(
     Effect.gen(function* () {

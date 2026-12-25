@@ -3117,3 +3117,95 @@ it.live(
       }).pipe(Effect.provide(context.layer));
     }).pipe(Effect.provide(infrastructure), Effect.scoped),
 );
+
+it.live(
+  "hydrates only matched group threads during targeted list and remove without full-table thread decoding",
+  () =>
+    Effect.gen(function* () {
+      const context = yield* fixture();
+      const { persist, thread, workspace, temp } = context;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const source = workspace.bindings[0]!.sourcePathAtBind;
+      const worktree = thread.worktreePath!;
+
+      // Sibling thread sharing the same worktree checkout must still be grouped and hydrated together.
+      const siblingId = ThreadId.make("thread-shared-group-sibling");
+      yield* persist({
+        ...thread,
+        id: siblingId,
+        title: "Shared group sibling",
+      });
+
+      // Unrelated worktree threads must not be hydrated during targeted list/remove of `thread`.
+      const unrelatedRoot = path.join(temp, "worktrees", "unrelated-wt");
+      yield* git.execute({
+        operation: "test.addUnrelatedWorktree",
+        cwd: source,
+        args: ["worktree", "add", "-b", "unrelated-branch", unrelatedRoot, "HEAD"],
+      });
+      const unrelatedId1 = ThreadId.make("thread-unrelated-1");
+      const unrelatedId2 = ThreadId.make("thread-unrelated-2");
+      const { workspace: _omitWorkspace, ...threadWithoutWorkspace } = thread;
+      yield* persist({
+        ...threadWithoutWorkspace,
+        id: unrelatedId1,
+        title: "Unrelated 1",
+        branch: "unrelated-branch",
+        worktreePath: unrelatedRoot,
+      });
+      yield* persist({
+        ...threadWithoutWorkspace,
+        id: unrelatedId2,
+        title: "Unrelated 2",
+        branch: "unrelated-branch",
+        worktreePath: unrelatedRoot,
+      });
+      assert.isDefined(workspace);
+
+      const fullReadSpans: Array<string> = [];
+      const hydratedCounts: Array<number> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            if (span.name === "ManagedWorktrees.readThreads") {
+              fullReadSpans.push(span.name);
+            }
+            if (span.name === "ManagedWorktrees.readThreadsByIds") {
+              const count = span.attributes.get("managedWorktrees.threadCount");
+              if (typeof count === "number") hydratedCounts.push(count);
+            }
+          };
+          return span;
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const service = yield* ManagedWorktrees.ManagedWorktrees;
+        const listed = yield* service
+          .list({ threadIds: new Set([thread.id]) })
+          .pipe(Effect.withTracer(tracer));
+        assert.strictEqual(listed.length, 1);
+        assert.deepStrictEqual(
+          listed[0]!.threads.map((entry) => entry.id),
+          [thread.id, siblingId].sort(),
+        );
+        assert.strictEqual(fullReadSpans.length, 0);
+        assert.deepStrictEqual(hydratedCounts, [2]);
+
+        hydratedCounts.length = 0;
+        const [removed] = yield* service
+          .remove({ targets: [listed[0]!], deleteIgnoredFiles: true })
+          .pipe(Effect.withTracer(tracer));
+        assert.strictEqual(removed?.outcome, "removed", removed?.detail);
+        assert.strictEqual(fullReadSpans.length, 0);
+        assert.deepStrictEqual(hydratedCounts, [2, 2]);
+        assert.isFalse(yield* fs.exists(worktree));
+        assert.isTrue(yield* fs.exists(unrelatedRoot));
+      }).pipe(Effect.provide(context.layer));
+    }).pipe(Effect.provide(infrastructure), Effect.scoped),
+);

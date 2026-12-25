@@ -11988,11 +11988,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         input.remoteName,
         `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`,
       ];
-      const result = yield* executeGitWithStableDiagnostics(
+      const run = executeGitWithStableDiagnostics(
         "GitVcsDriver.fetchRemoteTrackingBranch",
         input.cwd,
         args,
         { timeoutMs: FETCH_REMOTE_TIMEOUT_MS, allowNonZeroExit: true },
+      );
+      // Concurrent background fetches in the same repository can race on the remote-tracking ref lock.
+      const result = yield* run.pipe(
+        Effect.filterOrElse(
+          (entry) => !(entry.exitCode !== 0 && isRefLockFailure(entry.stderr)),
+          () => run,
+        ),
       );
       if (result.exitCode === 0) return;
       const reason = classifyGitFailure(result.stderr);
