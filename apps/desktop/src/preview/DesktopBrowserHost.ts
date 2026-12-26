@@ -320,7 +320,9 @@ export const make = Effect.gen(function* () {
     readonly key: DesktopBrowserTabKey;
     readonly size: { readonly width: number; readonly height: number } | null;
   }>();
-  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const context = yield* Effect.context<never>();
+  const runFork = Effect.runForkWith(context);
+  const runPromise = Effect.runPromiseWith(context);
   const tabs = new Map<string, AttachedTab>();
   /** Threads whose agent turn runs, by the server's account. */
   const agentTurns = new Set<string>();
@@ -708,7 +710,24 @@ export const make = Effect.gen(function* () {
           }
           return {};
         }
-        if (LEAVE_METHODS.has(method)) tab.leave = { method, params, state: "sent" };
+        if (LEAVE_METHODS.has(method)) {
+          if (
+            (method === "Page.navigate" || method === "Page.reload") &&
+            Option.isSome(cookieAutoSync)
+          ) {
+            await runPromise(cookieAutoSync.value.syncBeforeNavigate());
+            if (
+              tab.relay !== relay ||
+              webContents.isDestroyed() ||
+              (owner !== undefined && detachedOwners.has(owner))
+            ) {
+              throw new Error(
+                "The preview changed before it could navigate. Check the page before retrying.",
+              );
+            }
+          }
+          tab.leave = { method, params, state: "sent" };
+        }
       }
       const result = await (method === "Page.getFrameTree" && received !== undefined
         ? debuggee.sendCommand(method, params, sessionId).then((result) => {
