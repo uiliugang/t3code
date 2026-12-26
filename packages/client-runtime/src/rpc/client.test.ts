@@ -5,9 +5,11 @@ import {
   type ServerLifecycleStreamEvent,
   WS_METHODS,
 } from "@t3tools/contracts";
+import { ROUTINE_ATTRIBUTE } from "@t3tools/shared/routineSpan";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -18,7 +20,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
-import { RpcClientError } from "effect/rpc";
+import * as Tracer from "effect/Tracer";
+import { RpcClient, RpcClientError, RpcSerialization } from "effect/rpc";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -28,8 +31,14 @@ import {
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
-import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { runStream, subscribe, refreshVcsBranch, subscribeMeituanTools } from "./client.ts";
+import { makeWsRpcProtocolClient, type WsRpcProtocolClient } from "../rpc/protocol.ts";
+import {
+  request,
+  runStream,
+  subscribe,
+  refreshVcsBranch,
+  subscribeMeituanTools,
+} from "./client.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -598,4 +607,70 @@ it.effect.each([true, false])(
       ).toBeUndefined();
       expect(inputs).toEqual(supported ? [{ cwd: "/repo" }] : []);
     }),
+);
+
+it.effect("marks routine RPC client spans while leaving non-routine RPC spans unmarked", () =>
+  Effect.gen(function* () {
+    const spans: Array<Tracer.NativeSpan> = [];
+    const tracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+        spans.push(span);
+        return span;
+      },
+    });
+    const protocol = yield* RpcClient.Protocol.make((writeResponse) =>
+      Effect.succeed({
+        send: (clientId, message) =>
+          message._tag !== "Request"
+            ? Effect.void
+            : writeResponse(clientId, {
+                _tag: "Exit",
+                requestId: message.id,
+                exit: {
+                  _tag: "Success",
+                  value:
+                    message.tag === WS_METHODS.serverProbe
+                      ? { serverTime: "2026-12-26T00:00:00.000Z" }
+                      : null,
+                },
+              }),
+        supportsAck: false,
+        supportsTransferables: false,
+        codecFor: RpcSerialization.json.codecFor,
+      }),
+    );
+    const protocolClient = yield* makeWsRpcProtocolClient.pipe(
+      Effect.provideService(RpcClient.Protocol, protocol),
+    );
+    const { activeSession, supervisor } = yield* makeHarness();
+    yield* SubscriptionRef.set(activeSession, Option.some(session(protocolClient)));
+
+    const now = yield* DateTime.now;
+    yield* Effect.all([
+      request(WS_METHODS.serverReportClientActivity, {
+        environmentId: TARGET.environmentId,
+        clientId: "client-1",
+        clientKind: "web",
+        visible: true,
+        focused: true,
+        recentlyInteracted: true,
+        appState: "active",
+        scopes: [{ type: "provider-status" }],
+        ttlMs: 120_000,
+        observedAt: now,
+      }),
+      request(WS_METHODS.serverProbe, {}),
+    ]).pipe(
+      Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      Effect.withTracer(tracer),
+      Effect.withTracerEnabled(true),
+    );
+
+    const activitySpan = spans.find((span) => span.name === WS_METHODS.serverReportClientActivity);
+    const probeSpan = spans.find((span) => span.name === WS_METHODS.serverProbe);
+    expect(activitySpan?.attributes.get(ROUTINE_ATTRIBUTE)).toBe(true);
+    expect(probeSpan).toBeDefined();
+    expect(probeSpan?.attributes.has(ROUTINE_ATTRIBUTE)).toBe(false);
+  }),
 );
