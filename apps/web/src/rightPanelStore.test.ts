@@ -1,6 +1,6 @@
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useClosedViewStore } from "./closedViewStore";
 import {
@@ -1441,5 +1441,67 @@ describe("rightPanelStore", () => {
       surfaces[1],
     ]);
     expect(migrated.byThreadKey[scopedThreadKey(refA)]?.activeSurfaceId).toBe(surfaces[1]!.id);
+  });
+
+  it("removeSurface detaches a tab without close history or open-panel side effects", () => {
+    const store = useRightPanelStore.getState();
+    const peerA = ThreadId.make("peer-a");
+    const peerB = ThreadId.make("peer-b");
+    store.openThread(refA, peerA);
+    store.openThread(refA, peerB);
+    store.setThreadPanelOpen(refA, "popover", true);
+
+    const onShowPage = vi.fn();
+    const unshow = showPanelOnPage(refA, onShowPage);
+    try {
+      const before = useRightPanelStore.getState();
+      const keyA = scopedThreadKey(refA);
+      const userRevBefore = before.userActionRevisionByThreadKey[keyA] ?? 0;
+      const closeRevBefore = before.closeRevisionByThreadKey[keyA] ?? 0;
+
+      store.removeSurface(refA, `thread:${peerB}`);
+
+      const after = useRightPanelStore.getState();
+      expect(
+        selectThreadRightPanelState(after.byThreadKey, refA).surfaces.map((s) => s.id),
+      ).toEqual([`thread:${peerA}`]);
+      expect(after.userActionRevisionByThreadKey[keyA] ?? 0).toBe(userRevBefore);
+      expect(after.closeRevisionByThreadKey[keyA] ?? 0).toBe(closeRevBefore);
+      expect(useClosedViewStore.getState().entries).toEqual([]);
+      expect(after.threadPanelVisibilityByThreadKey[keyA]?.popoverOpen).toBe(true);
+      expect(onShowPage).not.toHaveBeenCalled();
+    } finally {
+      unshow();
+    }
+  });
+
+  it("rebuilds file surface ids when persisted external sourceThreadRef is invalid", () => {
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        [scopedThreadKey(refA)]: {
+          isOpen: true,
+          activeSurfaceId: "file:bad-ref:src/app.ts",
+          surfaces: [
+            {
+              id: "file:bad-ref:src/app.ts",
+              kind: "file",
+              relativePath: "src/app.ts",
+              sourceThreadRef: { environmentId: "", threadId: "" },
+            },
+          ],
+        },
+      },
+    });
+    const entry = migrated.byThreadKey[scopedThreadKey(refA)];
+    expect(entry?.surfaces).toEqual([
+      {
+        id: "file:src/app.ts",
+        kind: "file",
+        relativePath: "src/app.ts",
+        revealLine: null,
+        revealRequestId: 0,
+      },
+    ]);
+    expect(entry?.activeSurfaceId).toBe("file:src/app.ts");
   });
 });

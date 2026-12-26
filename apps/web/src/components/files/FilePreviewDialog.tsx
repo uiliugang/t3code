@@ -206,6 +206,18 @@ export function FilePreviewDialogHost(props: {
       .getState()
       .openFile(threadRef, relativePath, line, "kept", externalSourceRef ?? undefined);
   };
+  const openDialogFileLink = (
+    targetRef: ScopedThreadRef,
+    relativePath: string,
+    line: number | undefined,
+    sourceThreadRef?: ScopedThreadRef,
+  ) =>
+    openFileLinkFromChat(
+      externalSourceRef ? threadRef : targetRef,
+      relativePath,
+      line,
+      sourceThreadRef ?? externalSourceRef ?? undefined,
+    );
   return (
     <Dialog
       open={open}
@@ -244,7 +256,7 @@ export function FilePreviewDialogHost(props: {
                 <T>Open in panel</T>
               </Button>
             </div>
-            <FileLinkOpenerContext value={openFileLinkFromChat}>
+            <FileLinkOpenerContext value={openDialogFileLink}>
               <Suspense fallback={null}>
                 <FilePreviewPanel
                   dialog
@@ -264,12 +276,7 @@ export function FilePreviewDialogHost(props: {
                     settleDialogFileReveal(threadKey, relativePath, revealRequestId)
                   }
                   onOpenFile={(path) =>
-                    openFileLinkFromChat(
-                      effectiveThreadRef,
-                      path,
-                      undefined,
-                      externalSourceRef ?? undefined,
-                    )
+                    openFileLinkFromChat(threadRef, path, undefined, externalSourceRef ?? undefined)
                   }
                   onNavigateFolder={(path) => openPanelFile(path || ".")}
                   folderTrail={undefined}

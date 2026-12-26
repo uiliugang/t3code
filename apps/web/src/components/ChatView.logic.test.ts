@@ -1541,6 +1541,15 @@ describe("canRunEmbeddedShellCommandInHost", () => {
         threadWorktreePath: "/repo/a/.wt/1",
       }),
     ).toBe(true);
+    expect(
+      canRunEmbeddedShellCommandInHost({
+        ...base,
+        hostWorktreePath: "/repo/a/.wt/1",
+        hostWorkspaceRoot: "/repo/a/.wt/1",
+        threadWorktreePath: "/repo/a/.wt/1",
+        threadWorkspaceRoot: "/repo/a/.wt/1",
+      }),
+    ).toBe(true);
   });
 
   it("blocks cross-environment, cross-project, mismatched checkout, and read-only embedded threads", () => {
@@ -1557,5 +1566,13 @@ describe("canRunEmbeddedShellCommandInHost", () => {
     expect(canRunEmbeddedShellCommandInHost({ ...base, canOperateThreadTerminal: false })).toBe(
       false,
     );
+    expect(canRunEmbeddedShellCommandInHost({ ...base, hostWorkspaceRoot: null })).toBe(false);
+    expect(
+      canRunEmbeddedShellCommandInHost({
+        ...base,
+        hostWorkspaceRoot: null,
+        threadWorkspaceRoot: null,
+      }),
+    ).toBe(false);
   });
 });

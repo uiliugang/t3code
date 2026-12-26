@@ -2213,7 +2213,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const secondaryAction = buttons.primary === null ? null : swipeButton(buttons.secondary);
   const canSwipe =
     canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
-  const canUseMenu = canSwipe || onOpenInSidePanel !== undefined;
+  const canUseMenu = canOperateThread || triageOnly || onOpenInSidePanel !== undefined;
 
   const projectIconFallbacks = props.projectIconFallbacks ?? [];
   const muteTitle =

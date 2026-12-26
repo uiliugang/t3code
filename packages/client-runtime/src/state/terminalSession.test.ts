@@ -569,4 +569,82 @@ describe("terminal session reducers", () => {
     });
     expect(afterError.lastSequence).toBe(4);
   });
+
+  it("propagates exitCode across attach events and prefers live attach exitCode over stale metadata", () => {
+    const summary = applyTerminalMetadataStreamEvent([], {
+      type: "snapshot",
+      terminals: [
+        {
+          threadId: BASE_SNAPSHOT.threadId,
+          terminalId: BASE_SNAPSHOT.terminalId,
+          cwd: BASE_SNAPSHOT.cwd,
+          worktreePath: BASE_SNAPSHOT.worktreePath,
+          status: "running",
+          pid: BASE_SNAPSHOT.pid,
+          exitCode: null,
+          exitSignal: null,
+          updatedAt: BASE_SNAPSHOT.updatedAt,
+          hasRunningSubprocess: false,
+          label: BASE_SNAPSHOT.label,
+        },
+      ],
+    })[0]!;
+
+    const initial = applyTerminalAttachStreamEvent(nextTerminalAttachSeedState(), {
+      type: "snapshot",
+      snapshot: { ...BASE_SNAPSHOT, sessionGeneration: "gen-1", sequence: 1, exitCode: null },
+    });
+    expect(initial.exitCode).toBeNull();
+
+    const exited = applyTerminalAttachStreamEvent(initial, {
+      type: "exited",
+      threadId: TARGET.threadId,
+      terminalId: TARGET.terminalId,
+      exitCode: 2,
+      exitSignal: null,
+    });
+    expect(exited.exitCode).toBe(2);
+    expect(combineTerminalSessionState(summary, exited)).toMatchObject({
+      status: "exited",
+      exitCode: 2,
+    });
+
+    const trailingOutput = applyTerminalAttachStreamEvent(exited, {
+      type: "output",
+      threadId: TARGET.threadId,
+      terminalId: TARGET.terminalId,
+      data: "done\r\n",
+      sequence: 2,
+    });
+    expect(trailingOutput.exitCode).toBe(2);
+
+    const incrementalExited = applyTerminalAttachStreamEvent(trailingOutput, {
+      type: "snapshot",
+      snapshot: {
+        ...BASE_SNAPSHOT,
+        status: "exited",
+        exitCode: 137,
+        history: "",
+        incremental: true,
+        sessionGeneration: "gen-1",
+        sequence: 2,
+      },
+    });
+    expect(incrementalExited.exitCode).toBe(137);
+
+    const restarted = applyTerminalAttachStreamEvent(incrementalExited, {
+      type: "restarted",
+      threadId: TARGET.threadId,
+      terminalId: TARGET.terminalId,
+      snapshot: { ...BASE_SNAPSHOT, exitCode: null },
+    });
+    expect(restarted.exitCode).toBeNull();
+
+    const closed = applyTerminalAttachStreamEvent(exited, {
+      type: "closed",
+      threadId: TARGET.threadId,
+      terminalId: TARGET.terminalId,
+    });
+    expect(closed.exitCode).toBeNull();
+  });
 });
