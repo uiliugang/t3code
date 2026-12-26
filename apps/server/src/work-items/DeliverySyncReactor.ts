@@ -18,9 +18,11 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as Threads from "../orchestration-v2/ThreadManagementService.ts";
 import * as MeituanExternalStatusCache from "../persistence/MeituanExternalStatusCache.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import { forkParked } from "../serverActivation.ts";
 import * as Issues from "../sourceControl/IssueService.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
@@ -105,6 +107,7 @@ export const layer = Layer.effect(
     const meituanCache = yield* Effect.serviceOption(
       MeituanExternalStatusCache.MeituanExternalStatusCache,
     );
+    const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy);
     const serial = yield* Semaphore.make(1);
     const drainSerial = yield* Semaphore.make(1);
 
@@ -875,7 +878,14 @@ export const layer = Layer.effect(
     const drain = Effect.fnUntraced(function* () {
       yield* drainOnce(false);
     });
-    yield* drainOnce(true).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped);
+    const periodicDrain = Option.isNone(backgroundPolicy)
+      ? drainOnce(true)
+      : backgroundPolicy.value.shouldRunHostWork.pipe(
+          Effect.flatMap((allowed) => (allowed ? drainOnce(true) : Effect.void)),
+        );
+    yield* forkParked(
+      periodicDrain.pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+    );
     return { drain, refresh: refreshDelivery };
   }),
 );

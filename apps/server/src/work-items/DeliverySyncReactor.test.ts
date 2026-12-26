@@ -27,6 +27,7 @@ import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import { TestClock } from "effect/testing";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as Providers from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -2665,4 +2666,60 @@ it.effect(
         expect(test.item().delivery?.syncedRevision).toBe(1);
       }).pipe(Effect.provide(test.layer), Effect.scoped);
     }),
+);
+
+it.effect(
+  "gates periodic background drains on BackgroundPolicy host work while allowing explicit drain and manual refresh",
+  () => {
+    const test = setup("meituan", 2);
+    let allowHostWork = false;
+    const hostPolicy = Layer.succeed(
+      BackgroundPolicy.BackgroundPolicy,
+      BackgroundPolicy.BackgroundPolicy.of({
+        reportClientActivity: () => Effect.void,
+        removeRpcClient: () => Effect.void,
+        snapshot: Effect.die("unused in DeliverySyncReactor tests"),
+        shouldRunScopeWork: () => Effect.sync(() => allowHostWork),
+        shouldRunOpportunisticWork: Effect.sync(() => allowHostWork),
+        shouldRunHostWork: Effect.sync(() => allowHostWork),
+      }),
+    );
+    return Effect.gen(function* () {
+      const issueReads = yield* Queue.unbounded<number>();
+      const mcmReads = yield* Queue.unbounded<number>();
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      const item = test.item();
+      yield* insertWorkItem(item);
+      test.onRead(() => Queue.offer(issueReads, test.reads()));
+      test.onMcmRead(() => Queue.offer(mcmReads, test.mcmReads()));
+
+      for (let minute = 1; minute <= 6; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+      expect(test.reads()).toBe(0);
+      expect(test.mcmReads()).toBe(0);
+
+      // Manual refresh and explicit drain bypass the periodic host-work gate.
+      yield* sync.refresh(item.id);
+      expect(yield* Queue.take(issueReads)).toBe(1);
+      expect(yield* Queue.take(mcmReads)).toBe(1);
+
+      yield* sync.drain();
+      expect(yield* Queue.take(issueReads)).toBe(2);
+      expect(yield* Queue.take(mcmReads)).toBe(2);
+
+      // Periodic ticks stay paused while host work is disallowed, even past the steady window.
+      for (let minute = 1; minute <= 6; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+      expect(test.reads()).toBe(2);
+      expect(test.mcmReads()).toBe(2);
+
+      // Once host work resumes, the next periodic tick immediately polls the due item.
+      allowHostWork = true;
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Queue.take(issueReads)).toBe(3);
+      expect(yield* Queue.take(mcmReads)).toBe(3);
+    }).pipe(Effect.provide(test.layer.pipe(Layer.provide(hostPolicy))), Effect.scoped);
+  },
 );
