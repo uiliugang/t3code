@@ -15,6 +15,7 @@ import {
   type DeviceId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -92,14 +93,14 @@ if (path.basename(apkPath).includes("crash") || process.env.FAKE_APKSIM_CRASH ==
 }
 
 const presetSizes = {
-  phone: "phone 411x891 dp @2.0 (822x1782 px)",
-  foldable: "foldable 540x1104 dp @2.0 (1080x2208 px)",
-  tablet: "tablet 1280x800 dp @2.0 (2560x1600 px)",
+  phone: "phone 411x891 dp (822x1782 px)",
+  foldable: "foldable 841x701 dp (1682x1402 px)",
+  tablet: "tablet 1280x800 dp (2560x1600 px)",
 };
 
-let appearance = "light";
+let appearance = "undefined";
 let fontScale = "1.0";
-let networkOnline = true;
+let networkMode = "default";
 let locationText = "none";
 
 const recordCommand = (line) => {
@@ -135,9 +136,9 @@ const server = net.createServer((socket) => {
           socket.write((presetSizes[devicePreset] || presetSizes.phone) + "\\n");
         } else if (verb === "activity") {
           const pkg = path.basename(apkPath).includes("second")
-            ? "com.example.second"
-            : "com.example.demo";
-          socket.write(pkg + "/.MainActivity\\n");
+            ? "com.example.second.MainActivity"
+            : "com.example.demo.MainActivity";
+          socket.write(pkg + "\\n");
         } else if (verb === "nodes") {
           socket.write(
             '[10,20,210,100] clickable text="Sign In" id="btn_sign_in" role="Button"; [10,120,300,200] text="Welcome" role="TextView"\\n',
@@ -149,8 +150,10 @@ const server = net.createServer((socket) => {
           if (parts[1] === "dark" || parts[1] === "light") appearance = parts[1];
           socket.write("ok\\n");
         } else if (verb === "config") {
+          const nightToken =
+            appearance === "dark" ? " night" : appearance === "undefined" ? " ?night" : "";
           socket.write(
-            "{" + fontScale + " ?mcc ?mnc [en_US] " + (appearance === "dark" ? "night" : "notnight") + "}\\n",
+            "app {" + fontScale + " ?mcc ?mnc [en_US] ldltr" + nightToken + "} [isScreenRound=false] | activity {" + fontScale + " ?mcc ?mnc [en_US]" + nightToken + "}\\n",
           );
         } else if (verb === "fontscale") {
           if (parts.length >= 2) {
@@ -165,13 +168,23 @@ const server = net.createServer((socket) => {
           socket.write("ok\\n");
         } else if (verb === "network") {
           if (parts[1] === "online") {
-            networkOnline = true;
+            networkMode = "online";
             socket.write("ok\\n");
           } else if (parts[1] === "offline") {
-            networkOnline = false;
+            networkMode = "offline";
             socket.write("ok\\n");
+          } else if (networkMode === "default") {
+            socket.write(
+              "network: off (no --network option); network offline|3g|lossy|latency MS|bandwidth KBPS turns it on; wifi on, connected, -50 dBm (level 4 of 4); mobile data off\\n",
+            );
+          } else if (networkMode === "offline") {
+            socket.write(
+              "network: on, offline; wifi on, not connected (offline), -50 dBm (level 4 of 4); mobile data off\\n",
+            );
           } else {
-            socket.write(networkOnline ? "online (wifi on)\\n" : "offline\\n");
+            socket.write(
+              "network: on, online; wifi on, connected, -50 dBm (level 4 of 4); mobile data off\\n",
+            );
           }
         } else if (verb === "location") {
           if (parts.length === 1) {
@@ -185,14 +198,24 @@ const server = net.createServer((socket) => {
           } else {
             socket.write("usage: location LAT LNG | none\\n");
           }
-        } else if (
-          verb === "permission" ||
-          verb === "open" ||
-          verb === "restart" ||
-          verb === "home" ||
-          verb === "push"
-        ) {
+        } else if (verb === "open") {
+          const url = parts[1] || "";
+          if (url.includes("unhandled")) {
+            socket.write("no activity in com.example.demo handles " + url + "\\n");
+          } else {
+            socket.write("opening in com.example.demo.DemoActivity\\n");
+          }
+        } else if (verb === "push") {
+          if (line.includes("no-receiver")) {
+            socket.write("the app has no FCM receiver (com.google.android.c2dm.intent.RECEIVE)\\n");
+          } else {
+            socket.write("pushed through com.example.demo.PushReceiver: {body=Hello}\\n");
+          }
+        } else if (verb === "permission" || verb === "restart" || verb === "home") {
           socket.write("ok\\n");
+        } else if (verb === "quit") {
+          socket.write("ok\\n");
+          process.nextTick(() => process.exit(0));
         } else {
           socket.write("unknown command: " + verb + "\\n");
         }
@@ -202,17 +225,21 @@ const server = net.createServer((socket) => {
   });
 });
 
-const shutdown = () => {
-  server.close(() => process.exit(0));
-  setImmediate(() => process.exit(0));
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+if (process.env.FAKE_APKSIM_IGNORE_SIGTERM === "1") {
+  process.on("SIGTERM", () => {});
+} else {
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setImmediate(() => process.exit(0));
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}
 
 server.listen(0, "127.0.0.1", () => {
   const port = server.address().port;
-  process.stdout.write("[apksim] control port " + port + "\\n");
-  process.stdout.write("[apksim] adb port 55555\\n");
+  process.stderr.write("[apksim] control port " + port + "\\n");
+  process.stderr.write("[apksim] adb device on localhost:55555\\n");
 });
 `;
 
@@ -223,6 +250,7 @@ const makeFixture = Effect.fn("ApksimDeviceHostTest.makeFixture")(function* (opt
   readonly platform?: NodeJS.Platform;
   readonly arch?: NodeJS.Architecture;
   readonly extraEnv?: NodeJS.ProcessEnv;
+  readonly forceKillAfter?: Duration.Input;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -268,7 +296,10 @@ const makeFixture = Effect.fn("ApksimDeviceHostTest.makeFixture")(function* (opt
   };
 
   const host = yield* ApksimDeviceHost.make(
-    { binaryPath: options?.binaryPath ?? fakeBinaryPath },
+    {
+      binaryPath: options?.binaryPath ?? fakeBinaryPath,
+      ...(options?.forceKillAfter === undefined ? {} : { forceKillAfter: options.forceKillAfter }),
+    },
     Ref.update(devicesChangedCount, (count) => count + 1),
   ).pipe(
     Effect.provide(ServerConfig.layerTest(workspaceDir, baseDir)),
@@ -474,6 +505,17 @@ describe("ApksimDeviceHost", () => {
           tokenFile: firstLaunch.tokenFile,
         });
 
+        // Fresh online instance with `?night` and default network usage prefix reports light + online.
+        const initialLoadedDetail = yield* ready.devices.detail!(runningDevice);
+        expect(initialLoadedDetail.loadedApk).toBe(f.apkPath);
+        expect(initialLoadedDetail.foregroundApp).toEqual({
+          id: "com.example.demo.MainActivity",
+        });
+        expect(initialLoadedDetail.settings).toMatchObject({
+          appearance: "light",
+          networkEnabled: true,
+        });
+
         // Screenshot returns valid PNG bytes.
         const png = yield* ready.devices.screenshot(runningDevice);
         expect(png.slice(0, 4)).toEqual(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
@@ -521,15 +563,41 @@ describe("ApksimDeviceHost", () => {
         });
         yield* ready.devices.action!(runningDevice, {
           deviceId: instanceId as DeviceId,
+          type: "setPermission",
+          appId: "com.example.demo",
+          permission: "camera",
+          decision: "reset",
+        });
+        yield* ready.devices.action!(runningDevice, {
+          deviceId: instanceId as DeviceId,
           type: "openUrl",
           url: "https://example.com/demo",
         });
+        const unhandledUrlError = yield* ready.devices.action!(runningDevice, {
+          deviceId: instanceId as DeviceId,
+          type: "openUrl",
+          url: "https://unhandled.example/demo",
+        }).pipe(Effect.flip);
+        expect(unhandledUrlError).toBeInstanceOf(DeviceOperationError);
+        const spaceUrlError = yield* ready.devices.action!(runningDevice, {
+          deviceId: instanceId as DeviceId,
+          type: "openUrl",
+          url: "https://example.com/has space",
+        }).pipe(Effect.flip);
+        expect(spaceUrlError).toBeInstanceOf(DeviceOperationError);
         yield* ready.devices.action!(runningDevice, {
           deviceId: instanceId as DeviceId,
           type: "sendPush",
           appId: "com.example.demo",
           payload: { notification: { title: "Hi", body: "Hello" } },
         });
+        const badPushError = yield* ready.devices.action!(runningDevice, {
+          deviceId: instanceId as DeviceId,
+          type: "sendPush",
+          appId: "com.example.demo",
+          payload: { notification: { body: "no-receiver" } },
+        }).pipe(Effect.flip);
+        expect(badPushError).toBeInstanceOf(DeviceOperationError);
         yield* ready.devices.action!(runningDevice, {
           deviceId: instanceId as DeviceId,
           type: "terminateApp",
@@ -543,7 +611,7 @@ describe("ApksimDeviceHost", () => {
 
         const loadedDetail = yield* ready.devices.detail!(runningDevice);
         expect(loadedDetail.loadedApk).toBe(f.apkPath);
-        expect(loadedDetail.foregroundApp).toEqual({ id: "com.example.demo" });
+        expect(loadedDetail.foregroundApp).toEqual({ id: "com.example.demo.MainActivity" });
         expect(loadedDetail.settings).toMatchObject({
           appearance: "dark",
           textSize: "large",
@@ -551,6 +619,14 @@ describe("ApksimDeviceHost", () => {
           reduceMotion: true,
           location: { latitude: 37.7749, longitude: -122.4194 },
         });
+
+        // Switching dark -> light (no `notnight` token emitted) reports light cleanly.
+        yield* ready.devices.action!(runningDevice, {
+          deviceId: instanceId as DeviceId,
+          type: "setAppearance",
+          value: "light",
+        });
+        expect((yield* ready.devices.detail!(runningDevice)).settings.appearance).toBe("light");
 
         yield* ready.devices.action!(runningDevice, {
           deviceId: instanceId as DeviceId,
@@ -560,6 +636,7 @@ describe("ApksimDeviceHost", () => {
 
         const commands = yield* f.readCommands;
         expect(commands).toContain("appearance dark");
+        expect(commands).toContain("appearance light");
         expect(commands).toContain("fontscale 1.15");
         expect(commands).toContain("network offline");
         expect(commands).toContain("animscale 0");
@@ -567,6 +644,7 @@ describe("ApksimDeviceHost", () => {
         expect(commands).toContain("location 37.7749 -122.4194");
         expect(commands).toContain("location none");
         expect(commands).toContain("permission grant android.permission.CAMERA");
+        expect(commands).toContain("permission revoke android.permission.CAMERA");
         expect(commands).toContain("open https://example.com/demo");
         expect(commands).toContain('push {"notification":{"title":"Hi","body":"Hello"}}');
         expect(commands).toContain("home");
@@ -579,7 +657,9 @@ describe("ApksimDeviceHost", () => {
         expect(yield* f.fs.exists(firstLaunch.tokenFile)).toBe(false);
         const detailAfterSwitch = yield* ready.devices.detail!(runningDevice);
         expect(detailAfterSwitch.loadedApk).toBe(f.secondApkPath);
-        expect(detailAfterSwitch.foregroundApp).toEqual({ id: "com.example.second" });
+        expect(detailAfterSwitch.foregroundApp).toEqual({
+          id: "com.example.second.MainActivity",
+        });
 
         // shutdown terminates the child, deletes its token file, and removes the instance.
         const secondLaunch = launches2[1]!;
@@ -700,15 +780,15 @@ describe("ApksimDeviceHost", () => {
         yield* Effect.promise(
           () =>
             new Promise<void>((resolve, reject) => {
-              let out = "";
+              let err = "";
               const onData = (chunk: Buffer) => {
-                out += chunk.toString("utf8");
-                if (out.includes("[apksim] control port")) {
-                  orphanChild.stdout?.off("data", onData);
+                err += chunk.toString("utf8");
+                if (err.includes("[apksim] control port")) {
+                  orphanChild.stderr?.off("data", onData);
                   resolve();
                 }
               };
-              orphanChild.stdout?.on("data", onData);
+              orphanChild.stderr?.on("data", onData);
               orphanChild.once("error", reject);
               orphanChild.once("exit", () =>
                 reject(new Error("Orphan fake apksim exited before ready")),
@@ -850,5 +930,78 @@ describe("ApksimDeviceHost", () => {
         const bytes = yield* f.fs.readFile(shotPath);
         expect(Array.from(bytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
       }).pipe(Effect.scoped, Effect.provide(testLayers)),
+  );
+
+  it.live("escalates SIGTERM to SIGKILL and clears loadedApk/ledger/token on unexpected exit", () =>
+    Effect.gen(function* () {
+      const f = yield* makeFixture({
+        extraEnv: { FAKE_APKSIM_IGNORE_SIGTERM: "1" },
+        forceKillAfter: Duration.millis(150),
+      });
+      const ready = yield* f.host.ensureReady(() => Effect.void);
+      const preset = (yield* ready.devices.list).devices[0]!;
+      const instanceId = yield* ready.devices.boot(preset, {
+        workspaceRoot: f.workspaceDir,
+        apkPath: f.apkPath,
+      });
+      const launches = yield* f.readLaunches;
+      expect(launches).toHaveLength(1);
+      const pid1 = launches[0]!.pid;
+      const tokenFile1 = launches[0]!.tokenFile;
+
+      // Shutting down a SIGTERM-ignoring child must escalate to SIGKILL instead of hanging.
+      yield* ready.devices.shutdown({ id: instanceId, platform: "android" });
+      expect(() => process.kill(pid1, 0)).toThrow();
+      expect(yield* f.fs.exists(tokenFile1)).toBe(false);
+
+      // Unexpected child exit must clear loadedApk, token file, and ledger entry cleanly.
+      const f2 = yield* makeFixture();
+      const changed = Promise.withResolvers<void>();
+      let changeCount = 0;
+      const watchHost = yield* ApksimDeviceHost.make(
+        { binaryPath: f2.fakeBinaryPath },
+        Effect.sync(() => {
+          changeCount += 1;
+          if (changeCount >= 2) changed.resolve();
+        }),
+      ).pipe(
+        Effect.provide(ServerConfig.layerTest(f2.workspaceDir, f2.baseDir)),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Architecture, "arm64"),
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          HOME: f2.homeDir,
+          FAKE_APKSIM_LAUNCH_LOG: f2.path.join(f2.rootDir, "watch-launches.jsonl"),
+        }),
+        Effect.provideService(HostProcess.HomeDirectory, f2.homeDir),
+        Effect.provideService(HostProcess.WorkingDirectory, f2.workspaceDir),
+        Effect.provideService(HostProcess.IsExecutable, false),
+        Effect.provideService(HostProcess.ExecutablePath, process.execPath),
+      );
+      const ready2 = yield* watchHost.ensureReady(() => Effect.void);
+      const preset2 = (yield* ready2.devices.list).devices[0]!;
+      const instanceId2 = yield* ready2.devices.boot(preset2, {
+        workspaceRoot: f2.workspaceDir,
+        apkPath: f2.apkPath,
+      });
+      const watchLaunch = JSON.parse(
+        (yield* f2.fs.readFileString(f2.path.join(f2.rootDir, "watch-launches.jsonl"))).trim(),
+      ) as { readonly pid: number; readonly tokenFile: string };
+
+      // Kill the child externally to simulate an unexpected crash.
+      process.kill(watchLaunch.pid, "SIGKILL");
+      yield* Effect.promise(() => changed.promise);
+
+      const runningDevice2 = (yield* ready2.devices.list).devices.find(
+        (device) => device.id === instanceId2,
+      )!;
+      const afterCrashDetail = yield* ready2.devices.detail!(runningDevice2);
+      expect(afterCrashDetail.loadedApk).toBeNull();
+      expect(afterCrashDetail.foregroundApp).toBeNull();
+      expect(yield* f2.fs.exists(watchLaunch.tokenFile)).toBe(false);
+      expect(
+        yield* f2.fs.exists(f2.path.join(f2.stateDir, "device", "apksim", "instances.json")),
+      ).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(testLayers)),
   );
 });

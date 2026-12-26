@@ -25,7 +25,6 @@ import {
   resolveNodeExecutable,
   type NodeRuntimeUnavailableError,
 } from "@t3tools/shared/nodeRuntime";
-import { isCommandAvailable } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -62,6 +61,7 @@ import * as DeviceHost from "./DeviceHost.ts";
 
 export interface ApksimDeviceHostConfig {
   readonly binaryPath: string;
+  readonly forceKillAfter?: Duration.Input | undefined;
 }
 
 type ApksimPresetKey = "phone" | "foldable" | "tablet";
@@ -80,7 +80,7 @@ const MAX_RECENT_LOG_LINES = 200;
 const MAX_LAUNCH_STDERR_LINES = 40;
 const MAX_BOOT_DIAGNOSTICS_CHARS = 2_000;
 const APKSIM_START_TIMEOUT = Duration.seconds(30);
-const ADB_INSTALL_TIMEOUT = Duration.seconds(20);
+const DEFAULT_FORCE_KILL_AFTER = Duration.seconds(5);
 const TOKEN_FILE_PREFIX = "t3-apksim-token-";
 const QEMU_FALLBACK_HINT =
   "If this APK cannot run in apksim, fall back to a local QEMU Android emulator.";
@@ -103,8 +103,8 @@ const APKSIM_PRESETS: ReadonlyArray<ApksimPreset> = [
     id: "apksim:foldable" as DeviceId,
     preset: "foldable",
     name: "apksim Foldable",
-    width: 1080,
-    height: 2208,
+    width: 1682,
+    height: 1402,
   },
   {
     id: "apksim:tablet" as DeviceId,
@@ -288,14 +288,41 @@ const textSizeFromScale = (scale: number): DeviceTextSize => {
 };
 
 const parseAppearanceFromConfig = (raw: string): DeviceAppearance | undefined => {
-  if (/\bnotnight\b/i.test(raw)) return "light";
-  if (/\bnight\b/i.test(raw)) return "dark";
+  const blockMatch = /\{([^}]*)\}/.exec(raw);
+  const target = blockMatch ? blockMatch[1]! : raw;
+  // Android's Configuration.toString() emits ` night` for dark, ` ?night` for undefined, and omits light.
+  if (/(?:^|\s)night(?:\s|$)/.test(target)) return "dark";
+  if (
+    /\bnotnight\b/i.test(target) ||
+    /(?:^|\s)\?night(?:\s|$)/.test(target) ||
+    blockMatch !== null
+  ) {
+    return "light";
+  }
   return undefined;
 };
 
 const parseNetworkEnabled = (raw: string): boolean | undefined => {
-  if (/\boffline\b/i.test(raw)) return false;
-  if (/\b(?:online|connected|wifi\s+on)\b/i.test(raw)) return true;
+  const stripped = raw
+    .replace(/network:\s*off\s*\(no\s+--network\s+option\)\s*;?/i, "")
+    .replace(/network\s+[^;]*\bturns\s+it\s+on\s*;?/i, "")
+    .trim();
+  if (stripped.length === 0) return undefined;
+  if (
+    /\bnot\s+connected\s*\(offline\)/i.test(stripped) ||
+    /^network:[^;]*,\s*offline\b/i.test(stripped) ||
+    /^offline\b/i.test(stripped) ||
+    (/\bwifi\s+off\b/i.test(stripped) && /\bmobile\s+data\s+off\b/i.test(stripped))
+  ) {
+    return false;
+  }
+  if (
+    /(?<!\bnot\s)\bconnected\b/i.test(stripped) ||
+    /^network:[^;]*,\s*(?:online|3g|lossy)\b/i.test(stripped) ||
+    /^online\b/i.test(stripped)
+  ) {
+    return true;
+  }
   return undefined;
 };
 
@@ -481,7 +508,7 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
         const psResult = yield* runner
           .run({
             command: "ps",
-            args: ["-o", "command=", "-p", String(entry.pid)],
+            args: ["-ww", "-o", "command=", "-p", String(entry.pid)],
             timeout: Duration.seconds(5),
             timeoutBehavior: "timedOutResult",
           })
@@ -554,37 +581,13 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
       tempDir,
       `${TOKEN_FILE_PREFIX}${NodeCrypto.randomBytes(16).toString("hex")}.txt`,
     );
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const file = yield* fs.open(tokenFile, { flag: "wx", mode: 0o600 });
-        yield* fs.chmod(tokenFile, 0o600);
-        yield* file.writeAll(new TextEncoder().encode(token));
-      }),
-    ).pipe(
-      Effect.onError(() => fs.remove(tokenFile, { force: true }).pipe(Effect.ignore)),
-      Effect.mapError(
-        (cause) =>
-          new DeviceBootError({
-            hostId,
-            deviceId: instance.id,
-            reason: "launch_failed",
-            diagnostics: buildBootDiagnostics({
-              detail: "Failed to write apksim control token file.",
-            }),
-            cause,
-          }),
-      ),
-    );
-
     const procScope = yield* Scope.make("sequential");
+    yield* Scope.addFinalizer(procScope, fs.remove(tokenFile, { force: true }).pipe(Effect.ignore));
+
+    const cleanupOnFailure = Scope.close(procScope, Exit.void).pipe(Effect.ignore);
     const launchStderr: Array<string> = [];
     const controlPortDeferred = yield* Deferred.make<number>();
     let adbPort: number | null = null;
-
-    const cleanupOnFailure = Scope.close(procScope, Exit.void).pipe(
-      Effect.andThen(fs.remove(tokenFile, { force: true })),
-      Effect.ignore,
-    );
 
     const buildLaunchFailure = (
       reason: "timeout" | "launch_failed",
@@ -611,6 +614,27 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
       );
 
     return yield* Effect.gen(function* () {
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const file = yield* fs.open(tokenFile, { flag: "wx", mode: 0o600 });
+          yield* fs.chmod(tokenFile, 0o600);
+          yield* file.writeAll(new TextEncoder().encode(token));
+        }),
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new DeviceBootError({
+              hostId,
+              deviceId: instance.id,
+              reason: "launch_failed",
+              diagnostics: buildBootDiagnostics({
+                detail: "Failed to write apksim control token file.",
+              }),
+              cause,
+            }),
+        ),
+      );
+
       const cwd = yield* resolveSpawnCwd(instance.workspaceRoot);
       const child = yield* spawner
         .spawn(
@@ -635,6 +659,7 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
               stdout: "pipe",
               stderr: "pipe",
               env: environment,
+              forceKillAfter: config.forceKillAfter ?? DEFAULT_FORCE_KILL_AFTER,
             },
           ),
         )
@@ -754,6 +779,8 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
           yield* Effect.result(child.exitCode);
           if (instance.process !== spawned || instance.removed) return;
           instance.process = null;
+          instance.loadedApk = null;
+          instance.settings = {};
           yield* spawned.control.close.pipe(Effect.ignore);
           yield* fs.remove(spawned.tokenFile, { force: true }).pipe(Effect.ignore);
           yield* persistLedger;
@@ -845,46 +872,6 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
           });
         }
 
-        // Same-APK hot-update via adb when an adb port and local adb binary are available.
-        const currentProcess = instance.process;
-        const currentAdbPort = currentProcess?.getAdbPort() ?? null;
-        if (
-          currentProcess !== null &&
-          instance.loadedApk === resolvedApkPath &&
-          currentAdbPort !== null &&
-          (yield* currentProcess.child.isRunning.pipe(Effect.orElseSucceed(() => false))) &&
-          (yield* isCommandAvailable("adb", { env: environment, extendEnv: false }).pipe(
-            provideCaptured,
-          ))
-        ) {
-          const cwd = yield* resolveSpawnCwd(instance.workspaceRoot);
-          const adbResult = yield* runner
-            .run({
-              command: "adb",
-              args: ["-s", `127.0.0.1:${currentAdbPort}`, "install", "-r", resolvedApkPath],
-              cwd,
-              env: environment,
-              timeout: ADB_INSTALL_TIMEOUT,
-              timeoutBehavior: "timedOutResult",
-            })
-            .pipe(Effect.orElseSucceed(() => null));
-          if (adbResult !== null && !adbResult.timedOut && adbResult.code === 0) {
-            const info = yield* currentProcess.control.info().pipe(Effect.option);
-            if (Option.isSome(info)) {
-              if (info.value.width > 0 && info.value.height > 0) {
-                instance.width = info.value.width;
-                instance.height = info.value.height;
-              }
-              yield* notifyDevicesChanged;
-              return {
-                packageName: info.value.packageName,
-                activity: info.value.activity,
-                apkPath: resolvedApkPath,
-              };
-            }
-          }
-        }
-
         const resolvedBinary = yield* resolveApksimBinary(config.binaryPath).pipe(provideCaptured);
         if (resolvedBinary.binary === null) {
           return yield* new DeviceHostUnavailableError({
@@ -894,12 +881,17 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
           });
         }
 
-        // Clean restart: stop any existing process before spawning the replacement.
+        // Clean restart: stop any existing process and reset state before spawning the replacement.
         if (instance.process !== null) {
           const previous = instance.process;
           instance.process = null;
+          instance.loadedApk = null;
+          instance.settings = {};
           yield* stopSpawnedProcess(previous);
           yield* persistLedger;
+          const runningBridge = yield* Ref.get(runningBridgeRef);
+          runningBridge?.bridge.notifyVideoSessionReset(instance.id);
+          yield* notifyDevicesChanged;
         }
 
         const spawned = yield* spawnApksimProcess(
@@ -908,23 +900,30 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
           resolvedApkPath,
         );
 
-        if (instance.removed) {
-          yield* stopSpawnedProcess(spawned);
-          return yield* new DeviceOperationError({
-            operation: "loadApk",
-            reason: "command_failed",
-            cause: new Error(`apksim device ${instance.id} was shut down while loading APK.`),
-          });
-        }
-
-        const info = yield* spawned.control.info().pipe(Effect.orElseSucceed(() => null));
-        instance.process = spawned;
-        instance.loadedApk = resolvedApkPath;
-        instance.settings = {};
-        if (info !== null && info.width > 0 && info.height > 0) {
-          instance.width = info.width;
-          instance.height = info.height;
-        }
+        let committed = false;
+        const info = yield* Effect.gen(function* () {
+          const resolvedInfo = yield* spawned.control.info().pipe(Effect.orElseSucceed(() => null));
+          if (instance.removed) {
+            return yield* new DeviceOperationError({
+              operation: "loadApk",
+              reason: "command_failed",
+              cause: new Error(`apksim device ${instance.id} was shut down while loading APK.`),
+            });
+          }
+          instance.process = spawned;
+          instance.loadedApk = resolvedApkPath;
+          instance.settings = {};
+          if (resolvedInfo !== null && resolvedInfo.width > 0 && resolvedInfo.height > 0) {
+            instance.width = resolvedInfo.width;
+            instance.height = resolvedInfo.height;
+          }
+          committed = true;
+          return resolvedInfo;
+        }).pipe(
+          Effect.ensuring(
+            Effect.suspend(() => (committed ? Effect.void : stopSpawnedProcess(spawned))),
+          ),
+        );
 
         yield* persistLedger;
         const runningBridge = yield* Ref.get(runningBridgeRef);
@@ -1035,7 +1034,7 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
       });
     }
 
-    const sendCommand = (line: string, operation: string) =>
+    const sendCommandReply = (line: string, operation: string) =>
       control.command(line).pipe(
         Effect.mapError(
           (cause) =>
@@ -1045,8 +1044,10 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
               cause,
             }),
         ),
-        Effect.asVoid,
       );
+
+    const sendCommand = (line: string, operation: string) =>
+      sendCommandReply(line, operation).pipe(Effect.asVoid);
 
     switch (input.type) {
       case "setAppearance":
@@ -1084,23 +1085,27 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
         return;
       case "setPermission": {
         const permissions = ANDROID_PERMISSIONS[input.permission]!;
-        const line =
-          input.decision === "reset"
-            ? "permission reset"
-            : `permission ${input.decision} ${permissions.join(" ")}`;
-        yield* sendCommand(line, "permission");
+        const verb = input.decision === "grant" ? "grant" : "revoke";
+        yield* sendCommand(`permission ${verb} ${permissions.join(" ")}`, "permission");
         return;
       }
       case "openUrl": {
         const trimmedUrl = input.url.trim();
-        if (trimmedUrl.length === 0 || CONTROL_CHARS_RE.test(input.url)) {
+        if (trimmedUrl.length === 0 || CONTROL_CHARS_RE.test(input.url) || /\s/.test(trimmedUrl)) {
           return yield* new DeviceOperationError({
             operation: "openUrl",
             reason: "invalid_payload",
-            cause: new Error("URL contains invalid control characters."),
+            cause: new Error("URL cannot be empty or contain whitespace/control characters."),
           });
         }
-        yield* sendCommand(`open ${trimmedUrl}`, "open url");
+        const reply = yield* sendCommandReply(`open ${trimmedUrl}`, "open url");
+        if (!reply.trim().startsWith("opening in ")) {
+          return yield* new DeviceOperationError({
+            operation: "open url",
+            reason: "command_failed",
+            cause: new Error(reply.trim() || `Failed to open ${trimmedUrl}`),
+          });
+        }
         return;
       }
       case "launchApp":
@@ -1118,7 +1123,14 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
             cause: encoded.cause,
           });
         }
-        yield* sendCommand(`push ${encoded.encoded}`, "push");
+        const reply = yield* sendCommandReply(`push ${encoded.encoded}`, "push");
+        if (!reply.trim().startsWith("pushed through ")) {
+          return yield* new DeviceOperationError({
+            operation: "push",
+            reason: "command_failed",
+            cause: new Error(reply.trim() || "Failed to deliver push notification."),
+          });
+        }
         return;
       }
     }
@@ -1171,8 +1183,9 @@ export const make = Effect.fn("ApksimDeviceHost.make")(function* (
       ...(location === undefined ? {} : { location }),
     };
 
+    const foregroundAppId = info?.packageName ?? info?.activity ?? null;
     const foregroundApp: DeviceForegroundApp | null =
-      info?.packageName != null ? { id: info.packageName } : null;
+      foregroundAppId !== null ? { id: foregroundAppId } : null;
 
     return {
       settings,
