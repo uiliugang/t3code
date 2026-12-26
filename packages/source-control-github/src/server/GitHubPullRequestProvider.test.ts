@@ -1307,6 +1307,7 @@ describe("listChangeRequestsAcross", () => {
           readonly repository: string;
           readonly skipSearch?: boolean;
           readonly hasSearchCovers: boolean;
+          readonly brief?: boolean;
         }> = [];
         let webSearchCovers:
           | Effect.Effect<boolean, GitHubPullRequestApi.GitHubPullRequestApiError>
@@ -1320,6 +1321,7 @@ describe("listChangeRequestsAcross", () => {
                   repository: input.repository,
                   ...(input.skipSearch === undefined ? {} : { skipSearch: input.skipSearch }),
                   hasSearchCovers: input.searchCovers !== undefined,
+                  ...(input.brief === undefined ? {} : { brief: input.brief }),
                 });
                 if (input.repository === "acme/web") webSearchCovers = input.searchCovers;
                 return Effect.succeed({ items: [], truncated: false, continues: false });
@@ -1341,10 +1343,10 @@ describe("listChangeRequestsAcross", () => {
         expect((yield* provider.listChangeRequestsAcross!(across)).unresolved).toEqual([
           "acme/docs",
         ]);
-        yield* provider.listChangeRequests({ ...across, repository: "acme/docs" });
+        yield* provider.listChangeRequests({ ...across, repository: "acme/docs", brief: true });
         yield* provider.listChangeRequests({ ...across, repository: "acme/web" });
         expect(listCalls).toEqual([
-          { repository: "acme/docs", skipSearch: true, hasSearchCovers: false },
+          { repository: "acme/docs", skipSearch: true, hasSearchCovers: false, brief: true },
           { repository: "acme/web", hasSearchCovers: true },
         ]);
         expect(yield* webSearchCovers!).toBe(true);
