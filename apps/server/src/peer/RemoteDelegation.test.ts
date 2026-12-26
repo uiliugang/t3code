@@ -33,6 +33,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -72,6 +73,7 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
@@ -118,6 +120,8 @@ interface BoxThread {
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
+  /** The workspace strategy resolved by the peer's launch handler. */
+  readonly workspaceStrategy: Ref.Ref<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>;
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
@@ -176,6 +180,9 @@ const makeBoxThread = Effect.gen(function* () {
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
+    workspaceStrategy: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] | null>(
+      null,
+    ),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
@@ -238,9 +245,27 @@ const boxProjects: ReadonlyArray<Project> = [
   },
 ];
 
-const serveBox = (thread: BoxThread, boxProviders?: Ref.Ref<ReadonlyArray<ServerProvider>>) => {
-  return servePeer(box, boxToolkitLayer(thread, boxProviders));
-};
+interface ServeBoxOptions {
+  readonly workspaceRoot?: string;
+  readonly defaultThreadEnvMode?: "local" | "worktree";
+}
+
+const serveBox = (
+  thread: BoxThread,
+  boxProviders?: Ref.Ref<ReadonlyArray<ServerProvider>>,
+  options?: ServeBoxOptions,
+) =>
+  Effect.gen(function* () {
+    const peer = yield* servePeer(box, boxToolkitLayer(thread, boxProviders, options));
+    // Fake /srv/app paths do not exist on disk; default those fixture peers to local unless
+    // a test supplies a real repository or explicitly overrides the mode.
+    const defaultThreadEnvMode =
+      options?.defaultThreadEnvMode ?? (options?.workspaceRoot === undefined ? "local" : undefined);
+    if (defaultThreadEnvMode !== undefined) {
+      yield* peer.settings.updateSettings({ defaultThreadEnvMode });
+    }
+    return peer;
+  });
 
 const boxRunId = RunId.make("run:box");
 const boxLaterRunId = RunId.make("run:box-later");
@@ -251,7 +276,16 @@ const continuationOf = (runId: RunId) => RunId.make(`${runId}:restarted`);
 const boxToolkitLayer = (
   thread: BoxThread,
   boxProviders?: Ref.Ref<ReadonlyArray<ServerProvider>>,
+  options?: ServeBoxOptions,
 ) => {
+  const projectsForBox =
+    options?.workspaceRoot === undefined
+      ? boxProjects
+      : boxProjects.map((project) =>
+          project.id === boxProject
+            ? { ...project, workspaceRoot: options.workspaceRoot! }
+            : project,
+        );
   const runId = boxRunId;
   const interrupts = new Set<string>();
   const shellOf = (threadId: ThreadId) =>
@@ -752,6 +786,7 @@ const boxToolkitLayer = (
                     interactionMode: input.interactionMode,
                   }),
                 ),
+                Effect.andThen(Ref.set(thread.workspaceStrategy, input.workspaceStrategy)),
                 Effect.andThen(Effect.flatten(Ref.get(thread.afterLaunch))),
                 Effect.as({
                   threadId: input.threadId!,
@@ -847,13 +882,13 @@ const boxToolkitLayer = (
             ...real,
             getById: (id) =>
               Effect.succeed(
-                Option.fromNullishOr(boxProjects.find((project) => project.id === id)),
+                Option.fromNullishOr(projectsForBox.find((project) => project.id === id)),
               ),
             // More than a page, so finding the project with this repository pages.
             listPage: ({ cursor, limit }) =>
               Effect.succeed({
-                projects: boxProjects.slice(cursor, cursor + limit),
-                nextCursor: cursor + limit < boxProjects.length ? cursor + limit : null,
+                projects: projectsForBox.slice(cursor, cursor + limit),
+                nextCursor: cursor + limit < projectsForBox.length ? cursor + limit : null,
               }),
           }),
         ),
@@ -2952,4 +2987,134 @@ it.effect(
         ]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "defers remote delegate_task workspace strategy to the peer default when isolation is omitted, while explicit shared forces root",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const repo = yield* fs.makeTempDirectoryScoped({ prefix: "t3-remote-delegate-iso-" });
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const remoteOrigin = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-remote-iso-origin-",
+        });
+        yield* git.execute({
+          operation: "test.setupRepo",
+          cwd: remoteOrigin,
+          args: ["init", "--bare", "-b", "main"],
+        });
+        for (const args of [
+          ["init", "-b", "main"],
+          ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+          ["remote", "add", "origin", remoteOrigin],
+          ["push", "-u", "origin", "main"],
+          ["remote", "set-head", "origin", "main"],
+          ["checkout", "-b", "lg/wip-on-main-checkout"],
+        ]) {
+          yield* git.execute({ operation: "test.setupRepo", cwd: repo, args });
+        }
+
+        const wireLaunches: Array<Record<string, unknown>> = [];
+        const nativeFetch = yield* FetchHttpClient.Fetch;
+        const recordingFetch: typeof globalThis.fetch = (input, init) => {
+          const body =
+            init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
+          if (body?.startsWith("{")) {
+            const rpc: {
+              method?: string;
+              params?: { name?: string; arguments?: Record<string, unknown> };
+            } = JSON.parse(body);
+            if (
+              rpc.method === "tools/call" &&
+              rpc.params?.name === "t3_thread_launch" &&
+              rpc.params.arguments !== undefined
+            ) {
+              wireLaunches.push(rpc.params.arguments);
+            }
+          }
+          return nativeFetch(input, init);
+        };
+
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread, undefined, {
+          workspaceRoot: repo,
+          defaultThreadEnvMode: "worktree",
+        });
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const a = yield* makeLaptop(database, offers);
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        yield* Effect.gen(function* () {
+          // 1. Omitted isolation omits workspaceStrategy on the wire and follows peer's worktree default.
+          const omittedWorktree = yield* a.call("delegate_task", {
+            task: "Design option A.",
+            target: { environmentId: box.environmentId },
+            clientRequestId: "iso-omitted-worktree",
+          });
+          expect(omittedWorktree.isError, JSON.stringify(omittedWorktree.content)).toBe(false);
+          expect(wireLaunches.at(-1)).not.toHaveProperty("workspaceStrategy");
+          expect(yield* Ref.get(thread.workspaceStrategy)).toMatchObject({
+            type: "worktree",
+            baseRef: "origin/main",
+            startFromOrigin: true,
+          });
+
+          // 2. Explicit isolation:"shared" sends workspaceStrategy:{type:"root"} even when peer defaults to worktree.
+          const explicitShared = yield* a.call("delegate_task", {
+            task: "Inspect shared checkout.",
+            isolation: "shared",
+            target: { environmentId: box.environmentId },
+            clientRequestId: "iso-explicit-shared",
+          });
+          expect(explicitShared.isError, JSON.stringify(explicitShared.content)).toBe(false);
+          expect(wireLaunches.at(-1)?.workspaceStrategy).toEqual({ type: "root" });
+          expect(yield* Ref.get(thread.workspaceStrategy)).toEqual({ type: "root" });
+
+          // 3. Omitted isolation follows peer's local default when the peer prefers local checkouts.
+          yield* b.settings.updateSettings({ defaultThreadEnvMode: "local" });
+          const omittedLocal = yield* a.call("delegate_task", {
+            task: "Follow local default.",
+            target: { environmentId: box.environmentId },
+            clientRequestId: "iso-omitted-local",
+          });
+          expect(omittedLocal.isError, JSON.stringify(omittedLocal.content)).toBe(false);
+          expect(wireLaunches.at(-1)).not.toHaveProperty("workspaceStrategy");
+          expect(yield* Ref.get(thread.workspaceStrategy)).toEqual({ type: "root" });
+
+          // 4. Explicit isolation:"worktree" overrides peer's local default.
+          const explicitWorktree = yield* a.call("delegate_task", {
+            task: "Create isolated worktree.",
+            isolation: "worktree",
+            target: { environmentId: box.environmentId },
+            clientRequestId: "iso-explicit-worktree",
+          });
+          expect(explicitWorktree.isError, JSON.stringify(explicitWorktree.content)).toBe(false);
+          expect(wireLaunches.at(-1)?.workspaceStrategy).toEqual({
+            type: "worktree",
+            startFromOrigin: true,
+          });
+          expect(yield* Ref.get(thread.workspaceStrategy)).toMatchObject({
+            type: "worktree",
+            baseRef: "origin/main",
+            startFromOrigin: true,
+          });
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, recordingFetch));
+      }),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeHttpServer.layerTest,
+          GitVcsDriver.layer.pipe(
+            Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-remote-iso-git-" })),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
+    ),
 );

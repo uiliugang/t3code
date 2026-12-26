@@ -472,18 +472,23 @@ const make = Effect.gen(function* () {
         ));
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
+      const workspaceStrategy =
+        input.isolation === "worktree"
+          ? // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
+            ({ type: "worktree", startFromOrigin: true } as const)
+          : input.isolation === "shared"
+            ? ({ type: "root" } as const)
+            : undefined;
       const launched = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
           title,
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-          workspaceStrategy: { type: "root" },
+          // Omitting workspaceStrategy lets the peer apply its project default (worktree/local);
+          // explicit isolation overrides it.
+          ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
-          // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
-          ...(input.isolation === "worktree"
-            ? { workspaceStrategy: { type: "worktree" as const, startFromOrigin: true } }
-            : {}),
           message: task,
           clientRequestId: remoteLaunchKey,
           // The thread there shows it is this thread's subagent, with a way back.

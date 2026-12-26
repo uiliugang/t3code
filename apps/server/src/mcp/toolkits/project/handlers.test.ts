@@ -12,11 +12,14 @@ import {
   ThreadId,
   type ModelSelection,
   type OrchestrationV2ThreadShell,
+  type ProjectWorkspaceConfig,
   type RuntimeMode,
   type ServerSettings as ServerSettingsType,
   type ServerProvider,
+  TrimmedNonEmptyString,
   UsageLimitSourceId,
   type UsageLimitSourceSnapshots,
+  WorkspaceRootId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -59,6 +62,7 @@ const clientLaunchHarness = (input: {
   readonly defaultAutoPull?: boolean;
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
   readonly workspaceRoot?: string;
+  readonly workspaceConfig?: ProjectWorkspaceConfig;
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
   /** The orchestrator refuses the new thread's mode, as under a managed ceiling. */
@@ -126,6 +130,9 @@ const clientLaunchHarness = (input: {
           projectId,
           title: "client-target",
           workspaceRoot,
+          ...(input.workspaceConfig === undefined
+            ? {}
+            : { workspaceConfig: input.workspaceConfig }),
           defaultModelSelection: projectDefaultModel,
           scripts: [],
           createdAt: "2026-01-01T00:00:00.000Z",
@@ -1107,6 +1114,101 @@ it.effect("a launch that omits its workspace follows the new-threads-in-a-worktr
         source,
       ).toEqual(["worktree", "root"]);
     }
+
+    // When the main checkout sits on a feature/task branch, omitted workspaceStrategy still picks
+    // the remote default branch (origin/main) or local main when main-branch-only is enabled.
+    const featureRepo = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-launch-feature-head-",
+    });
+    const featureLaunched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const feature = yield* clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched: featureLaunched,
+      workspaceRoot: featureRepo,
+      defaultThreadEnvMode: "worktree",
+    });
+    const featureGit = yield* GitVcsDriver.GitVcsDriver.pipe(Effect.provideContext(feature.built));
+    for (const args of [
+      ["init", "-b", "main"],
+      ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+      ["checkout", "-b", "t3/active-local-task"],
+    ]) {
+      yield* featureGit.execute({ operation: "test.setupRepo", cwd: featureRepo, args });
+    }
+    yield* feature.call("t3_thread_launch", {
+      title: "Local repo on task branch",
+      projectId: feature.projectId,
+    });
+    expect(featureLaunched.at(-1)?.workspaceStrategy).toMatchObject({
+      type: "worktree",
+      baseRef: "main",
+    });
+
+    const remoteOrigin = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "t3-launch-remote-origin-",
+    });
+    yield* featureGit.execute({
+      operation: "test.setupRepo",
+      cwd: remoteOrigin,
+      args: ["init", "--bare", "-b", "main"],
+    });
+    for (const args of [
+      ["remote", "add", "origin", remoteOrigin],
+      ["push", "-u", "origin", "main"],
+      ["remote", "set-head", "origin", "main"],
+    ]) {
+      yield* featureGit.execute({ operation: "test.setupRepo", cwd: featureRepo, args });
+    }
+    yield* feature.call("t3_thread_launch", {
+      title: "Repo with origin/main on feature branch",
+      projectId: feature.projectId,
+    });
+    expect(featureLaunched.at(-1)?.workspaceStrategy).toMatchObject({
+      type: "worktree",
+      baseRef: "origin/main",
+    });
+
+    // A multi-root project uses an empty neutral workspaceRoot and still honors worktree default.
+    const neutralRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-multi-" });
+    const multiLaunched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const multi = yield* clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched: multiLaunched,
+      workspaceRoot: neutralRoot,
+      workspaceConfig: {
+        version: 1,
+        roots: [
+          {
+            id: WorkspaceRootId.make("root-a"),
+            alias: TrimmedNonEmptyString.make("repo-a"),
+            sourcePath: TrimmedNonEmptyString.make(`${neutralRoot}/a`),
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+          {
+            id: WorkspaceRootId.make("root-b"),
+            alias: TrimmedNonEmptyString.make("repo-b"),
+            sourcePath: TrimmedNonEmptyString.make(`${neutralRoot}/b`),
+            description: "",
+            defaultSelected: true,
+            accessIntent: "write",
+          },
+        ],
+      },
+      defaultThreadEnvMode: "worktree",
+    });
+    for (const workspaceStrategy of [undefined, { type: "root" as const }]) {
+      yield* multi.call("t3_thread_launch", {
+        title: "Fix multi-root",
+        projectId: multi.projectId,
+        ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+      });
+    }
+    expect(multiLaunched.map((launch) => launch.workspaceStrategy.type)).toEqual([
+      "worktree",
+      "root",
+    ]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

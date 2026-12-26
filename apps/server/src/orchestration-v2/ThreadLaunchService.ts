@@ -74,6 +74,10 @@ import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
+import {
+  userFacingDatabaseErrorMessage,
+  userFacingDispatchErrorMessage,
+} from "./UserFacingErrors.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
@@ -355,6 +359,27 @@ export class ThreadLaunchService extends Context.Service<
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
 const isWorkspacePreparationError = Schema.is(WorkspaceProvisioner.WorkspacePreparationError);
 const isGitCommandError = Schema.is(GitCommandError);
+const isOrchestratorDispatchError = Schema.is(Orchestrator.OrchestratorDispatchError);
+const isOrchestratorCommandRejectedError = Schema.is(Orchestrator.OrchestratorCommandRejectedError);
+const isOrchestratorProjectionError = Schema.is(Orchestrator.OrchestratorProjectionError);
+const isOrchestratorProviderAdapterError = Schema.is(Orchestrator.OrchestratorProviderAdapterError);
+
+const isOrchestrationWrapperError = (value: unknown): boolean =>
+  isOrchestratorDispatchError(value) ||
+  isOrchestratorCommandRejectedError(value) ||
+  isOrchestratorProjectionError(value) ||
+  isOrchestratorProviderAdapterError(value);
+
+function errorDetail(value: unknown): string {
+  if (isOrchestrationWrapperError(value)) {
+    const unwrapped = userFacingDispatchErrorMessage(value);
+    if (unwrapped !== undefined) return unwrapped;
+  } else {
+    const databaseMessage = userFacingDatabaseErrorMessage(value);
+    if (databaseMessage !== undefined) return databaseMessage;
+  }
+  return value instanceof Error ? value.message : String(value);
+}
 
 export function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
@@ -366,10 +391,9 @@ export function failureDetail(error: unknown): string {
         gitError.operation === "GitVcsDriver.fetchWorktreeBaseCommit")
     )
       return gitError.detail;
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    return `Workspace preparation failed during ${error.operation.replaceAll("-", " ")}: ${detail}`;
+    return `Workspace preparation failed during ${error.operation.replaceAll("-", " ")}: ${errorDetail(cause)}`;
   }
-  return `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
+  return `Workspace preparation failed: ${errorDetail(error)}`;
 }
 
 const make = Effect.gen(function* () {
