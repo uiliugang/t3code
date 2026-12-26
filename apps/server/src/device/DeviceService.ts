@@ -900,8 +900,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     return (yield* SynchronizedRef.get(stateRef)).state;
   }).pipe(Effect.withSpan("DeviceService.list"));
 
-  const inspect = Effect.gen(function* () {
-    if (beforeRefresh) yield* beforeRefresh;
+  const inspectHosts = Effect.gen(function* () {
     yield* Effect.forEach(
       hosts.values(),
       (host) =>
@@ -931,6 +930,11 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       { concurrency: 4 },
     );
     return (yield* SynchronizedRef.get(stateRef)).state;
+  });
+
+  const inspect = Effect.gen(function* () {
+    if (beforeRefresh) yield* beforeRefresh;
+    return yield* inspectHosts;
   });
 
   const retryHost: DeviceService["Service"]["retryHost"] = Effect.fn("DeviceService.retryHost")(
@@ -1888,7 +1892,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                 cause: new Error("Tool installation is unavailable in this device service."),
               });
             yield* installTool(tool);
-            return yield* inspect;
+            return yield* inspectHosts;
           }),
         );
       }),
@@ -2465,10 +2469,8 @@ export const make = Effect.gen(function* () {
     if (!previous) return;
     yield* Scope.close(previous.scope, Exit.void).pipe(Effect.ignoreCause);
   });
-  const reconcileApksim = Effect.fn("DeviceService.reconcileApksim")(function* (value: {
-    readonly apksimEnabled: boolean;
-    readonly apksimBinaryPath: string;
-  }) {
+  const reconcileApksim = Effect.fn("DeviceService.reconcileApksim")(function* () {
+    const value = yield* settings.getSettings;
     if (!value.apksimEnabled) {
       yield* unregisterApksim();
       return;
@@ -2502,10 +2504,7 @@ export const make = Effect.gen(function* () {
       }),
     );
   }, apksimReconcileLock.withPermit);
-  refreshApksimRegistration = settings.getSettings.pipe(
-    Effect.flatMap(reconcileApksim),
-    Effect.ignoreCause,
-  );
+  refreshApksimRegistration = reconcileApksim().pipe(Effect.ignoreCause);
   const changes = yield* settings.subscribeChanges;
   // Each kind has its own settings list; an id two lists share stays the first one's.
   const configuredHosts = (value: {
@@ -2521,7 +2520,7 @@ export const make = Effect.gen(function* () {
   };
   const initialSettingsValue = yield* settings.getSettings;
   yield* reconcile(configuredHosts(initialSettingsValue));
-  yield* reconcileApksim(initialSettingsValue);
+  yield* reconcileApksim();
   if ((yield* service.state).sessions.some((session) => !hosts.has(session.hostId))) {
     yield* service.withLifecycleLock(service.refreshHosts);
   }
@@ -2548,7 +2547,7 @@ export const make = Effect.gen(function* () {
       service.syncSettings.pipe(
         Effect.ignore,
         Effect.andThen(reconcile(configuredHosts(value))),
-        Effect.andThen(reconcileApksim(value)),
+        Effect.andThen(reconcileApksim().pipe(Effect.ignore)),
       ),
     ),
     Effect.forkIn(scope),

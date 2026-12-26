@@ -3373,9 +3373,26 @@ describe("apksim device host integration", () => {
           stopAgent: Effect.void,
           stop: Effect.void,
         };
+        let beforeRefreshCalls = 0;
+        let withLifecycleLock: <A, E, R>(
+          effect: Effect.Effect<A, E, R>,
+        ) => Effect.Effect<A, E, R> = (effect) => effect;
         const service = yield* DeviceService.makeWithHosts(
           new Map([[unavailableHost.id, unavailableHost]]),
+          undefined,
+          undefined,
+          () => Effect.void,
+          undefined,
+          undefined,
+          Effect.suspend(() =>
+            withLifecycleLock(
+              Effect.sync(() => {
+                beforeRefreshCalls += 1;
+              }),
+            ),
+          ),
         ).pipe(Effect.provide(NodeCrypto.layer));
+        withLifecycleLock = service.withLifecycleLock;
 
         const initial = yield* service.state;
         expect(initial.supportsApksimHosts).toBe(true);
@@ -3383,10 +3400,17 @@ describe("apksim device host integration", () => {
         expect(yield* service.agentReadinessIfSupported(APKSIM_DEVICE_HOST_ID)).toBeNull();
 
         const listed = yield* service.list;
+        expect(beforeRefreshCalls).toBe(1);
         expect(listed.hostStatuses[APKSIM_DEVICE_HOST_ID]).toBeUndefined();
         expect(listed.hosts).toEqual([
           expect.objectContaining({ id: APKSIM_DEVICE_HOST_ID, kind: "apksim" }),
         ]);
+
+        // Public inspect runs beforeRefresh; updateTool holds lifecycleLock and must not re-enter it.
+        yield* service.inspect;
+        expect(beforeRefreshCalls).toBe(2);
+        yield* service.updateTool("hub");
+        expect(beforeRefreshCalls).toBe(2);
       }).pipe(
         Effect.provide(
           ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: true }),

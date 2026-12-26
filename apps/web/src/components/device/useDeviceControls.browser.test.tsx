@@ -218,6 +218,19 @@ it("refreshes apksim detail on state revisions and failed loadApk while preservi
   await vi.waitFor(() => expect(controls.detail?.loadedApk).toBe("/repo/app-debug.apk"));
   expect(read).toHaveBeenCalledTimes(2);
 
+  // Unrelated state revision while an APK remains loaded preserves a non-unloading action error.
+  action.mockResolvedValueOnce({ _tag: "Failure", cause: Cause.fail(new Error("Unhandled URL")) });
+  await act(async () => {
+    expect(await controls.act({ type: "openUrl", url: "myapp://missing" })).toBe(false);
+  });
+  expect(controls.error).toBe("Unhandled URL");
+  read.mockResolvedValueOnce(apksimDetail("/repo/app-debug.apk"));
+  await act(() => {
+    registry.set(stateAtom, AsyncResult.success({ ...baseState, revision: 3 }));
+  });
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+  expect(controls.error).toBe("Unhandled URL");
+
   // Failed loadApk hot-swap re-reads detail (loadedApk cleared) while preserving the action error.
   const badApkError = Cause.fail(new Error("Invalid APK archive"));
   action.mockResolvedValueOnce({ _tag: "Failure", cause: badApkError });
@@ -227,11 +240,21 @@ it("refreshes apksim detail on state revisions and failed loadApk while preservi
   });
   expect(controls.detail?.loadedApk).toBeNull();
   expect(controls.error).toBe("Invalid APK archive");
-  expect(read).toHaveBeenCalledTimes(3);
+  expect(read).toHaveBeenCalledTimes(4);
 
-  // Removing the device from state.devices on shutdown does not fire a doomed detail read.
+  // Marking the device booted: false during shutdown or removing it does not fire a doomed read.
   await act(() => {
-    registry.set(stateAtom, AsyncResult.success({ ...baseState, devices: [], revision: 3 }));
+    registry.set(
+      stateAtom,
+      AsyncResult.success({
+        ...baseState,
+        devices: [{ ...apksimDevice, booted: false }],
+        revision: 4,
+      }),
+    );
   });
-  expect(read).toHaveBeenCalledTimes(3);
+  await act(() => {
+    registry.set(stateAtom, AsyncResult.success({ ...baseState, devices: [], revision: 5 }));
+  });
+  expect(read).toHaveBeenCalledTimes(4);
 });

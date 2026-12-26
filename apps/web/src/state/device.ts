@@ -134,7 +134,7 @@ const apksimDeviceRevisionAtom = Atom.family((key: DeviceDetailKey) =>
     const state = AsyncResult.getOrElse(result, () => null);
     if (state === null) return 0;
     const exists = state.devices.some(
-      (device) => device.hostId === key.hostId && device.id === key.deviceId,
+      (device) => device.hostId === key.hostId && device.id === key.deviceId && device.booted,
     );
     return exists ? state.revision : null;
   }).pipe(Atom.withLabel(`apksim-device-revision:${key.environmentId}:${key.deviceId}`)),
@@ -162,9 +162,13 @@ export const deviceDetailReadAtom = Atom.family((key: DeviceDetailKey) =>
         Effect.matchCause({
           onSuccess: (detail) => {
             const current = get.registry.get(deviceDetailAtom(key));
+            const keepError =
+              key.hostId === APKSIM_DEVICE_HOST_ID &&
+              current.detail !== null &&
+              (detail.loadedApk === null || detail.loadedApk === current.detail.loadedApk);
             get.set(deviceDetailAtom(key), {
               detail,
-              error: current.detail !== null && detail.loadedApk === null ? current.error : null,
+              error: keepError ? current.error : null,
             });
           },
           onFailure: (cause) =>
