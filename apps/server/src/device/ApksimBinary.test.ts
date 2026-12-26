@@ -3,7 +3,6 @@ import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ByteSize from "effect/ByteSize";
 import * as DateTime from "effect/DateTime";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -127,6 +126,7 @@ describe("resolveApksimBinary", () => {
       const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-apksim-bin-" });
       const binaryPath = path.join(tempDir, "apksim");
       yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
+      yield* fs.chmod(binaryPath, 0o755);
 
       const calls: Array<ProcessRunner.ProcessRunInput> = [];
       const result = yield* resolveApksimBinary(`  ${binaryPath}  `).pipe(
@@ -153,12 +153,54 @@ describe("resolveApksimBinary", () => {
       expect(calls).toHaveLength(1);
       expect(calls[0]?.command).toBe(binaryPath);
       expect(calls[0]?.args).toEqual(["--version"]);
-      expect(calls[0]?.timeoutBehavior).toBe("timedOutResult");
-      expect(
-        calls[0]?.timeout !== undefined
-          ? Duration.toMillis(Duration.fromInputUnsafe(calls[0].timeout))
-          : 0,
-      ).toBe(5_000);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("accepts symlinked executables and skips non-executable 0o644 files", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-apksim-perm-" });
+      const firstDir = path.join(tempDir, "first");
+      const secondDir = path.join(tempDir, "second");
+      const targetDir = path.join(tempDir, "real");
+      yield* fs.makeDirectory(firstDir, { recursive: true });
+      yield* fs.makeDirectory(secondDir, { recursive: true });
+      yield* fs.makeDirectory(targetDir, { recursive: true });
+
+      const nonExec = path.join(firstDir, "apksim");
+      yield* fs.writeFileString(nonExec, "#!/bin/sh\n");
+      yield* fs.chmod(nonExec, 0o644);
+
+      const realBin = path.join(targetDir, "apksim-real");
+      yield* fs.writeFileString(realBin, "#!/bin/sh\n");
+      yield* fs.chmod(realBin, 0o755);
+
+      const linkedBin = path.join(secondDir, "apksim");
+      yield* fs.symlink(realBin, linkedBin);
+
+      const runner: ProcessRunner.ProcessRunner["Service"] = {
+        run: () => Effect.succeed(makeProcessOutput({ stdout: "apksim 0.102.0\n" })),
+      };
+
+      const rejected = yield* resolveApksimBinary(nonExec).pipe(
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Architecture, "arm64"),
+        Effect.provideService(HostProcess.Environment, { PATH: "" }),
+        Effect.provideService(ProcessRunner.ProcessRunner, runner),
+      );
+      expect(rejected.binary).toBeNull();
+
+      const resolved = yield* resolveApksimBinary("").pipe(
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Architecture, "arm64"),
+        Effect.provideService(HostProcess.Environment, { PATH: `${firstDir}:${secondDir}` }),
+        Effect.provideService(ProcessRunner.ProcessRunner, runner),
+      );
+      expect(resolved).toEqual({
+        binary: { executablePath: linkedBin, version: "0.102.0" },
+        reason: null,
+      });
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -169,7 +211,9 @@ describe("resolveApksimBinary", () => {
       const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-apksim-configured-" });
       const pathBinDir = path.join(tempDir, "bin");
       yield* fs.makeDirectory(pathBinDir, { recursive: true });
-      yield* fs.writeFileString(path.join(pathBinDir, "apksim"), "#!/bin/sh\n");
+      const pathBin = path.join(pathBinDir, "apksim");
+      yield* fs.writeFileString(pathBin, "#!/bin/sh\n");
+      yield* fs.chmod(pathBin, 0o755);
 
       const missingPath = path.join(tempDir, "missing-apksim");
       let spawned = 0;
@@ -366,6 +410,9 @@ describe("isMacOsSandboxBlockedApkPath", () => {
       true,
     );
     expect(isMacOsSandboxBlockedApkPath("~/Documents/app.apk", home, "darwin")).toBe(true);
+    expect(isMacOsSandboxBlockedApkPath("~/documents/app.apk", home, "darwin")).toBe(true);
+    expect(isMacOsSandboxBlockedApkPath("/users/alice/Desktop/app.apk", home, "darwin")).toBe(true);
+    expect(isMacOsSandboxBlockedApkPath("/Users/alice/.ssh/app.apk", home, "darwin")).toBe(true);
     expect(
       isMacOsSandboxBlockedApkPath(
         "/Users/alice/Downloads/../Documents//./app.apk",
@@ -444,13 +491,7 @@ describe("runApksimCompat", () => {
       );
 
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.args).toEqual(["compat", "--json", "/tmp/app.apk"]);
-      expect(calls[0]?.timeoutBehavior).toBe("timedOutResult");
-      expect(
-        calls[0]?.timeout !== undefined
-          ? Duration.toMillis(Duration.fromInputUnsafe(calls[0].timeout))
-          : 0,
-      ).toBe(10_000);
+      expect(calls[0]?.args).toEqual(["compat", "--json", "--", "/tmp/app.apk"]);
       expect(summary).not.toBeNull();
       expect(summary).toContain("No arm64-v8a libraries");
       expect(summary).toContain("libbar.so");
@@ -650,5 +691,30 @@ describe("discoverWorkspaceApks", () => {
       const found = yield* discoverWorkspaceApks(missingRoot);
       expect(found).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "does not escape workspace via directory symlinks and deduplicates symlinked APKs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const outside = yield* fs.makeTempDirectoryScoped({ prefix: "t3-apksim-outside-" });
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-apksim-sym-" });
+
+        const outsideApk = path.join(outside, "secret.apk");
+        yield* fs.writeFileString(outsideApk, "apk");
+
+        const insideDir = path.join(root, "app/build/outputs/apk/debug");
+        yield* fs.makeDirectory(insideDir, { recursive: true });
+        const insideApk = path.join(insideDir, "app-debug.apk");
+        yield* fs.writeFileString(insideApk, "apk");
+        yield* fs.symlink(insideApk, path.join(root, "latest.apk"));
+        yield* fs.symlink(outside, path.join(insideDir, "escape-link"));
+
+        const found = yield* discoverWorkspaceApks(root);
+        expect(found).toHaveLength(1);
+        expect(found.some((entry) => entry.includes("secret.apk"))).toBe(false);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

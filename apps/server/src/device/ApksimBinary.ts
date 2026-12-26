@@ -1,4 +1,3 @@
-import { resolveEntryType } from "@t3tools/shared/directoryEntries";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -18,7 +17,21 @@ const VERSION_PROBE_TIMEOUT = Duration.seconds(5);
 const COMPAT_TIMEOUT = Duration.seconds(10);
 const MAX_COMPAT_SUMMARY_CHARS = 1_000;
 const MAX_DISCOVERED_APKS = 20;
+const MAX_VISITED_DIRS = 256;
 const BUILD_OUTPUT_MAX_DEPTH = 4;
+
+const MACOS_SANDBOX_BLOCKED_SUBPATHS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".config",
+  "Library/Keychains",
+  "Library/Cookies",
+  "Documents",
+  "Desktop",
+  "Library/Application Support/Google",
+  "Library/Application Support/Firefox",
+] as const;
 
 const APKSIM_VERSION_PATTERN = /\bapksim\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)/;
 const APK_EXTENSION_PATTERN = /\.(?:apk|apks|xapk|apkm)$/i;
@@ -285,9 +298,9 @@ function summarizeApksimCompatOutput(stdout: string, stderr: string): string | n
   return lines.length === 0 ? null : boundCompatSummary(lines.join("\n"));
 }
 
-const isExistingFile = (fs: FileSystem.FileSystem, candidate: string) =>
+const isExecutableFile = (fs: FileSystem.FileSystem, candidate: string) =>
   fs.stat(candidate).pipe(
-    Effect.map((info) => info.type === "File"),
+    Effect.map((info) => info.type === "File" && (info.mode & 0o111) !== 0),
     Effect.orElseSucceed(() => false),
   );
 
@@ -324,13 +337,13 @@ export const resolveApksimBinary = Effect.fn("ApksimBinary.resolveApksimBinary")
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const env = yield* HostProcess.Environment;
-  const home = (env.HOME === undefined ? yield* HostProcess.HomeDirectory : env.HOME).trim();
+  const home = env.HOME?.trim() || (yield* HostProcess.HomeDirectory).trim();
   const trimmedConfigured = configuredPath.trim();
 
   let executablePath: string | null = null;
   if (trimmedConfigured.length > 0) {
     const candidate = expandTildePosix(trimmedConfigured, home);
-    if (!(yield* isExistingFile(fs, candidate))) {
+    if (!(yield* isExecutableFile(fs, candidate))) {
       return {
         binary: null,
         reason: `apksim binary was not found at ${candidate}.`,
@@ -348,7 +361,7 @@ export const resolveApksimBinary = Effect.fn("ApksimBinary.resolveApksimBinary")
     ];
     const candidates = [...new Set([...pathCandidates, ...standardCandidates])];
     for (const candidate of candidates) {
-      if (yield* isExistingFile(fs, candidate)) {
+      if (yield* isExecutableFile(fs, candidate)) {
         executablePath = candidate;
         break;
       }
@@ -368,7 +381,9 @@ export const resolveApksimBinary = Effect.fn("ApksimBinary.resolveApksimBinary")
     })
     .pipe(
       Effect.map((result) =>
-        result.timedOut ? null : parseApksimVersion(`${result.stdout}\n${result.stderr}`),
+        result.timedOut || result.code !== 0
+          ? null
+          : parseApksimVersion(`${result.stdout}\n${result.stderr}`),
       ),
       Effect.orElseSucceed(() => null),
     );
@@ -389,13 +404,15 @@ export const isMacOsSandboxBlockedApkPath = (
   const trimmedHome = homeDir.trim();
   if (trimmedApk.length === 0 || trimmedHome.length === 0) return false;
 
-  const normalizedHome = normalizePosixPath(trimmedHome);
-  const normalizedApk = normalizePosixPath(expandTildePosix(trimmedApk, normalizedHome));
+  const normalizedHome = normalizePosixPath(trimmedHome).toLowerCase();
+  const normalizedApk = normalizePosixPath(
+    expandTildePosix(trimmedApk, normalizePosixPath(trimmedHome)),
+  ).toLowerCase();
   const prefix = normalizedHome === "/" ? "" : normalizedHome;
-  const blockedDirs = [`${prefix}/Documents`, `${prefix}/Desktop`, `${prefix}/.config`];
-  return blockedDirs.some(
-    (blockedDir) => normalizedApk === blockedDir || normalizedApk.startsWith(`${blockedDir}/`),
-  );
+  return MACOS_SANDBOX_BLOCKED_SUBPATHS.some((subpath) => {
+    const blockedDir = `${prefix}/${subpath.toLowerCase()}`;
+    return normalizedApk === blockedDir || normalizedApk.startsWith(`${blockedDir}/`);
+  });
 };
 
 export const runApksimCompat = Effect.fn("ApksimBinary.runApksimCompat")(function* (
@@ -406,7 +423,7 @@ export const runApksimCompat = Effect.fn("ApksimBinary.runApksimCompat")(functio
   const result = yield* runner
     .run({
       command: executablePath,
-      args: ["compat", "--json", apkPath],
+      args: ["compat", "--json", "--", apkPath],
       timeout: COMPAT_TIMEOUT,
       timeoutBehavior: "timedOutResult",
     })
@@ -426,12 +443,14 @@ const scanApkDirectory = Effect.fnUntraced(function* (
   depth: number,
   maxDepth: number,
   visitedDirs: Map<string, number>,
-  discovered: Map<string, number>,
+  discovered: Map<string, { readonly entryPath: string; readonly mtimeMs: number }>,
 ): Effect.fn.Return<void> {
+  const remaining = maxDepth - depth;
   const canonicalDir = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => directory));
-  const previousDepth = visitedDirs.get(canonicalDir);
-  if (previousDepth !== undefined && previousDepth <= depth) return;
-  visitedDirs.set(canonicalDir, depth);
+  const previousRemaining = visitedDirs.get(canonicalDir);
+  if (previousRemaining !== undefined && previousRemaining >= remaining) return;
+  if (previousRemaining === undefined && visitedDirs.size >= MAX_VISITED_DIRS) return;
+  visitedDirs.set(canonicalDir, remaining);
 
   const entries = yield* fs
     .readDirectoryEntries(directory)
@@ -441,10 +460,8 @@ const scanApkDirectory = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       if (SKIPPED_DIRECTORY_NAMES.has(entry.name)) return;
       const entryPath = path.join(directory, entry.name);
-      const entryType = yield* resolveEntryType(fs, entryPath, entry.type).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (entryType === "Directory") {
+      // Do not recurse into directory symlinks so traversal stays inside the workspace.
+      if (entry.type === "Directory") {
         if (depth < maxDepth) {
           yield* scanApkDirectory(
             fs,
@@ -458,13 +475,21 @@ const scanApkDirectory = Effect.fnUntraced(function* (
         }
         return;
       }
-      if (entryType !== "File" || !APK_EXTENSION_PATTERN.test(entry.name)) {
+      if (
+        (entry.type !== "File" && entry.type !== "SymbolicLink") ||
+        !APK_EXTENSION_PATTERN.test(entry.name)
+      ) {
         return;
       }
       const stat = yield* fs.stat(entryPath).pipe(Effect.orElseSucceed(() => null));
       if (stat === null || stat.type !== "File") return;
+      const canonicalFile = yield* fs
+        .realPath(entryPath)
+        .pipe(Effect.orElseSucceed(() => entryPath));
       const mtimeMs = Option.getOrUndefined(stat.mtime)?.getTime() ?? 0;
-      discovered.set(entryPath, mtimeMs);
+      if (!discovered.has(canonicalFile)) {
+        discovered.set(canonicalFile, { entryPath, mtimeMs });
+      }
     }),
   );
 });
@@ -479,7 +504,7 @@ export const discoverWorkspaceApks = Effect.fn("ApksimBinary.discoverWorkspaceAp
   const path = yield* Path.Path;
   const resolvedRoot = path.resolve(trimmedRoot);
   const visitedDirs = new Map<string, number>();
-  const discovered = new Map<string, number>();
+  const discovered = new Map<string, { readonly entryPath: string; readonly mtimeMs: number }>();
 
   const scanTargets: ReadonlyArray<{ readonly directory: string; readonly maxDepth: number }> = [
     { directory: resolvedRoot, maxDepth: 1 },
@@ -493,10 +518,16 @@ export const discoverWorkspaceApks = Effect.fn("ApksimBinary.discoverWorkspaceAp
     scanApkDirectory(fs, path, directory, 1, maxDepth, visitedDirs, discovered),
   );
 
-  return [...discovered.entries()]
-    .toSorted(([pathA, mtimeA], [pathB, mtimeB]) =>
-      mtimeB !== mtimeA ? mtimeB - mtimeA : pathA < pathB ? -1 : pathA > pathB ? 1 : 0,
+  return [...discovered.values()]
+    .toSorted((a, b) =>
+      b.mtimeMs !== a.mtimeMs
+        ? b.mtimeMs - a.mtimeMs
+        : a.entryPath < b.entryPath
+          ? -1
+          : a.entryPath > b.entryPath
+            ? 1
+            : 0,
     )
     .slice(0, MAX_DISCOVERED_APKS)
-    .map(([filePath]) => filePath);
+    .map((item) => item.entryPath);
 });
