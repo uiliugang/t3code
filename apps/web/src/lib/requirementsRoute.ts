@@ -21,6 +21,7 @@ export interface RequirementsDestinationInput {
   readonly connectedEnvironmentIds: readonly EnvironmentId[];
   readonly serverConfigs: ReadonlyMap<EnvironmentId, RequirementsServerConfig>;
   readonly preferredEnvironmentId: EnvironmentId | null;
+  readonly visibleEnvironmentIds?: readonly EnvironmentId[] | null | undefined;
   readonly search: RequirementsSearch;
 }
 
@@ -54,11 +55,23 @@ export function requirementsSearchToBotLedgerSearch(
 export function resolveRequirementsDestination(
   input: RequirementsDestinationInput,
 ): RequirementsDestination {
-  const botTarget = resolveBotTarget({
-    connectedEnvironmentIds: input.connectedEnvironmentIds,
-    serverConfigs: input.serverConfigs,
-    preferredEnvironmentId: input.preferredEnvironmentId,
-  });
+  const visibleConnectedEnvironmentIds =
+    input.visibleEnvironmentIds != null
+      ? input.connectedEnvironmentIds.filter((id) => input.visibleEnvironmentIds!.includes(id))
+      : input.connectedEnvironmentIds;
+  const botTarget =
+    resolveBotTarget({
+      connectedEnvironmentIds: visibleConnectedEnvironmentIds,
+      serverConfigs: input.serverConfigs,
+      preferredEnvironmentId: input.preferredEnvironmentId,
+    }) ??
+    (input.visibleEnvironmentIds != null
+      ? resolveBotTarget({
+          connectedEnvironmentIds: input.connectedEnvironmentIds,
+          serverConfigs: input.serverConfigs,
+          preferredEnvironmentId: input.preferredEnvironmentId,
+        })
+      : null);
   if (botTarget !== null) {
     return {
       to: "/bot",
@@ -85,6 +98,7 @@ export function resolveRequirementsDestinationNow(
 export function useRequirementsRouteTarget(): (
   search: RequirementsSearch,
   preferredEnvironmentId?: EnvironmentId | null,
+  visibleEnvironmentIds?: readonly EnvironmentId[] | null,
 ) => RequirementsDestination {
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const serverConfigs = useServerConfigs();
@@ -93,11 +107,13 @@ export function useRequirementsRouteTarget(): (
   return (
     search: RequirementsSearch,
     preferredEnvironmentId: EnvironmentId | null = primaryEnvironmentId,
+    visibleEnvironmentIds?: readonly EnvironmentId[] | null,
   ) =>
     resolveRequirementsDestination({
       connectedEnvironmentIds,
       serverConfigs,
       preferredEnvironmentId,
+      visibleEnvironmentIds,
       search,
     });
 }

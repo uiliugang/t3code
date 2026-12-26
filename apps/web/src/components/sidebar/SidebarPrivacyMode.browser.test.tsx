@@ -65,7 +65,7 @@ it("shows every shortcut directly when they fit, overflows excess shortcuts into
     "Settings",
     "Skills",
     "Pull requests",
-    "Requirements board",
+    "Requirements & deliveries",
     "Usage",
     "Archived",
   ]) {
@@ -188,7 +188,7 @@ it("navigates overflow shortcut menu items one row per arrow key", async () => {
   const menuItems = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'));
   expect(menuItems.map((el) => el.textContent?.trim())).toEqual([
     "Pull requests",
-    "Requirements board",
+    "Requirements & deliveries",
     "Usage",
     "Archived",
   ]);

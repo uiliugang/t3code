@@ -115,6 +115,8 @@ describe("V2 preview upgrade", () => {
           [206, "RepositoryTags"],
           [207, "DropActiveThreadGroupIndex"],
           [208, "WorkflowStepMessage"],
+          [209, "SkillSyncAndScopes"],
+          [210, "ScheduledTaskTagIds"],
         ]);
         assert.deepStrictEqual(
           yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id >= 127 ORDER BY migration_id`,
@@ -201,6 +203,8 @@ describe("V2 preview upgrade", () => {
             { name: "RepositoryTags" },
             { name: "DropActiveThreadGroupIndex" },
             { name: "WorkflowStepMessage" },
+            { name: "SkillSyncAndScopes" },
+            { name: "ScheduledTaskTagIds" },
           ],
         );
         assert.deepStrictEqual(
@@ -303,6 +307,8 @@ describe("V2 preview upgrade", () => {
                 [206, "RepositoryTags"],
                 [207, "DropActiveThreadGroupIndex"],
                 [208, "WorkflowStepMessage"],
+                [209, "SkillSyncAndScopes"],
+                [210, "ScheduledTaskTagIds"],
               ]
             : [
                 [141, "WorkflowOpenedRunReceipts"],
@@ -373,6 +379,8 @@ describe("V2 preview upgrade", () => {
                 [206, "RepositoryTags"],
                 [207, "DropActiveThreadGroupIndex"],
                 [208, "WorkflowStepMessage"],
+                [209, "SkillSyncAndScopes"],
+                [210, "ScheduledTaskTagIds"],
               ],
         );
         assert.deepStrictEqual(
@@ -447,6 +455,8 @@ describe("V2 preview upgrade", () => {
             { name: "RepositoryTags" },
             { name: "DropActiveThreadGroupIndex" },
             { name: "WorkflowStepMessage" },
+            { name: "SkillSyncAndScopes" },
+            { name: "ScheduledTaskTagIds" },
           ],
         );
         assert.deepStrictEqual(
@@ -622,6 +632,8 @@ describe("V2 preview upgrade", () => {
         [206, "RepositoryTags"],
         [207, "DropActiveThreadGroupIndex"],
         [208, "WorkflowStepMessage"],
+        [209, "SkillSyncAndScopes"],
+        [210, "ScheduledTaskTagIds"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(
@@ -858,6 +870,8 @@ describe("V2 preview upgrade", () => {
         [206, "RepositoryTags"],
         [207, "DropActiveThreadGroupIndex"],
         [208, "WorkflowStepMessage"],
+        [209, "SkillSyncAndScopes"],
+        [210, "ScheduledTaskTagIds"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
