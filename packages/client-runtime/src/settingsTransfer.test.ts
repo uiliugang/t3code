@@ -525,6 +525,8 @@ describe("settings transfer", () => {
         ...source,
         botWatchdogSemanticInspection: true,
         botAutoTriageNewIssues: true,
+        apksimEnabled: false,
+        apksimBinaryPath: "/private/bin/apksim",
         disabledManagedSkillIds: [SkillId.make("550e8400-e29b-41d4-a716-446655440001")],
         skillSyncBridgeOptIn: true,
         requireConnectDeviceApproval: true,
@@ -566,6 +568,9 @@ describe("settings transfer", () => {
     expect(parsed).toEqual(file);
     expect(parsed).toHaveProperty("server.botWatchdogSemanticInspection", true);
     expect(parsed).toHaveProperty("server.botAutoTriageNewIssues", true);
+    expect(parsed).toHaveProperty("server.apksimEnabled", false);
+    expect(file.server).not.toHaveProperty("apksimBinaryPath");
+    expect(contents).not.toContain("/private/bin/apksim");
     expect(parsed).toHaveProperty("server.disabledManagedSkillIds", [
       "550e8400-e29b-41d4-a716-446655440001",
     ]);
@@ -844,6 +849,7 @@ describe("settings transfer", () => {
     for (const server of [
       { providerInstances: source.providerInstances },
       { worktreesDirectory: "/unsafe" },
+      { apksimBinaryPath: "/unsafe/apksim" },
       { skillSyncBridgeOptIn: true },
     ]) {
       expect(() => parseSettingsFile(JSON.stringify({ ...file, server }))).toThrow(

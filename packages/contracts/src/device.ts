@@ -13,10 +13,14 @@ export type DeviceHostId = typeof DeviceHostId.Type;
 
 export const LOCAL_DEVICE_HOST_ID = "local" as DeviceHostId;
 export const LOCAL_DEVICE_HOST_LABEL = "This machine";
+export const APKSIM_DEVICE_HOST_ID = "apksim" as DeviceHostId;
+export const APKSIM_DEVICE_HOST_LABEL = "apksim";
 
 const ConfiguredDeviceHostId = DeviceHostId.check(
   Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/),
-  Schema.makeFilter((id) => id !== "local" || "The local host id is reserved."),
+  Schema.makeFilter(
+    (id) => (id !== "local" && id !== "apksim") || "The local and apksim host ids are reserved.",
+  ),
 );
 
 export const SshDeviceHostConfig = Schema.Struct({
@@ -227,10 +231,17 @@ const SimlockDeviceHostSummary = Schema.Struct({
   ...deviceHostSummaryFields,
   kind: Schema.Literal("simlock"),
 });
+export const ApksimDeviceHostSummary = Schema.Struct({
+  ...deviceHostSummaryFields,
+  kind: Schema.Literal("apksim"),
+  apksimVersion: Schema.optional(Schema.String),
+});
+export type ApksimDeviceHostSummary = typeof ApksimDeviceHostSummary.Type;
 export const DeviceHostSummary = Schema.Union([
   MachineDeviceHostSummary,
   EasDeviceHostSummary,
   SimlockDeviceHostSummary,
+  ApksimDeviceHostSummary,
 ]);
 export type DeviceHostSummary = typeof DeviceHostSummary.Type;
 
@@ -273,6 +284,8 @@ const deviceServiceStateFields = {
   supportsEasHosts: Schema.optional(Schema.Boolean),
   /** Servers from before Simlock hosts ignore `simlockDeviceHosts`. */
   supportsSimlockHosts: Schema.optional(Schema.Boolean),
+  /** Servers from before apksim hosts ignore `apksimEnabled` and `apksimBinaryPath`. */
+  supportsApksimHosts: Schema.optional(Schema.Boolean),
   hostStatus: DeviceHostStatus,
   hostStatusDetail: Schema.optional(Schema.String),
   hostStatuses: DeviceHostStatuses,
@@ -288,8 +301,8 @@ const deviceServiceStateFields = {
 };
 
 /**
- * Expo host summaries travel as `easHosts`: clients from before Expo hosts
- * decode `hosts` with a `local | ssh` kind and would reject the whole state.
+ * Expo, Simlock, and apksim host summaries travel in dedicated fields: clients from before
+ * those hosts decode `hosts` with a `local | ssh` kind and would reject the whole state.
  * Decoded, every host is in `hosts`.
  */
 const DeviceServiceStateWire = Schema.Struct({
@@ -297,6 +310,7 @@ const DeviceServiceStateWire = Schema.Struct({
   hosts: Schema.Array(MachineDeviceHostSummary),
   easHosts: Schema.optional(Schema.Array(EasDeviceHostSummary)),
   simlockHosts: Schema.optional(Schema.Array(SimlockDeviceHostSummary)),
+  apksimHosts: Schema.optional(Schema.Array(ApksimDeviceHostSummary)),
 });
 const DeviceServiceStateDecoded = Schema.Struct({
   ...deviceServiceStateFields,
@@ -310,9 +324,14 @@ export const DeviceServiceState = DeviceServiceStateWire.pipe(
       typeof DeviceServiceStateDecoded.Type,
       typeof DeviceServiceStateWire.Type
     >({
-      decode: ({ easHosts, simlockHosts, ...state }) => ({
+      decode: ({ easHosts, simlockHosts, apksimHosts, ...state }) => ({
         ...state,
-        hosts: [...state.hosts, ...(easHosts ?? []), ...(simlockHosts ?? [])],
+        hosts: [
+          ...state.hosts,
+          ...(easHosts ?? []),
+          ...(simlockHosts ?? []),
+          ...(apksimHosts ?? []),
+        ],
       }),
       encode: (state) => ({
         ...state,
@@ -325,6 +344,9 @@ export const DeviceServiceState = DeviceServiceStateWire.pipe(
         ),
         simlockHosts: state.hosts.filter(
           (host): host is typeof SimlockDeviceHostSummary.Type => host.kind === "simlock",
+        ),
+        apksimHosts: state.hosts.filter(
+          (host): host is ApksimDeviceHostSummary => host.kind === "apksim",
         ),
       }),
     }),
@@ -353,6 +375,7 @@ export const DeviceOpenInput = Schema.Struct({
   platform: DevicePlatform,
   /** Boot the simulator or emulator when it is not running. Defaults to true. */
   boot: Schema.optional(Schema.Boolean),
+  apkPath: Schema.optional(TrimmedNonEmptyString),
 });
 export type DeviceOpenInput = typeof DeviceOpenInput.Type;
 
@@ -426,6 +449,8 @@ export const DeviceDetail = Schema.Struct({
   settings: DeviceSettings,
   foregroundApp: Schema.NullOr(DeviceForegroundApp),
   readAt: Schema.String,
+  loadedApk: Schema.optional(Schema.NullOr(Schema.String)),
+  workspaceApks: Schema.optional(Schema.Array(Schema.String)),
 });
 export type DeviceDetail = typeof DeviceDetail.Type;
 
@@ -515,6 +540,11 @@ export const DeviceActionInput = Schema.Union([
     type: Schema.Literal("sendPush"),
     appId: TrimmedNonEmptyString,
     payload: Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.Unknown)]),
+  }),
+  Schema.Struct({
+    ...DeviceTarget,
+    type: Schema.Literal("loadApk"),
+    apkPath: TrimmedNonEmptyString,
   }),
 ]);
 export type DeviceActionInput = typeof DeviceActionInput.Type;
@@ -672,6 +702,11 @@ export const DeviceToolOpenInput = Schema.Struct({
   ),
   hostId: Schema.optional(
     DeviceHostId.annotate({ description: "Host from `device_list`. Default local." }),
+  ),
+  apkPath: Schema.optional(
+    TrimmedNonEmptyString.annotate({
+      description: "APK path (or split archive/folder) to launch when opening an apksim device.",
+    }),
   ),
 });
 export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;

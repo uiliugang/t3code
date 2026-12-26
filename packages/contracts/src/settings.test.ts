@@ -208,6 +208,8 @@ describe("built-in preferences", () => {
       deviceHosts: [],
       easDeviceHosts: [],
       simlockDeviceHosts: [],
+      apksimEnabled: true,
+      apksimBinaryPath: "",
       projectSettingsFolded: false,
       providerInstances: {},
       sourceControlHosts: {},
@@ -226,10 +228,21 @@ describe("built-in preferences", () => {
       guestSharingEnabled: false,
       promptSuggestionsEnabled: false,
       offeredSourceControlProviders: { gitlab: true },
+      apksimEnabled: false,
+      apksimBinaryPath: "/usr/local/bin/apksim",
     };
     expect(
       decodeServerSettings(encodeServerSettings(decodeServerSettings(serverOverrides))),
     ).toMatchObject(serverOverrides);
+    expect(
+      decodeServerSettingsPatch({
+        apksimEnabled: false,
+        apksimBinaryPath: " /usr/local/bin/apksim ",
+      }),
+    ).toEqual({
+      apksimEnabled: false,
+      apksimBinaryPath: "/usr/local/bin/apksim",
+    });
     expect(resolvePromptSuggestionPreference(DEFAULT_SERVER_SETTINGS, false)).toEqual({
       enabled: true,
       source: "native",
@@ -703,6 +716,24 @@ it("validates remote device hosts and rejects ambiguous host ids", () => {
   ]);
   expect(() => decodeDeviceHostSettings({ deviceHosts: [host, host] })).toThrow();
   expect(() => decodeDeviceHostSettings({ deviceHosts: [{ ...host, id: "local" }] })).toThrow();
+  expect(() => decodeDeviceHostSettings({ deviceHosts: [{ ...host, id: "apksim" }] })).toThrow();
+  expect(() =>
+    decodeDeviceHostSettings({
+      easDeviceHosts: [{ kind: "eas", id: "apksim", label: "Expo" }],
+    }),
+  ).toThrow();
+  expect(() =>
+    decodeDeviceHostSettings({
+      simlockDeviceHosts: [
+        {
+          kind: "simlock",
+          id: "apksim",
+          label: "Pool",
+          gatewayUrl: "https://simlock.example:4700",
+        },
+      ],
+    }),
+  ).toThrow();
   expect(() =>
     decodeDeviceHostSettings({ deviceHosts: [{ ...host, target: "-oProxyCommand=bad" }] }),
   ).toThrow();
