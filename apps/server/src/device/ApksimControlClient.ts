@@ -8,6 +8,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
@@ -16,6 +17,8 @@ const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 const STREAM_COMMAND = "stream 80 h264 4000 bars";
 const FRAME_HEADER_BYTES = 20;
 const MAX_FRAME_PACKET_BYTES = 64 * 1024 * 1024;
+const MAX_LINE_BUFFER_BYTES = 16 * 1024 * 1024;
+const RETAINED_CHUNK_COPY_THRESHOLD = 64 * 1024;
 
 export class ApksimControlError extends Schema.TaggedError<ApksimControlError>()(
   "ApksimControlError",
@@ -115,6 +118,7 @@ interface MutableParsedNode {
 
 const NODE_BOUNDS_RE = /^\[(-?\d+),(-?\d+),(-?\d+),(-?\d+)\](?:\s+(.*))?$/s;
 const STREAM_OK_RE = /^ok stream (h264|jpeg)(?:\s|$)/;
+const SIZE_REPLY_RE = /^(.+?)\s+(\d+)x(\d+)\s+dp(?:\s+@([0-9.]+))?\s+\((\d+)x(\d+)\s+px\)(?:;.*)?$/;
 
 const nodeLabel = (node: Pick<ApksimNode, "text" | "desc" | "hint">): string =>
   node.text || node.desc || node.hint;
@@ -366,7 +370,30 @@ const extractPackageFromActivity = (activity: string | null): string | null => {
   return slashIndex > 0 ? activity.slice(0, slashIndex) : null;
 };
 
-export const parseApksimInfo = (raw: string): ApksimInfo => {
+export const parseApksimInfo = (raw: string, activityRaw?: string): ApksimInfo => {
+  const sizeMatch = SIZE_REPLY_RE.exec(raw.trim());
+  if (sizeMatch) {
+    const name = normalizeOptionalField(sizeMatch[1]);
+    const widthDp = Number(sizeMatch[2]);
+    const heightDp = Number(sizeMatch[3]);
+    // Device.describe() omits @density only when density is 2.0.
+    const density = sizeMatch[4] !== undefined ? parseFiniteNumber(sizeMatch[4], 2) : 2;
+    const width = Number(sizeMatch[5]);
+    const height = Number(sizeMatch[6]);
+    const rotation =
+      width !== height && widthDp !== heightDp && width > height !== widthDp > heightDp ? 90 : 0;
+    const activity = normalizeOptionalField(activityRaw);
+    return {
+      width,
+      height,
+      density,
+      rotation,
+      activity,
+      packageName: extractPackageFromActivity(activity),
+      name,
+    };
+  }
+
   const fields = new Map<string, string>();
   let pos = 0;
   while (pos < raw.length) {
@@ -391,7 +418,10 @@ export const parseApksimInfo = (raw: string): ApksimInfo => {
     }
   }
 
-  const activity = normalizeOptionalField(fields.get("activity"));
+  const activity =
+    activityRaw !== undefined
+      ? normalizeOptionalField(activityRaw)
+      : normalizeOptionalField(fields.get("activity"));
   const packageName =
     normalizeOptionalField(fields.get("package")) ??
     normalizeOptionalField(fields.get("packageName")) ??
@@ -561,9 +591,54 @@ const commandOperation = (line: string): string => {
   return verb && verb.length > 0 ? verb.slice(0, 64) : "command";
 };
 
+const isControlFailureReply = (reply: string): boolean =>
+  reply.startsWith("error:") ||
+  reply.startsWith("unknown command:") ||
+  reply.startsWith("unknown key:") ||
+  reply.startsWith("usage:");
+
+const isInsideDirectory = (
+  candidate: string,
+  parent: string,
+  platform: NodeJS.Platform,
+): boolean => {
+  const resolvedCandidate = NodePath.resolve(candidate);
+  const resolvedParent = NodePath.resolve(parent);
+  if (platform === "darwin") {
+    const lowerCandidate = resolvedCandidate.toLowerCase();
+    const lowerParent = resolvedParent.toLowerCase();
+    return (
+      lowerCandidate === lowerParent || lowerCandidate.startsWith(`${lowerParent}${NodePath.sep}`)
+    );
+  }
+  return (
+    resolvedCandidate === resolvedParent ||
+    resolvedCandidate.startsWith(`${resolvedParent}${NodePath.sep}`)
+  );
+};
+
+const resolveScreenshotTempDir = (platform: NodeJS.Platform): string | null => {
+  const homeDir = NodeOS.homedir();
+  const isUsable = (dir: string): boolean => {
+    const resolved = NodePath.resolve(dir);
+    return (
+      resolved.length > 0 &&
+      !/\s/.test(resolved) &&
+      (homeDir.length === 0 || !isInsideDirectory(resolved, homeDir, platform))
+    );
+  };
+
+  // apksim tokenizes `shot <path>` on whitespace and macOS sandbox denies writes under $HOME.
+  const osTmp = NodeOS.tmpdir();
+  if (isUsable(osTmp)) return NodePath.resolve(osTmp);
+  if (platform !== "win32" && isUsable("/tmp")) return "/tmp";
+  return null;
+};
+
 class SocketLineBuffer {
   private readonly socket: NodeNet.Socket;
-  private pending: Buffer = Buffer.alloc(0);
+  private lineChunks: Array<Buffer> = [];
+  private lineBytes = 0;
   private closed = false;
   private closeCause: unknown = undefined;
   private waiter: {
@@ -585,13 +660,11 @@ class SocketLineBuffer {
     return this.closed || this.socket.destroyed;
   }
 
-  readLine(operation: string, timeoutMs: number): Effect.Effect<string, ApksimControlError> {
+  readLine(operation: string): Effect.Effect<string, ApksimControlError> {
     return Effect.callback<string, ApksimControlError>((resume) => {
-      const nl = this.pending.indexOf(0x0a);
-      if (nl >= 0) {
-        const line = decodeUtf8Line(this.pending.subarray(0, nl));
-        this.pending = this.pending.subarray(nl + 1);
-        resume(Effect.succeed(line));
+      const existing = this.shiftLine();
+      if (existing !== null) {
+        resume(Effect.succeed(existing));
         return;
       }
       if (this.closed) {
@@ -622,27 +695,67 @@ class SocketLineBuffer {
       return Effect.sync(() => {
         this.waiter = null;
       });
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: Duration.millis(timeoutMs),
-        orElse: () => Effect.fail(new ApksimControlError({ operation, reason: "timeout" })),
-      }),
-    );
+    });
   }
 
   switchToBinary(
     onChunk: (chunk: Uint8Array) => void,
     onClose: () => void,
   ): { readonly leftover: Uint8Array; readonly alreadyClosed: boolean } {
-    const leftover =
-      this.pending.byteLength > 0
-        ? new Uint8Array(this.pending.buffer, this.pending.byteOffset, this.pending.byteLength)
-        : new Uint8Array(0);
-    this.pending = Buffer.alloc(0);
+    let leftover: Uint8Array;
+    if (this.lineChunks.length === 0) {
+      leftover = new Uint8Array(0);
+    } else if (this.lineChunks.length === 1) {
+      const only = this.lineChunks[0]!;
+      leftover = new Uint8Array(only.buffer, only.byteOffset, only.byteLength);
+    } else {
+      const merged = Buffer.concat(this.lineChunks, this.lineBytes);
+      leftover = new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
+    }
+    this.lineChunks = [];
+    this.lineBytes = 0;
     const alreadyClosed = this.closed;
-    this.binaryHandler = onChunk;
+    this.binaryHandler = alreadyClosed ? null : onChunk;
     this.onBinaryClose = alreadyClosed ? null : onClose;
     return { leftover, alreadyClosed };
+  }
+
+  private shiftLine(): string | null {
+    for (let i = 0; i < this.lineChunks.length; i += 1) {
+      const chunk = this.lineChunks[i]!;
+      const nl = chunk.indexOf(0x0a);
+      if (nl < 0) continue;
+
+      let line: string;
+      let consumed: number;
+      if (i === 0) {
+        line = decodeUtf8Line(chunk.subarray(0, nl));
+        consumed = nl + 1;
+      } else {
+        const parts: Array<Buffer> = this.lineChunks.slice(0, i);
+        let prefixBytes = 0;
+        for (const part of parts) prefixBytes += part.length;
+        if (nl > 0) parts.push(chunk.subarray(0, nl));
+        line = decodeUtf8Line(Buffer.concat(parts, prefixBytes + nl));
+        consumed = prefixBytes + nl + 1;
+      }
+
+      const tailLength = chunk.length - (nl + 1);
+      if (tailLength === 0) {
+        this.lineChunks.splice(0, i + 1);
+      } else {
+        const tail = chunk.subarray(nl + 1);
+        // Copy small tails out of large chunks so the completed line buffer can be collected.
+        const retained =
+          chunk.length > RETAINED_CHUNK_COPY_THRESHOLD && tailLength * 4 < chunk.length
+            ? Buffer.from(tail)
+            : tail;
+        this.lineChunks.splice(0, i + 1, retained);
+      }
+      this.lineBytes -= consumed;
+      return line;
+    }
+    return null;
   }
 
   private readonly handleData = (chunk: Buffer) => {
@@ -650,12 +763,23 @@ class SocketLineBuffer {
       this.binaryHandler(chunk);
       return;
     }
-    this.pending = this.pending.length === 0 ? chunk : Buffer.concat([this.pending, chunk]);
+    if (this.lineBytes + chunk.length > MAX_LINE_BUFFER_BYTES) {
+      if (this.closeCause === undefined) {
+        this.closeCause = new RangeError(
+          `apksim control line exceeded ${MAX_LINE_BUFFER_BYTES} bytes`,
+        );
+      }
+      this.markClosed();
+      if (!this.socket.destroyed) this.socket.destroy();
+      return;
+    }
+    if (chunk.length > 0) {
+      this.lineChunks.push(chunk);
+      this.lineBytes += chunk.length;
+    }
     if (this.waiter !== null) {
-      const nl = this.pending.indexOf(0x0a);
-      if (nl >= 0) {
-        const line = decodeUtf8Line(this.pending.subarray(0, nl));
-        this.pending = this.pending.subarray(nl + 1);
+      const line = this.shiftLine();
+      if (line !== null) {
         const waiter = this.waiter;
         this.waiter = null;
         waiter.resolve(line);
@@ -676,6 +800,12 @@ class SocketLineBuffer {
   private markClosed() {
     if (this.closed) return;
     this.closed = true;
+    this.lineChunks = [];
+    this.lineBytes = 0;
+    this.binaryHandler = null;
+    this.socket.off("data", this.handleData);
+    this.socket.off("end", this.handleClose);
+    this.socket.off("close", this.handleClose);
     if (this.waiter !== null) {
       const waiter = this.waiter;
       this.waiter = null;
@@ -779,10 +909,14 @@ const sendLineAndReadReply = Effect.fn("ApksimControlClient.exchange")(function*
   let completed = false;
   return yield* Effect.gen(function* () {
     yield* writeLine(connection.socket, operation, line);
-    const reply = yield* connection.reader.readLine(operation, timeoutMs);
+    const reply = yield* connection.reader.readLine(operation);
     completed = true;
     return reply;
   }).pipe(
+    Effect.timeoutOrElse({
+      duration: Duration.millis(timeoutMs),
+      orElse: () => Effect.fail(new ApksimControlError({ operation, reason: "timeout" })),
+    }),
     Effect.ensuring(
       Effect.sync(() => {
         // Destroy a socket after timeout or interruption so a late reply never shifts the next command.
@@ -826,236 +960,279 @@ export const connectApksimControl = Effect.fn("ApksimControlClient.connect")(fun
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port;
   const token = options.token;
+  const platform = yield* HostProcess.Platform;
 
   const connection = yield* connectTcpSocket(host, port, "connect", DEFAULT_CONNECT_TIMEOUT_MS);
-  if (token !== undefined && token.length > 0) {
-    yield* authenticateSocket(connection, token).pipe(
-      Effect.onInterrupt(() => Effect.sync(() => connection.socket.destroy())),
-    );
-  }
-
-  const mutex = yield* Semaphore.make(1);
-  const tree = new ApksimNodeTree();
-  const activeStreams = new Set<() => void>();
-  let sessionClosed = false;
-
-  const command = Effect.fn("ApksimControlClient.command")(function* (
-    line: string,
-    timeoutMs: number = DEFAULT_COMMAND_TIMEOUT_MS,
-  ): Effect.fn.Return<string, ApksimControlError> {
-    const operation = commandOperation(line);
-    if (/[\r\n]/.test(line)) {
-      return yield* new ApksimControlError({ operation, reason: "command_failed" });
+  let connected = false;
+  return yield* Effect.gen(function* () {
+    if (token !== undefined && token.length > 0) {
+      yield* authenticateSocket(connection, token);
     }
-    return yield* mutex.withPermits(1)(
-      Effect.gen(function* () {
-        if (sessionClosed || connection.reader.isClosed()) {
-          return yield* new ApksimControlError({ operation, reason: "closed" });
-        }
-        const reply = yield* sendLineAndReadReply(connection, operation, line, timeoutMs);
-        if (reply.startsWith("error:")) {
+
+    const mutex = yield* Semaphore.make(1);
+    const tree = new ApksimNodeTree();
+    const activeStreams = new Set<() => void>();
+    let sessionClosed = false;
+
+    const command = Effect.fn("ApksimControlClient.command")(function* (
+      line: string,
+      timeoutMs: number = DEFAULT_COMMAND_TIMEOUT_MS,
+    ): Effect.fn.Return<string, ApksimControlError> {
+      const operation = commandOperation(line);
+      if (line.trim().length === 0 || /[\r\n]/.test(line)) {
+        return yield* new ApksimControlError({ operation, reason: "command_failed" });
+      }
+      return yield* mutex.withPermits(1)(
+        Effect.gen(function* () {
+          if (sessionClosed || connection.reader.isClosed()) {
+            return yield* new ApksimControlError({ operation, reason: "closed" });
+          }
+          const reply = yield* sendLineAndReadReply(connection, operation, line, timeoutMs);
+          if (isControlFailureReply(reply)) {
+            return yield* new ApksimControlError({
+              operation,
+              reason: "command_failed",
+              cause: reply,
+            });
+          }
+          return reply;
+        }),
+      );
+    });
+
+    const info = Effect.fn("ApksimControlClient.info")(function* (): Effect.fn.Return<
+      ApksimInfo,
+      ApksimControlError
+    > {
+      const sizeRaw = yield* command("size");
+      const activityRaw = yield* command("activity").pipe(
+        Effect.catchIf(
+          (error) => error.reason === "command_failed",
+          () => Effect.succeed("none"),
+        ),
+      );
+      return parseApksimInfo(sizeRaw, activityRaw);
+    });
+
+    const nodes = Effect.fn("ApksimControlClient.nodes")(function* (): Effect.fn.Return<
+      ReadonlyArray<ApksimNode>,
+      ApksimControlError
+    > {
+      const raw = yield* command("nodes");
+      return tree.update(raw).nodes;
+    });
+
+    const screenshot = Effect.fn("ApksimControlClient.screenshot")(function* (): Effect.fn.Return<
+      Uint8Array,
+      ApksimControlError
+    > {
+      const tempDir = resolveScreenshotTempDir(platform);
+      if (tempDir === null) {
+        return yield* new ApksimControlError({
+          operation: "screenshot",
+          reason: "command_failed",
+          cause: "No whitespace-free temporary directory outside $HOME is available for apksim.",
+        });
+      }
+      const tmpPath = NodePath.join(
+        tempDir,
+        `t3-apksim-shot-${NodeCrypto.randomBytes(16).toString("hex")}.png`,
+      );
+      return yield* Effect.gen(function* () {
+        const reply = yield* command(`shot ${tmpPath}`);
+        if (reply.trim() !== "ok") {
           return yield* new ApksimControlError({
-            operation,
+            operation: "screenshot",
             reason: "command_failed",
             cause: reply,
           });
         }
-        return reply;
-      }),
-    );
-  });
-
-  const info = Effect.fn("ApksimControlClient.info")(function* (): Effect.fn.Return<
-    ApksimInfo,
-    ApksimControlError
-  > {
-    const raw = yield* command("info");
-    return parseApksimInfo(raw);
-  });
-
-  const nodes = Effect.fn("ApksimControlClient.nodes")(function* (): Effect.fn.Return<
-    ReadonlyArray<ApksimNode>,
-    ApksimControlError
-  > {
-    const raw = yield* command("nodes");
-    return tree.update(raw).nodes;
-  });
-
-  const screenshot = Effect.fn("ApksimControlClient.screenshot")(function* (): Effect.fn.Return<
-    Uint8Array,
-    ApksimControlError
-  > {
-    // apksim's macOS sandbox forbids writing under $HOME; write scratch PNGs only under os.tmpdir().
-    const tmpPath = NodePath.join(
-      NodeOS.tmpdir(),
-      `t3-apksim-shot-${NodeCrypto.randomBytes(16).toString("hex")}.png`,
-    );
-    return yield* Effect.gen(function* () {
-      yield* command(`shot ${tmpPath}`);
-      const buffer = yield* Effect.tryPromise({
-        try: () => NodeFSP.readFile(tmpPath),
-        catch: (cause) =>
-          new ApksimControlError({
-            operation: "screenshot",
-            reason: "command_failed",
-            cause,
-          }),
-      });
-      return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    }).pipe(
-      Effect.ensuring(Effect.promise(() => NodeFSP.rm(tmpPath, { force: true }).catch(() => {}))),
-    );
-  });
-
-  const subscribeFrames = Effect.fn("ApksimControlClient.subscribeFrames")(function* (
-    onFrame: (frame: ApksimFrame) => void,
-    onClose: () => void,
-  ): Effect.fn.Return<
-    { readonly requestKeyframe: () => void; readonly close: () => void },
-    ApksimControlError
-  > {
-    if (sessionClosed) {
-      return yield* new ApksimControlError({ operation: "stream", reason: "closed" });
-    }
-
-    const streamConn = yield* connectTcpSocket(host, port, "stream", DEFAULT_CONNECT_TIMEOUT_MS);
-    let handshakeCompleted = false;
-    return yield* Effect.gen(function* () {
-      if (token !== undefined && token.length > 0) {
-        yield* authenticateSocket(streamConn, token);
-      }
-
-      const header = yield* sendLineAndReadReply(
-        streamConn,
-        "stream",
-        STREAM_COMMAND,
-        DEFAULT_COMMAND_TIMEOUT_MS,
-      );
-      const codecMatch = STREAM_OK_RE.exec(header.trim());
-      if (!codecMatch) {
-        return yield* new ApksimControlError({
-          operation: "stream",
-          reason: "command_failed",
-          cause: header,
+        const buffer = yield* Effect.tryPromise({
+          try: () => NodeFSP.readFile(tmpPath),
+          catch: (cause) =>
+            new ApksimControlError({
+              operation: "screenshot",
+              reason: "command_failed",
+              cause,
+            }),
         });
-      }
+        return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+      }).pipe(
+        Effect.ensuring(Effect.promise(() => NodeFSP.rm(tmpPath, { force: true }).catch(() => {}))),
+      );
+    });
+
+    const subscribeFrames = Effect.fn("ApksimControlClient.subscribeFrames")(function* (
+      onFrame: (frame: ApksimFrame) => void,
+      onClose: () => void,
+    ): Effect.fn.Return<
+      { readonly requestKeyframe: () => void; readonly close: () => void },
+      ApksimControlError
+    > {
       if (sessionClosed) {
         return yield* new ApksimControlError({ operation: "stream", reason: "closed" });
       }
 
-      const codec = codecMatch[1] as "h264" | "jpeg";
-      const demuxer = new ApksimFrameDemuxer(codec);
-      let streamClosed = false;
-
-      const notifyClose = () => {
-        if (streamClosed) return;
-        streamClosed = true;
-        activeStreams.delete(closeStream);
-        onClose();
-      };
-
-      const closeStream = () => {
+      const streamConn = yield* connectTcpSocket(host, port, "stream", DEFAULT_CONNECT_TIMEOUT_MS);
+      const abortHandshake = () => {
         if (!streamConn.socket.destroyed) streamConn.socket.destroy();
-        notifyClose();
       };
-
-      const handleChunk = (chunk: Uint8Array) => {
-        if (streamClosed || chunk.byteLength === 0) return;
-        let frames: ReadonlyArray<ApksimFrame>;
-        try {
-          frames = demuxer.push(chunk);
-        } catch {
-          closeStream();
-          return;
+      activeStreams.add(abortHandshake);
+      let handshakeCompleted = false;
+      return yield* Effect.gen(function* () {
+        if (sessionClosed) {
+          return yield* new ApksimControlError({ operation: "stream", reason: "closed" });
         }
-        for (const frame of frames) {
+        if (token !== undefined && token.length > 0) {
+          yield* authenticateSocket(streamConn, token);
+        }
+
+        const header = yield* sendLineAndReadReply(
+          streamConn,
+          "stream",
+          STREAM_COMMAND,
+          DEFAULT_COMMAND_TIMEOUT_MS,
+        );
+        const codecMatch = STREAM_OK_RE.exec(header.trim());
+        if (!codecMatch) {
+          return yield* new ApksimControlError({
+            operation: "stream",
+            reason: "command_failed",
+            cause: header,
+          });
+        }
+        if (sessionClosed) {
+          return yield* new ApksimControlError({ operation: "stream", reason: "closed" });
+        }
+
+        const codec = codecMatch[1] as "h264" | "jpeg";
+        const demuxer = new ApksimFrameDemuxer(codec);
+        let streamClosed = false;
+
+        const notifyClose = () => {
           if (streamClosed) return;
-          onFrame(frame);
-        }
-      };
+          streamClosed = true;
+          demuxer.reset();
+          activeStreams.delete(closeStream);
+          onClose();
+        };
 
-      let queuedInitial: Array<Uint8Array> | null = null;
-      let pendingClose = false;
-      const { leftover, alreadyClosed } = streamConn.reader.switchToBinary(
-        (chunk) => {
-          if (queuedInitial !== null) {
-            queuedInitial.push(chunk);
-            return;
-          }
-          handleChunk(chunk);
-        },
-        () => {
-          if (queuedInitial !== null) {
-            pendingClose = true;
-            return;
-          }
+        const closeStream = () => {
+          if (!streamConn.socket.destroyed) streamConn.socket.destroy();
           notifyClose();
-        },
-      );
+        };
 
-      if (leftover.byteLength > 0) {
-        queuedInitial = [leftover];
-      }
-      if (alreadyClosed) {
-        pendingClose = true;
-      }
+        const handleChunk = (chunk: Uint8Array) => {
+          if (streamClosed || chunk.byteLength === 0) return;
+          let frames: ReadonlyArray<ApksimFrame>;
+          try {
+            frames = demuxer.push(chunk);
+          } catch {
+            closeStream();
+            return;
+          }
+          for (const frame of frames) {
+            if (streamClosed) return;
+            onFrame(frame);
+          }
+        };
 
-      activeStreams.add(closeStream);
-      handshakeCompleted = true;
-
-      if (queuedInitial !== null || pendingClose) {
-        // Defer bytes bundled with the stream header until after the caller receives the handle.
-        queueMicrotask(() => {
-          if (queuedInitial !== null) {
-            const pendingChunks = queuedInitial;
-            queuedInitial = null;
-            for (const chunk of pendingChunks) {
-              handleChunk(chunk);
+        let queuedInitial: Array<Uint8Array> | null = null;
+        let pendingClose = false;
+        const { leftover, alreadyClosed } = streamConn.reader.switchToBinary(
+          (chunk) => {
+            if (queuedInitial !== null) {
+              queuedInitial.push(chunk);
+              return;
             }
-          }
-          if (pendingClose) {
+            handleChunk(chunk);
+          },
+          () => {
+            if (queuedInitial !== null) {
+              pendingClose = true;
+              return;
+            }
             notifyClose();
-          }
-        });
+          },
+        );
+
+        if (leftover.byteLength > 0) {
+          queuedInitial = [leftover];
+        }
+        if (alreadyClosed) {
+          pendingClose = true;
+        }
+
+        activeStreams.delete(abortHandshake);
+        activeStreams.add(closeStream);
+        handshakeCompleted = true;
+
+        if (queuedInitial !== null || pendingClose) {
+          // Defer bytes bundled with the stream header until after the caller receives the handle.
+          queueMicrotask(() => {
+            if (queuedInitial !== null) {
+              const pendingChunks = queuedInitial;
+              queuedInitial = null;
+              for (const chunk of pendingChunks) {
+                handleChunk(chunk);
+              }
+            }
+            if (pendingClose) {
+              notifyClose();
+            }
+          });
+        }
+
+        return {
+          requestKeyframe: () => {
+            if (streamClosed || streamConn.socket.destroyed || !streamConn.socket.writable) return;
+            streamConn.socket.write("key\n");
+          },
+          close: closeStream,
+        };
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (!handshakeCompleted) {
+              activeStreams.delete(abortHandshake);
+              if (!streamConn.socket.destroyed) {
+                streamConn.socket.destroy();
+              }
+            }
+          }),
+        ),
+      );
+    });
+
+    const close = Effect.sync(() => {
+      if (sessionClosed) return;
+      sessionClosed = true;
+      if (!connection.socket.destroyed) {
+        connection.socket.destroy();
       }
+      for (const closeStream of Array.from(activeStreams)) {
+        closeStream();
+      }
+      activeStreams.clear();
+    });
 
-      return {
-        requestKeyframe: () => {
-          if (streamClosed || streamConn.socket.destroyed || !streamConn.socket.writable) return;
-          streamConn.socket.write("key\n");
-        },
-        close: closeStream,
-      };
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          if (!handshakeCompleted && !streamConn.socket.destroyed) {
-            streamConn.socket.destroy();
-          }
-        }),
-      ),
-    );
-  });
-
-  const close = Effect.sync(() => {
-    if (sessionClosed) return;
-    sessionClosed = true;
-    if (!connection.socket.destroyed) {
-      connection.socket.destroy();
-    }
-    for (const closeStream of Array.from(activeStreams)) {
-      closeStream();
-    }
-    activeStreams.clear();
-  });
-
-  return {
-    command,
-    info,
-    nodes,
-    resolveRef: (ref) => tree.get(ref),
-    screenshot,
-    subscribeFrames,
-    close,
-  };
+    connected = true;
+    return {
+      command,
+      info,
+      nodes,
+      resolveRef: (ref: string) => tree.get(ref),
+      screenshot,
+      subscribeFrames,
+      close,
+    };
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        if (!connected && !connection.socket.destroyed) {
+          connection.socket.destroy();
+        }
+      }),
+    ),
+  );
 });

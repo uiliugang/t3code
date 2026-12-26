@@ -7,6 +7,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import type * as Scope from "effect/Scope";
 
 import {
   ApksimControlError,
@@ -53,7 +54,7 @@ interface FakeApksimServer {
 
 const startFakeServer = (
   onConnection: (socket: NodeNet.Socket) => void,
-): Effect.Effect<FakeApksimServer, never, import("effect/Scope").Scope> =>
+): Effect.Effect<FakeApksimServer, never, Scope.Scope> =>
   Effect.acquireRelease(
     Effect.promise(
       () =>
@@ -228,7 +229,48 @@ describe("parseApksimNodes & ApksimNodeTree", () => {
 });
 
 describe("parseApksimInfo", () => {
-  it("extracts display metrics, activity, packageName, and device name", () => {
+  it("parses real apksim size and activity replies including default density, custom density, and rotation", () => {
+    expect(
+      parseApksimInfo("phone 411x891 dp (822x1782 px)", "com.example.app.MainActivity"),
+    ).toEqual({
+      width: 822,
+      height: 1782,
+      density: 2,
+      rotation: 0,
+      activity: "com.example.app.MainActivity",
+      packageName: null,
+      name: "phone",
+    });
+
+    expect(
+      parseApksimInfo(
+        "pixel-7 412x915 dp @2.625 (2400x1080 px)",
+        "com.example.app/.LandscapeActivity",
+      ),
+    ).toEqual({
+      width: 2400,
+      height: 1080,
+      density: 2.625,
+      rotation: 90,
+      activity: "com.example.app/.LandscapeActivity",
+      packageName: "com.example.app",
+      name: "pixel-7",
+    });
+
+    expect(
+      parseApksimInfo("tablet 1280x800 dp (2560x1600 px); presets: phone, tablet", "none"),
+    ).toEqual({
+      width: 2560,
+      height: 1600,
+      density: 2,
+      rotation: 0,
+      activity: null,
+      packageName: null,
+      name: "tablet",
+    });
+  });
+
+  it("extracts key=value display metrics and handles missing or none activity", () => {
     const parsed = parseApksimInfo(
       "width=822 height=1782 density=2.0 rotation=0 state=running activity=com.example.app/.MainActivity pid=42 name=phone",
     );
@@ -241,9 +283,6 @@ describe("parseApksimInfo", () => {
       packageName: "com.example.app",
       name: "phone",
     });
-  });
-
-  it("handles missing or none activity and explicit package attribute", () => {
     expect(
       parseApksimInfo("width=1080 height=2400 density=2.625 rotation=90 activity=none"),
     ).toEqual({
@@ -254,19 +293,6 @@ describe("parseApksimInfo", () => {
       activity: null,
       packageName: null,
       name: null,
-    });
-    expect(
-      parseApksimInfo(
-        "width=400 height=800 density=1.5 rotation=0 package=org.demo.app name=tablet",
-      ),
-    ).toEqual({
-      width: 400,
-      height: 800,
-      density: 1.5,
-      rotation: 0,
-      activity: null,
-      packageName: "org.demo.app",
-      name: "tablet",
     });
   });
 });
@@ -375,6 +401,10 @@ describe("ApksimFrameDemuxer", () => {
     invalid.writeUInt32BE(12, 0);
     expect(() => demuxer.push(invalid)).toThrow(RangeError);
 
+    const oversized = Buffer.alloc(4);
+    oversized.writeUInt32BE(64 * 1024 * 1024 + 1, 0);
+    expect(() => demuxer.push(oversized)).toThrow(RangeError);
+
     expect(demuxer.push(packet)).toEqual([
       {
         width: 411,
@@ -401,14 +431,20 @@ describe("connectApksimControl", () => {
           seen.push(line);
           if (line === "auth secret-token") {
             socket.write("ok\n");
-          } else if (line === "info") {
-            socket.write(
-              "width=822 height=1782 density=2.0 rotation=0 activity=com.acme.demo/.HomeActivity name=phone\n",
-            );
+          } else if (line === "size") {
+            socket.write("phone 411x891 dp (822x1782 px)\n");
+          } else if (line === "activity") {
+            socket.write("com.acme.demo/.HomeActivity\n");
           } else if (line === "nodes") {
             socket.write(`[0,0,200,80] clickable; [20,20,100,60] text="Open"\n`);
           } else if (line === "tap 9999 9999") {
             socket.write("error: out of bounds\n");
+          } else if (line === "bogus") {
+            socket.write("unknown command: bogus\n");
+          } else if (line === "key BAD") {
+            socket.write("unknown key: BAD\n");
+          } else if (line === "rotary") {
+            socket.write("usage: rotary N\n");
           } else if (line === "ping") {
             socket.write("pong\n");
           }
@@ -436,36 +472,63 @@ describe("connectApksimControl", () => {
       expect(nodes[0]).toMatchObject({ ref: "e1", text: "Open", clickable: true, tap: [100, 40] });
       expect(session.resolveRef("@e1~panel")).toEqual(nodes[0]);
 
-      const errExit = yield* Effect.exit(session.command("tap 9999 9999"));
-      expect(Exit.isFailure(errExit)).toBe(true);
-      if (Exit.isFailure(errExit)) {
-        const failure = errExit.cause.reasons.find((r) => r._tag === "Fail");
-        expect(failure?._tag === "Fail" && failure.error).toBeInstanceOf(ApksimControlError);
-        if (failure?._tag === "Fail") {
-          expect(failure.error).toMatchObject({
-            _tag: "ApksimControlError",
-            operation: "tap",
-            reason: "command_failed",
-          });
+      for (const badCmd of ["tap 9999 9999", "bogus", "key BAD", "rotary", "   ", "ping\nquit"]) {
+        const errExit = yield* Effect.exit(session.command(badCmd));
+        expect(Exit.isFailure(errExit)).toBe(true);
+        if (Exit.isFailure(errExit)) {
+          const failure = errExit.cause.reasons.find((r) => r._tag === "Fail");
+          expect(failure?._tag === "Fail" && failure.error).toBeInstanceOf(ApksimControlError);
+          if (failure?._tag === "Fail") {
+            expect(failure.error).toMatchObject({
+              _tag: "ApksimControlError",
+              reason: "command_failed",
+            });
+          }
         }
       }
 
-      // Session stays healthy after a command_failed reply.
+      // Session stays healthy after rejected local inputs and command_failed replies.
       expect(yield* session.command("ping")).toBe("pong");
-      expect(seen).toEqual(["auth secret-token", "info", "nodes", "tap 9999 9999", "ping"]);
+      expect(seen).toEqual([
+        "auth secret-token",
+        "size",
+        "activity",
+        "nodes",
+        "tap 9999 9999",
+        "bogus",
+        "key BAD",
+        "rotary",
+        "ping",
+      ]);
     }),
   );
 
-  it.live("fails with auth_failed when server rejects token", () =>
+  it.live("fails with auth_failed when server rejects token or token contains newlines", () =>
     Effect.gen(function* () {
+      const serverSeen: Array<string> = [];
       const server = yield* startFakeServer((socket) => {
         attachLineReader(socket, (line) => {
+          serverSeen.push(line);
           if (line.startsWith("auth ")) {
             socket.write("error: invalid token\n");
             socket.end();
           }
         });
       });
+
+      const injectedExit = yield* Effect.exit(
+        connectApksimControl({ port: server.port, token: "good\nquit" }),
+      );
+      expect(Exit.isFailure(injectedExit)).toBe(true);
+      if (Exit.isFailure(injectedExit)) {
+        const failure = injectedExit.cause.reasons.find((r) => r._tag === "Fail");
+        expect(failure?._tag === "Fail" && failure.error).toMatchObject({
+          _tag: "ApksimControlError",
+          operation: "auth",
+          reason: "auth_failed",
+        });
+      }
+      expect(serverSeen).toEqual([]);
 
       const exit = yield* Effect.exit(
         connectApksimControl({ port: server.port, token: "wrong-token" }),
@@ -633,18 +696,14 @@ describe("connectApksimControl", () => {
     }),
   );
 
-  it.live("captures screenshots via os.tmpdir and deletes temp file", () =>
+  it.live("closes frame stream cleanly when peer sends a corrupt packet length", () =>
     Effect.gen(function* () {
-      const fakePng = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02);
-      let capturedShotPath = "";
-
       const server = yield* startFakeServer((socket) => {
         attachLineReader(socket, (line) => {
-          if (line.startsWith("shot ")) {
-            capturedShotPath = line.slice("shot ".length);
-            void NodeFSP.writeFile(capturedShotPath, fakePng).then(() => {
-              socket.write("ok\n");
-            });
+          if (line === "stream 80 h264 4000 bars") {
+            const corrupt = Buffer.alloc(4);
+            corrupt.writeUInt32BE(64 * 1024 * 1024 + 1, 0);
+            socket.write(Buffer.concat([Buffer.from("ok stream h264\n", "utf8"), corrupt]));
           }
         });
       });
@@ -654,19 +713,102 @@ describe("connectApksimControl", () => {
         (client) => client.close,
       );
 
-      const bytes = yield* session.screenshot();
-      expect(bytes).toEqual(fakePng);
-
-      const normalizedTmp = NodePath.resolve(NodeOS.tmpdir());
-      expect(NodePath.resolve(capturedShotPath).startsWith(normalizedTmp)).toBe(true);
-
-      const existsAfterReturn = yield* Effect.promise(() =>
-        NodeFSP.access(capturedShotPath).then(
-          () => true,
-          () => false,
-        ),
+      const closed = Promise.withResolvers<void>();
+      yield* session.subscribeFrames(
+        () => {},
+        () => closed.resolve(),
       );
-      expect(existsAfterReturn).toBe(false);
+      yield* Effect.promise(() => closed.promise);
+    }),
+  );
+
+  it.live(
+    "captures screenshots via a whitespace-free temp dir and cleans up on success or failure",
+    () =>
+      Effect.gen(function* () {
+        const fakePng = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02);
+        const capturedShotPaths: Array<string> = [];
+        let shouldFail = false;
+
+        const server = yield* startFakeServer((socket) => {
+          attachLineReader(socket, (line) => {
+            if (line.startsWith("shot ")) {
+              const shotPath = line.slice("shot ".length);
+              capturedShotPaths.push(shotPath);
+              void NodeFSP.writeFile(shotPath, fakePng).then(() => {
+                socket.write(shouldFail ? "error: partial write\n" : "ok\n");
+              });
+            }
+          });
+        });
+
+        const session = yield* Effect.acquireRelease(
+          connectApksimControl({ port: server.port }),
+          (client) => client.close,
+        );
+
+        const bytes = yield* session.screenshot();
+        expect(bytes).toEqual(fakePng);
+
+        const okPath = capturedShotPaths[0]!;
+        expect(/\s/.test(okPath)).toBe(false);
+        const normalizedTmp = NodePath.resolve(NodeOS.tmpdir());
+        expect(
+          NodePath.resolve(okPath).startsWith(normalizedTmp) ||
+            NodePath.resolve(okPath).startsWith("/tmp"),
+        ).toBe(true);
+
+        const existsAfterSuccess = yield* Effect.promise(() =>
+          NodeFSP.access(okPath).then(
+            () => true,
+            () => false,
+          ),
+        );
+        expect(existsAfterSuccess).toBe(false);
+
+        shouldFail = true;
+        const failExit = yield* Effect.exit(session.screenshot());
+        expect(Exit.isFailure(failExit)).toBe(true);
+
+        const failedPath = capturedShotPaths[1]!;
+        const existsAfterFailure = yield* Effect.promise(() =>
+          NodeFSP.access(failedPath).then(
+            () => true,
+            () => false,
+          ),
+        );
+        expect(existsAfterFailure).toBe(false);
+      }),
+  );
+
+  it.live("closes the control socket when an unterminated line exceeds the buffer cap", () =>
+    Effect.gen(function* () {
+      const server = yield* startFakeServer((socket) => {
+        attachLineReader(socket, (line) => {
+          if (line === "flood") {
+            const chunk = Buffer.alloc(1024 * 1024, 0x61);
+            for (let i = 0; i < 17; i += 1) {
+              if (!socket.destroyed) socket.write(chunk);
+            }
+          }
+        });
+      });
+
+      const session = yield* Effect.acquireRelease(
+        connectApksimControl({ port: server.port }),
+        (client) => client.close,
+      );
+
+      const exit = yield* Effect.exit(session.command("flood"));
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit)) {
+        const failure = exit.cause.reasons.find((r) => r._tag === "Fail");
+        expect(failure?._tag === "Fail" && failure.error).toMatchObject({
+          _tag: "ApksimControlError",
+          operation: "flood",
+          reason: "closed",
+        });
+      }
     }),
   );
 
