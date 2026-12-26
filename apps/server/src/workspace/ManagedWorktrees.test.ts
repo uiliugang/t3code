@@ -1749,6 +1749,50 @@ it.live(
 
         operations.length = 0;
         inspectArgs.length = 0;
+        const deferredHeads = new Map<string, string>();
+        const [deferredStatus] = yield* service.list({
+          skipBlockedInspection: true,
+          skipStatusInspection: true,
+          skipSubmoduleInspection: true,
+          resolveKeepWhen: () => "uncommitted-changes",
+          onResourceHead: (checkoutPath, commitSha) => {
+            deferredHeads.set(checkoutPath, commitSha);
+          },
+        });
+        assert.equal(deferredStatus?.status, "ready");
+        assert.isTrue(
+          deferredStatus?.resources.every((resource) => resource.branchSource === "git"),
+        );
+        for (const resource of resources) {
+          assert.equal(
+            deferredHeads.get(resource.checkoutRoot),
+            reportedHeads.get(resource.checkoutRoot),
+          );
+        }
+        assert.notInclude(operations, "ManagedWorktrees.inspect");
+        assert.notInclude(operations, "ManagedWorktrees.branch");
+        assert.notInclude(operations, "ManagedWorktrees.submodules");
+        // Removing a group listed with `skipStatusInspection` still re-runs status under lease.
+        const [deferredRemoval] = yield* service.remove(
+          {
+            targets: [{ id: deferredStatus!.id, fingerprint: deferredStatus!.fingerprint }],
+            deleteIgnoredFiles: true,
+          },
+          {
+            beforeRemove: Effect.void,
+            releaseIdleSessions: true,
+            keepWhen: "uncommitted-changes",
+          },
+        );
+        assert.equal(deferredRemoval?.outcome, "failed");
+        assert.equal(
+          deferredRemoval?.detail,
+          "This worktree has local changes or untracked files.",
+        );
+        assert.include(operations, "ManagedWorktrees.inspect");
+
+        operations.length = 0;
+        inspectArgs.length = 0;
         const [anyLocal] = yield* service.list({
           skipBlockedInspection: true,
           resolveKeepWhen: () => "any-local-files",
