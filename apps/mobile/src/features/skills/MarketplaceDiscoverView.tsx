@@ -657,6 +657,7 @@ function MarketplaceDiscoverEnvironmentPane(props: {
             >
               <Chip
                 label={activeEnvironment.label}
+                accessibilityLabel={gt`Target environment: ${{ environment: activeEnvironment.label }}`}
                 icon="desktopcomputer"
                 trailingIcon="chevron.down"
                 selected
@@ -689,6 +690,7 @@ function MarketplaceDiscoverEnvironmentPane(props: {
           >
             <Chip
               label={sortLabel}
+              accessibilityLabel={gt`Sort skills: ${{ sort: sortLabel }}`}
               icon="arrow.up.arrow.down"
               trailingIcon="chevron.down"
               disabled={!canUseMarketplace}
