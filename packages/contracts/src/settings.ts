@@ -1949,7 +1949,10 @@ export const ServerSettings = Schema.Struct({
   easDeviceHosts: EasDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   simlockDeviceHosts: SimlockDeviceHostConfigs.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   apksimEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  apksimBinaryPath: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  apksimBinaryPath: TrimmedString.check(
+    Schema.isMaxLength(4_096),
+    Schema.isPattern(/^[^\0\r\n]*$/),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   sidebarAutoSettleAfterDays: Schema.NullOr(SidebarAutoSettleAfterDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2901,7 +2904,9 @@ export const ServerSettingsPatch = Schema.Struct({
   easDeviceHosts: Schema.optionalKey(EasDeviceHostConfigs),
   simlockDeviceHosts: Schema.optionalKey(SimlockDeviceHostConfigs),
   apksimEnabled: Schema.optionalKey(Schema.Boolean),
-  apksimBinaryPath: Schema.optionalKey(TrimmedString),
+  apksimBinaryPath: Schema.optionalKey(
+    TrimmedString.check(Schema.isMaxLength(4_096), Schema.isPattern(/^[^\0\r\n]*$/)),
+  ),
   sidebarAutoSettleAfterDays: Schema.optionalKey(Schema.NullOr(SidebarAutoSettleAfterDays)),
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
@@ -3139,6 +3144,8 @@ export function requiredScopesForServerSettingsPatch(
       key === "autoUpdateProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.
       key === "mcpServers" ||
+      // Custom executable path spawned on the host, like a provider binary.
+      key === "apksimBinaryPath" ||
       // Opting into cross-environment skill sync widens the trust boundary for executable packages.
       key === "skillSyncBridgeOptIn"
     ) {

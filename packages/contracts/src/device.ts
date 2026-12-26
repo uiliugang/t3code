@@ -368,6 +368,11 @@ export const DeviceConfigureInput = Schema.Struct({
 });
 export type DeviceConfigureInput = typeof DeviceConfigureInput.Type;
 
+const DeviceApkPath = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(4_096),
+  Schema.isPattern(/^[^\0\r\n]+$/),
+);
+
 export const DeviceOpenInput = Schema.Struct({
   threadId: ThreadId,
   hostId: Schema.optional(DeviceHostId),
@@ -375,7 +380,7 @@ export const DeviceOpenInput = Schema.Struct({
   platform: DevicePlatform,
   /** Boot the simulator or emulator when it is not running. Defaults to true. */
   boot: Schema.optional(Schema.Boolean),
-  apkPath: Schema.optional(TrimmedNonEmptyString),
+  apkPath: Schema.optional(DeviceApkPath),
 });
 export type DeviceOpenInput = typeof DeviceOpenInput.Type;
 
@@ -544,7 +549,7 @@ export const DeviceActionInput = Schema.Union([
   Schema.Struct({
     ...DeviceTarget,
     type: Schema.Literal("loadApk"),
-    apkPath: TrimmedNonEmptyString,
+    apkPath: DeviceApkPath,
   }),
 ]);
 export type DeviceActionInput = typeof DeviceActionInput.Type;
@@ -703,11 +708,9 @@ export const DeviceToolOpenInput = Schema.Struct({
   hostId: Schema.optional(
     DeviceHostId.annotate({ description: "Host from `device_list`. Default local." }),
   ),
-  apkPath: Schema.optional(
-    TrimmedNonEmptyString.annotate({
-      description: "APK path (or split archive/folder) to launch when opening an apksim device.",
-    }),
-  ),
+  apkPath: Schema.optional(DeviceApkPath).annotate({
+    description: "APK path (or split archive/folder) to launch when opening an apksim device.",
+  }),
 });
 export type DeviceToolOpenInput = typeof DeviceToolOpenInput.Type;
 
