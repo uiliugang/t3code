@@ -1,9 +1,10 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { useClosedViewStore } from "./closedViewStore";
 import {
+  decodeThreadSurface,
   hostRightPanel,
   isPreviewFileSurface,
   migratePersistedRightPanelState,
@@ -17,6 +18,7 @@ import {
   selectThreadRightPanelState,
   showPanelOnPage,
   startPanelOpen,
+  unhostRightPanel,
   useRightPanelStore,
 } from "./rightPanelStore";
 
@@ -470,9 +472,109 @@ describe("rightPanelStore", () => {
     store.open(refA, "diff");
     store.openThread(refA, child);
     store.openThread(refA, refA.threadId);
+    store.openThread(refA, refA.threadId, refA.environmentId);
     const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
     expect(panel.surfaces.map((surface) => surface.id)).toEqual(["thread:child", "diff"]);
+    expect(panel.surfaces[0]).toEqual({ id: "thread:child", kind: "thread", threadId: child });
     expect(panel.activeSurfaceId).toBe("thread:child");
+  });
+
+  it("opens same-environment threads without environmentId and cross-environment threads with encoded environmentId", () => {
+    const store = useRightPanelStore.getState();
+    const sameEnvPeer = ThreadId.make("peer-same");
+    const remoteEnv = EnvironmentId.make("env:remote/2");
+    const remotePeer = ThreadId.make("peer-remote");
+
+    // Passing the same environmentId preserves the legacy id and omits environmentId.
+    store.openThread(refA, sameEnvPeer, refA.environmentId);
+    // Cross-environment peer threads encode environmentId and allow matching threadIds on another machine.
+    store.openThread(refA, remotePeer, remoteEnv);
+    store.openThread(refA, refA.threadId, remoteEnv);
+
+    const panel = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(panel.surfaces).toEqual([
+      { id: "thread:peer-same", kind: "thread", threadId: sameEnvPeer },
+      {
+        id: "thread:env%3Aremote%2F2:peer-remote",
+        kind: "thread",
+        threadId: remotePeer,
+        environmentId: remoteEnv,
+      },
+      {
+        id: `thread:env%3Aremote%2F2:${refA.threadId}`,
+        kind: "thread",
+        threadId: refA.threadId,
+        environmentId: remoteEnv,
+      },
+    ]);
+    expect(panel.activeSurfaceId).toBe(`thread:env%3Aremote%2F2:${refA.threadId}`);
+  });
+
+  it("releases a hosted thread before opening its former host on it during a swap", () => {
+    const store = useRightPanelStore.getState();
+    const unhost = hostRightPanel(refB, refA);
+    try {
+      // While hosted by refA, trying to open refA on refB is ignored as a self-open on host refA.
+      store.openThread(refB, refA.threadId, refA.environmentId);
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).surfaces,
+      ).toEqual([]);
+
+      unhostRightPanel(refB, refA);
+      store.openThread(refB, refA.threadId, refA.environmentId);
+      expect(
+        selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refB),
+      ).toEqual({
+        id: `thread:${refA.threadId}`,
+        kind: "thread",
+        threadId: refA.threadId,
+      });
+    } finally {
+      unhost();
+    }
+  });
+
+  it("decodes and migrates same-environment and cross-environment thread surfaces", () => {
+    expect(decodeThreadSurface({ kind: "thread", threadId: "t1" })).toEqual({
+      id: "thread:t1",
+      kind: "thread",
+      threadId: ThreadId.make("t1"),
+    });
+    expect(
+      decodeThreadSurface({ kind: "thread", threadId: "t1", environmentId: "env:remote" }),
+    ).toEqual({
+      id: "thread:env%3Aremote:t1",
+      kind: "thread",
+      threadId: ThreadId.make("t1"),
+      environmentId: EnvironmentId.make("env:remote"),
+    });
+    expect(decodeThreadSurface({ kind: "thread", threadId: "t1", environmentId: "" })).toBeNull();
+    expect(decodeThreadSurface({ kind: "thread", threadId: "t1", environmentId: 42 })).toBeNull();
+
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "thread:env%3Aremote:peer-1",
+          surfaces: [
+            { id: "thread:stale", kind: "thread", threadId: "peer-1", environmentId: "env:remote" },
+            { id: "thread:bad-env", kind: "thread", threadId: "peer-2", environmentId: "" },
+          ],
+        },
+      },
+    });
+    expect(selectThreadRightPanelState(migrated.byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "thread:env%3Aremote:peer-1",
+      surfaces: [
+        {
+          id: "thread:env%3Aremote:peer-1",
+          kind: "thread",
+          threadId: ThreadId.make("peer-1"),
+          environmentId: EnvironmentId.make("env:remote"),
+        },
+      ],
+    });
   });
 
   // regression: #56014 a starting subagent switched an active side chat to the Subagents tab
@@ -900,6 +1002,98 @@ describe("rightPanelStore", () => {
     });
   });
 
+  it("opens single and split terminal groups atomically, reuses matching surfaces, and forgets stale observations", () => {
+    const store = useRightPanelStore.getState();
+    const state = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+
+    store.openTerminalGroup(refA, ["term-1"], "term-1");
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "terminal:term-1",
+      kind: "terminal",
+      resourceId: "term-1",
+      terminalIds: ["term-1"],
+      activeTerminalId: "term-1",
+    });
+
+    // Opening a group containing an already-hosted id reuses the surface and preserves direction.
+    store.reconcileTerminalSurfaces(refA, ["term-1"], "manager-1");
+    store.openTerminalGroup(refA, ["term-1", "term-2"], "term-2", "vertical");
+    expect(state().surfaces).toEqual([
+      {
+        id: "terminal:term-1",
+        kind: "terminal",
+        resourceId: "term-1",
+        terminalIds: ["term-1", "term-2"],
+        activeTerminalId: "term-2",
+        splitDirection: "vertical",
+      },
+    ]);
+    expect(state().activeSurfaceId).toBe("terminal:term-1");
+
+    // Stale reconciliation without the ids must not drop the newly opened group because old observations were cleared.
+    store.reconcileTerminalSurfaces(refA, [], "manager-1");
+    expect(state().surfaces).toHaveLength(1);
+    expect(state().surfaces[0]).toMatchObject({
+      id: "terminal:term-1",
+      terminalIds: ["term-1", "term-2"],
+      activeTerminalId: "term-2",
+      splitDirection: "vertical",
+    });
+  });
+
+  it("detaches a terminal surface without recording a closed view and supports repeated round-trips", () => {
+    const store = useRightPanelStore.getState();
+    const state = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+
+    store.open(refA, "diff");
+    store.openTerminalGroup(refA, ["term-1", "term-2"], "term-2", "vertical");
+    store.reconcileTerminalSurfaces(refA, ["term-1", "term-2"], "manager-1");
+
+    // Detaching while another tab exists switches to the neighbor without bumping userActionRevision
+    // (so workspaceFocus does not steal focus from the destination drawer terminal) and leaves closedViewStore empty.
+    const revisionBeforeDetach =
+      useRightPanelStore.getState().userActionRevisionByThreadKey[scopedThreadKey(refA)];
+    store.detachTerminalSurface(refA, "terminal:term-1");
+    expect(useRightPanelStore.getState().userActionRevisionByThreadKey[scopedThreadKey(refA)]).toBe(
+      revisionBeforeDetach,
+    );
+    expect(state()).toMatchObject({
+      isOpen: true,
+      activeSurfaceId: "diff",
+      surfaces: [{ id: "diff", kind: "diff" }],
+    });
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+    // Non-terminal surfaces are ignored by detachTerminalSurface.
+    store.detachTerminalSurface(refA, "diff");
+    expect(state().surfaces).toEqual([{ id: "diff", kind: "diff" }]);
+
+    // Detaching the only surface closes the panel consistently with closeSurface.
+    store.closeSurface(refA, "diff");
+    useClosedViewStore.setState({ entries: [] });
+    store.openTerminalGroup(refA, ["term-1", "term-2"], "term-2", "vertical");
+    store.reconcileTerminalSurfaces(refA, ["term-1", "term-2"], "manager-1");
+    store.detachTerminalSurface(refA, "terminal:term-1");
+    expect(state()).toEqual({
+      isOpen: false,
+      activeSurfaceId: null,
+      surfaces: [],
+    });
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+
+    // Repeated round-trip back into the panel stays intact through reconciliation.
+    store.openTerminalGroup(refA, ["term-1", "term-2"], "term-1", "horizontal");
+    store.reconcileTerminalSurfaces(refA, [], "manager-1");
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "terminal:term-1",
+      kind: "terminal",
+      resourceId: "term-1",
+      terminalIds: ["term-1", "term-2"],
+      activeTerminalId: "term-1",
+    });
+  });
+
   it("closing the active surface activates a neighboring surface", () => {
     useRightPanelStore.getState().openBrowser(refA, "tab-a");
     useRightPanelStore.getState().openTerminal(refA, "term-1");
@@ -1124,5 +1318,128 @@ describe("rightPanelStore", () => {
     store.openWorkItem(refA, { environmentId: "env-1", workItemId: "wi-1", title: "Named" });
     const named = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA);
     expect(named).toMatchObject({ kind: "work-item", workItemId: "wi-1", title: "Named" });
+  });
+
+  it("keeps cross-environment peer file tabs isolated from the host thread workspace", () => {
+    const store = useRightPanelStore.getState();
+    const remotePeerRef = scopeThreadRef(EnvironmentId.make("env-remote"), ThreadId.make("peer-1"));
+    const unhost = hostRightPanel(remotePeerRef, refA);
+    try {
+      store.openFile(refA, "src/example.ts", 3);
+      store.openFile(remotePeerRef, "src/example.ts", 9, "preview");
+
+      const hostSurfaces = selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        refA,
+      ).surfaces;
+      expect(hostSurfaces).toHaveLength(2);
+      const hostFile = hostSurfaces.find((surface) => surface.id === "file:src/example.ts");
+      const peerFile = hostSurfaces.find(
+        (surface) =>
+          surface.kind === "file" &&
+          surface.sourceThreadRef?.environmentId === remotePeerRef.environmentId &&
+          surface.sourceThreadRef?.threadId === remotePeerRef.threadId,
+      );
+      expect(hostFile).toMatchObject({
+        kind: "file",
+        relativePath: "src/example.ts",
+        revealLine: 3,
+      });
+      expect(peerFile).toMatchObject({
+        kind: "file",
+        relativePath: "src/example.ts",
+        revealLine: 9,
+        tabMode: "preview",
+        sourceThreadRef: remotePeerRef,
+      });
+
+      // Promoting and navigating a peer file keeps its sourceThreadRef intact.
+      store.keepFile(remotePeerRef, "src/example.ts");
+      const kept = selectThreadRightPanelState(
+        useRightPanelStore.getState().byThreadKey,
+        refA,
+      ).surfaces.find((surface) => surface.id === peerFile!.id);
+      expect(kept).not.toHaveProperty("tabMode");
+
+      store.navigateFolder(refA, peerFile!.id, "src/other.ts", "src/example.ts");
+      const navigated = selectActiveRightPanelSurface(
+        useRightPanelStore.getState().byThreadKey,
+        refA,
+      );
+      expect(navigated).toMatchObject({
+        kind: "file",
+        relativePath: "src/other.ts",
+        sourceThreadRef: remotePeerRef,
+      });
+
+      // Dropping host workspace files does not drop an external peer thread's file tab.
+      store.reconcileFileSurfaces(refA, false);
+      expect(
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces.map(
+          (surface) => surface.id,
+        ),
+      ).toEqual([navigated!.id]);
+    } finally {
+      unhost();
+    }
+  });
+
+  it("drops a docked terminal on an empty same-manager snapshot when its confirmed observation was transferred", () => {
+    const store = useRightPanelStore.getState();
+    store.openTerminalGroup(refA, ["term-1"], "term-1", undefined, {
+      ids: ["term-1"],
+      snapshotId: "manager-1",
+    });
+
+    // Server closes term-1 under the same manager; transferred observation lets reconcile drop it.
+    store.reconcileTerminalSurfaces(refA, [], "manager-1");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+    ).toEqual([]);
+  });
+
+  it("opens isolated diff tabs for peer threads, reuses host diff for self, and migrates persisted peer diffs", () => {
+    const store = useRightPanelStore.getState();
+    const remotePeerRef = scopeThreadRef(EnvironmentId.make("env-remote"), ThreadId.make("peer-1"));
+
+    store.openThreadDiff(refA, refA);
+    store.openThreadDiff(refA, remotePeerRef);
+
+    const surfaces = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    ).surfaces;
+    expect(surfaces).toHaveLength(2);
+    expect(surfaces[0]).toEqual({ id: "diff", kind: "diff" });
+    expect(surfaces[1]).toMatchObject({
+      kind: "diff",
+      sourceThreadRef: remotePeerRef,
+    });
+    expect(surfaces[1]?.id).not.toBe("diff");
+
+    // Reopening the active peer diff keeps the exact same state object.
+    const beforeReopen = useRightPanelStore.getState().byThreadKey[scopedThreadKey(refA)];
+    store.openThreadDiff(refA, remotePeerRef);
+    expect(useRightPanelStore.getState().byThreadKey[scopedThreadKey(refA)]).toBe(beforeReopen);
+
+    // Persisted peer diffs round-trip cleanly while malformed non-host diff tabs are dropped.
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        [scopedThreadKey(refA)]: {
+          isOpen: true,
+          activeSurfaceId: surfaces[1]!.id,
+          surfaces: [
+            { id: "diff", kind: "diff" },
+            surfaces[1],
+            { id: "diff:corrupt", kind: "diff" },
+          ],
+        },
+      },
+    });
+    expect(migrated.byThreadKey[scopedThreadKey(refA)]?.surfaces).toEqual([
+      { id: "diff", kind: "diff" },
+      surfaces[1],
+    ]);
+    expect(migrated.byThreadKey[scopedThreadKey(refA)]?.activeSurfaceId).toBe(surfaces[1]!.id);
   });
 });

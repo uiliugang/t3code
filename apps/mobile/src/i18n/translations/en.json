@@ -4654,6 +4654,7 @@
     " in your browser."
   ],
   "675a7f43fe2f3eea": "Rename",
+  "5ddd22b70b76ed3e": "Open in side panel",
   "675ace56292fd9f2": "Filter by project",
   "6773727fd900386b": ["Move ", ["item"], " to section"],
   "677fca10dcd41a96": "instructions",
@@ -9036,6 +9037,8 @@
       }
     ]
   ],
+  "93daa01af70d179e": [["open"], " open · Checks failing"],
+  "00df188d82d1318a": [["open"], " open · Changes requested"],
   "b53051b56dba06cd": ["Stack, ", ["position"], " of ", ["total"]],
   "b550d04490078bda": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
   "b554ce38015db36b": "The environment rejected the authentication request.",
@@ -9499,6 +9502,8 @@
   "bebb7714dd6b1312": "Hint: Check that automatic date and time is enabled on both devices, then try again.",
   "bec1ad1f8e0c8823": "Your edit is still in the composer.",
   "bec2ae5558e973aa": "from another machine",
+  "4b1cf431dfe17208": "Swap with main view",
+  "21eea487049664c8": "Open in main view",
   "bec46ffe0214885b": "Grove",
   "bed9563787e512f6": [
     [

@@ -3,6 +3,7 @@ import {
   editHeldPullRequestListEntries,
   createPullRequestStackAtomFamily,
   patchPullRequestListEntries,
+  pullRequestChecksState,
   pullRequestPendingEditsAtom,
   withObservedPullRequestMergeability,
 } from "@t3tools/client-runtime/state/pull-requests";
@@ -95,7 +96,10 @@ export const composerPullRequests = createPullRequestEnvironmentAtoms(connection
     }),
   detail: (target, value, registry) =>
     Effect.sync(() => {
-      observePullRequestSummary(registry, target.environmentId, value);
+      observePullRequestSummary(registry, target.environmentId, {
+        ...value,
+        checksState: pullRequestChecksState(value.checks),
+      });
       // The head is reconciled where it is cached; pages past it hold their own rows.
       for (const atom of registry.getNodes().keys()) {
         const listing =

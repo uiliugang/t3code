@@ -14,6 +14,7 @@ export type ThreadContextMenuItemId =
   | "copy-thread"
   | "archive"
   | "delete"
+  | "open-in-side-panel"
   | "snooze"
   | "new-thread-on-branch"
   | "continue-elsewhere"
@@ -49,6 +50,11 @@ export const THREAD_CONTEXT_MENU_ITEMS: ReadonlyArray<ThreadContextMenuItemSpec>
     label: msg({ context: "verb, thread action" })`Delete`,
     icon: "trash",
     destructive: true,
+  },
+  {
+    id: "open-in-side-panel",
+    label: msg("Open in side panel"),
+    icon: "sidebar.right",
   },
   {
     id: "snooze",
@@ -121,6 +127,7 @@ export type StoredThreadContextMenuLayout = Readonly<Record<string, ReadonlyArra
 export const DEFAULT_THREAD_CONTEXT_MENU_LAYOUT: ThreadContextMenuLayout = {
   quick: ["pin", "rename", "copy-thread", "archive", "delete"],
   primary: [
+    "open-in-side-panel",
     "snooze",
     "new-thread-on-branch",
     "continue-elsewhere",

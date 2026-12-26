@@ -28,6 +28,7 @@ interface ChatTerminalDrawersProps {
   readonly composerHeight: number;
   readonly launchContext: PersistentTerminalLaunchContext | null;
   readonly onTerminalOpenChange: (open: boolean) => void;
+  readonly onMoveToRightPanel?: (() => void) | undefined;
   readonly toggleShortcutLabel: string | undefined;
   readonly splitShortcutLabel: string | undefined;
   readonly splitVerticalShortcutLabel: string | undefined;
@@ -109,6 +110,9 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
       composerHeight={mountedThreadKey === activeThreadKey ? props.composerHeight : 0}
       launchContext={mountedThreadKey === activeThreadKey ? props.launchContext : null}
       onTerminalOpenChange={props.onTerminalOpenChange}
+      onMoveToRightPanel={
+        mountedThreadKey === activeThreadKey ? props.onMoveToRightPanel : undefined
+      }
       toggleShortcutLabel={props.toggleShortcutLabel}
       splitShortcutLabel={props.splitShortcutLabel}
       splitVerticalShortcutLabel={props.splitVerticalShortcutLabel}

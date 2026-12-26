@@ -16,6 +16,8 @@ import {
   type TerminalSessionState,
 } from "@t3tools/client-runtime/state/terminal";
 import {
+  PanelBottom,
+  PanelRight,
   Plus,
   Square,
   SquareSplitHorizontal,
@@ -1500,6 +1502,8 @@ interface ThreadTerminalDrawerProps {
   onSplitTerminalVertical: () => void;
   onNewTerminal: () => void;
   onHideTerminal?: () => void;
+  onMoveToRightPanel?: (() => void) | undefined;
+  onMoveToDrawer?: (() => void) | undefined;
   toggleShortcutLabel?: string | undefined;
   splitShortcutLabel?: string | undefined;
   splitVerticalShortcutLabel?: string | undefined;
@@ -1774,6 +1778,8 @@ export default function ThreadTerminalDrawer({
   onSplitTerminalVertical,
   onNewTerminal,
   onHideTerminal,
+  onMoveToRightPanel,
+  onMoveToDrawer,
   toggleShortcutLabel,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
@@ -1964,6 +1970,43 @@ export default function ThreadTerminalDrawer({
   const hideTerminalLabel = toggleShortcutLabel
     ? gt`Hide Terminal (${{ shortcut: toggleShortcutLabel }})`
     : gt`Hide Terminal`;
+  const moveToRightPanelLabel = gt`Move terminal to right panel`;
+  const moveToDrawerLabel = gt`Move terminal to bottom drawer`;
+  const onMoveToRightPanelAction = () => {
+    if (!canOperateTerminal) return;
+    onMoveToRightPanel?.();
+  };
+  const onMoveToDrawerAction = () => {
+    if (!canOperateTerminal) return;
+    onMoveToDrawer?.();
+  };
+  const renderDockTerminalButton = (className: string, iconClassName: string) => {
+    if (!isPanel && onMoveToRightPanel) {
+      return (
+        <TerminalActionButton
+          disabled={!canOperateTerminal}
+          className={className}
+          onClick={onMoveToRightPanelAction}
+          label={moveToRightPanelLabel}
+        >
+          <PanelRight className={iconClassName} />
+        </TerminalActionButton>
+      );
+    }
+    if (isPanel && onMoveToDrawer) {
+      return (
+        <TerminalActionButton
+          disabled={!canOperateTerminal}
+          className={className}
+          onClick={onMoveToDrawerAction}
+          label={moveToDrawerLabel}
+        >
+          <PanelBottom className={iconClassName} />
+        </TerminalActionButton>
+      );
+    }
+    return null;
+  };
   const renderHideTerminalButton = (className: string) =>
     onHideTerminal && (
       <TerminalActionButton
@@ -2203,6 +2246,10 @@ export default function ThreadTerminalDrawer({
             >
               <Trash2 className="size-3.5" />
             </TerminalActionButton>
+            {renderDockTerminalButton(
+              "inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+              "size-3.5",
+            )}
             {renderHideTerminalButton(
               "inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
             )}
@@ -2280,6 +2327,10 @@ export default function ThreadTerminalDrawer({
                   >
                     <Trash2 className="size-3.25" />
                   </TerminalActionButton>
+                  {renderDockTerminalButton(
+                    "inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70",
+                    "size-3.25",
+                  )}
                   {renderHideTerminalButton(
                     "inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70",
                   )}

@@ -1785,6 +1785,18 @@ export function PullRequestsPage() {
     event.stopPropagation();
     if (!event.repeat) toggleRightPanelMaximized();
   });
+  const focusNextAttentionTabFromShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!rightPanelState.isOpen) return;
+    if (event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (rightPanelTabsRef.current?.focusNextAttentionTab()) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- document keydown listener for the right panel and copy-reference shortcuts
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -1793,12 +1805,19 @@ export function PullRequestsPage() {
         context: getShortcutContext(),
       });
       if (isRightPanelShortcutBlockedByContextMenu(command)) return;
-      const isCloseOrToggle = command === "rightPanel.close" || command === "rightPanel.toggle";
-      if (isCloseOrToggle && document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+      const isBlockedByFloatingLayer =
+        command === "rightPanel.close" ||
+        command === "rightPanel.toggle" ||
+        command === "rightPanel.nextAttention";
+      if (
+        isBlockedByFloatingLayer &&
+        document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null
+      )
         return;
       if (command === "rightPanel.close") closeActiveSurfaceFromShortcut(event);
       if (command === "rightPanel.toggle") toggleRightPanelFromShortcut(event);
       if (command === "rightPanel.toggleMaximized") toggleRightPanelMaximizedFromShortcut(event);
+      if (command === "rightPanel.nextAttention") focusNextAttentionTabFromShortcut(event);
       if (command === "thread.copyReference") copyPullRequestFromShortcut(event);
     };
     document.addEventListener("keydown", onKeyDown);

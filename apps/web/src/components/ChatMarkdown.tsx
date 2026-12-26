@@ -1076,7 +1076,7 @@ function useChatMarkdownState(
     return (
       shell?.worktreePath ??
       projects.find(
-        (project) => project.environmentId === environmentId && project.id === shell?.projectId,
+        (project) => project.environmentId === ref.environmentId && project.id === shell?.projectId,
       )?.workspaceRoot
     );
   };
@@ -1089,16 +1089,42 @@ function useChatMarkdownState(
     // The panel reads relative paths from the thread's folder. A pull request body's `cwd` is the
     // checkout of its repository, which can be another folder.
     const panelRoot = threadPanelRoot(threadRef);
+    const hostRef = rightPanelHostRef(threadRef);
+    const isHostedGuest = scopedThreadKey(hostRef) !== scopedThreadKey(threadRef);
+    const hostShell = isHostedGuest ? readThreadShell(hostRef) : null;
+    const guestShell = isHostedGuest ? readThreadShell(threadRef) : null;
+    const hostRoot = isHostedGuest ? threadPanelRoot(hostRef) : undefined;
+    const externalSourceThreadRef =
+      isHostedGuest &&
+      (hostRef.environmentId !== threadRef.environmentId ||
+        hostShell?.projectId !== guestShell?.projectId ||
+        (hostRoot !== undefined && panelRoot !== undefined && hostRoot !== panelRoot))
+        ? threadRef
+        : undefined;
     const resolveTarget = (path: string) =>
       cwd && panelRoot !== undefined && cwd !== panelRoot
         ? resolveWorkspaceFilePath(path, cwd)
         : path;
     if (isDirectory) {
-      useRightPanelStore.getState().openFile(threadRef, resolveTarget(panelPath));
+      if (externalSourceThreadRef) {
+        useRightPanelStore
+          .getState()
+          .openFile(
+            threadRef,
+            resolveTarget(panelPath),
+            undefined,
+            "kept",
+            externalSourceThreadRef,
+          );
+      } else {
+        useRightPanelStore.getState().openFile(threadRef, resolveTarget(panelPath));
+      }
       return;
     }
     const openAt = (path: string) =>
-      openFileLink(threadRef, resolveTarget(path), fileLinkMeta.line);
+      externalSourceThreadRef
+        ? openFileLink(threadRef, resolveTarget(path), fileLinkMeta.line, externalSourceThreadRef)
+        : openFileLink(threadRef, resolveTarget(path), fileLinkMeta.line);
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||

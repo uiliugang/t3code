@@ -18,6 +18,7 @@ import { FILE_PREVIEW_DIALOG_ID } from "../../lib/previewFocus";
 import { isMacPlatform } from "../../lib/utils";
 import { rightPanelHostRef, useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useProjects, useQuietThreadShell, useServerConfigs } from "../../state/entities";
 import {
   closeThreadOverlay,
   makeThreadOverlayAtom,
@@ -33,6 +34,7 @@ const filePreviewDialogAtom = makeThreadOverlayAtom<{
   readonly relativePath: string;
   readonly line: number | undefined;
   readonly revealRequestId: number;
+  readonly sourceThreadRef?: ScopedThreadRef;
 }>("file-preview-dialog");
 
 let revealRequestId = 0;
@@ -85,15 +87,29 @@ export function openFileLinkFromChat(
   threadRef: ScopedThreadRef,
   relativePath: string,
   line: number | undefined,
+  explicitSourceThreadRef?: ScopedThreadRef,
 ): void {
+  const hostRef = rightPanelHostRef(threadRef);
+  const sourceThreadRef =
+    explicitSourceThreadRef !== undefined &&
+    scopedThreadKey(explicitSourceThreadRef) !== scopedThreadKey(hostRef)
+      ? explicitSourceThreadRef
+      : threadRef.environmentId !== hostRef.environmentId
+        ? threadRef
+        : undefined;
   if (getClientSettings().fileLinkOpenTarget === "panel") {
-    useRightPanelStore.getState().openFile(threadRef, relativePath, line);
+    useRightPanelStore.getState().openFile(threadRef, relativePath, line, "kept", sourceThreadRef);
     return;
   }
   useRightPanelStore.getState().markUserAction(threadRef);
   appAtomRegistry.set(filePreviewDialogAtom, {
-    threadKey: scopedThreadKey(rightPanelHostRef(threadRef)),
-    value: { relativePath, line, revealRequestId: ++revealRequestId },
+    threadKey: scopedThreadKey(hostRef),
+    value: {
+      relativePath,
+      line,
+      revealRequestId: ++revealRequestId,
+      ...(sourceThreadRef === undefined ? {} : { sourceThreadRef }),
+    },
   });
 }
 
@@ -151,7 +167,33 @@ export function FilePreviewDialogHost(props: {
   const { threadRef, workspaceRoot, projectName } = props;
   const threadKey = scopedThreadKey(threadRef);
   const file = useThreadOverlay(filePreviewDialogAtom, threadKey);
-  const open = file !== null && workspaceRoot !== undefined && projectName !== null;
+  const externalSourceRef =
+    file?.sourceThreadRef !== undefined && scopedThreadKey(file.sourceThreadRef) !== threadKey
+      ? file.sourceThreadRef
+      : null;
+  const externalSourceShell = useQuietThreadShell(externalSourceRef);
+  const projects = useProjects();
+  const serverConfigs = useServerConfigs();
+  const externalProject = externalSourceRef
+    ? projects.find(
+        (entry) =>
+          entry.environmentId === externalSourceRef.environmentId &&
+          entry.id === externalSourceShell?.projectId,
+      )
+    : undefined;
+  const effectiveThreadRef = externalSourceRef ?? threadRef;
+  const effectiveWorkspaceRoot = externalSourceRef
+    ? (externalSourceShell?.worktreePath ??
+      externalSourceShell?.projectWorkspaceRoot ??
+      externalProject?.workspaceRoot)
+    : workspaceRoot;
+  const effectiveProjectName = externalSourceRef ? (externalProject?.title ?? null) : projectName;
+  const effectiveProjectId = externalSourceRef ? externalProject?.id : props.projectId;
+  const effectiveAvailableEditors = externalSourceRef
+    ? (serverConfigs.get(externalSourceRef.environmentId)?.availableEditors ?? [])
+    : props.availableEditors;
+  const open =
+    file !== null && effectiveWorkspaceRoot !== undefined && effectiveProjectName !== null;
   const doc = useOwnerWindow().document;
   const [opener, setOpener] = useState(() => readOpener(doc));
   const [wasOpen, setWasOpen] = useState(open);
@@ -160,7 +202,9 @@ export function FilePreviewDialogHost(props: {
     if (open) setOpener(readOpener(doc));
   }
   const openPanelFile = (relativePath: string, line?: number) => {
-    useRightPanelStore.getState().openFile(threadRef, relativePath, line);
+    useRightPanelStore
+      .getState()
+      .openFile(threadRef, relativePath, line, "kept", externalSourceRef ?? undefined);
   };
   return (
     <Dialog
@@ -204,14 +248,14 @@ export function FilePreviewDialogHost(props: {
               <Suspense fallback={null}>
                 <FilePreviewPanel
                   dialog
-                  environmentId={threadRef.environmentId}
-                  cwd={workspaceRoot}
-                  projectName={projectName}
-                  projectId={props.projectId}
-                  threadRef={threadRef}
-                  composerDraftTarget={props.composerDraftTarget}
+                  environmentId={effectiveThreadRef.environmentId}
+                  cwd={effectiveWorkspaceRoot}
+                  projectName={effectiveProjectName}
+                  projectId={effectiveProjectId}
+                  threadRef={effectiveThreadRef}
+                  composerDraftTarget={externalSourceRef ?? props.composerDraftTarget}
                   keybindings={props.keybindings}
-                  availableEditors={props.availableEditors}
+                  availableEditors={effectiveAvailableEditors}
                   openInShortcutEnabled
                   relativePath={file.relativePath}
                   revealLine={file.line ?? null}
@@ -219,12 +263,23 @@ export function FilePreviewDialogHost(props: {
                   onSettleReveal={(relativePath, revealRequestId) =>
                     settleDialogFileReveal(threadKey, relativePath, revealRequestId)
                   }
-                  onOpenFile={(path) => openFileLinkFromChat(threadRef, path, undefined)}
+                  onOpenFile={(path) =>
+                    openFileLinkFromChat(
+                      effectiveThreadRef,
+                      path,
+                      undefined,
+                      externalSourceRef ?? undefined,
+                    )
+                  }
                   onNavigateFolder={(path) => openPanelFile(path || ".")}
                   folderTrail={undefined}
                   onPendingChange={props.onPendingChange}
-                  selectedFilePending={props.pendingSurfaceIds.has(`file:${file.relativePath}`)}
-                  workspaceMutationId={props.workspaceMutationId}
+                  selectedFilePending={props.pendingSurfaceIds.has(
+                    externalSourceRef
+                      ? `file:${encodeURIComponent(scopedThreadKey(externalSourceRef))}:${file.relativePath}`
+                      : `file:${file.relativePath}`,
+                  )}
+                  workspaceMutationId={externalSourceRef ? null : props.workspaceMutationId}
                 />
               </Suspense>
             </FileLinkOpenerContext>

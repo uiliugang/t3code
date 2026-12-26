@@ -10,10 +10,14 @@ const harness = vi.hoisted(() => ({
   getState: (): unknown => undefined,
   getRoute: (): unknown => undefined,
   inspectorSupported: true,
+  paneRole: "content" as "sidebar" | "content" | "inspector" | null,
 }));
 
 vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
-vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
+vi.mock("../../components/ui/Pane", () => ({
+  usePaneRole: () => harness.paneRole,
+}));
+vi.mock("../layout/adaptive-workspace-context", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: harness.inspectorSupported } }),
 }));
 vi.mock("@react-navigation/native", async () => {
@@ -27,12 +31,15 @@ vi.mock("@react-navigation/native", async () => {
   return {
     StackActions: requireFromCore("@react-navigation/routers").StackActions,
     useNavigation: () => ({ dispatch: harness.dispatch, getState: harness.getState }),
+    useNavigationState: (selector: (state: unknown) => unknown) => selector(harness.getState()),
     useRoute: () => harness.getRoute(),
   };
 });
 
 import {
+  activeMainThreadRoute,
   fileReturnToThreadAction,
+  useOpenThreadBesideMain,
   useOpenThreadInspector,
   useReturnToThread,
 } from "./thread-inspector-navigation";
@@ -49,8 +56,14 @@ const { StackRouter, StackActions } = requireFromCore("@react-navigation/routers
   StackActions: typeof import("@react-navigation/native").StackActions;
 };
 
-function setup(fromAgents: boolean, fullscreen = false, inspectorSupported = true) {
+function setup(
+  fromAgents: boolean,
+  fullscreen = false,
+  inspectorSupported = true,
+  paneRole: "sidebar" | "content" | "inspector" | null = "content",
+) {
   harness.inspectorSupported = inspectorSupported;
+  harness.paneRole = paneRole;
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const router = StackRouter({});
   const options = {
@@ -86,16 +99,19 @@ function setup(fromAgents: boolean, fullscreen = false, inspectorSupported = tru
       StackActions.push("ThreadAgents", fullscreen ? { ...source, threadId: "child" } : source),
     );
   let openInspector: ReturnType<typeof useOpenThreadInspector>;
+  let openBesideMain: ReturnType<typeof useOpenThreadBesideMain>;
   let openLinkedThread: ReturnType<typeof useOpenLinkedThread>;
   let openLinkedThreadRead: ReturnType<typeof useOpenLinkedThreadRead>;
   let returnToThread: ReturnType<typeof useReturnToThread>;
   function Probe() {
     const open = useOpenThreadInspector();
+    const besideMain = useOpenThreadBesideMain();
     const openLinked = useOpenLinkedThread();
     const openLinkedRead = useOpenLinkedThreadRead();
     const returnTo = useReturnToThread();
     useLayoutEffect(() => {
       openInspector = open;
+      openBesideMain = besideMain;
       openLinkedThread = openLinked;
       openLinkedThreadRead = openLinkedRead;
       returnToThread = returnTo;
@@ -110,6 +126,9 @@ function setup(fromAgents: boolean, fullscreen = false, inspectorSupported = tru
     dispatch,
     get state() {
       return state;
+    },
+    get besideMain() {
+      return openBesideMain;
     },
     open(target: Parameters<typeof openInspector>[1], from = source) {
       let opened = false;
@@ -256,3 +275,42 @@ it.each([{ confirmFrom: "parent", routes: ["Home", "Thread"] }])(
     expect(screen.state.routes.at(-1)?.params).toMatchObject(thread);
   },
 );
+
+it("opens another thread beside the main thread from the sidebar only when an inspector column is available", () => {
+  {
+    using sidebar = setup(false, false, true, "sidebar");
+    expect(sidebar.besideMain).not.toBeNull();
+    expect(sidebar.besideMain!.canOpen(sidebar.source)).toBe(false);
+    const peer = { environmentId: "other-environment", threadId: "peer-1" };
+    expect(sidebar.besideMain!.canOpen(peer)).toBe(true);
+    let opened = false;
+    act(() => {
+      opened = sidebar.besideMain!.open(peer);
+    });
+    expect(opened).toBe(true);
+    expect(sidebar.state.routes.at(-1)).toMatchObject({
+      key: sidebar.parentKey,
+      params: {
+        ...sidebar.source,
+        inspector: { type: "thread", ...peer },
+      },
+    });
+  }
+
+  {
+    using contentPane = setup(false, false, true, "content");
+    expect(contentPane.besideMain).toBeNull();
+  }
+
+  {
+    using compactSidebar = setup(false, false, false, "sidebar");
+    expect(compactSidebar.besideMain).toBeNull();
+  }
+
+  expect(
+    activeMainThreadRoute({
+      index: 1,
+      routes: [{ name: "Home" }, { name: "Thread", params: { draft: { requestId: "draft-1" } } }],
+    }),
+  ).toBeNull();
+});

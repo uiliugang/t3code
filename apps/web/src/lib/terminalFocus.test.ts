@@ -123,4 +123,34 @@ describe("focusTerminal", () => {
     expect(focus).toHaveBeenCalledTimes(1);
     unregister();
   });
+
+  it("waits for the destination host when an owner is requested during docking", () => {
+    const ref = threadRef("dock-owner");
+    const elementWithOwner = (owner: "drawer" | "right-panel") =>
+      ({
+        closest: (selector: string) =>
+          selector === "[data-terminal-owner]" ? { dataset: { terminalOwner: owner } } : null,
+      }) as unknown as HTMLElement;
+    const drawerFocus = vi.fn(() => true);
+    const panelFocus = vi.fn(() => true);
+    const unregisterDrawer = registerTerminalFocusTarget({
+      threadRef: ref,
+      terminalId: "term-1",
+      element: elementWithOwner("drawer"),
+      focus: drawerFocus,
+    });
+
+    focusTerminal(ref, "term-1", "right-panel");
+    expect(drawerFocus).not.toHaveBeenCalled();
+
+    const unregisterPanel = registerTerminalFocusTarget({
+      threadRef: ref,
+      terminalId: "term-1",
+      element: elementWithOwner("right-panel"),
+      focus: panelFocus,
+    });
+    expect(panelFocus).toHaveBeenCalledTimes(1);
+    unregisterDrawer();
+    unregisterPanel();
+  });
 });

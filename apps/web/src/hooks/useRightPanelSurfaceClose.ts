@@ -74,24 +74,25 @@ export function useRightPanelSurfaceClose(input: {
         terminalActions.closeTerminalSession(terminalId, ref);
       }
     }
-    if (
-      surface.kind === "thread" &&
+    if (surface.kind === "thread") {
+      const sideChatEnvironmentId = surface.environmentId ?? ref.environmentId;
+      const sideChatRef = scopeThreadRef(sideChatEnvironmentId, surface.threadId);
       // Only a side chat the shell still lists is thrown away with its tab; a subagent belongs to
       // its parent's work, and an unlisted side chat is already deleted.
-      readThreadShell(scopeThreadRef(ref.environmentId, surface.threadId))?.lineage.sideChat ===
-        true &&
-      readEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope)
-    ) {
-      const sideChatRef = scopeThreadRef(ref.environmentId, surface.threadId);
-      // The server keeps a side chat with a run or message. Reopen cannot tell one it deleted from
-      // an idle subagent the shell leaves out, so forget the tab once the server has removed it.
-      void deleteThread({
-        environmentId: ref.environmentId,
-        input: { threadId: surface.threadId, onlyIfUnused: true },
-      }).then(async (result) => {
-        if (result._tag !== "Success" || !(await waitForThreadShellRemoval(sideChatRef))) return;
-        useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: ref, surface });
-      });
+      if (
+        readThreadShell(sideChatRef)?.lineage.sideChat === true &&
+        readEnvironmentScope(sideChatEnvironmentId, AuthOrchestrationOperateScope)
+      ) {
+        // The server keeps a side chat with a run or message. Reopen cannot tell one it deleted from
+        // an idle subagent the shell leaves out, so forget the tab once the server has removed it.
+        void deleteThread({
+          environmentId: sideChatEnvironmentId,
+          input: { threadId: surface.threadId, onlyIfUnused: true },
+        }).then(async (result) => {
+          if (result._tag !== "Success" || !(await waitForThreadShellRemoval(sideChatRef))) return;
+          useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: ref, surface });
+        });
+      }
     }
   };
   const closeAfterAgentBrowserConfirmation = (

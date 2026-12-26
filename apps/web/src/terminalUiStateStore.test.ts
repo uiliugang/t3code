@@ -135,4 +135,123 @@ describe("terminalUiStateStore actions", () => {
       expect(layout().terminalIds).toEqual([DEFAULT_THREAD_TERMINAL_ID]);
     },
   );
+
+  it("detaches the last terminal without suppression, clears observations, and closes the drawer", () => {
+    const store = useTerminalUiStateStore.getState();
+    const threadKey = scopedThreadKey(THREAD_REF);
+    store.newTerminal(THREAD_REF, "term-1");
+    store.setTerminalHeight(THREAD_REF, 360);
+    store.reconcileTerminalIds(THREAD_REF, ["term-1"], "manager-1");
+
+    store.detachTerminals(THREAD_REF, ["term-1"]);
+
+    expect(layout()).toEqual({
+      terminalOpen: false,
+      terminalHeight: 360,
+      terminalIds: [],
+      activeTerminalId: "",
+      terminalGroups: [],
+      activeTerminalGroupId: "",
+    });
+    expect(
+      useTerminalUiStateStore.getState().suppressedTerminalIdsByThreadKey[threadKey],
+    ).toBeUndefined();
+    expect(
+      useTerminalUiStateStore.getState().serverObservationsByThreadKey[threadKey],
+    ).toBeUndefined();
+  });
+
+  it("detaches a split group while keeping remaining drawer groups active and open", () => {
+    const store = useTerminalUiStateStore.getState();
+    const threadKey = scopedThreadKey(THREAD_REF);
+    store.newTerminal(THREAD_REF, "term-1");
+    store.splitTerminalVertical(THREAD_REF, "term-2");
+    store.newTerminal(THREAD_REF, "term-3");
+    store.setActiveTerminal(THREAD_REF, "term-2");
+    store.reconcileTerminalIds(THREAD_REF, ["term-1", "term-2", "term-3"], "manager-1");
+
+    store.detachTerminals(THREAD_REF, ["term-1", "term-2"]);
+
+    expect(layout()).toMatchObject({
+      terminalOpen: true,
+      terminalIds: ["term-3"],
+      activeTerminalId: "term-3",
+      terminalGroups: [{ id: "group-term-3", terminalIds: ["term-3"] }],
+      activeTerminalGroupId: "group-term-3",
+    });
+    expect(
+      useTerminalUiStateStore.getState().suppressedTerminalIdsByThreadKey[threadKey],
+    ).toBeUndefined();
+    expect(
+      useTerminalUiStateStore.getState().serverObservationsByThreadKey[threadKey]?.ids,
+    ).toEqual(["term-3"]);
+  });
+
+  it("attaches a split group with direction, clears suppression and stale observations, and survives round-trip reconciliation", () => {
+    const store = useTerminalUiStateStore.getState();
+    const threadKey = scopedThreadKey(THREAD_REF);
+    // Simulate earlier close suppression plus a stale observation before reattaching.
+    store.newTerminal(THREAD_REF, "term-1");
+    store.reconcileTerminalIds(THREAD_REF, ["term-1", "term-2"], "manager-1");
+    store.closeTerminal(THREAD_REF, "term-1");
+    expect(useTerminalUiStateStore.getState().suppressedTerminalIdsByThreadKey[threadKey]).toEqual([
+      "term-1",
+    ]);
+
+    store.attachTerminalGroup(THREAD_REF, ["term-1", "term-2"], "term-2", "vertical");
+    expect(layout()).toMatchObject({
+      terminalOpen: true,
+      terminalIds: ["term-1", "term-2"],
+      activeTerminalId: "term-2",
+      terminalGroups: [
+        { id: "group-term-1", terminalIds: ["term-1", "term-2"], splitDirection: "vertical" },
+      ],
+      activeTerminalGroupId: "group-term-1",
+    });
+    expect(
+      useTerminalUiStateStore.getState().suppressedTerminalIdsByThreadKey[threadKey],
+    ).toBeUndefined();
+    expect(
+      useTerminalUiStateStore.getState().serverObservationsByThreadKey[threadKey],
+    ).toBeUndefined();
+
+    // A stale empty listing right after attach must not drop the newly attached group.
+    store.reconcileTerminalIds(THREAD_REF, [], "manager-1");
+    expect(layout().terminalIds).toEqual(["term-1", "term-2"]);
+
+    // Repeated round-trip detach/attach with server reconciliation never suppresses or drops the group.
+    store.reconcileTerminalIds(THREAD_REF, ["term-1", "term-2"], "manager-1");
+    store.detachTerminals(THREAD_REF, ["term-1", "term-2"]);
+    store.reconcileTerminalIds(THREAD_REF, [], "manager-1");
+    store.attachTerminalGroup(THREAD_REF, ["term-1", "term-2"], "term-1", "vertical");
+    store.reconcileTerminalIds(THREAD_REF, ["term-1", "term-2"], "manager-1");
+
+    expect(layout()).toMatchObject({
+      terminalOpen: true,
+      terminalIds: ["term-1", "term-2"],
+      activeTerminalId: "term-1",
+      terminalGroups: [
+        { id: "group-term-1", terminalIds: ["term-1", "term-2"], splitDirection: "vertical" },
+      ],
+    });
+    expect(
+      useTerminalUiStateStore.getState().suppressedTerminalIdsByThreadKey[threadKey],
+    ).toBeUndefined();
+  });
+
+  it("drops a docked-back terminal on an empty same-manager snapshot when its confirmed observation was transferred", () => {
+    const store = useTerminalUiStateStore.getState();
+    store.attachTerminalGroup(THREAD_REF, ["term-1"], "term-1", undefined, {
+      ids: ["term-1"],
+      snapshotId: "manager-1",
+    });
+
+    store.reconcileTerminalIds(THREAD_REF, [], "manager-1");
+    expect(
+      selectThreadTerminalUiState(
+        useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+        THREAD_REF,
+      ).terminalIds,
+    ).toEqual([]);
+  });
 });

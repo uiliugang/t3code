@@ -50,6 +50,7 @@ interface PersistentThreadTerminalDrawerProps {
   composerHeight: number;
   launchContext: PersistentTerminalLaunchContext | null;
   onTerminalOpenChange: (open: boolean) => void;
+  onMoveToRightPanel?: (() => void) | undefined;
   toggleShortcutLabel: string | undefined;
   splitShortcutLabel: string | undefined;
   splitVerticalShortcutLabel: string | undefined;
@@ -66,6 +67,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
   composerHeight,
   launchContext,
   onTerminalOpenChange,
+  onMoveToRightPanel,
   toggleShortcutLabel,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
@@ -210,14 +212,14 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
       <div
         inert={!visible}
         className={cn(
-          "grid shrink-0 overflow-clip",
+          "grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] overflow-clip",
           active ? (visible ? "grid-rows-[1fr]" : "grid-rows-[0fr]") : "hidden",
           active &&
             "[[data-panel-animations=true]_&]:transition-[grid-template-rows] [[data-panel-animations=true]_&]:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:ease-out",
           active && visible && "[[data-panel-animations=true]_&]:starting:grid-rows-[0fr]!",
         )}
       >
-        <div className="min-h-0 overflow-clip">
+        <div className="min-h-0 min-w-0 overflow-clip">
           <ThreadTerminalDrawer
             threadRef={threadRef}
             threadId={threadId}
@@ -238,6 +240,7 @@ export const PersistentThreadTerminalDrawer = memo(function PersistentThreadTerm
             onSplitTerminalVertical={splitTerminalVertical}
             onNewTerminal={createNewTerminal}
             onHideTerminal={() => onTerminalOpenChange(false)}
+            onMoveToRightPanel={onMoveToRightPanel}
             toggleShortcutLabel={visible ? toggleShortcutLabel : undefined}
             splitShortcutLabel={visible ? splitShortcutLabel : undefined}
             splitVerticalShortcutLabel={visible ? splitVerticalShortcutLabel : undefined}
@@ -269,6 +272,7 @@ export interface PersistentThreadTerminalPanelProps {
   onNewTerminal: () => void;
   onActiveTerminalChange: (terminalId: string) => void;
   onCloseTerminal: (terminalId: string, threadRef?: ScopedThreadRef) => void;
+  onMoveToDrawer?: ((surfaceId?: string) => void) | undefined;
   splitShortcutLabel?: string | undefined;
   splitVerticalShortcutLabel?: string | undefined;
   newShortcutLabel?: string | undefined;
@@ -287,6 +291,7 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
   onNewTerminal,
   onActiveTerminalChange,
   onCloseTerminal,
+  onMoveToDrawer,
   splitShortcutLabel,
   splitVerticalShortcutLabel,
   newShortcutLabel,
@@ -378,6 +383,7 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
         onSplitTerminal={onSplitTerminal}
         onSplitTerminalVertical={onSplitTerminalVertical}
         onNewTerminal={onNewTerminal}
+        onMoveToDrawer={onMoveToDrawer ? () => onMoveToDrawer(surface.id) : undefined}
         splitShortcutLabel={splitShortcutLabel}
         splitVerticalShortcutLabel={splitVerticalShortcutLabel}
         newShortcutLabel={newShortcutLabel}
@@ -400,16 +406,29 @@ export const PersistentThreadTerminalPanel = memo(function PersistentThreadTermi
  */
 export function RightPanelTerminalReconciler({ threadRef }: { threadRef: ScopedThreadRef }) {
   const metadata = useTerminalDrawerSessions(threadRef.environmentId, threadRef.threadId);
+  const panelTerminalIdsKey = useRightPanelStore((state) =>
+    selectThreadRightPanelState(state.byThreadKey, threadRef)
+      .surfaces.flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : []))
+      .join("\0"),
+  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the server's terminal list into the right panel store, which drops panel terminals it no longer lists
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the server's terminal list into the right panel store, including immediately after ownership moves into the panel
   useEffect(() => {
     if (!metadata) return;
+    if (
+      panelTerminalIdsKey.length === 0 &&
+      useRightPanelStore.getState().terminalObservationsByThreadKey[
+        `${threadRef.environmentId}:${threadRef.threadId}`
+      ] === undefined
+    ) {
+      return;
+    }
     useRightPanelStore.getState().reconcileTerminalSurfaces(
       threadRef,
       metadata.sessions.map((session) => session.target.terminalId),
       metadata.snapshotId,
     );
-  }, [metadata, threadRef]);
+  }, [metadata, panelTerminalIdsKey, threadRef]);
 
   return null;
 }

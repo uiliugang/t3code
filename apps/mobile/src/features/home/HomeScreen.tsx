@@ -100,6 +100,7 @@ import {
 } from "../threads/thread-list-items";
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
+import { useOpenThreadBesideMain } from "../threads/thread-inspector-navigation";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import {
   isThreadListRowItem,
@@ -351,6 +352,14 @@ export function HomeScreen(props: HomeScreenProps) {
     openSwipeableRef.current?.close();
   };
   const openThreadPullRequests = useOpenThreadPullRequests();
+  const openThreadBesideMain = useOpenThreadBesideMain();
+  const handleOpenInSidePanel = (thread: EnvironmentThreadShell) => {
+    openSwipeableRef.current?.close();
+    openThreadBesideMain?.open({
+      environmentId: String(thread.environmentId),
+      threadId: String(thread.id),
+    });
+  };
   const handleOpenThreadPullRequests = (
     thread: EnvironmentThreadShell,
     pr: ThreadPrPresentation,
@@ -912,6 +921,14 @@ export function HomeScreen(props: HomeScreenProps) {
         }
         searchQuery={threadSearch.query}
         onSelectThread={selectThread}
+        onOpenInSidePanel={
+          openThreadBesideMain?.canOpen({
+            environmentId: String(thread.environmentId),
+            threadId: String(thread.id),
+          })
+            ? handleOpenInSidePanel
+            : undefined
+        }
         onOpenThreadPullRequests={handleOpenThreadPullRequests}
         onDeleteThread={handleDeleteThread}
         onArchiveThread={props.onArchiveThread}
@@ -967,6 +984,7 @@ export function HomeScreen(props: HomeScreenProps) {
     environmentLabelsById,
     searchQuery: props.searchQuery,
     selectedThreadKey,
+    canOpenInSidePanel: openThreadBesideMain !== null,
     selectionMode,
     selectedThreadKeys,
     preferredFolderProjectKey,

@@ -32,18 +32,30 @@ export function observePullRequestSummary(
   const link = sourceControlClients.parseChangeRequestUrl(summary.url)?.link;
   if (link === undefined) return;
   const key = observationKey(environmentId, { ...link, url: summary.url });
-  const { state, isDraft, title, updatedAt, observedAt } = summary;
+  const { state, isDraft, title, updatedAt, observedAt, checksState, reviewDecision } = summary;
   registry.update(pullRequestObservationsAtom, (current) => {
     const previous = current.get(key);
     // A late answer read before a merge must not reopen it.
-    return previous !== undefined && comparePullRequestSummaries(previous, summary) < 0
-      ? current
-      : rememberBounded(
-          current,
-          key,
-          { state, isDraft, title, updatedAt, observedAt },
-          MAX_OBSERVATIONS,
-        );
+    if (previous !== undefined && comparePullRequestSummaries(previous, summary) < 0) {
+      return current;
+    }
+    const mergedChecksState = checksState !== undefined ? checksState : previous?.checksState;
+    const mergedReviewDecision =
+      reviewDecision !== undefined ? reviewDecision : previous?.reviewDecision;
+    return rememberBounded(
+      current,
+      key,
+      {
+        state,
+        isDraft,
+        title,
+        updatedAt,
+        observedAt,
+        ...(mergedChecksState === undefined ? {} : { checksState: mergedChecksState }),
+        ...(mergedReviewDecision === undefined ? {} : { reviewDecision: mergedReviewDecision }),
+      },
+      MAX_OBSERVATIONS,
+    );
   });
 }
 

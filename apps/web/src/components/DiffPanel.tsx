@@ -243,6 +243,8 @@ interface DiffPanelProps {
   threadRef: ScopedThreadRef | null;
   composerDraftTarget: ScopedThreadRef | DraftId;
   workspaceMutationId: string | null;
+  /** Routes file opens into the host panel with the peer thread's workspace isolated. */
+  onOpenFile?: ((workspaceFilePath: string) => void) | undefined;
   visible: boolean;
 }
 
@@ -251,6 +253,7 @@ export default function DiffPanel({
   threadRef,
   composerDraftTarget,
   workspaceMutationId,
+  onOpenFile,
   visible,
 }: DiffPanelProps) {
   const gt = useGT();
@@ -1186,6 +1189,7 @@ export default function DiffPanel({
         repositoryFile === null ? filePath : (repositoryFile.threadPath ?? repositoryFile.path),
       activeCwd: repositoryFile?.threadPath === null ? repositoryFile.cwd : activeCwd,
       repositoryRoot: repositoryFile ? undefined : diffPathRepositoryRoot,
+      onOpenFile: repositoryFile?.threadPath === null ? undefined : onOpenFile,
       openInEditor: (targetPath, options) => {
         void (async () => {
           const result = await openInPreferredEditor(targetPath, options);

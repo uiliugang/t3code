@@ -8,6 +8,7 @@ import { middleTruncateText } from "./ui/middle-truncate";
 
 export type ThreadActionMenuId =
   | "find"
+  | "open-in-right-panel"
   | "popout"
   | "new-thread-on-branch"
   | "turn-into-project"
@@ -168,6 +169,8 @@ export type SidebarThreadMenuState = Omit<
   "canFind" | "autoSettleEnabled" | "supports"
 > & {
   readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
+  /** Offered when another active main thread can host this thread in its right panel. */
+  readonly canOpenInRightPanel?: boolean;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
   readonly confirmsDelete: boolean;
 };
@@ -179,6 +182,7 @@ export type SidebarThreadMenuState = Omit<
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
     "find",
+    "open-in-right-panel",
     "organize",
     "hand-off",
     "popout",
@@ -526,6 +530,14 @@ export function buildSidebarThreadMenuItems(
       ),
     ],
     [
+      ...(state.canOpenInRightPanel
+        ? [
+            {
+              id: "open-in-right-panel" as const,
+              label: resolve(msg("Open in right panel")),
+            },
+          ]
+        : []),
       ...(state.canPopout
         ? [
             {

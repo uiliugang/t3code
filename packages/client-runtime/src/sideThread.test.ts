@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   resolveSideThreadOpenTarget,
+  sidePaneRoleOf,
   sideThreadKindOf,
   sideThreadOpenIntentOf,
 } from "./sideThread.ts";
@@ -36,6 +37,28 @@ describe("sideThreadKindOf", () => {
     ["a fork", lineage({ relationshipToParent: "fork" }), null],
   ])("classifies %s", (_name, thread, kind) => {
     expect(sideThreadKindOf(thread as Parameters<typeof sideThreadKindOf>[0])).toBe(kind);
+  });
+});
+
+describe("sidePaneRoleOf", () => {
+  it.each([
+    ["null", null, null],
+    ["undefined", undefined, null],
+    ["a side chat", lineage({ relationshipToParent: "fork", sideChat: true }), "side-chat"],
+    ["an app subagent", { ...lineage({ relationshipToParent: "subagent" }) }, "subagent"],
+    [
+      "a provider's own subagent",
+      { ...lineage({ relationshipToParent: "subagent" }), creationSource: "provider" as const },
+      "provider-subagent",
+    ],
+    ["a fork", lineage({ relationshipToParent: "fork" }), "peer-thread"],
+    [
+      "a top-level thread",
+      lineage({ parentThreadId: null, relationshipToParent: null }),
+      "peer-thread",
+    ],
+  ])("classifies %s as %s", (_name, thread, role) => {
+    expect(sidePaneRoleOf(thread as Parameters<typeof sidePaneRoleOf>[0])).toBe(role);
   });
 });
 

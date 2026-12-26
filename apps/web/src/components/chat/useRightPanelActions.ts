@@ -16,7 +16,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+import { sidePaneRoleOf, sideThreadComposer } from "@t3tools/client-runtime/side-thread";
 import { readThreadShell } from "../../state/entities";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useEffect } from "react";
@@ -145,7 +145,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     )?.id;
     // Without a Git diff, only a retained tool-call diff still has something to show.
     const retainsToolCallDiff =
-      surfaces.some((surface) => surface.kind === "diff") &&
+      surfaces.some(
+        (surface) => surface.kind === "diff" && surface.sourceThreadRef === undefined,
+      ) &&
       selectThreadDiffPanelSelection(diffStore, activeThreadRef, resolvedRepoId).kind ===
         "tool-call";
     if (!diffAvailable && !diffOpen && !retainsToolCallDiff) return false;
@@ -231,9 +233,9 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().openFile(activeThreadRef, relativePath, undefined, tabMode);
   };
   const openFileSurfaceStable = useStableCallback(openFileSurface);
-  const keepFileSurface = (relativePath: string) => {
+  const keepFileSurface = (relativePath: string, surfaceId?: string) => {
     if (!activeThreadRef) return;
-    useRightPanelStore.getState().keepFile(activeThreadRef, relativePath);
+    useRightPanelStore.getState().keepFile(activeThreadRef, relativePath, surfaceId);
   };
   const keepFileSurfaceStable = useStableCallback(keepFileSurface);
   const closePreviewPanel = () => {
@@ -294,12 +296,16 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       focusTerminal(activeThreadRef, surface.activeTerminalId);
     }
     if (surface.kind === "thread") {
-      const kind = sideThreadKindOf(
-        readThreadShell(scopeThreadRef(activeThreadRef.environmentId, surface.threadId)),
+      const targetRef = scopeThreadRef(
+        surface.environmentId ?? activeThreadRef.environmentId,
+        surface.threadId,
       );
+      const role = sidePaneRoleOf(readThreadShell(targetRef)?.source ?? null);
+      const hasComposer =
+        role === "peer-thread" || (role !== null && sideThreadComposer(role) === "composer");
       // A thread with no composer, or one not known yet, takes focus as any other tab does.
       requestWorkspaceFocus(
-        kind !== null && sideThreadComposer(kind) === "composer"
+        hasComposer
           ? {
               area: "panel",
               selector: `[data-side-chat-pane="${CSS.escape(surface.threadId)}"] [data-workspace-area="composer"] [contenteditable="true"]`,
@@ -307,7 +313,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
           : { area: "panel" },
       );
     }
-    if (surface.kind === "diff" && !diffOpen) {
+    if (surface.kind === "diff" && surface.sourceThreadRef === undefined && !diffOpen) {
       onDiffPanelOpen?.();
     }
   };
@@ -350,8 +356,17 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       useRightPanelStore.getState().moveSurfaces(activeThreadRef, surfaceIds, targetId);
   };
   const moveRightPanelSurfacesStable = useStableCallback(moveRightPanelSurfaces);
-  const copyRightPanelFilePath = (relativePath: string) => {
-    const cwd = gitCwd ?? activeProjectCwd;
+  const copyRightPanelFilePath = (relativePath: string, sourceThreadRef?: ScopedThreadRef) => {
+    const sourceShell =
+      sourceThreadRef !== undefined &&
+      (activeThreadRef === null ||
+        scopedThreadKey(sourceThreadRef) !== scopedThreadKey(activeThreadRef))
+        ? readThreadShell(sourceThreadRef)
+        : null;
+    const cwd =
+      sourceShell !== null
+        ? (sourceShell.worktreePath ?? sourceShell.projectWorkspaceRoot ?? null)
+        : (gitCwd ?? activeProjectCwd);
     const clipboardPath = formatFilePathForClipboard(
       cwd ? resolveWorkspaceFilePath(relativePath, cwd) : relativePath,
     );

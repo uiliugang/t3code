@@ -4,14 +4,17 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,
+  filterNonRolledBackSubagentShells,
   hasAnyThreadSubagents,
+  hasFailedFamilySubagents,
+  partitionProjectionSubagents,
   subagentThreadTarget,
   type SubagentThreadTarget,
   type ThreadSubagentOverviewRow,
   type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
-import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
   isOrchestrationV2WorkActive,
   type EnvironmentId,
@@ -264,6 +267,81 @@ export function useThreadTurnSubagents(target: AgentsTarget | null): ThreadTurnS
     shells: descendantShells,
     childShellsComplete: familySettled,
   });
+}
+
+export type ThreadSubagentsAttention = "approval" | "user_input" | "error" | null;
+
+export function useThreadSubagentsMenuState(target: AgentsTarget | null): {
+  readonly hasSubagents: boolean;
+  readonly attention: ThreadSubagentsAttention;
+} {
+  useMountThreadFamily(target, "badge");
+  const familySettled = useAtomValue(
+    target === null
+      ? NO_FAMILY_READ_ATOM
+      : threadFamilies.familyAtom(target.environmentId, target.threadId),
+    (result) => threadFamilyRead(result) === "settled",
+  );
+  const subagentsSource = useAtomValue(
+    target === null
+      ? EMPTY_SUBAGENTS_SOURCE_ATOM
+      : environmentThreadDetails.subagentsSourceAtom(target),
+  );
+  const descendantShells = useAtomValue(
+    target === null
+      ? EMPTY_DESCENDANT_SUBAGENTS_ATOM
+      : environmentThreadShells.descendantSubagentsAtom(target),
+  );
+  const shellSubagentsState = useAtomValue(
+    target === null
+      ? EMPTY_THREAD_SHELL_ATOM
+      : environmentThreadShells.quietThreadShellAtom(target),
+    (shell) =>
+      `${(shell?.runningSubagentCount ?? 0) > 0 ? "1" : "0"}:${shell?.pendingSubagentRequest ?? ""}`,
+  );
+  if (target === null) return { hasSubagents: false, attention: null };
+  const [hasRunningFlag, pendingRequestRaw] = shellSubagentsState.split(":");
+  const hasRunningSubagent = hasRunningFlag === "1";
+  const pendingSubagentRequest =
+    pendingRequestRaw === "approval" || pendingRequestRaw === "user_input"
+      ? pendingRequestRaw
+      : null;
+  const hasSubagents =
+    hasRunningSubagent ||
+    hasAnyThreadSubagents({
+      currentThreadId: target.threadId,
+      projection: subagentsSource,
+      shells: descendantShells,
+      childShellsComplete: familySettled,
+    });
+  if (!hasSubagents) return { hasSubagents: false, attention: null };
+  const { eligible, rolledBackOnlyChildThreadIds } = partitionProjectionSubagents(subagentsSource);
+  const childShells = filterNonRolledBackSubagentShells(
+    descendantShells,
+    rolledBackOnlyChildThreadIds,
+  );
+  let childRequest: "approval" | "user_input" | null = null;
+  for (const shell of childShells) {
+    const request = subagentRequest(shell);
+    if (request === "approval") {
+      childRequest = "approval";
+      break;
+    }
+    if (request === "user_input") {
+      childRequest = "user_input";
+    }
+  }
+  const request =
+    childRequest === "approval" || pendingSubagentRequest === "approval"
+      ? "approval"
+      : (childRequest ?? pendingSubagentRequest);
+  if (request !== null) return { hasSubagents: true, attention: request };
+  const hasFailed = hasFailedFamilySubagents({
+    projectedSubagents: eligible,
+    childSubagentShells: childShells,
+    childShellsComplete: familySettled,
+  });
+  return { hasSubagents: true, attention: hasFailed ? "error" : null };
 }
 
 export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
