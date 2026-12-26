@@ -2362,9 +2362,15 @@ layer("GitHubPullRequestApi.layer", (it) => {
         involvement: "all",
         viewer: "bilal",
         limit: 10,
+        brief: true,
       });
 
       expect(batch.items.map((item) => item.number)).toEqual([1, 2]);
+      const [searchCall, listCall] = mockedExecute.mock.calls.map(([call]) => call);
+      expect(searchCall?.kind === "graphql" ? searchCall.variables?.["brief"] : undefined).toBe(
+        true,
+      );
+      expect(listCall?.kind === "graphql" ? listCall.variables?.["brief"] : undefined).toBe(true);
     }),
   );
 
@@ -2393,11 +2399,54 @@ layer("GitHubPullRequestApi.layer", (it) => {
         involvement: "reviewing",
         viewer: "bilal",
         limit: 10,
+        brief: true,
       });
 
       expect(batch.items.map((item) => item.number)).toEqual([1, 2]);
       expect(searchOfCall(1)).toBeUndefined();
+      const [searchCall, listCall] = mockedExecute.mock.calls.map(([call]) => call);
+      expect(searchCall?.kind === "graphql" ? searchCall.variables?.["brief"] : undefined).toBe(
+        true,
+      );
+      expect(listCall?.kind === "graphql" ? listCall.variables?.["brief"] : undefined).toBe(false);
       assert.isFalse(batch.continues);
+
+      mockedExecute.mockClear();
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(
+            listedPullRequests(2, 1, (number) => ({
+              labels: {
+                nodes: [
+                  {
+                    name: number === 1 ? "bug" : "wip",
+                    color: "d73a4a",
+                    description: null,
+                  },
+                ],
+              },
+            })),
+          ),
+        ),
+      );
+      const labeled = yield* cli.listPullRequests({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        state: "open",
+        involvement: "all",
+        viewer: "bilal",
+        limit: 10,
+        brief: true,
+        skipSearch: true,
+        filters: { labels: [["bug"]], excludedLabels: ["wip"] },
+      });
+
+      expect(labeled.items.map((item) => item.number)).toEqual([1]);
+      const [labeledListCall] = mockedExecute.mock.calls.map(([call]) => call);
+      expect(
+        labeledListCall?.kind === "graphql" ? labeledListCall.variables?.["brief"] : undefined,
+      ).toBe(false);
     }),
   );
 

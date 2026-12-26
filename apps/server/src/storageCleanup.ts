@@ -5159,7 +5159,12 @@ const make = Effect.gen(function* () {
             }
             const listed = yield* pullRequests
               .list(
-                { state: "merged", projectId: project.id, limit: trigger === "manual" ? 500 : 99 },
+                {
+                  state: "merged",
+                  projectId: project.id,
+                  limit: trigger === "manual" ? 500 : 99,
+                  brief: true,
+                },
                 cwd,
               )
               .pipe(Effect.option);
