@@ -74,6 +74,7 @@ it.effect("aggregates only measured root turns in the selected window and models
       INSERT INTO orchestration_v2_projection_runs
         (run_id, thread_id, ordinal, provider, status, requested_at, payload_json)
       VALUES ('run', 'thread', 1, 'codex_byok', 'completed', '2026-11-01T06:59:00.000Z', '{}'),
+        ('rolled-back-run', 'thread', 4, 'codex_byok', 'rolled_back', '2026-11-01T06:59:00.000Z', '{}'),
         ('opencode-run', 'thread', 2, 'opencode', 'completed', '2026-11-01T06:59:00.000Z', '{}'),
         ('claude-run', 'thread', 3, 'custom-claude', 'completed', '2026-11-01T06:59:00.000Z', '{}')
     `;
@@ -81,8 +82,34 @@ it.effect("aggregates only measured root turns in the selected window and models
       INSERT INTO orchestration_v2_projection_run_attempts
         (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider, provider_thread_id, status, payload_json)
       VALUES ('attempt', 'thread', 'run', 1, 'root', 'codex_byok', 'provider-thread', 'completed', '{}'),
+        ('superseded-attempt', 'thread', 'run', 2, 'superseded-root', 'codex_byok', 'provider-thread', 'superseded', '{}'),
+        ('rolled-back-attempt', 'thread', 'rolled-back-run', 1, 'rb-root', 'codex_byok', 'provider-thread', 'completed', '{}'),
+        ('purged-completed-attempt', 'deleted-thread', 'purged-run-1', 1, 'purged-root-1', 'codex_byok', 'provider-thread', 'completed', '{}'),
+        ('purged-modelless-attempt', 'deleted-thread', 'purged-run-3', 1, 'purged-root-3', 'codex_byok', 'provider-thread', 'completed', '{}'),
+        ('purged-failed-attempt', 'deleted-thread', 'purged-run-2', 1, 'purged-root-2', 'codex_byok', 'provider-thread', 'failed', '{}'),
         ('opencode-attempt', 'thread', 'opencode-run', 1, 'opencode-root', 'opencode', 'opencode-thread', 'completed', '{}'),
         ('claude-attempt', 'thread', 'claude-run', 1, 'claude-root', 'custom-claude', 'claude-thread', 'completed', '{}')
+    `;
+    yield* sql`
+      INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, actor_kind, payload_json, metadata_json, application_event_version)
+      VALUES (
+        'event-purged-running',
+        'thread',
+        'deleted-thread',
+        1,
+        'run.updated',
+        '2026-11-01T06:59:58.000Z',
+        'server',
+        ${JSON.stringify({
+          id: "purged-run-3",
+          activeAttemptId: "purged-modelless-attempt",
+          status: "running",
+          modelSelection: { instanceId: "codex_byok", model: "purged-from-event" },
+        })},
+        '{}',
+        2
+      )
     `;
     yield* sql`
       INSERT INTO orchestration_v2_projection_provider_threads
@@ -125,22 +152,45 @@ it.effect("aggregates only measured root turns in the selected window and models
           'completed', ${startedAt}, ${completedAt}, ${JSON.stringify({ model, turnTokenUsage: usage })})
       `;
     }
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_provider_turns
+        (provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal,
+         status, started_at, completed_at, payload_json)
+      VALUES ('superseded-turn', 'thread', 'provider-thread', 'superseded-root', 'superseded-attempt', 99,
+          'completed', '2026-11-01T06:59:59.000Z', ${opening},
+          ${JSON.stringify({ model: "fast", turnTokenUsage: { ...complete, models: ["fast"] } })}),
+        ('rolled-back-turn', 'thread', 'provider-thread', 'rb-root', 'rolled-back-attempt', 100,
+          'completed', '2026-11-01T06:59:59.000Z', ${opening},
+          ${JSON.stringify({ model: "fast", turnTokenUsage: { ...complete, models: ["fast"] } })}),
+        ('purged-completed-turn', 'deleted-thread', 'provider-thread', 'purged-root-1', 'purged-completed-attempt', 101,
+          'completed', '2026-11-01T06:59:59.000Z', ${opening},
+          ${JSON.stringify({ model: "purged", turnTokenUsage: { ...complete, models: ["purged"] } })}),
+        ('purged-modelless-turn', 'deleted-thread', 'provider-thread', 'purged-root-3', 'purged-modelless-attempt', 103,
+          'completed', '2026-11-01T06:59:59.000Z', ${opening},
+          ${JSON.stringify({ turnTokenUsage: complete })}),
+        ('purged-failed-turn', 'deleted-thread', 'provider-thread', 'purged-root-2', 'purged-failed-attempt', 102,
+          'completed', '2026-11-01T06:59:59.000Z', ${opening},
+          ${JSON.stringify({ model: "purged", turnTokenUsage: { ...complete, models: ["purged"] } })})
+    `;
     const day = UsageDay.make("2026-11-01");
     const input = { sinceDay: day, untilDay: day, timeZone: "America/Los_Angeles" };
     const aliases = new Map([["slow", "slow-alias"]]);
     assert.deepStrictEqual(yield* readUsageOutputThroughput(input, aliases), [
       { provider: "codex", outputTokens: 100, durationMs: 1000 },
       { provider: "codex", model: "fast", outputTokens: 100, durationMs: 500 },
+      { provider: "codex", model: "purged", outputTokens: 100, durationMs: 1000 },
+      { provider: "codex", model: "purged-from-event", outputTokens: 100, durationMs: 1000 },
       { provider: "codex", model: "slow-alias", outputTokens: 100, durationMs: 2000 },
     ]);
     assert.deepStrictEqual(
       yield* readUsageOutputThroughput(
-        { ...input, modelFilter: { exclude: [{ model: "unrelated" }] } },
+        { ...input, modelFilter: { exclude: [{ model: "purged-from-event" }] } },
         aliases,
       ),
       [
         { provider: "codex", outputTokens: 100, durationMs: 1000 },
         { provider: "codex", model: "fast", outputTokens: 100, durationMs: 500 },
+        { provider: "codex", model: "purged", outputTokens: 100, durationMs: 1000 },
         { provider: "codex", model: "slow-alias", outputTokens: 100, durationMs: 2000 },
       ],
     );
@@ -216,6 +266,8 @@ it.effect("aggregates only measured root turns in the selected window and models
         { provider: "claude", model: "custom-model", outputTokens: 100, durationMs: 1000 },
         { provider: "codex", outputTokens: 100, durationMs: 1000 },
         { provider: "codex", model: "fast", outputTokens: 100, durationMs: 500 },
+        { provider: "codex", model: "purged", outputTokens: 100, durationMs: 1000 },
+        { provider: "codex", model: "purged-from-event", outputTokens: 100, durationMs: 1000 },
         { provider: "opencode", outputTokens: 100, durationMs: 1000 },
         { provider: "opencode", model: "vendor/model", outputTokens: 100, durationMs: 1000 },
       ],
@@ -247,9 +299,16 @@ it.effect(
       const opening = "2026-11-01T07:00:00.000Z";
       for (const [index, [startedAt, model]] of [
         ["2026-11-01T06:59:58.000Z", "gemini-4-neon-high"],
-        ["2026-11-01T06:59:59.000Z", "gemini-4-neon-low"],
+        ["2026-11-01T06:59:59.000Z", "gemini-neon-low"],
+        ["2026-11-01T06:59:59.000Z", "gemini-4-neon-max"],
+        ["2026-11-01T06:59:57.000Z", "gemini-helium-high"],
+        ["2026-11-01T06:59:58.000Z", "gemini-helium-minimal"],
         ["2026-11-01T06:59:56.000Z", "gemini-4-hydrogen-tiered-xhigh"],
+        ["2026-11-01T06:59:57.000Z", "gemini-4-hydrogen-orchestrator"],
+        ["2026-11-01T06:59:57.000Z", "gemini-pro-orchestrator-neon"],
         ["2026-11-01T06:59:55.000Z", "claude-opus-5-5-high"],
+        ["2026-11-01T06:59:54.000Z", "claude-opus-5-5-low"],
+        ["2026-11-01T06:59:59.000Z", "qwen-max"],
       ].entries()) {
         yield* sql`
           INSERT INTO orchestration_v2_projection_provider_turns
@@ -264,8 +323,10 @@ it.effect(
       const input = { sinceDay: day, untilDay: day, timeZone: "UTC" };
       const scannedBuckets = [
         { provider: "antigravity", model: "gemini-4-neon" },
+        { provider: "antigravity", model: "gemini-4-helium" },
         { provider: "antigravity", model: "gemini-4-hydrogen" },
         { provider: "antigravity", model: "claude-opus-5-5-high" },
+        { provider: "antigravity", model: "qwen" },
       ];
       assert.deepStrictEqual(yield* readUsageOutputThroughput(input, new Map(), scannedBuckets), [
         {
@@ -276,28 +337,74 @@ it.effect(
         },
         {
           provider: "antigravity",
+          model: "claude-opus-5-5-low",
+          outputTokens: 200,
+          durationMs: 6000,
+        },
+        {
+          provider: "antigravity",
+          model: "gemini-4-hydrogen-orchestrator",
+          outputTokens: 200,
+          durationMs: 3000,
+        },
+        {
+          provider: "antigravity",
           model: "gemini-4-hydrogen",
           outputTokens: 200,
           durationMs: 4000,
         },
-        { provider: "antigravity", model: "gemini-4-neon", outputTokens: 400, durationMs: 3000 },
+        { provider: "antigravity", model: "gemini-4-neon", outputTokens: 600, durationMs: 4000 },
+        {
+          provider: "antigravity",
+          model: "gemini-4-helium",
+          outputTokens: 400,
+          durationMs: 5000,
+        },
+        {
+          provider: "antigravity",
+          model: "gemini-pro-orchestrator-neon",
+          outputTokens: 200,
+          durationMs: 3000,
+        },
+        { provider: "antigravity", model: "qwen-max", outputTokens: 200, durationMs: 1000 },
       ]);
       assert.deepStrictEqual(
         yield* readUsageOutputThroughput(
           {
             ...input,
-            modelFilter: { include: [{ provider: "antigravity", model: "gemini-4-neon" }] },
+            modelFilter: {
+              include: [
+                { provider: "antigravity", model: "gemini-4-neon" },
+                { provider: "antigravity", model: "gemini-4-helium" },
+              ],
+            },
           },
           new Map(),
-          [{ provider: "antigravity", model: "gemini-4-neon" }],
+          [
+            { provider: "antigravity", model: "gemini-4-neon" },
+            { provider: "antigravity", model: "gemini-4-helium" },
+          ],
         ),
-        [{ provider: "antigravity", model: "gemini-4-neon", outputTokens: 400, durationMs: 3000 }],
+        [
+          { provider: "antigravity", model: "gemini-4-neon", outputTokens: 600, durationMs: 4000 },
+          {
+            provider: "antigravity",
+            model: "gemini-4-helium",
+            outputTokens: 400,
+            durationMs: 5000,
+          },
+        ],
       );
       assert.deepStrictEqual(
         yield* readUsageOutputThroughput(
           {
             ...input,
-            modelFilter: { exclude: [{ provider: "antigravity", model: "gemini-4-neon" }] },
+            modelFilter: {
+              exclude: [
+                { provider: "antigravity", model: "gemini-4-neon" },
+                { provider: "antigravity", model: "gemini-4-helium" },
+              ],
+            },
           },
           new Map(),
           [
@@ -314,18 +421,45 @@ it.effect(
           },
           {
             provider: "antigravity",
+            model: "claude-opus-5-5-low",
+            outputTokens: 200,
+            durationMs: 6000,
+          },
+          {
+            provider: "antigravity",
+            model: "gemini-4-hydrogen-orchestrator",
+            outputTokens: 200,
+            durationMs: 3000,
+          },
+          {
+            provider: "antigravity",
             model: "gemini-4-hydrogen",
             outputTokens: 200,
             durationMs: 4000,
           },
+          {
+            provider: "antigravity",
+            model: "gemini-pro-orchestrator-neon",
+            outputTokens: 200,
+            durationMs: 3000,
+          },
+          { provider: "antigravity", model: "qwen-max", outputTokens: 200, durationMs: 1000 },
         ],
       );
       assert.deepStrictEqual(
-        yield* readUsageOutputThroughput(input, new Map([["gemini-4-neon", "neon-custom"]]), [
-          { provider: "antigravity", model: "neon-custom" },
-          { provider: "antigravity", model: "gemini-4-hydrogen" },
-          { provider: "antigravity", model: "claude-opus-5-5-high" },
-        ]),
+        yield* readUsageOutputThroughput(
+          input,
+          new Map([
+            ["gemini-4-neon", "neon-custom"],
+            ["gemini-4-helium", "helium-custom"],
+          ]),
+          [
+            { provider: "antigravity", model: "neon-custom" },
+            { provider: "antigravity", model: "helium-custom" },
+            { provider: "antigravity", model: "gemini-4-hydrogen" },
+            { provider: "antigravity", model: "claude-opus-5-5-high" },
+          ],
+        ),
         [
           {
             provider: "antigravity",
@@ -335,11 +469,31 @@ it.effect(
           },
           {
             provider: "antigravity",
+            model: "claude-opus-5-5-low",
+            outputTokens: 200,
+            durationMs: 6000,
+          },
+          {
+            provider: "antigravity",
+            model: "gemini-4-hydrogen-orchestrator",
+            outputTokens: 200,
+            durationMs: 3000,
+          },
+          {
+            provider: "antigravity",
             model: "gemini-4-hydrogen",
             outputTokens: 200,
             durationMs: 4000,
           },
-          { provider: "antigravity", model: "neon-custom", outputTokens: 400, durationMs: 3000 },
+          { provider: "antigravity", model: "neon-custom", outputTokens: 600, durationMs: 4000 },
+          { provider: "antigravity", model: "helium-custom", outputTokens: 400, durationMs: 5000 },
+          {
+            provider: "antigravity",
+            model: "gemini-pro-orchestrator-neon",
+            outputTokens: 200,
+            durationMs: 3000,
+          },
+          { provider: "antigravity", model: "qwen-max", outputTokens: 200, durationMs: 1000 },
         ],
       );
     }).pipe(Effect.provide(Sqlite.layerMemory)),

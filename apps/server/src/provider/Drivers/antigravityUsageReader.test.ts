@@ -213,6 +213,45 @@ describe("readAntigravityUsage", () => {
               ]),
             ),
           ]);
+          yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+            6,
+            new Uint8Array(
+              protoBytes(1, [
+                ...protoText(19, "gemini-4-helium"),
+                ...protoBytes(4, [...protoNumber(2, 30), ...protoText(11, "response-helium")]),
+              ]),
+            ),
+          ]);
+          yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+            7,
+            new Uint8Array(
+              protoBytes(1, [
+                ...protoText(19, "gemini-neon-xhigh"),
+                ...protoBytes(4, [...protoNumber(2, 25), ...protoText(11, "response-neon")]),
+              ]),
+            ),
+          ]);
+          yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+            8,
+            new Uint8Array(
+              protoBytes(1, [
+                ...protoText(19, "gemini-helium-minimal"),
+                ...protoBytes(4, [
+                  ...protoNumber(2, 10),
+                  ...protoText(11, "response-helium-minimal"),
+                ]),
+              ]),
+            ),
+          ]);
+          yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+            9,
+            new Uint8Array(
+              protoBytes(1, [
+                ...protoText(19, "qwen-max"),
+                ...protoBytes(4, [...protoNumber(2, 10), ...protoText(11, "response-qwen-max")]),
+              ]),
+            ),
+          ]);
         }),
       );
       const result = yield* readAntigravityUsage(dir, 0);
@@ -225,6 +264,10 @@ describe("readAntigravityUsage", () => {
           ["gemini-3.5-flash-high", "gemini-3.5-flash"],
           ["gemini-3.8-flash-high", "gemini-3.8-flash"],
           ["gemini-4-neon-h", "gemini-4-neon"],
+          ["gemini-4-helium", "gemini-helium"],
+          ["gemini-neon-xhigh", "gemini-4-neon"],
+          ["gemini-helium-minimal", "gemini-helium"],
+          ["qwen-max", undefined],
         ],
       );
       const table = parseRateTable({
@@ -232,13 +275,17 @@ describe("readAntigravityUsage", () => {
         "gemini-3.8-flash": { input_cost_per_token: 0.75e-6, output_cost_per_token: 3.75e-6 },
         "gemini-3.5-flash": { input_cost_per_token: 0.5e-6, output_cost_per_token: 3e-6 },
         "gemini-4-neon": { input_cost_per_token: 2e-6, output_cost_per_token: 12e-6 },
+        "gemini-helium": { input_cost_per_token: 1.5e-6, output_cost_per_token: 7.5e-6 },
+        "qwen-max": { input_cost_per_token: 1e-6, output_cost_per_token: 4e-6 },
       });
       const priced = records(result).map((record) => priceUsage(table, record));
       assert.deepStrictEqual(
         priced.map(({ costSource }) => costSource),
-        Array(5).fill("modelPriced"),
+        Array(9).fill("modelPriced"),
       );
-      for (const [index, expected] of [7.5e-6, 8.25e-6, 6e-6, 75e-6, 40e-6].entries()) {
+      for (const [index, expected] of [
+        7.5e-6, 8.25e-6, 6e-6, 75e-6, 40e-6, 45e-6, 50e-6, 15e-6, 10e-6,
+      ].entries()) {
         assert.closeTo(priced[index]!.costUsd, expected, 1e-12);
       }
     }).pipe(Effect.provide(NodeServices.layer)),

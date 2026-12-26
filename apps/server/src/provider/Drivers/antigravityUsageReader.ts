@@ -155,22 +155,47 @@ const MODEL_IDS: Record<number, string> = {
   1527: "gemini-4-hydrogen",
   1532: "gemini-4-neon",
   1533: "gemini-4-neon",
+  1535: "gemini-4-neon",
   1537: "gemini-pro-orchestrator-neon",
+  1556: "gemini-4-helium",
   1667: "gemini-pro-orchestrator",
   1669: "gemini-4-hydrogen-orchestrator",
   1681: "gemini-pro-orchestrator-argon",
 };
 
+const GEMINI_4_CODENAMES = ["argon", "carbon", "helium", "hydrogen", "neon"] as const;
+const GEMINI_4_MODEL_TWINS: Readonly<Record<string, string>> = Object.fromEntries(
+  GEMINI_4_CODENAMES.flatMap((name) => [
+    [`gemini-${name}`, `gemini-4-${name}`],
+    [`gemini-4-${name}`, `gemini-${name}`],
+  ]),
+);
+
+const THINKING_SUFFIXES = "minimal|extra-low|xlow|low|medium|high|xhigh|extra-high|tiered|thinking";
+const ROUTING_SUFFIXES = "control|agent|orchestrator|trial|n|r";
+const makeSuffixPattern = (tokens: string) => new RegExp(`(?:-(?:${tokens}))+$`);
+const THINKING_PATTERN = makeSuffixPattern(THINKING_SUFFIXES);
+const THINKING_WITH_MAX_PATTERN = makeSuffixPattern(`${THINKING_SUFFIXES}|max`);
+const VARIANT_PATTERN = makeSuffixPattern(`${THINKING_SUFFIXES}|${ROUTING_SUFFIXES}`);
+const VARIANT_WITH_MAX_PATTERN = makeSuffixPattern(`${THINKING_SUFFIXES}|max|${ROUTING_SUFFIXES}`);
+
+const stripAntigravitySuffixes = (model: string, includeRouting: boolean) => {
+  if (model.startsWith("gemini-") && model.endsWith("-h")) return model.slice(0, -2);
+  const allowMax = model.startsWith("gemini-") || model.startsWith("claude-");
+  const pattern = includeRouting
+    ? allowMax
+      ? VARIANT_WITH_MAX_PATTERN
+      : VARIANT_PATTERN
+    : allowMax
+      ? THINKING_WITH_MAX_PATTERN
+      : THINKING_PATTERN;
+  return model.replace(pattern, "");
+};
+
 // Effort and routing variants share the base model's price. `-h` is
 // Gemini-only: LiteLLM prices other `-h` ids (e.g. glm-4.7-h) separately.
 export const antigravityRateModel = (model: string) => {
-  const base =
-    model.startsWith("gemini-") && model.endsWith("-h")
-      ? model.slice(0, -2)
-      : model.replace(
-          /(?:-(?:extra-low|xlow|low|medium|high|xhigh|extra-high|tiered|control|thinking|agent|orchestrator|trial|n|r))+$/,
-          "",
-        );
+  const base = stripAntigravitySuffixes(model, true);
   return /^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model)
     ? "gemini-3.5-flash"
     : model === "gemini-3.7-flash-safety-le"
@@ -183,8 +208,26 @@ export const antigravityRateModel = (model: string) => {
             ? "gemini-4-carbon"
             : base === "gemini-3-flash"
               ? "gemini-3-flash-preview"
-              : base;
+              : base === "gemini-4-helium" || base === "gemini-helium"
+                ? "gemini-helium"
+                : !base.startsWith("gemini-4-")
+                  ? (GEMINI_4_MODEL_TWINS[base] ?? base)
+                  : base;
 };
+
+// Antigravity transcripts can append thinking suffixes (gemini-4-neon-high) or omit the `4-`
+// prefix that conversation DBs record (gemini-helium-high vs gemini-4-helium), while keeping
+// distinct orchestrator/agent models separate from their pricing base models.
+export function matchAntigravityUsageModel(
+  model: string,
+  knownModels: ReadonlySet<string>,
+): string {
+  if (model === "" || knownModels.has(model)) return model;
+  const stripped = stripAntigravitySuffixes(model, false);
+  if (stripped !== model && knownModels.has(stripped)) return stripped;
+  const twin = GEMINI_4_MODEL_TWINS[stripped];
+  return twin !== undefined && knownModels.has(twin) ? twin : model;
+}
 
 function withRateModel(record: UsageRecord): UsageRecord {
   const rateModel = antigravityRateModel(record.model);
