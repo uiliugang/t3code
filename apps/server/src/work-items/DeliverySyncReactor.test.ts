@@ -27,6 +27,7 @@ import * as Queue from "effect/Queue";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import { TestClock } from "effect/testing";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as Providers from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -1328,42 +1329,80 @@ it.effect(
       test.onRead(() => Queue.offer(issueReads, test.reads()));
       test.onMcmRead(() => Queue.offer(mcmReads, test.mcmReads()));
 
-      for (let minute = 1; minute <= 4; minute++) {
-        yield* TestClock.adjust("1 minute");
-        expect(yield* Queue.take(gets)).toBe(item.id);
-      }
+      const advanceMinutes = (count: number) =>
+        Effect.gen(function* () {
+          for (let minute = 0; minute < count; minute++) {
+            yield* TestClock.adjust("1 minute");
+            expect(yield* Queue.take(gets)).toBe(item.id);
+          }
+        });
+
+      yield* advanceMinutes(4);
       expect(test.reads()).toBe(baselineReads);
       expect(test.mcmReads()).toBe(baselineMcmReads);
 
-      // After 5 minutes the throttle expires and polls ONES + MCM once.
-      yield* TestClock.adjust("1 minute");
-      expect(yield* Queue.take(gets)).toBe(item.id);
+      // First unchanged poll occurs at 5 minutes and backs off to 10 minutes.
+      yield* advanceMinutes(1);
       yield* Queue.take(issueReads);
       yield* Queue.take(mcmReads);
       expect(test.reads()).toBe(baselineReads + 1);
       expect(test.mcmReads()).toBe(baselineMcmReads + 1);
 
-      // Next minute stays inside the fresh 5-minute window.
-      yield* TestClock.adjust("1 minute");
-      expect(yield* Queue.take(gets)).toBe(item.id);
+      // Second unchanged poll waits 10 minutes, then caps at 15 minutes.
+      yield* advanceMinutes(9);
       expect(test.reads()).toBe(baselineReads + 1);
       expect(test.mcmReads()).toBe(baselineMcmReads + 1);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 2);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 2);
 
-      // An item edit (e.g. reporting a new MCM plan) increments version and wakes immediately.
+      // Third unchanged poll waits 15 minutes (capped at 15m).
+      yield* advanceMinutes(14);
+      expect(test.reads()).toBe(baselineReads + 2);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 2);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 3);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 3);
+
+      // An item edit (e.g. reporting a new MCM plan) increments version, wakes immediately,
+      // and resets the awaiting_release cadence back to 5 minutes.
       const readsBeforeEdit = test.reads();
       const mcmReadsBeforeEdit = test.mcmReads();
       yield* test.edit();
-      yield* TestClock.adjust("1 minute");
-      expect(yield* Queue.take(gets)).toBe(item.id);
+      yield* advanceMinutes(1);
       yield* Queue.take(issueReads);
       yield* Queue.take(mcmReads);
       expect(test.reads()).toBe(readsBeforeEdit + 1);
       expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 1);
 
-      // Manual refresh bypasses the fresh 5-minute window immediately.
-      yield* sync.refresh(item.id);
+      yield* advanceMinutes(4);
+      expect(test.reads()).toBe(readsBeforeEdit + 1);
+      expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 1);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
       expect(test.reads()).toBe(readsBeforeEdit + 2);
       expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 2);
+
+      // Manual refresh bypasses the window immediately and resets cadence back to 5 minutes.
+      yield* sync.refresh(item.id);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(readsBeforeEdit + 3);
+      expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 3);
+
+      yield* advanceMinutes(4);
+      expect(test.reads()).toBe(readsBeforeEdit + 3);
+      expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 3);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(readsBeforeEdit + 4);
+      expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 4);
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
@@ -2665,4 +2704,60 @@ it.effect(
         expect(test.item().delivery?.syncedRevision).toBe(1);
       }).pipe(Effect.provide(test.layer), Effect.scoped);
     }),
+);
+
+it.effect(
+  "gates periodic background drains on BackgroundPolicy host work while allowing explicit drain and manual refresh",
+  () => {
+    const test = setup("meituan", 2);
+    let allowHostWork = false;
+    const hostPolicy = Layer.succeed(
+      BackgroundPolicy.BackgroundPolicy,
+      BackgroundPolicy.BackgroundPolicy.of({
+        reportClientActivity: () => Effect.void,
+        removeRpcClient: () => Effect.void,
+        snapshot: Effect.die("unused in DeliverySyncReactor tests"),
+        shouldRunScopeWork: () => Effect.sync(() => allowHostWork),
+        shouldRunOpportunisticWork: Effect.sync(() => allowHostWork),
+        shouldRunHostWork: Effect.sync(() => allowHostWork),
+      }),
+    );
+    return Effect.gen(function* () {
+      const issueReads = yield* Queue.unbounded<number>();
+      const mcmReads = yield* Queue.unbounded<number>();
+      const sync = yield* DeliverySync.DeliverySyncReactor;
+      const item = test.item();
+      yield* insertWorkItem(item);
+      test.onRead(() => Queue.offer(issueReads, test.reads()));
+      test.onMcmRead(() => Queue.offer(mcmReads, test.mcmReads()));
+
+      for (let minute = 1; minute <= 6; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+      expect(test.reads()).toBe(0);
+      expect(test.mcmReads()).toBe(0);
+
+      // Manual refresh and explicit drain bypass the periodic host-work gate.
+      yield* sync.refresh(item.id);
+      expect(yield* Queue.take(issueReads)).toBe(1);
+      expect(yield* Queue.take(mcmReads)).toBe(1);
+
+      yield* sync.drain();
+      expect(yield* Queue.take(issueReads)).toBe(2);
+      expect(yield* Queue.take(mcmReads)).toBe(2);
+
+      // Periodic ticks stay paused while host work is disallowed, even past the steady window.
+      for (let minute = 1; minute <= 6; minute++) {
+        yield* TestClock.adjust("1 minute");
+      }
+      expect(test.reads()).toBe(2);
+      expect(test.mcmReads()).toBe(2);
+
+      // Once host work resumes, the next periodic tick immediately polls the due item.
+      allowHostWork = true;
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Queue.take(issueReads)).toBe(3);
+      expect(yield* Queue.take(mcmReads)).toBe(3);
+    }).pipe(Effect.provide(test.layer.pipe(Layer.provide(hostPolicy))), Effect.scoped);
+  },
 );
