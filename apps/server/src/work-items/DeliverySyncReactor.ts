@@ -502,6 +502,7 @@ export const layer = Layer.effect(
     const STEADY_SETTLED_MAX_POLL_INTERVAL_MS = 60 * 60_000;
     const STEADY_AWAITING_MERGE_POLL_INTERVAL_MS = 5 * 60_000;
     const STEADY_AWAITING_RELEASE_POLL_INTERVAL_MS = 5 * 60_000;
+    const STEADY_AWAITING_RELEASE_MAX_POLL_INTERVAL_MS = 15 * 60_000;
     type SyncFailureBackoff = {
       readonly attempts: number;
       readonly consecutiveTerminalMcmAttempts: number;
@@ -512,7 +513,7 @@ export const layer = Layer.effect(
       readonly version: number;
       readonly kind: "settled" | "awaiting_merge" | "awaiting_release";
       readonly prKey: string;
-      readonly unchangedSettledPolls: number;
+      readonly unchangedPolls: number;
       readonly nextPollAtMs: number;
     };
     const failureBackoffByItemId = new Map<WorkItemId, SyncFailureBackoff>();
@@ -603,24 +604,25 @@ export const layer = Layer.effect(
       }
       const scope = delivery.scope;
       const now = yield* Clock.currentTimeMillis;
-      // Consecutive unchanged settled polls back off 15m -> 30m -> 60m so completed items do not
-      // spawn external CLI reads every 15 minutes indefinitely; edits or state changes reset it.
-      const nextSettledEntry = (): SteadyPollEntry => {
-        const unchangedSettledPolls =
+      // Consecutive unchanged polls back off (settled 15m -> 30m -> 60m; awaiting_release
+      // 5m -> 10m -> 15m) so idle items do not spawn CLI reads indefinitely; edits reset it.
+      const nextBackoffEntry = (
+        kind: "settled" | "awaiting_release",
+        baseIntervalMs: number,
+        maxIntervalMs: number,
+      ): SteadyPollEntry => {
+        const unchangedPolls =
           previousSteady !== undefined &&
-          previousSteady.kind === "settled" &&
+          previousSteady.kind === kind &&
           previousSteady.version === latest.version
-            ? Math.min(previousSteady.unchangedSettledPolls + 1, 8)
+            ? Math.min(previousSteady.unchangedPolls + 1, 8)
             : 0;
-        const intervalMs = Math.min(
-          STEADY_SETTLED_MAX_POLL_INTERVAL_MS,
-          STEADY_SETTLED_POLL_INTERVAL_MS * Math.pow(2, unchangedSettledPolls),
-        );
+        const intervalMs = Math.min(maxIntervalMs, baseIntervalMs * Math.pow(2, unchangedPolls));
         return {
           version: latest.version,
-          kind: "settled",
+          kind,
           prKey: "",
-          unchangedSettledPolls,
+          unchangedPolls,
           nextPollAtMs: now + intervalMs,
         };
       };
@@ -628,7 +630,14 @@ export const layer = Layer.effect(
         // Waiting for the user to choose a workflow completion state: check back on the slow
         // settled cadence to catch an external close, while any local edit bumps `version` and
         // wakes the next drain immediately.
-        steadyPollByItemId.set(latest.id, nextSettledEntry());
+        steadyPollByItemId.set(
+          latest.id,
+          nextBackoffEntry(
+            "settled",
+            STEADY_SETTLED_POLL_INTERVAL_MS,
+            STEADY_SETTLED_MAX_POLL_INTERVAL_MS,
+          ),
+        );
         return;
       }
       if (scope.confirmedRevision !== scope.revision) {
@@ -637,7 +646,7 @@ export const layer = Layer.effect(
           version: latest.version,
           kind: "awaiting_merge",
           prKey: yield* loadMergedPullRequestKey(latest),
-          unchangedSettledPolls: 0,
+          unchangedPolls: 0,
           nextPollAtMs: now + STEADY_AWAITING_MERGE_POLL_INTERVAL_MS,
         });
         return;
@@ -651,7 +660,14 @@ export const layer = Layer.effect(
         delivery.evidence.anomaly !== null ||
         scope.requiredPullRequests.length === 0
       ) {
-        steadyPollByItemId.set(latest.id, nextSettledEntry());
+        steadyPollByItemId.set(
+          latest.id,
+          nextBackoffEntry(
+            "settled",
+            STEADY_SETTLED_POLL_INTERVAL_MS,
+            STEADY_SETTLED_MAX_POLL_INTERVAL_MS,
+          ),
+        );
         return;
       }
       if (!allPullRequestsMerged) {
@@ -659,17 +675,18 @@ export const layer = Layer.effect(
           version: latest.version,
           kind: "awaiting_merge",
           prKey: evidencePrKey(delivery),
-          unchangedSettledPolls: 0,
+          unchangedPolls: 0,
           nextPollAtMs: now + STEADY_AWAITING_MERGE_POLL_INTERVAL_MS,
         });
       } else {
-        steadyPollByItemId.set(latest.id, {
-          version: latest.version,
-          kind: "awaiting_release",
-          prKey: "",
-          unchangedSettledPolls: 0,
-          nextPollAtMs: now + STEADY_AWAITING_RELEASE_POLL_INTERVAL_MS,
-        });
+        steadyPollByItemId.set(
+          latest.id,
+          nextBackoffEntry(
+            "awaiting_release",
+            STEADY_AWAITING_RELEASE_POLL_INTERVAL_MS,
+            STEADY_AWAITING_RELEASE_MAX_POLL_INTERVAL_MS,
+          ),
+        );
       }
     });
 

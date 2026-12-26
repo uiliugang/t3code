@@ -1329,42 +1329,80 @@ it.effect(
       test.onRead(() => Queue.offer(issueReads, test.reads()));
       test.onMcmRead(() => Queue.offer(mcmReads, test.mcmReads()));
 
-      for (let minute = 1; minute <= 4; minute++) {
-        yield* TestClock.adjust("1 minute");
-        expect(yield* Queue.take(gets)).toBe(item.id);
-      }
+      const advanceMinutes = (count: number) =>
+        Effect.gen(function* () {
+          for (let minute = 0; minute < count; minute++) {
+            yield* TestClock.adjust("1 minute");
+            expect(yield* Queue.take(gets)).toBe(item.id);
+          }
+        });
+
+      yield* advanceMinutes(4);
       expect(test.reads()).toBe(baselineReads);
       expect(test.mcmReads()).toBe(baselineMcmReads);
 
-      // After 5 minutes the throttle expires and polls ONES + MCM once.
-      yield* TestClock.adjust("1 minute");
-      expect(yield* Queue.take(gets)).toBe(item.id);
+      // First unchanged poll occurs at 5 minutes and backs off to 10 minutes.
+      yield* advanceMinutes(1);
       yield* Queue.take(issueReads);
       yield* Queue.take(mcmReads);
       expect(test.reads()).toBe(baselineReads + 1);
       expect(test.mcmReads()).toBe(baselineMcmReads + 1);
 
-      // Next minute stays inside the fresh 5-minute window.
-      yield* TestClock.adjust("1 minute");
-      expect(yield* Queue.take(gets)).toBe(item.id);
+      // Second unchanged poll waits 10 minutes, then caps at 15 minutes.
+      yield* advanceMinutes(9);
       expect(test.reads()).toBe(baselineReads + 1);
       expect(test.mcmReads()).toBe(baselineMcmReads + 1);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 2);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 2);
 
-      // An item edit (e.g. reporting a new MCM plan) increments version and wakes immediately.
+      // Third unchanged poll waits 15 minutes (capped at 15m).
+      yield* advanceMinutes(14);
+      expect(test.reads()).toBe(baselineReads + 2);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 2);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(baselineReads + 3);
+      expect(test.mcmReads()).toBe(baselineMcmReads + 3);
+
+      // An item edit (e.g. reporting a new MCM plan) increments version, wakes immediately,
+      // and resets the awaiting_release cadence back to 5 minutes.
       const readsBeforeEdit = test.reads();
       const mcmReadsBeforeEdit = test.mcmReads();
       yield* test.edit();
-      yield* TestClock.adjust("1 minute");
-      expect(yield* Queue.take(gets)).toBe(item.id);
+      yield* advanceMinutes(1);
       yield* Queue.take(issueReads);
       yield* Queue.take(mcmReads);
       expect(test.reads()).toBe(readsBeforeEdit + 1);
       expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 1);
 
-      // Manual refresh bypasses the fresh 5-minute window immediately.
-      yield* sync.refresh(item.id);
+      yield* advanceMinutes(4);
+      expect(test.reads()).toBe(readsBeforeEdit + 1);
+      expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 1);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
       expect(test.reads()).toBe(readsBeforeEdit + 2);
       expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 2);
+
+      // Manual refresh bypasses the window immediately and resets cadence back to 5 minutes.
+      yield* sync.refresh(item.id);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(readsBeforeEdit + 3);
+      expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 3);
+
+      yield* advanceMinutes(4);
+      expect(test.reads()).toBe(readsBeforeEdit + 3);
+      expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 3);
+      yield* advanceMinutes(1);
+      yield* Queue.take(issueReads);
+      yield* Queue.take(mcmReads);
+      expect(test.reads()).toBe(readsBeforeEdit + 4);
+      expect(test.mcmReads()).toBe(mcmReadsBeforeEdit + 4);
     }).pipe(Effect.provide(test.layer), Effect.scoped);
   },
 );
