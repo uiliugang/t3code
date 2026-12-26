@@ -10,10 +10,17 @@ import {
 import { foldPullRequestCompletionSearch } from "@t3tools/shared/pullRequestComposerTrigger";
 import * as Schema from "effect/Schema";
 
+import {
+  DEFAULT_PULL_REQUEST_GROUP_BY,
+  PullRequestListGroupBy,
+  resolvePullRequestGroupBy,
+} from "./pullRequestGrouping.ts";
 import { pullRequestFilterProjects } from "./pullRequestProjectFilter.ts";
 import { combinePullRequestFilters, parsePullRequestQuery } from "./pullRequestQuery.ts";
 import { SavedViewIdentity } from "./savedViews.ts";
 import { sourceControlClients } from "./sourceControlClients.ts";
+
+export { DEFAULT_PULL_REQUEST_GROUP_BY, PullRequestListGroupBy, resolvePullRequestGroupBy };
 
 /** A pull request list's saved filters, per environment scope. */
 export const PullRequestListControls = Schema.Struct({
@@ -23,6 +30,7 @@ export const PullRequestListControls = Schema.Struct({
   projectId: Schema.optional(Schema.String),
   projectEnvironmentId: Schema.optional(Schema.String),
   sort: Schema.Literals(["updated", "created", "oldest"]),
+  groupBy: Schema.optional(PullRequestListGroupBy),
 });
 export type PullRequestListControls = typeof PullRequestListControls.Type;
 
@@ -39,6 +47,7 @@ export const DEFAULT_PR_LIST_CONTROLS: PullRequestListControls = {
   involvement: "all",
   filters: {},
   sort: "updated",
+  groupBy: DEFAULT_PULL_REQUEST_GROUP_BY,
 };
 
 const parseTimestamp = (value: string) => Date.parse(value) || 0;
@@ -376,6 +385,7 @@ export function pullRequestViewMatches(
       controls.state,
       controls.involvement,
       controls.sort,
+      resolvePullRequestGroupBy(controls.groupBy),
       controls.projectId,
       controls.projectEnvironmentId,
       controls.filters.draft,

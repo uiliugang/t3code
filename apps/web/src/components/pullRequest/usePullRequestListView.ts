@@ -97,8 +97,14 @@ export function usePullRequestScope(
   const environmentKey = pullRequestEnvironmentSetKey(environmentIds);
   const capabilityKnown = environments.some((environment) => environment.serverConfig !== null);
   const pullRequestsSupported = environmentIds.length > 0;
-  const projects = allProjects.filter(
-    (project) => !project.isScratch && environmentIds.includes(project.environmentId),
+  const capableEnvironmentIds = new Set(
+    capableEnvironments.map((environment) => environment.environmentId),
+  );
+  const capableProjects = allProjects.filter(
+    (project) => !project.isScratch && capableEnvironmentIds.has(project.environmentId),
+  );
+  const projects = capableProjects.filter((project) =>
+    environmentIds.includes(project.environmentId),
   );
   const environmentLabels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
@@ -210,6 +216,7 @@ export function usePullRequestScope(
 
   return {
     capableEnvironments,
+    capableProjects,
     scopedEnvironmentId,
     environmentKey,
     capabilityKnown,

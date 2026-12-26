@@ -1,6 +1,10 @@
 import * as Schema from "effect/Schema";
 
 import {
+  DEFAULT_PULL_REQUEST_GROUP_BY,
+  PullRequestListGroupBy,
+} from "@t3tools/client-runtime/pull-request-grouping";
+import {
   EnvironmentId,
   ProjectId,
   PullRequestInvolvement,
@@ -32,6 +36,7 @@ export interface PullRequestListPreferences {
   readonly author?: string | undefined;
   readonly labels?: ReadonlyArray<string> | undefined;
   readonly sort?: PullRequestListSort | undefined;
+  readonly groupBy?: PullRequestListGroupBy | undefined;
 }
 
 export type PullRequestListPreferencePatch = {
@@ -71,6 +76,7 @@ export const PullRequestListPreferencesSchema = Schema.Struct({
   author: Schema.optional(BoundedPreference),
   labels: Schema.optional(Schema.Array(BoundedPreference).check(Schema.isMaxLength(LABELS_MAX))),
   sort: Schema.optional(PullRequestListSort),
+  groupBy: Schema.optional(PullRequestListGroupBy),
 });
 
 const decodePullRequestListPreferences = Schema.decodeUnknownOption(
@@ -103,6 +109,9 @@ export function pullRequestListPreferences(
       ? { labels: search.labels.slice(0, LABELS_MAX).map(boundPullRequestFilterText) }
       : {}),
     ...(search.sort && search.sort !== "ready" ? { sort: search.sort } : {}),
+    ...(search.groupBy && search.groupBy !== DEFAULT_PULL_REQUEST_GROUP_BY
+      ? { groupBy: search.groupBy }
+      : {}),
   };
 }
 

@@ -1,3 +1,4 @@
+import type { PullRequestEntryRole } from "@t3tools/client-runtime/pull-request-grouping";
 import { useUiTranslation } from "../../lib/useUiTranslation";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { changeRequestTermKind } from "../../lib/changeRequestTerm";
@@ -62,6 +63,8 @@ export const PullRequestListRow = memo(
     readonly selected: boolean;
     readonly sidebar: boolean;
     readonly busy: boolean;
+    readonly hideRepository?: boolean;
+    readonly role?: PullRequestEntryRole;
     readonly getActions: (item: EnvironmentPullRequestListEntry) => MenuProps["actions"];
     readonly onAction: (item: EnvironmentPullRequestListEntry, action: string) => void;
   }) {
@@ -180,8 +183,28 @@ export const PullRequestListRow = memo(
               <View className="flex-row items-center gap-1.5">
                 <PullRequestAvatar actor={item.author} size={16} />
                 <Text className={cn("min-w-0 flex-1 text-xs", mutedForeground)} numberOfLines={1}>
-                  {item.repository} <Text className={tertiaryForeground}>#{item.number}</Text>
+                  {props.hideRepository
+                    ? (item.author?.login ?? t("Unknown author"))
+                    : item.repository}{" "}
+                  <Text className={tertiaryForeground}>#{item.number}</Text>
                 </Text>
+                {props.role ? (
+                  <View
+                    className={cn(
+                      "shrink-0 rounded-[5px] px-1.5 py-0.5",
+                      props.role === "reviewing" ? "bg-primary/15" : "bg-subtle",
+                    )}
+                  >
+                    <Text
+                      className={cn(
+                        "text-2xs font-t3-medium",
+                        props.role === "reviewing" ? "text-primary-text" : foreground,
+                      )}
+                    >
+                      {props.role === "reviewing" ? gt`Your review` : gt`By you`}
+                    </Text>
+                  </View>
+                ) : null}
                 {item.visibility === "private" ? (
                   <View>
                     <SymbolView
@@ -262,6 +285,8 @@ export const PullRequestListRow = memo(
     previous.selected === next.selected &&
     previous.sidebar === next.sidebar &&
     previous.busy === next.busy &&
+    previous.hideRepository === next.hideRepository &&
+    previous.role === next.role &&
     previous.onSelect === next.onSelect &&
     previous.onAction === next.onAction &&
     previous.getActions === next.getActions,

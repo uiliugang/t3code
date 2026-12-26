@@ -25,6 +25,7 @@ import {
   pullRequestAuthorChoices,
   rankPullRequestMatches,
   rankPullRequestsByMergeReadiness,
+  sortFlatPullRequests,
   type EnvironmentPullRequestEntry,
   applyPullRequestOverrides,
   settlePullRequestOverrides,
@@ -737,6 +738,45 @@ describe("filter picker choices", () => {
     const authors = [{ actor: actor("rlefevre", "Ren\u00e9e"), count: 1, mergedCount: 0 }];
 
     expect(pullRequestAuthorChoices(authors, [], "Renee")).toEqual(authors);
+  });
+});
+
+describe("sortFlatPullRequests", () => {
+  it("orders flat entries by recency on updated sort and by match rank when searching", () => {
+    const olderAuthored = entry({
+      number: 10,
+      title: "Cleanup helper",
+      updatedAt: "2026-01-01T00:00:00Z",
+    });
+    const newerTeammate = entry({
+      number: 42,
+      title: "Fix login crash",
+      updatedAt: "2026-07-10T00:00:00Z",
+    });
+
+    expect(
+      sortFlatPullRequests([olderAuthored, newerTeammate], "updated", "").map(
+        (item) => item.number,
+      ),
+    ).toEqual([42, 10]);
+
+    expect(
+      sortFlatPullRequests([olderAuthored, newerTeammate], "ready", "#42").map(
+        (item) => item.number,
+      ),
+    ).toEqual([42, 10]);
+
+    expect(
+      sortFlatPullRequests([olderAuthored, newerTeammate], "updated", "login").map(
+        (item) => item.number,
+      ),
+    ).toEqual([42, 10]);
+
+    expect(
+      sortFlatPullRequests([olderAuthored, newerTeammate], "blocked", "#42").map(
+        (item) => item.number,
+      ),
+    ).toEqual([42, 10]);
   });
 });
 
