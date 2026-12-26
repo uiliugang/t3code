@@ -211,7 +211,12 @@ export const serveNoiseMedia = Effect.fn("connectNoise.serveMedia")(
       yield* NodeHttpServer.makeHandler(dispatch, { scope }),
     );
     server.maxRequestsPerSocket = 1;
+    let upgraded = false;
     const wss = new NodeWS.WebSocketServer({ noServer: true, perMessageDeflate: false });
+    // `headers` fires only when `handleUpgrade` accepts the handshake and writes 101.
+    wss.on("headers", () => {
+      upgraded = true;
+    });
     yield* Effect.addFinalizer(() => Effect.sync(() => wss.close()));
     server.on(
       "upgrade",
@@ -290,7 +295,18 @@ export const serveNoiseMedia = Effect.fn("connectNoise.serveMedia")(
         return yield* Effect.raceFirst(receive, send);
       }),
       untilRevoked,
-    ).pipe(Effect.as(HttpServerResponse.empty()));
+    ).pipe(
+      Effect.ensuring(
+        Effect.suspend(() => {
+          if (upgraded) return Effect.annotateCurrentSpan("t3.trace.long_lived", true);
+          if (host !== null && peerLongPoll) {
+            return Effect.annotateCurrentSpan("t3.trace.long_poll", true);
+          }
+          return Effect.void;
+        }),
+      ),
+      Effect.as(HttpServerResponse.empty()),
+    );
   },
   Effect.catchCause(() => Effect.succeed(HttpServerResponse.empty())),
 );

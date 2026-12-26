@@ -243,6 +243,141 @@ it.effect(
 );
 
 it.effect(
+  "marks connectNoise.serveMedia as long-lived only after a WebSocket upgrade succeeds on native or browser media paths",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { ended, tracer } = makeSpanCollector();
+        let allowUpgrade = true;
+        const router = yield* HttpRouter.make;
+        yield* router.add(
+          "GET",
+          "/api/preview-stream/ws",
+          Effect.gen(function* () {
+            if (!allowUpgrade) return HttpServerResponse.empty({ status: 503 });
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const ws = yield* request.upgrade;
+            const reader = yield* ws.reader;
+            yield* reader.pull.pipe(Effect.ignore);
+            return HttpServerResponse.empty();
+          }).pipe(Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500 }))),
+        );
+        yield* router.add("GET", "/api/assets/demo/file.txt", HttpServerResponse.text("hello"));
+
+        const session = {
+          sessionId: AuthSessionId.make("media-session"),
+          subject: NOISE_SESSION_SUBJECT,
+          scopes: [],
+          method: "bearer-access-token" as const,
+        };
+        const mockSessions = Layer.succeed(
+          SessionStore,
+          SessionStore.of({
+            awaitInvalidation: () => Effect.never,
+          } as never),
+        );
+        const mockGuest = Layer.succeed(
+          GuestShareService,
+          GuestShareService.of({
+            untilRevoked: () => Effect.never,
+          } as never),
+        );
+        const outerRequest = HttpServerRequest.fromWeb(
+          new Request("http://localhost/api/connect/e2ee/v1"),
+        );
+        Object.defineProperty(outerRequest, "source", {
+          value: { socket: { localPort: 3773 } },
+          configurable: true,
+        });
+
+        const runServe = (frames: ReadonlyArray<Uint8Array>, waitForWriteText?: string) =>
+          Effect.gen(function* () {
+            const inputQueue = yield* Queue.unbounded<Uint8Array>();
+            const responded = yield* Deferred.make<void>();
+            let outputText = "";
+            for (const frame of frames) {
+              yield* Queue.offer(inputQueue, frame);
+            }
+            const encrypted: Socket.Socket = {
+              reader: Effect.succeed({
+                pull: Queue.take(inputQueue).pipe(Effect.map((frame) => [frame])),
+                upgrade: () => Effect.die("unused"),
+              }),
+              writer: Effect.succeed({
+                write: (chunk: string | Uint8Array | Socket.CloseEvent) =>
+                  Effect.sync(() => {
+                    if (chunk instanceof Uint8Array && waitForWriteText !== undefined) {
+                      outputText += new TextDecoder().decode(chunk);
+                      if (outputText.includes(waitForWriteText)) {
+                        Deferred.doneUnsafe(responded, Effect.void);
+                      }
+                    }
+                  }),
+                writeAll: () => Effect.void,
+              }),
+            } as unknown as Socket.Socket;
+
+            const runMedia = serveNoiseMedia(outerRequest, session, encrypted, router).pipe(
+              Effect.scoped,
+              Effect.withTracer(tracer),
+              Effect.provide(Layer.mergeAll(mockSessions, mockGuest)),
+            );
+            if (waitForWriteText !== undefined) {
+              yield* Effect.all(
+                [
+                  runMedia,
+                  Deferred.await(responded).pipe(Effect.andThen(Queue.shutdown(inputQueue))),
+                ],
+                { concurrency: "unbounded" },
+              );
+            } else {
+              yield* runMedia;
+            }
+          });
+
+        const wsUpgradeRequest = new TextEncoder().encode(
+          [
+            "GET /api/preview-stream/ws HTTP/1.1",
+            "Host: localhost",
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+            "Sec-WebSocket-Version: 13",
+            "",
+            "",
+          ].join("\r\n"),
+        );
+        const httpAssetRequest = new TextEncoder().encode(
+          ["GET /api/assets/demo/file.txt HTTP/1.1", "Host: localhost", "", ""].join("\r\n"),
+        );
+
+        // 1. Native Noise WebSocket upgrade succeeds -> t3.trace.long_lived = true.
+        allowUpgrade = true;
+        yield* runServe([wsUpgradeRequest], "101 Switching Protocols");
+        // 2. Native Noise WebSocket upgrade rejected (503) -> unannotated.
+        allowUpgrade = false;
+        yield* runServe([wsUpgradeRequest], "503 Service Unavailable");
+        // 3. Native Noise ordinary HTTP asset GET -> unannotated.
+        yield* runServe([httpAssetRequest], "hello");
+        // 4. Browser Noise WebSocket upgrade succeeds -> t3.trace.long_lived = true.
+        allowUpgrade = true;
+        yield* runServe([
+          encodeNoiseMediaControl({ op: "ws", path: "/api/preview-stream/ws" }),
+          encodeNoiseMediaControl({ op: "close" }),
+        ]);
+
+        const serveSpans = ended.filter((span) => span.name === "connectNoise.serveMedia");
+        expect(serveSpans.map((span) => span.attributes.get("t3.trace.long_lived"))).toEqual([
+          true,
+          undefined,
+          undefined,
+          true,
+        ]);
+      }),
+    ),
+);
+
+it.effect(
   "marks connectNoise.browserMedia as a long poll for Noise peer MCP t3_thread_wait, not t3_thread_read",
   () =>
     Effect.scoped(
@@ -494,8 +629,16 @@ it.effect(
         blockTool = null;
 
         const mediaSpans = ended.filter((span) => span.name === "connectNoise.browserMedia");
+        const serveSpans = ended.filter((span) => span.name === "connectNoise.serveMedia");
         // Order: initialize, t3_thread_wait, t3_thread_read, disconnected wait, disconnected read.
         expect(mediaSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
+          undefined,
+          true,
+          undefined,
+          true,
+          undefined,
+        ]);
+        expect(serveSpans.map((span) => span.attributes.get("t3.trace.long_poll"))).toEqual([
           undefined,
           true,
           undefined,
