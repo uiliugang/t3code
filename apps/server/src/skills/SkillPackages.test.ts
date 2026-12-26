@@ -1057,3 +1057,348 @@ it.effect(
       expect(spawnedCommands.every((args) => args.includes("clone"))).toBe(true);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "enforces marketplace HTTPS policy, precise multi-entry scanning, git registry locator resolution, and ref/registry validation",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-marketplace-hardening-" });
+
+      const zipBytes = buildTestZip([
+        {
+          name: "loopback-zip/SKILL.md",
+          content: "---\nname: loopback-zip\ndescription: Loopback ZIP skill\n---\n",
+        },
+      ]);
+      const fetchedUrls: Array<string> = [];
+      const mockFetch: SkillMarketplaceArchive.MarketplaceFetchFn = async (input) => {
+        const url = String(input);
+        fetchedUrls.push(url);
+        if (url === "https://market.example.test/downgrade.json") {
+          return new Response(
+            JSON.stringify({
+              plugins: [
+                {
+                  name: "downgrade-zip",
+                  source: { source: "url", url: "http://127.0.0.1:8787/loopback.zip" },
+                },
+                {
+                  name: "redirect-downgrade",
+                  source: { source: "url", url: "https://cdn.example.test/redirect-to-http.zip" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === "https://cdn.example.test/redirect-to-http.zip") {
+          return new Response(null, {
+            status: 302,
+            headers: { location: "http://127.0.0.1:8787/loopback.zip" },
+          });
+        }
+        if (url === "http://127.0.0.1:8787/marketplace.json") {
+          return new Response(
+            JSON.stringify({
+              plugins: [
+                {
+                  name: "loopback-zip",
+                  source: { source: "url", url: "http://127.0.0.1:8787/loopback.zip" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === "http://127.0.0.1:8787/loopback.zip") {
+          return new Response(zipBytes, { status: 200 });
+        }
+        if (url === "https://market.example.test/monorepo.json") {
+          return new Response(
+            JSON.stringify({
+              plugins: [
+                {
+                  name: "declared-alpha",
+                  source: {
+                    source: "github",
+                    repo: "acme/monorepo",
+                    path: "./skills/declared-alpha",
+                  },
+                },
+                {
+                  name: "declared-alpha-duplicate",
+                  source: {
+                    source: "github",
+                    repo: "acme/monorepo",
+                    path: "./skills/declared-alpha",
+                  },
+                },
+                {
+                  name: "declared-beta",
+                  source: {
+                    source: "github",
+                    repo: "acme/monorepo",
+                    path: "./skills/declared-beta",
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const spawnedArgs: Array<ReadonlyArray<string>> = [];
+      const mockGitSpawner = ChildProcessSpawner.make((command) => {
+        if (!ChildProcess.isStandardCommand(command)) return Effect.die("Unexpected pipeline");
+        const args = command.args.map(String);
+        spawnedArgs.push(args);
+        if (args.includes("--version")) {
+          return Effect.succeed(makeExitedHandle(0, "git version 2.45.0\n"));
+        }
+        const urlArg = args.at(-2)!;
+        const dest = args.at(-1)!;
+        return Effect.gen(function* () {
+          if (urlArg === "https://github.com/acme/monorepo.git") {
+            for (const [subpath, name] of [
+              ["skills/declared-alpha", "declared-alpha"],
+              ["skills/declared-beta", "declared-beta"],
+              ["skills/undeclared-secret", "undeclared-secret"],
+            ] as const) {
+              yield* fs.makeDirectory(path.join(dest, subpath), { recursive: true });
+              yield* fs.writeFileString(
+                path.join(dest, subpath, "SKILL.md"),
+                `---\nname: ${name}\ndescription: ${name} skill\n---\n`,
+              );
+            }
+          } else if (urlArg === "https://git.example.test/team/marketplace.git") {
+            yield* fs.makeDirectory(path.join(dest, ".claude-plugin"), { recursive: true });
+            yield* fs.makeDirectory(path.join(dest, "plugins", "team-review"), { recursive: true });
+            yield* fs.makeDirectory(path.join(dest, "plugins", "other-skill"), { recursive: true });
+            yield* fs.writeFileString(
+              path.join(dest, ".claude-plugin", "marketplace.json"),
+              JSON.stringify({
+                name: "team-market",
+                plugins: [
+                  { name: "team-review", source: "./plugins/team-review" },
+                  { name: "other-skill", source: "./plugins/other-skill" },
+                ],
+              }),
+            );
+            yield* fs.writeFileString(
+              path.join(dest, "plugins", "team-review", "SKILL.md"),
+              "---\nname: team-review\ndescription: Team review skill\n---\n",
+            );
+            yield* fs.writeFileString(
+              path.join(dest, "plugins", "other-skill", "SKILL.md"),
+              "---\nname: other-skill\ndescription: Other skill\n---\n",
+            );
+          }
+          return makeExitedHandle(0);
+        });
+      });
+
+      yield* Effect.gen(function* () {
+        const packages = yield* SkillPackages.SkillPackages;
+
+        // Major 1: remote plaintext HTTP marketplace.json is rejected in both diagnose and fetch.
+        const remoteHttpSource = {
+          id: "remote-http-market",
+          label: "Remote HTTP Market",
+          kind: "marketplace" as const,
+          enabled: true,
+          executable: "",
+          registry: "http://market.example.test/.claude-plugin/marketplace.json",
+        };
+        const remoteDiag = yield* packages.diagnose(remoteHttpSource).pipe(Effect.result);
+        expect(remoteDiag._tag).toBe("Failure");
+        if (remoteDiag._tag === "Failure") {
+          expect(remoteDiag.failure.reason).toBe("invalid-package");
+          expect(remoteDiag.failure.operation).toBe("diagnose");
+        }
+        const remoteFetch = yield* packages
+          .fetch({
+            source: remoteHttpSource,
+            locator: remoteHttpSource.registry,
+            skill: "any",
+            staging: `${directory}/staging-remote-http`,
+          })
+          .pipe(Effect.result);
+        expect(remoteFetch._tag).toBe("Failure");
+        if (remoteFetch._tag === "Failure") {
+          expect(remoteFetch.failure.reason).toBe("invalid-package");
+        }
+        expect(fetchedUrls).not.toContain(remoteHttpSource.registry);
+
+        // Major 1: HTTPS manifest blocks HTTP archive entries (even loopback) and HTTPS -> HTTP redirects.
+        const httpsDowngradeSource = {
+          id: "https-downgrade-market",
+          label: "HTTPS Downgrade Market",
+          kind: "marketplace" as const,
+          enabled: true,
+          executable: "",
+          registry: "https://market.example.test/downgrade.json",
+        };
+        const skippedDowngrade = yield* packages
+          .fetch({
+            source: httpsDowngradeSource,
+            locator: httpsDowngradeSource.registry,
+            skill: "downgrade-zip",
+            staging: `${directory}/staging-downgrade-direct`,
+          })
+          .pipe(Effect.result);
+        expect(skippedDowngrade._tag).toBe("Failure");
+        if (skippedDowngrade._tag === "Failure") {
+          expect(skippedDowngrade.failure.reason).toBe("not-found");
+        }
+        const redirectDowngrade = yield* packages
+          .fetch({
+            source: httpsDowngradeSource,
+            locator: httpsDowngradeSource.registry,
+            skill: "redirect-downgrade",
+            staging: `${directory}/staging-downgrade-redirect`,
+          })
+          .pipe(Effect.result);
+        expect(redirectDowngrade._tag).toBe("Failure");
+        if (redirectDowngrade._tag === "Failure") {
+          expect(redirectDowngrade.failure.reason).toBe("invalid-package");
+        }
+        expect(fetchedUrls).not.toContain("http://127.0.0.1:8787/loopback.zip");
+
+        // Major 1: local loopback HTTP manifest and loopback HTTP ZIP remain allowed for local dev/testing.
+        const loopbackSource = {
+          id: "loopback-market",
+          label: "Loopback Market",
+          kind: "marketplace" as const,
+          enabled: true,
+          executable: "",
+          registry: "http://127.0.0.1:8787/marketplace.json",
+        };
+        yield* packages.diagnose(loopbackSource);
+        const loopbackPkg = yield* packages.fetch({
+          source: loopbackSource,
+          locator: "loopback-zip",
+          skill: "",
+          staging: `${directory}/staging-loopback`,
+        });
+        expect(loopbackPkg.name).toBe("loopback-zip");
+
+        // Major 2: multi-entry JSON marketplace fetchAll scans only returned entry subdirectories and deduplicates.
+        const monorepoSource = {
+          id: "monorepo-market",
+          label: "Monorepo Market",
+          kind: "marketplace" as const,
+          enabled: true,
+          executable: "",
+          registry: "https://market.example.test/monorepo.json",
+        };
+        const monorepoAll = yield* packages.fetchAll({
+          source: monorepoSource,
+          locator: monorepoSource.registry,
+          staging: `${directory}/staging-monorepo`,
+        });
+        expect(monorepoAll.candidates.map((candidate) => candidate.name).toSorted()).toEqual([
+          "declared-alpha",
+          "declared-beta",
+        ]);
+
+        // Major 3: git-hosted marketplace resolves skill from locator when registry is the repo URL and skill is "".
+        const gitRegistrySource = {
+          id: "git-registry-market",
+          label: "Git Registry Market",
+          kind: "marketplace" as const,
+          enabled: true,
+          executable: "",
+          registry: "https://git.example.test/team/marketplace.git",
+        };
+        const gitByLocatorPkg = yield* packages.fetch({
+          source: gitRegistrySource,
+          locator: "team-review",
+          skill: "",
+          staging: `${directory}/staging-git-by-locator`,
+        });
+        expect(gitByLocatorPkg.name).toBe("team-review");
+
+        // Minor 2: explicit blank #ref fails with invalid-package on both git and marketplace sources.
+        const spawnsBeforeBlankRef = spawnedArgs.length;
+        const blankGitRef = yield* packages
+          .fetch({
+            source: {
+              id: "git-blank",
+              label: "Git Blank",
+              kind: "git",
+              enabled: true,
+              executable: "",
+              registry: "",
+            },
+            locator: "https://git.example.test/team/marketplace.git#   ",
+            skill: "team-review",
+            staging: `${directory}/staging-blank-git-ref`,
+          })
+          .pipe(Effect.result);
+        expect(blankGitRef._tag).toBe("Failure");
+        if (blankGitRef._tag === "Failure") {
+          expect(blankGitRef.failure.reason).toBe("invalid-package");
+        }
+
+        const blankMarketRef = yield* packages
+          .fetch({
+            source: gitRegistrySource,
+            locator: "https://git.example.test/team/marketplace.git#   ",
+            skill: "team-review",
+            staging: `${directory}/staging-blank-market-ref`,
+          })
+          .pipe(Effect.result);
+        expect(blankMarketRef._tag).toBe("Failure");
+        if (blankMarketRef._tag === "Failure") {
+          expect(blankMarketRef.failure.reason).toBe("invalid-package");
+        }
+        expect(spawnedArgs).toHaveLength(spawnsBeforeBlankRef);
+
+        // Minor 3: diagnose validates non-.json marketplace registries and rejects unsafe Git URLs or refs.
+        const spawnsBeforeInvalidDiag = spawnedArgs.length;
+        for (const badRegistry of [
+          "file:///etc/passwd",
+          "ext::sh -c id",
+          "ssh://-oProxyCommand=id@host/repo.git",
+          "https://git.example.test/team/marketplace.git#   ",
+          "https://git.example.test/team/marketplace.git#--upload-pack=evil",
+          "not-a-valid-registry",
+        ]) {
+          const invalidDiag = yield* packages
+            .diagnose({
+              id: "bad-git-market",
+              label: "Bad Git Market",
+              kind: "marketplace",
+              enabled: true,
+              executable: "",
+              registry: badRegistry,
+            })
+            .pipe(Effect.result);
+          expect(invalidDiag._tag, badRegistry).toBe("Failure");
+          if (invalidDiag._tag === "Failure") {
+            expect(invalidDiag.failure.operation, badRegistry).toBe("diagnose");
+            expect(invalidDiag.failure.reason, badRegistry).toBe("invalid-package");
+          }
+        }
+        expect(spawnedArgs).toHaveLength(spawnsBeforeInvalidDiag);
+
+        // Valid git marketplace registry with ref succeeds diagnose.
+        yield* packages.diagnose({
+          ...gitRegistrySource,
+          registry: "https://git.example.test/team/marketplace.git#main",
+        });
+        expect(spawnedArgs.at(-1)).toEqual(["--version"]);
+      }).pipe(
+        Effect.provide(
+          SkillPackages.layer.pipe(Layer.provide(ServerConfig.layerTest(directory, directory))),
+        ),
+        Effect.provideService(HostProcess.Environment, { PATH: "" }),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, mockGitSpawner),
+        Effect.provideService(SkillMarketplaceArchive.MarketplaceHttpClient, { fetch: mockFetch }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

@@ -76,7 +76,7 @@ function splitGitLocatorRef(locator: string): {
   if (hashIndex === -1) return { url: locator, ref: undefined };
   const url = locator.slice(0, hashIndex);
   const ref = locator.slice(hashIndex + 1);
-  if (url.length === 0 || ref.length === 0) return null;
+  if (url.length === 0 || ref.trim().length === 0) return null;
   return { url, ref };
 }
 interface PackageInput {
@@ -264,18 +264,18 @@ const make = Effect.gen(function* () {
   const materializeMarketplaceEntry = Effect.fnUntraced(function* (
     entry: SkillMarketplaceArchive.ParsedMarketplaceEntry,
     stagingDir: string,
-    repoRoot?: string,
+    options: { readonly manifestIsHttps: boolean; readonly repoRoot?: string },
   ) {
     const fetchFn = yield* resolveHttpFetch();
     if (entry.source.kind === "relative") {
-      if (repoRoot === undefined) {
+      if (options.repoRoot === undefined) {
         return yield* new SkillManagerError({
           operation: "fetch",
           reason: "invalid-package",
           diagnostics: "Relative marketplace plugin sources require a Git repository marketplace.",
         });
       }
-      return yield* resolveSubdirectoryInside(repoRoot, entry.source.path);
+      return yield* resolveSubdirectoryInside(options.repoRoot, entry.source.path);
     }
     if (entry.source.kind === "git") {
       const repoDir = path.join(stagingDir, "repo");
@@ -291,8 +291,10 @@ const make = Effect.gen(function* () {
         ? yield* resolveSubdirectoryInside(repoReal, entry.source.path)
         : repoReal;
     }
+    const allowHttp =
+      !options.manifestIsHttps && SkillMarketplaceArchive.isLocalLoopbackHttpUrl(entry.source.url);
     const archiveResponse = yield* SkillMarketplaceArchive.fetchBoundedBytes(entry.source.url, {
-      allowHttp: true,
+      allowHttp,
       maxBytes: SkillMarketplaceArchive.MARKETPLACE_MAX_ARCHIVE_BYTES,
       fetch: fetchFn,
     });
@@ -638,12 +640,43 @@ const make = Effect.gen(function* () {
       if (isJsonManifestUrl(registry)) {
         const fetchFn = yield* resolveHttpFetch();
         const raw = yield* SkillMarketplaceArchive.fetchBoundedJson(registry, {
-          allowHttp: true,
+          allowHttp: SkillMarketplaceArchive.isLocalLoopbackHttpUrl(registry),
           operation: "diagnose",
           fetch: fetchFn,
         });
         yield* SkillMarketplaceArchive.parseClaudeMarketplaceManifest(raw, registry);
         return;
+      }
+      if (registry.length > 0) {
+        const parsedGit = splitGitLocatorRef(registry);
+        if (parsedGit === null) {
+          return yield* new SkillManagerError({
+            operation: "diagnose",
+            reason: "invalid-package",
+            diagnostics: "Marketplace Git registry must be a valid repository URL or url#ref.",
+          });
+        }
+        yield* SkillMarketplaceArchive.validateGitCloneUrl(parsedGit.url).pipe(
+          Effect.mapError(
+            (cause) =>
+              new SkillManagerError({
+                operation: "diagnose",
+                reason: "invalid-package",
+                ...(cause.diagnostics !== undefined ? { diagnostics: cause.diagnostics } : {}),
+                cause,
+              }),
+          ),
+        );
+        if (parsedGit.ref !== undefined) {
+          const trimmedRef = parsedGit.ref.trim();
+          if (trimmedRef.length === 0 || !SkillMarketplaceArchive.isSafeGitRef(trimmedRef)) {
+            return yield* new SkillManagerError({
+              operation: "diagnose",
+              reason: "invalid-package",
+              diagnostics: "Marketplace Git registry ref is invalid.",
+            });
+          }
+        }
       }
       yield* run("git", ["--version"], config.stateDir, "");
       return;
@@ -666,6 +699,7 @@ const make = Effect.gen(function* () {
       return yield* new SkillManagerError({ operation: "fetch", reason: "invalid-package" });
     yield* fs.makeDirectory(input.staging, { recursive: true });
     let root: string;
+    let scanRoots: ReadonlyArray<string> | undefined;
     let allowRootMatch = false;
     let effectiveSkill = input.skill;
     if (input.source.kind === "local") {
@@ -789,6 +823,13 @@ const make = Effect.gen(function* () {
       const registry = input.source.registry.trim();
       const locatorIsJson = isJsonManifestUrl(input.locator);
       const locatorGitParts = splitGitLocatorRef(input.locator);
+      if (!locatorIsJson && input.locator.includes("#") && locatorGitParts === null) {
+        return yield* new SkillManagerError({
+          operation: "fetch",
+          reason: "invalid-package",
+          diagnostics: "Git locator must be a valid repository URL or url#ref.",
+        });
+      }
       const locatorIsGit =
         !locatorIsJson &&
         locatorGitParts !== null &&
@@ -799,9 +840,10 @@ const make = Effect.gen(function* () {
 
       if (locatorIsJson || (!locatorIsGit && registryIsJson)) {
         const manifestUrl = locatorIsJson ? input.locator : registry;
+        const manifestIsHttps = manifestUrl.trim().toLowerCase().startsWith("https://");
         const fetchFn = yield* resolveHttpFetch();
         const rawJson = yield* SkillMarketplaceArchive.fetchBoundedJson(manifestUrl, {
-          allowHttp: true,
+          allowHttp: SkillMarketplaceArchive.isLocalLoopbackHttpUrl(manifestUrl),
           maxBytes: SkillMarketplaceArchive.MARKETPLACE_MAX_JSON_BYTES,
           fetch: fetchFn,
         });
@@ -820,7 +862,9 @@ const make = Effect.gen(function* () {
               diagnostics: `Skill "${requestedName}" was not found in marketplace manifest.`,
             });
           }
-          root = yield* materializeMarketplaceEntry(matched, path.join(input.staging, "entry"));
+          root = yield* materializeMarketplaceEntry(matched, path.join(input.staging, "entry"), {
+            manifestIsHttps,
+          });
           allowRootMatch = true;
           effectiveSkill = requestedName;
         } else {
@@ -835,6 +879,7 @@ const make = Effect.gen(function* () {
             root = yield* materializeMarketplaceEntry(
               manifest.entries[0]!,
               path.join(input.staging, "entry"),
+              { manifestIsHttps },
             );
             allowRootMatch = true;
           } else {
@@ -844,13 +889,17 @@ const make = Effect.gen(function* () {
               0,
               MAX_MARKETPLACE_MANIFEST_ENTRIES_FETCH_ALL,
             );
+            const entryRoots: Array<string> = [];
             for (let index = 0; index < boundedEntries.length; index += 1) {
-              yield* materializeMarketplaceEntry(
+              const entryRoot = yield* materializeMarketplaceEntry(
                 boundedEntries[index]!,
                 path.join(entriesRoot, String(index)),
+                { manifestIsHttps },
               );
+              entryRoots.push(entryRoot);
             }
             root = entriesRoot;
+            scanRoots = entryRoots;
           }
         }
       } else {
@@ -864,6 +913,7 @@ const make = Effect.gen(function* () {
               "Marketplace source requires an HTTPS/HTTP .json manifest URL or a Git repository URL.",
           });
         }
+        const manifestIsHttps = parsedGit.url.trim().toLowerCase().startsWith("https://");
         const repoDir = path.join(input.staging, "repo");
         yield* SkillMarketplaceArchive.cloneGitRepositorySafe({
           url: parsedGit.url,
@@ -873,6 +923,11 @@ const make = Effect.gen(function* () {
           environment,
         });
         const repoReal = yield* fs.realPath(repoDir);
+        const requestedName =
+          input.skill || (!locatorIsGit && input.locator.length > 0 ? input.locator : "");
+        if (requestedName.length > 0) {
+          effectiveSkill = requestedName;
+        }
         const manifestFile = path.join(repoReal, ".claude-plugin", "marketplace.json");
         let resolvedRoot = repoReal;
         if (yield* fs.exists(manifestFile)) {
@@ -911,13 +966,13 @@ const make = Effect.gen(function* () {
             rawJson,
             parsedGit.url,
           );
-          if (input.skill) {
-            const matched = manifest.entries.find((entry) => entry.name === input.skill);
+          if (requestedName.length > 0) {
+            const matched = manifest.entries.find((entry) => entry.name === requestedName);
             if (matched) {
               resolvedRoot = yield* materializeMarketplaceEntry(
                 matched,
                 path.join(input.staging, "entry"),
-                repoReal,
+                { manifestIsHttps, repoRoot: repoReal },
               );
               allowRootMatch = true;
             }
@@ -933,10 +988,18 @@ const make = Effect.gen(function* () {
       });
     }
     root = yield* fs.realPath(root);
+    const resolvedScanRoots =
+      scanRoots !== undefined
+        ? yield* Effect.forEach(scanRoots, (entryRoot) => fs.realPath(entryRoot))
+        : [root];
     const candidates: Array<{ name: string; description: string; directory: string }> = [];
+    const seenCandidateDirs = new Set<string>();
+    const seenCandidateNames = new Set<string>();
+    const deduplicateByName = scanRoots !== undefined;
     const visited = new Set<string>();
     // The outer scan holds the SkillPackages.discover span so recursion avoids per-directory spans.
     const walk = Effect.fnUntraced(function* (
+      scanRoot: string,
       directory: string,
       depth: number,
     ): Effect.fn.Return<
@@ -946,7 +1009,7 @@ const make = Effect.gen(function* () {
       | import("effect/Schema").SchemaError
     > {
       const real = yield* fs.realPath(directory);
-      if (!inside(root, real))
+      if (!inside(scanRoot, real))
         return yield* new SkillManagerError({ operation: "discover", reason: "invalid-package" });
       if (visited.has(real) || visited.size >= 2000 || depth > 6) return;
       visited.add(real);
@@ -954,7 +1017,7 @@ const make = Effect.gen(function* () {
       if (entries.includes("SKILL.md")) {
         const metadata = yield* readMetadata(directory).pipe(Effect.result);
         if (metadata._tag === "Failure") {
-          if (directory === root) return yield* metadata.failure;
+          if (directory === scanRoot) return yield* metadata.failure;
           // Nested SKILL.md files can be templates rather than installable skills.
           return;
         }
@@ -962,20 +1025,38 @@ const make = Effect.gen(function* () {
         if (
           !effectiveSkill ||
           input.locator === "mt" ||
-          (allowRootMatch && real === root) ||
+          (allowRootMatch && real === scanRoot) ||
           data.name === effectiveSkill ||
           path.basename(directory) === effectiveSkill
-        )
-          candidates.push({ ...data, directory });
+        ) {
+          if (
+            !seenCandidateDirs.has(real) &&
+            (!deduplicateByName || !seenCandidateNames.has(data.name))
+          ) {
+            seenCandidateDirs.add(real);
+            seenCandidateNames.add(data.name);
+            candidates.push({ ...data, directory });
+          }
+        }
         if (effectiveSkill && candidates.length) return;
       }
       for (const entry of entries.toSorted()) {
         if (entry === ".git" || entry === "node_modules") continue;
         const child = path.join(directory, entry);
-        if ((yield* fs.stat(child)).type === "Directory") yield* walk(child, depth + 1);
+        if ((yield* fs.stat(child)).type === "Directory") yield* walk(scanRoot, child, depth + 1);
       }
     });
-    yield* walk(root, 0).pipe(Effect.withSpan("SkillPackages.discover"));
+    yield* Effect.forEach(resolvedScanRoots, (scanRoot) =>
+      Effect.gen(function* () {
+        if (!inside(root, scanRoot)) {
+          return yield* new SkillManagerError({
+            operation: "discover",
+            reason: "invalid-package",
+          });
+        }
+        yield* walk(scanRoot, scanRoot, 0);
+      }),
+    ).pipe(Effect.withSpan("SkillPackages.discover"));
     return { root, candidates };
   });
   const fetch = Effect.fn("SkillPackages.fetch")(

@@ -176,12 +176,25 @@ export function isLocalLoopbackHttpUrl(rawUrl: string): boolean {
   return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
 }
 
+function isHttpsUrlSync(rawUrl: string): boolean {
+  return parseHttpUrlSync(rawUrl.trim(), false).ok;
+}
+
+function isAllowedArchiveUrl(url: URL, manifestIsHttps: boolean): boolean {
+  if (url.protocol === "https:") return true;
+  if (manifestIsHttps) return false;
+  return isLocalLoopbackHttpUrl(url.toString());
+}
+
 export const validateMarketplaceHttpUrl = Effect.fn(
   "SkillMarketplaceArchive.validateMarketplaceHttpUrl",
-)(function* (rawUrl: string, options?: { readonly allowHttp?: boolean }) {
+)(function* (
+  rawUrl: string,
+  options?: { readonly allowHttp?: boolean; readonly operation?: string },
+) {
   const checked = parseHttpUrlSync(rawUrl, options?.allowHttp === true);
   if (!checked.ok) {
-    return yield* invalidPackage("fetch", checked.reason);
+    return yield* invalidPackage(options?.operation ?? "fetch", checked.reason);
   }
   return checked.url;
 });
@@ -469,10 +482,10 @@ export const fetchBoundedBytes = Effect.fn("SkillMarketplaceArchive.fetchBounded
   }
 
   const fetchFn = yield* resolveFetchFn(options?.fetch);
-  let currentUrl = yield* validateMarketplaceHttpUrl(
-    url,
-    options?.allowHttp !== undefined ? { allowHttp: options.allowHttp } : undefined,
-  );
+  let currentUrl = yield* validateMarketplaceHttpUrl(url, {
+    ...(options?.allowHttp !== undefined ? { allowHttp: options.allowHttp } : {}),
+    operation,
+  });
   let currentHeaders: Record<string, string> = options?.headers ? { ...options.headers } : {};
 
   for (let redirectCount = 0; ; redirectCount += 1) {
@@ -510,9 +523,13 @@ export const fetchBoundedBytes = Effect.fn("SkillMarketplaceArchive.fetchBounded
     if (nextRawUrl === null) {
       return yield* invalidPackage(operation, "Redirect Location header is invalid.");
     }
-    // Never downgrade an HTTPS hop to HTTP, even when allowHttp is enabled for custom URLs.
+    // Never downgrade an HTTPS hop to HTTP, or redirect a local loopback HTTP hop to remote HTTP.
     const nextUrl = yield* validateMarketplaceHttpUrl(nextRawUrl, {
-      allowHttp: currentUrl.protocol === "http:" && options?.allowHttp === true,
+      allowHttp:
+        currentUrl.protocol === "http:" &&
+        options?.allowHttp === true &&
+        (!isLocalLoopbackHttpUrl(currentUrl.toString()) || isLocalLoopbackHttpUrl(nextRawUrl)),
+      operation,
     });
     if (nextUrl.origin !== currentUrl.origin) {
       currentHeaders = stripSensitiveHeaders(currentHeaders);
@@ -702,7 +719,24 @@ export const extractZipArchiveSafe = Effect.fn("SkillMarketplaceArchive.extractZ
       yield* fs.makeDirectory(destDir, { recursive: true });
       const destRoot = yield* fs.realPath(destDir);
       const archive = yield* openZipBuffer(archiveBytes);
-      const seenPaths = new Set<string>();
+      const seenFiles = new Set<string>();
+      const seenDirs = new Map<string, string>();
+      const registerDirChain = (dirSegments: ReadonlyArray<string>): string | null => {
+        let prefix = "";
+        for (const segment of dirSegments) {
+          prefix = prefix.length === 0 ? segment : `${prefix}/${segment}`;
+          const key = prefix.toLowerCase();
+          if (seenFiles.has(key)) {
+            return `Archive directory "${prefix}" conflicts with an existing file entry.`;
+          }
+          const existing = seenDirs.get(key);
+          if (existing !== undefined && existing !== prefix) {
+            return `Archive contains case-conflicting directory entries "${existing}" and "${prefix}".`;
+          }
+          seenDirs.set(key, prefix);
+        }
+        return null;
+      };
       let fileCount = 0;
       let dirCount = 0;
       let totalBytes = 0;
@@ -747,6 +781,10 @@ export const extractZipArchiveSafe = Effect.fn("SkillMarketplaceArchive.extractZ
 
         const targetPath = path.join(destRoot, ...segments);
         if (isDirectory) {
+          const conflict = registerDirChain(segments);
+          if (conflict !== null) {
+            return yield* invalidPackage("extract", conflict);
+          }
           dirCount += 1;
           if (dirCount > SKILL_BLOB_MAX_FILES) {
             return yield* invalidPackage(
@@ -762,14 +800,20 @@ export const extractZipArchiveSafe = Effect.fn("SkillMarketplaceArchive.extractZ
           continue;
         }
 
+        if (segments.length > 1) {
+          const conflict = registerDirChain(segments.slice(0, -1));
+          if (conflict !== null) {
+            return yield* invalidPackage("extract", conflict);
+          }
+        }
         const normalizedKey = normalized.toLowerCase();
-        if (seenPaths.has(normalizedKey)) {
+        if (seenFiles.has(normalizedKey) || seenDirs.has(normalizedKey)) {
           return yield* invalidPackage(
             "extract",
-            `Archive contains duplicate entry "${normalized}".`,
+            `Archive contains duplicate or conflicting entry "${normalized}".`,
           );
         }
-        seenPaths.add(normalizedKey);
+        seenFiles.add(normalizedKey);
 
         fileCount += 1;
         if (fileCount > SKILL_BLOB_MAX_FILES) {
@@ -908,6 +952,33 @@ function validateGitCloneUrlSync(
     ) {
       return { ok: false, reason: "Git URL protocol or host is invalid." };
     }
+    if (parsed.protocol === "ssh:") {
+      if (parsed.username.length > 0) {
+        let decodedUsername: string;
+        try {
+          decodedUsername = decodeURIComponent(parsed.username);
+        } catch {
+          return { ok: false, reason: "Git SSH URL username is malformed." };
+        }
+        if (
+          parsed.username.startsWith("-") ||
+          decodedUsername.startsWith("-") ||
+          WHITESPACE_OR_CONTROL_PATTERN.test(parsed.username) ||
+          WHITESPACE_OR_CONTROL_PATTERN.test(decodedUsername)
+        ) {
+          return { ok: false, reason: "Git SSH URL username is invalid." };
+        }
+      }
+      let decodedHostname: string;
+      try {
+        decodedHostname = decodeURIComponent(parsed.hostname);
+      } catch {
+        return { ok: false, reason: "Git SSH URL host is malformed." };
+      }
+      if (decodedHostname.startsWith("-") || WHITESPACE_OR_CONTROL_PATTERN.test(decodedHostname)) {
+        return { ok: false, reason: "Git SSH URL host is invalid." };
+      }
+    }
     return { ok: true, url: rawUrl };
   }
   const scpMatch = GIT_SCP_URL_PATTERN.exec(rawUrl);
@@ -939,7 +1010,7 @@ export const validateGitCloneUrl = Effect.fn("SkillMarketplaceArchive.validateGi
   },
 );
 
-function isSafeGitRef(ref: string): boolean {
+export function isSafeGitRef(ref: string): boolean {
   if (
     ref.length === 0 ||
     ref.length > 255 ||
@@ -992,9 +1063,13 @@ export const cloneGitRepositorySafe = Effect.fn("SkillMarketplaceArchive.cloneGi
     readonly environment: NodeJS.ProcessEnv;
   }): Effect.fn.Return<void, SkillManagerError> {
     const safeUrl = yield* validateGitCloneUrl(input.url);
-    const trimmedRef = input.ref?.trim();
-    if (trimmedRef !== undefined && trimmedRef.length > 0 && !isSafeGitRef(trimmedRef)) {
-      return yield* invalidPackage("fetch", "Git ref is invalid.");
+    let safeRef: string | undefined;
+    if (input.ref !== undefined) {
+      const trimmedRef = input.ref.trim();
+      if (trimmedRef.length === 0 || !isSafeGitRef(trimmedRef)) {
+        return yield* invalidPackage("fetch", "Git ref is invalid.");
+      }
+      safeRef = trimmedRef;
     }
     if (
       input.destination.length === 0 ||
@@ -1021,8 +1096,8 @@ export const cloneGitRepositorySafe = Effect.fn("SkillMarketplaceArchive.cloneGi
       "--no-recurse-submodules",
       "--single-branch",
     ];
-    if (trimmedRef !== undefined && trimmedRef.length > 0) {
-      args.push("--branch", trimmedRef);
+    if (safeRef !== undefined) {
+      args.push("--branch", safeRef);
     }
     args.push("--", safeUrl, input.destination);
 
@@ -1107,7 +1182,8 @@ function normalizeRelativeManifestPath(rawPath: string): string | null {
 
 function parseManifestSource(
   rawSource: unknown,
-  pluginRoot?: string,
+  pluginRoot: string | undefined,
+  manifestIsHttps: boolean,
 ): ParsedMarketplaceSource | null {
   if (typeof rawSource === "string") {
     if (
@@ -1122,7 +1198,9 @@ function parseManifestSource(
       const checked = parseHttpUrlSync(rawSource, true);
       if (!checked.ok) return null;
       if (checked.url.pathname.toLowerCase().endsWith(".zip")) {
-        return { kind: "archive", url: checked.url.toString() };
+        return isAllowedArchiveUrl(checked.url, manifestIsHttps)
+          ? { kind: "archive", url: checked.url.toString() }
+          : null;
       }
       const gitChecked = validateGitCloneUrlSync(rawSource);
       return gitChecked.ok ? { kind: "git", url: gitChecked.url } : null;
@@ -1186,11 +1264,13 @@ function parseManifestSource(
       const checked = parseHttpUrlSync(rawUrl, true);
       if (!checked.ok) return null;
       if (checked.url.pathname.toLowerCase().endsWith(".zip") && rawRef === undefined) {
-        return {
-          kind: "archive",
-          url: checked.url.toString(),
-          ...(normalizedPath !== undefined ? { path: normalizedPath } : {}),
-        };
+        return isAllowedArchiveUrl(checked.url, manifestIsHttps)
+          ? {
+              kind: "archive",
+              url: checked.url.toString(),
+              ...(normalizedPath !== undefined ? { path: normalizedPath } : {}),
+            }
+          : null;
       }
     }
     const gitChecked = validateGitCloneUrlSync(rawUrl);
@@ -1231,6 +1311,7 @@ export const parseClaudeMarketplaceManifest = Effect.fn(
       ? (normalizeRelativeManifestPath(rawPluginRoot) ?? undefined)
       : undefined;
 
+  const manifestIsHttps = isHttpsUrlSync(baseLocator);
   const combined = [...(rawPlugins ?? []), ...(rawSkills ?? [])];
   const entries: Array<ParsedMarketplaceEntry> = [];
   let skippedCount = 0;
@@ -1245,7 +1326,7 @@ export const parseClaudeMarketplaceManifest = Effect.fn(
       skippedCount += 1;
       continue;
     }
-    const source = parseManifestSource(item.source, pluginRoot);
+    const source = parseManifestSource(item.source, pluginRoot, manifestIsHttps);
     if (source === null) {
       skippedCount += 1;
       continue;

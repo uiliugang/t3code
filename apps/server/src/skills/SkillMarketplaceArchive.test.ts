@@ -646,6 +646,80 @@ it.effect(
           zip: buildZipBuffer([{ name: "node_modules/pkg/index.js", data: "module.exports = 1" }]),
         },
         {
+          label: "fifo-special-entry",
+          zip: buildZipBuffer([
+            {
+              name: "pipe",
+              data: "",
+              externalAttributes: 0o010644 << 16,
+            },
+          ]),
+        },
+        {
+          label: "encrypted-entry",
+          zip: buildZipBuffer([
+            {
+              name: "secret.txt",
+              data: "ciphertext",
+              generalPurposeBitFlag: 0x0801,
+            },
+          ]),
+        },
+        {
+          label: "windows-drive-slash",
+          zip: buildZipBuffer([{ name: "C:/evil.txt", data: "evil" }]),
+        },
+        {
+          label: "windows-drive-relative",
+          zip: buildZipBuffer([{ name: "C:evil.txt", data: "evil" }]),
+        },
+        {
+          label: "nul-byte-name",
+          zip: buildZipBuffer([{ name: "good\u0000.txt", data: "evil" }]),
+        },
+        {
+          label: "file-case-collision",
+          zip: buildZipBuffer([
+            { name: "readme.md", data: "a" },
+            { name: "README.md", data: "b" },
+          ]),
+        },
+        {
+          label: "dir-then-file-case-collision",
+          zip: buildZipBuffer([
+            { name: "sub/a.txt", data: "a" },
+            { name: "SUB", data: "b" },
+          ]),
+        },
+        {
+          label: "file-then-dir-case-collision",
+          zip: buildZipBuffer([
+            { name: "SUB", data: "a" },
+            { name: "sub/a.txt", data: "b" },
+          ]),
+        },
+        {
+          label: "explicit-dir-then-file-case-collision",
+          zip: buildZipBuffer([
+            { name: "sub/", data: "" },
+            { name: "SUB", data: "a" },
+          ]),
+        },
+        {
+          label: "file-then-explicit-dir-case-collision",
+          zip: buildZipBuffer([
+            { name: "SUB", data: "a" },
+            { name: "sub/", data: "" },
+          ]),
+        },
+        {
+          label: "dir-case-collision",
+          zip: buildZipBuffer([
+            { name: "sub/a.txt", data: "a" },
+            { name: "SUB/b.txt", data: "b" },
+          ]),
+        },
+        {
           // Two 13 MiB zero-filled deflated files compress to ~26 KiB but stream 26 MiB > 25 MiB limit.
           label: "streaming-zip-bomb",
           zip: buildZipBuffer([
@@ -717,6 +791,12 @@ it.effect("validates git URLs and passes strict safe flags during shallow clone"
       "git@github.com:ext::sh",
       "git@-evil.com:org/repo.git",
       "git@github.com:../escape.git",
+      "ssh://-oProxyCommand=id@host/repo.git",
+      "ssh://%2doProxyCommand=id@host/repo.git",
+      "ssh://user%0aid@host/repo.git",
+      "ssh://user%20name@host/repo.git",
+      "ssh://%ZZ@host/repo.git",
+      "ssh://%2dhost/repo.git",
       "https://github.com/org/repo --config core.sshCommand=evil",
       "https://github.com/org/repo\u0000",
     ]) {
@@ -764,17 +844,19 @@ it.effect("validates git URLs and passes strict safe flags during shallow clone"
       "/tmp/t3-clone-dest",
     ]);
 
-    // Leading '-' ref is rejected without spawning git.
-    const badRef = yield* SkillMarketplaceArchive.cloneGitRepositorySafe({
-      url: "https://github.com/org/skills.git",
-      destination: "/tmp/t3-clone-dest",
-      ref: "--upload-pack=evil",
-      spawner,
-      environment: {},
-    }).pipe(Effect.result);
-    expect(badRef._tag).toBe("Failure");
-    if (badRef._tag === "Failure") {
-      expect(badRef.failure.reason).toBe("invalid-package");
+    // Leading '-' and explicit blank refs are rejected without spawning git.
+    for (const invalidRef of ["--upload-pack=evil", "", "   ", "\t\n"]) {
+      const badRef = yield* SkillMarketplaceArchive.cloneGitRepositorySafe({
+        url: "https://github.com/org/skills.git",
+        destination: "/tmp/t3-clone-dest",
+        ref: invalidRef,
+        spawner,
+        environment: {},
+      }).pipe(Effect.result);
+      expect(badRef._tag, JSON.stringify(invalidRef)).toBe("Failure");
+      if (badRef._tag === "Failure") {
+        expect(badRef.failure.reason, JSON.stringify(invalidRef)).toBe("invalid-package");
+      }
     }
     expect(recorded).toHaveLength(1);
 
@@ -875,6 +957,21 @@ it.effect("parses Claude marketplace.json sources and skips traversal or unsafe 
             description: "Traversal name",
             source: "./plugins/ok",
           },
+          {
+            name: "remote-http-zip-string",
+            description: "Remote plaintext HTTP ZIP",
+            source: "http://cdn.acme.example/skills/evil.zip",
+          },
+          {
+            name: "remote-http-zip-obj",
+            description: "Remote plaintext HTTP ZIP object",
+            source: { source: "url", url: "http://cdn.acme.example/skills/evil.zip" },
+          },
+          {
+            name: "https-downgrade-loopback-zip",
+            description: "HTTPS manifest must not downgrade to HTTP loopback ZIP",
+            source: { source: "url", url: "http://127.0.0.1:8787/skills/downgrade.zip" },
+          },
         ],
         skills: [
           {
@@ -889,7 +986,7 @@ it.effect("parses Claude marketplace.json sources and skips traversal or unsafe 
 
     expect(manifest.name).toBe("acme-marketplace");
     expect(manifest.owner).toBe("Acme Corp");
-    expect(manifest.skippedCount).toBe(6);
+    expect(manifest.skippedCount).toBe(9);
     expect(manifest.entries).toEqual([
       {
         name: "local-relative",
@@ -945,5 +1042,43 @@ it.effect("parses Claude marketplace.json sources and skips traversal or unsafe 
         expect(failed.failure.reason).toBe("invalid-package");
       }
     }
+
+    // A local loopback HTTP manifest allows local loopback HTTP ZIPs, but still blocks remote HTTP ZIPs.
+    const loopbackManifest = yield* SkillMarketplaceArchive.parseClaudeMarketplaceManifest(
+      {
+        plugins: [
+          {
+            name: "local-zip-obj",
+            source: { source: "url", url: "http://127.0.0.1:8787/local-a.zip" },
+          },
+          {
+            name: "local-zip-str",
+            source: "http://localhost:8787/local-b.zip",
+          },
+          {
+            name: "remote-http-zip",
+            source: { source: "url", url: "http://evil.example/remote.zip" },
+          },
+          {
+            name: "remote-http-zip-str",
+            source: "http://evil.example/remote-str.zip",
+          },
+        ],
+      },
+      "http://127.0.0.1:8787/marketplace.json",
+    );
+    expect(loopbackManifest.skippedCount).toBe(2);
+    expect(loopbackManifest.entries).toEqual([
+      {
+        name: "local-zip-obj",
+        description: "",
+        source: { kind: "archive", url: "http://127.0.0.1:8787/local-a.zip" },
+      },
+      {
+        name: "local-zip-str",
+        description: "",
+        source: { kind: "archive", url: "http://localhost:8787/local-b.zip" },
+      },
+    ]);
   }),
 );
