@@ -24,6 +24,7 @@ export function useDeviceControls(options: {
   const { environmentId, device, access, visible } = options;
   const m = useMessages();
   const runAction = useAtomCommand(deviceEnvironment.action, { reportFailure: false });
+  const runDetail = useAtomCommand(deviceEnvironment.detail, { reportFailure: false });
   const { hostId, id: deviceId } = device;
   const key = { environmentId, hostId, deviceId };
   const { detail, error } = useAtomValue(deviceDetailAtom(key));
@@ -49,13 +50,22 @@ export function useDeviceControls(options: {
       environmentId,
       input: { hostId, deviceId, ...body } as DeviceActionInput,
     })
-      .then((result) => {
-        setView((current) =>
-          result._tag === "Success"
-            ? { detail: result.value, error: null }
-            : { ...current, error: result.cause },
-        );
-        return result._tag === "Success";
+      .then(async (result) => {
+        if (result._tag === "Success") {
+          setView({ detail: result.value, error: null });
+          return true;
+        }
+        setView((current) => ({ ...current, error: result.cause }));
+        if (body.type === "loadApk") {
+          const refreshed = await runDetail({
+            environmentId,
+            input: { hostId, deviceId },
+          });
+          if (refreshed._tag === "Success") {
+            setView((current) => ({ ...current, detail: refreshed.value }));
+          }
+        }
+        return false;
       })
       .finally(() => {
         busy.current = false;

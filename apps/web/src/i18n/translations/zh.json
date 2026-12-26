@@ -10571,10 +10571,21 @@
   "96a9111bc3fa6cef": "伦敦",
   "29ffdc53eef2674d": "斯德哥尔摩",
   "897ab4f1eaf1f32a": "东京",
+  "802e37aaea2a56aa": "已加载 APK",
+  "3878956d6619b8e4": ".apk、.apks 或 .xapk 路径",
+  "c6ae2e4e60ec3f4e": "切换 APK",
   "abf353ad9fc0ef97": "未知",
   "3c36a7c887389a2b": "截屏失败，请重试。",
+  "df806f8ff13c57af": ["启动 ", ["name"]],
+  "86b8d49ae3a04201": "APK 路径",
+  "24251f6189e270d8": "启动 Android APK",
+  "fa1a435287eb745a": "此 apksim 实例已就绪，可启动 Android APK。请选择工作区构建包，或输入 APK 包路径。",
+  "8c5074464155d478": "工作区 APK",
+  "e0e542bc687568e3": "启动",
+  "be003bcffbebd924": "启动 APK",
   "d42b8c628ac8a27d": "意外的 Android 折叠响应。",
   "c586847a4804bd0e": ["折叠命令失败（", ["status"], "）。"],
+  "6e53cefea84a5b53": "Android APK 可通过 apksim 在本地运行。",
   "1d693f240f41851d": "引用",
   "f3722f25e8b86480": "删除评论",
   "af7899e312a4e8a6": "添加评论…",
@@ -13268,6 +13279,9 @@
   "73dca59d0f6bef83": "失败",
   "fb297f2e39e7f83f": "在每个选中的环境中均已连接或本机已可用。",
   "cbc8c349c33c0b8b": "更多",
+  "8e5060cafd4475b5": ["轻量级本地 Android APK 模拟器（", ["version"], "）。"],
+  "fb53d5d2416031c1": "每个环境所在机器上的轻量级 Android APK 模拟器。",
+  "16694d1e736bef9d": "此环境所在机器上的轻量级 Android APK 模拟器。",
   "ac96ea66e02257ee": "正在测试连接",
   "49fbb69dc6e9af91": "无法连接",
   "9c72ac25f8113732": "可用",
@@ -13661,10 +13675,14 @@
   "ff8198064377737e": "刷新以查找本机设备。",
   "f1d9d30100b3aeb9": "本机设备",
   "86abc2f93a297307": "T3 Code 启动的本机模拟器连续这么久未被智能体使用时会自动关闭。设为 0 可关闭此功能。",
-  "241c959b3ca61aa3": "分钟",
   "3f6dd89a56ef1f7c": "限制同时运行或启动的本机模拟器数量。设为 0 表示不限。",
   "f2fd4b38b4524fa9": "设备清单",
   "de1814af610b6b67": "部分设备状态未能获取。",
+  "2d8185ffc9e351ce": "留空则自动搜索 PATH 和 Homebrew。",
+  "13553ae67c0b285b": "使用 apksim 在本地运行 Android APK，无需 Android Studio 或 Android 模拟器。",
+  "7a7d4dc2429f37c3": "apksim Android 模拟器",
+  "75d2f7c5d1fa8b4f": "将 apksim 可执行文件路径重置为默认值",
+  "5442fc26954b6bd2": "apksim 可执行文件路径",
   "62017ef7b25bf4cd": "设备设置未在所有环境中保存",
   "1fa14cc049b3d8bc": ["无法更新 ", ["environments"], "。"],
   "02115dc63dd76d95": "重置默认浏览器访问权限为默认值",
@@ -13677,6 +13695,25 @@
   "4a823c3b43732ace": "新建配置档",
   "12ba7656499a5d7b": ["重命名 ", ["name"]],
   "dffcdfb797dc8a95": [["name"], " 选项"],
+  "c8c166309ae64365": [
+    "已检测到 ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "。"
+  ],
+  "2c44c267d0fa7b8f": "已在此环境中检测到。",
+  "208d7ad14780f768": "开启设备支持后即可检测 apksim。",
+  "b3812f5cfed21a47": [
+    "未检测到。请通过 ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "brew install aglose/apksim/apksim"
+    },
+    " 安装。"
+  ],
   "862a3e2e99dfadb6": [
     "在设备面板中打开模拟器。Hub：",
     " ",
@@ -13854,6 +13891,16 @@
       "t": "Link",
       "i": 1,
       "c": "前往配置名称、图标、模型与监管策略"
+    },
+    "。"
+  ],
+  "f38b703ef6daf0a9": [
+    "使用 apksim 在本地运行 Android APK，无需 Android Studio 或 Android 模拟器。",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "前往设备设置配置"
     },
     "。"
   ],
@@ -16312,6 +16359,7 @@
   "8d64869059ad6f90": "访客链接",
   "88a0f175a2ee5030": "测试版 共享 访客 邀请 链接 队友 观看 t3 connect 隧道",
   "250a9fc4b7e8bbda": "测试版 工作流 workflow 持久 运行 自动化 步骤 计划 webhook 文件夹",
+  "8b9983110c5e659f": "实验 测试版 apksim android apk apks xapk 轻量 模拟器 运行时",
   "0601149630bdfde3": "beta bot 哈基米 宠物 助理 统筹 监管 合并请求 会话",
   "70c4276eea57cad1": "Bot 名称",
   "2b903c50e700cfb4": "bot 名称 昵称 哈基米 改名 提及 @",
@@ -16458,7 +16506,7 @@
   "b5b5a05a41937584": "导入 mcp 服务器 claude codex grok cursor antigravity 配置",
   "9218dce2812c9f0d": "允许 禁用 启用 打开 操控 预览 工具 智能体会话 项目 覆盖",
   "b29f24537a1881ef": "设备来源",
-  "81aca3de1b2118ca": "设备 主机 ssh 远程 mac mini 身份 密钥 连接 eas expo 云 simlock 池 网关 本地 模拟器",
+  "71c41218b5993fc7": "设备 主机 ssh 远程 mac mini 身份 密钥 连接 eas expo 云 simlock 池 网关 本地 模拟器 apksim",
   "13af20be1cca2a7e": "允许智能体使用设备",
   "6acc981c55b72099": "允许 模拟器 ios android 操控 工具 智能体会话",
   "d619bbb1d51bb16b": "使用设备",
@@ -16467,6 +16515,8 @@
   "1b2f5a8deec6762f": "模拟器 支持 xcode android studio sdk avd 运行时",
   "78936a86248645f6": "空闲关闭（分钟）",
   "ff2938c0ac223ce9": "本机模拟器实例上限",
+  "1b694a111f04b226": "可执行文件路径",
+  "a89e8ff8080eb6e1": "apksim 自定义 可执行文件 二进制 路径 cli brew",
   "57f4ae0cbcf14d19": "浏览器配置文件",
   "6ab3d09cfcebe160": "浏览",
   "dde823a184dc8596": "默认浏览器配置文件",

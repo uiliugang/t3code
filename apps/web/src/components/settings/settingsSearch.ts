@@ -72,6 +72,8 @@ export interface SettingsSearchItem {
   readonly botOnly?: boolean;
   /** Shown only where some environment has Meituan integration on. */
   readonly meituanIntegrationOnly?: boolean;
+  /** Shown only where some environment has apksim enabled. */
+  readonly apksimOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -106,6 +108,7 @@ export interface SettingsSearchAvailability {
   readonly hasSecretProvidersEnvironment?: boolean;
   readonly hasBotEnvironment?: boolean;
   readonly hasMeituanIntegrationEnvironment?: boolean;
+  readonly hasApksimEnvironment?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -732,6 +735,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [msg("beta workflow durable runs automation steps schedule webhook folder")],
+  },
+  {
+    id: "apksim-beta",
+    title: msg("apksim Android simulator"),
+    to: "/settings/labs",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("beta experimental apksim android apk apks xapk lightweight simulator runtime"),
+      "实验 apksim android apk 模拟器 运行时",
+    ],
   },
   {
     id: "meituan-integration-beta",
@@ -1603,7 +1616,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/devices",
     searchTerms: [
       msg(
-        "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators",
+        "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators apksim",
       ),
     ],
   },
@@ -1639,6 +1652,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Maximum local simulator instances"),
     to: "/settings/devices",
     targetId: "local-devices",
+  },
+  {
+    id: "apksim-binary-path",
+    title: msg("Executable path"),
+    to: "/settings/devices",
+    targetId: "apksim",
+    apksimOnly: true,
+    searchTerms: [
+      msg("apksim custom executable binary path cli brew"),
+      "apksim 二进制 可执行文件 路径",
+    ],
   },
   {
     id: "browser-profiles",
@@ -2259,7 +2283,8 @@ export function filterAvailableSettingsSearchItems(
       (!item.spotlightExclusionOnly || availability.hasSpotlightExclusionEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
-      (!item.meituanIntegrationOnly || availability.hasMeituanIntegrationEnvironment === true),
+      (!item.meituanIntegrationOnly || availability.hasMeituanIntegrationEnvironment === true) &&
+      (!item.apksimOnly || availability.hasApksimEnvironment === true),
   );
 }
 

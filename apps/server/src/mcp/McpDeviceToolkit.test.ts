@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  APKSIM_DEVICE_HOST_ID,
+  APKSIM_DEVICE_HOST_LABEL,
   DeviceHostUnavailableError,
   DeviceId,
   DeviceOperationError,
@@ -791,6 +793,131 @@ describe("device targeting across hosts", () => {
             ),
         },
       ),
+  );
+
+  it.effect(
+    "routes apkPath opens to apksim, rejects non-apksim targets, and emits apksim quickStart",
+    () => {
+      const apkPath = "/tmp/app-debug.apk";
+      const launcherPath = "/state/device/targets/apksim-session/agent-device";
+      const apksimDevice = {
+        hostId: APKSIM_DEVICE_HOST_ID,
+        id: DeviceId.make("apksim:phone"),
+        platform: "android" as const,
+        name: "apksim Phone",
+        version: "Android 17",
+        booted: false,
+        physical: false,
+      };
+      const stateWithApksim = {
+        ...multiHostState,
+        hosts: [
+          ...multiHostState.hosts,
+          {
+            id: APKSIM_DEVICE_HOST_ID,
+            kind: "apksim" as const,
+            label: APKSIM_DEVICE_HOST_LABEL,
+            platforms: [{ platform: "android" as const, available: true }],
+            hubInstalled: true,
+            agentDeviceInstalled: true,
+          },
+        ],
+        hostStatuses: {
+          ...multiHostState.hostStatuses,
+          [APKSIM_DEVICE_HOST_ID]: { status: "ready" as const },
+        },
+        devices: [...multiHostState.devices, apksimDevice],
+      };
+      const openCalls: Array<{
+        readonly hostId: string | undefined;
+        readonly deviceId: string;
+        readonly apkPath: string | undefined;
+        readonly contextApkPath: string | undefined;
+      }> = [];
+      const launcherCalls: Array<ReadonlyArray<string>> = [];
+
+      return run(
+        [],
+        ({ call }) =>
+          Effect.gen(function* () {
+            // Rejects apkPath on iOS or non-apksim hosts/devices before calling open.
+            const iosRejected = yield* call("device_open", { platform: "ios", apkPath });
+            const localRejected = yield* call("device_open", { hostId: "local", apkPath });
+            const deviceRejected = yield* call("device_open", { deviceId: "MAC-UDID", apkPath });
+            expect(iosRejected.isError).toBe(true);
+            expect(localRejected.isError).toBe(true);
+            expect(deviceRejected.isError).toBe(true);
+            expect(text(localRejected)).toContain("apksim");
+            expect(openCalls).toEqual([]);
+
+            // Omitting hostId/deviceId with apkPath defaults to the apksim host.
+            const opened = yield* call("device_open", { apkPath });
+            expect(opened.isError).toBe(false);
+            expect(openCalls).toEqual([
+              {
+                hostId: APKSIM_DEVICE_HOST_ID,
+                deviceId: apksimDevice.id,
+                apkPath,
+                contextApkPath: apkPath,
+              },
+            ]);
+            expect(launcherCalls).toEqual([[]]);
+
+            const content = opened.structuredContent as {
+              readonly agentDevice: {
+                readonly command: string;
+                readonly targetArgs: ReadonlyArray<string>;
+                readonly session: string;
+              };
+              readonly quickStart: string;
+            };
+            expect(content.agentDevice).toEqual({
+              command: launcherPath,
+              targetArgs: [],
+              session: "apksim-session",
+            });
+            expect(content.quickStart).toContain(`${launcherPath} install <path-to-apk>`);
+            expect(content.quickStart).toContain(`${launcherPath} compat [path-to-apk]`);
+            expect(content.quickStart).not.toContain("simctl");
+            expect(content.quickStart).not.toContain("record start");
+          }),
+        {
+          state: Effect.succeed(stateWithApksim),
+          list: Effect.succeed(stateWithApksim),
+          locateDevice: (input) =>
+            Effect.succeed(
+              Option.fromUndefinedOr(
+                stateWithApksim.devices.find(
+                  (candidate) =>
+                    candidate.id === input.deviceId &&
+                    (input.hostId === undefined || candidate.hostId === input.hostId),
+                ),
+              ),
+            ),
+          open: (input, context) =>
+            Effect.sync(() => {
+              openCalls.push({
+                hostId: input.hostId,
+                deviceId: input.deviceId,
+                apkPath: input.apkPath,
+                contextApkPath: context?.apkPath,
+              });
+              return session(input.hostId ?? APKSIM_DEVICE_HOST_ID, input.deviceId, input.platform);
+            }),
+          agentTarget: () =>
+            Effect.succeed({
+              agentDeviceId: null,
+              session: "apksim-session",
+              args: [],
+            }),
+          agentLauncher: ({ targetArgs }) =>
+            Effect.sync(() => {
+              launcherCalls.push(targetArgs);
+              return Option.some(launcherPath);
+            }),
+        },
+      );
+    },
   );
 
   it.effect("closes an open device on its host and treats an unopened one as closed", () =>

@@ -3,7 +3,7 @@ import type { DeviceServiceState, EnvironmentId } from "@t3tools/contracts";
 import { Check, CircleAlert } from "lucide-react";
 import { AuthSettingsWriteScope } from "@t3tools/contracts";
 import { useAtomMount } from "@effect/atom-react";
-import { T, Var } from "gt-react";
+import { T, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { startPanelOpen } from "~/rightPanelStore";
@@ -241,10 +241,14 @@ function DevicePlatformSetup(props: {
   readonly onCheck: () => void;
 }) {
   const t = useUiTranslation();
+  const m = useMessages();
   return (
     <div className="space-y-3">
-      <PlatformStatus platform="iOS" status={platformSetupStatus(props.state, "ios", t)} />
-      <PlatformStatus platform="Android" status={platformSetupStatus(props.state, "android", t)} />
+      <PlatformStatus platform="iOS" status={platformSetupStatus(props.state, "ios", t, m)} />
+      <PlatformStatus
+        platform="Android"
+        status={platformSetupStatus(props.state, "android", t, m)}
+      />
       <DeviceHostDiagnostics hosts={props.state.hosts} hostStatuses={props.state.hostStatuses} />
       <p className="text-xs text-muted-foreground">
         {t("You can use either platform. Fixing a missing platform does not block the other one.")}

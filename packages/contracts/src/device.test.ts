@@ -1,6 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Schema } from "effect";
-import { DeviceServiceState, EasDeviceHostConfig, SimlockDeviceHostConfig } from "./device.ts";
+import * as Schema from "effect/Schema";
+import {
+  APKSIM_DEVICE_HOST_ID,
+  APKSIM_DEVICE_HOST_LABEL,
+  DeviceServiceState,
+  EasDeviceHostConfig,
+  SimlockDeviceHostConfig,
+} from "./device.ts";
 import { secretSettingsFields } from "./settings.ts";
 const encodeState = Schema.encodeSync(DeviceServiceState);
 const decodeState = Schema.decodeUnknownSync(DeviceServiceState);
@@ -47,5 +53,30 @@ describe("device state for clients from before Expo hosts", () => {
     const wire = encodeState(state);
     expect(decodeOlderState(wire).hosts.map((host) => host.id)).toEqual(["local"]);
     expect(decodeState(wire).hosts).toEqual(state.hosts);
+  });
+
+  it("encodes apksimHosts separately on the wire and decodes into hosts", () => {
+    const apksimHost = {
+      ...summary,
+      id: APKSIM_DEVICE_HOST_ID,
+      label: APKSIM_DEVICE_HOST_LABEL,
+      kind: "apksim" as const,
+      apksimVersion: "0.4.2",
+    };
+    const apksimState = {
+      ...state,
+      supportsApksimHosts: true,
+      hosts: [...state.hosts, apksimHost],
+    };
+
+    const wire = encodeState(apksimState);
+    expect(decodeOlderState(wire).hosts.map((host) => host.id)).toEqual(["local"]);
+    expect(wire.apksimHosts).toEqual([apksimHost]);
+    expect(wire.supportsApksimHosts).toBe(true);
+
+    const decoded = decodeState(wire);
+    expect(decoded.supportsApksimHosts).toBe(true);
+    expect(decoded.hosts).toEqual(apksimState.hosts);
+    expect(decoded.hosts.find((host) => host.kind === "apksim")).toEqual(apksimHost);
   });
 });

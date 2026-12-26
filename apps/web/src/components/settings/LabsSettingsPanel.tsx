@@ -53,6 +53,7 @@ export function LabsSettingsPanel() {
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
         <DeleteOldToolCallsRow />
+        <ApksimBetaRow />
         <MeituanIntegrationBetaRow />
       </SettingsSection>
     </SettingsPageContainer>
@@ -329,6 +330,41 @@ function DeleteOldToolCallsRow() {
           checked={settings.deleteOldToolCalls}
           onCheckedChange={(checked) => updateSettings({ deleteOldToolCalls: Boolean(checked) })}
           aria-label={gt`Delete old tool calls`}
+        />
+      }
+    />
+  );
+}
+
+function ApksimBetaRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("apksim-beta")}
+      settingKeys={["apksimEnabled"]}
+      description={
+        settings.apksimEnabled ? (
+          <T>
+            Run Android APKs locally with apksim without Android Studio or the Android Emulator.{" "}
+            <Link to="/settings/devices" className="underline underline-offset-2">
+              Configure in Devices
+            </Link>
+            .
+          </T>
+        ) : (
+          gt`Run Android APKs locally with apksim without Android Studio or the Android Emulator.`
+        )
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["apksimEnabled"]}
+          checked={settings.apksimEnabled}
+          onCheckedChange={(checked) => updateSettings({ apksimEnabled: Boolean(checked) })}
+          aria-label={gt`apksim Android simulator`}
         />
       }
     />

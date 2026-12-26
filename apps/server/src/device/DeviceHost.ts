@@ -1,11 +1,15 @@
 import type {
+  DeviceActionInput,
+  DeviceActionUnavailableError,
   DeviceBootError,
+  DeviceForegroundApp,
   DeviceHostId,
-  DeviceHostUnavailableError,
   DeviceHostSummary,
+  DeviceHostUnavailableError,
   DeviceOperationError,
   DevicePlatform,
   DevicePlatformAvailability,
+  DeviceSettings,
   DeviceSummary,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -85,6 +89,7 @@ export type HostDevice = Omit<DeviceSummary, "hostId">;
 /** Where a device is being opened from, for hosts whose devices depend on the project. */
 export interface DeviceOpenContext {
   readonly workspaceRoot?: string | undefined;
+  readonly apkPath?: string | undefined;
 }
 
 export type AgentDaemonEndpoint = Pick<AgentDeviceEndpoint, "baseUrl" | "token">;
@@ -129,12 +134,43 @@ export interface DeviceOperations {
     context?: DeviceOpenContext,
   ) => Effect.Effect<string, DeviceOperationError | DeviceBootError | DeviceHostUnavailableError>;
   /** Prepares the stream of a device that is already booted. */
-  readonly attach: (device: HostDevice) => Effect.Effect<void, DeviceOperationError>;
+  readonly attach: (
+    device: HostDevice,
+    context?: DeviceOpenContext,
+  ) => Effect.Effect<void, DeviceOperationError | DeviceBootError | DeviceHostUnavailableError>;
   readonly shutdown: (device: {
     readonly id: string;
     readonly platform: DevicePlatform;
   }) => Effect.Effect<void, DeviceOperationError>;
   readonly screenshot: (device: HostDevice) => Effect.Effect<Uint8Array, DeviceOperationError>;
+  readonly detail?: (device: HostDevice) => Effect.Effect<
+    {
+      readonly settings: DeviceSettings;
+      readonly foregroundApp: DeviceForegroundApp | null;
+      readonly loadedApk?: string | null;
+      readonly workspaceApks?: ReadonlyArray<string>;
+    },
+    DeviceOperationError
+  >;
+  readonly action?: (
+    device: HostDevice,
+    input: DeviceActionInput,
+  ) => Effect.Effect<
+    void,
+    | DeviceOperationError
+    | DeviceActionUnavailableError
+    | DeviceBootError
+    | DeviceHostUnavailableError
+  >;
+  /**
+   * Writes `<stateDir>/device/targets/<session>/{agent-device,agent-device-launcher.mjs}` so
+   * `pruneAgentDeviceLaunchers` and `DeviceService`'s close fallback manage it cleanly.
+   */
+  readonly bindAgentLauncher?: (input: {
+    readonly stateDir: string;
+    readonly session: string;
+    readonly deviceId: string;
+  }) => Effect.Effect<string, DeviceHostUnavailableError>;
   /**
    * For hosts that run one agent-device daemon per device instead of one per
    * host. `agentDeviceId` is the id agent-device selects the device by, when

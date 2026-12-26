@@ -11284,10 +11284,21 @@
   "96a9111bc3fa6cef": "London",
   "29ffdc53eef2674d": "Stockholm",
   "897ab4f1eaf1f32a": "Tokyo",
+  "802e37aaea2a56aa": "Loaded APK",
+  "3878956d6619b8e4": "Path to .apk, .apks, or .xapk",
+  "c6ae2e4e60ec3f4e": "Switch APK",
   "abf353ad9fc0ef97": "Unknown",
   "3c36a7c887389a2b": "Screenshot capture failed. Try again.",
+  "df806f8ff13c57af": ["Launch ", ["name"]],
+  "86b8d49ae3a04201": "APK path",
+  "24251f6189e270d8": "Launch an Android APK",
+  "fa1a435287eb745a": "This apksim instance is ready to launch an Android APK. Choose a workspace build or enter the path to an APK package.",
+  "8c5074464155d478": "Workspace APKs",
+  "e0e542bc687568e3": "Launch",
+  "be003bcffbebd924": "Launch APK",
   "d42b8c628ac8a27d": "Unexpected Android fold response.",
   "c586847a4804bd0e": ["Fold command failed (", ["status"], ")."],
+  "6e53cefea84a5b53": "Android APKs can run locally with apksim.",
   "1d693f240f41851d": "Quote",
   "f3722f25e8b86480": "Delete comment",
   "af7899e312a4e8a6": "Add a comment…",
@@ -14174,6 +14185,9 @@
   "73dca59d0f6bef83": "failed",
   "fb297f2e39e7f83f": "Connected or already available locally on each selected environment.",
   "cbc8c349c33c0b8b": "More",
+  "8e5060cafd4475b5": ["Lightweight local Android APK simulator (", ["version"], ")."],
+  "fb53d5d2416031c1": "Lightweight Android APK simulator on each environment's machine.",
+  "16694d1e736bef9d": "Lightweight Android APK simulator on this environment's machine.",
   "ac96ea66e02257ee": "Testing connection",
   "49fbb69dc6e9af91": "Can't connect",
   "9c72ac25f8113732": "Available",
@@ -14607,10 +14621,14 @@
   "ff8198064377737e": "Refresh to find local devices.",
   "f1d9d30100b3aeb9": "Local devices",
   "86abc2f93a297307": "Close local simulators started by T3 Code after this long without agent use. Enter 0 to turn off idle shutdown.",
-  "241c959b3ca61aa3": "min",
   "3f6dd89a56ef1f7c": "Limits how many local simulators can run or start at once. Enter 0 for no limit.",
   "f2fd4b38b4524fa9": "Device inventory",
   "de1814af610b6b67": "Some devices could not be listed.",
+  "2d8185ffc9e351ce": "Leave empty to search PATH and Homebrew.",
+  "13553ae67c0b285b": "Run Android APKs locally with apksim without Android Studio or the Android Emulator.",
+  "7a7d4dc2429f37c3": "apksim Android simulator",
+  "75d2f7c5d1fa8b4f": "Reset apksim binary path to default",
+  "5442fc26954b6bd2": "apksim binary path",
   "62017ef7b25bf4cd": "Device settings not saved on all environments",
   "1fa14cc049b3d8bc": ["Could not update ", ["environments"], "."],
   "02115dc63dd76d95": "Reset default browser access to default",
@@ -14623,6 +14641,25 @@
   "4a823c3b43732ace": "New profile",
   "12ba7656499a5d7b": ["Rename ", ["name"]],
   "dffcdfb797dc8a95": [["name"], " options"],
+  "c8c166309ae64365": [
+    "Detected ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "2c44c267d0fa7b8f": "Detected on this environment.",
+  "208d7ad14780f768": "Turn on device support to detect apksim.",
+  "b3812f5cfed21a47": [
+    "Not detected. Install with ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "brew install aglose/apksim/apksim"
+    },
+    "."
+  ],
   "862a3e2e99dfadb6": [
     "Open simulators and emulators in the Device panel. Hub:",
     " ",
@@ -14800,6 +14837,16 @@
       "t": "Link",
       "i": 1,
       "c": "Configure name, icon, model, and supervision"
+    },
+    "."
+  ],
+  "f38b703ef6daf0a9": [
+    "Run Android APKs locally with apksim without Android Studio or the Android Emulator.",
+    " ",
+    {
+      "t": "Link",
+      "i": 1,
+      "c": "Configure in Devices"
     },
     "."
   ],
@@ -17325,6 +17372,7 @@
   "8d64869059ad6f90": "Guest links",
   "88a0f175a2ee5030": "beta share guest invite link teammate watch t3 connect tunnel",
   "250a9fc4b7e8bbda": "beta workflow durable runs automation steps schedule webhook folder",
+  "8b9983110c5e659f": "beta experimental apksim android apk apks xapk lightweight simulator runtime",
   "0601149630bdfde3": "beta bot assistant pet coordinator supervise fleet pull requests threads",
   "70c4276eea57cad1": "Bot name",
   "2b903c50e700cfb4": "bot name nickname display mention",
@@ -17471,7 +17519,7 @@
   "b5b5a05a41937584": "import mcp servers claude codex grok cursor antigravity config",
   "9218dce2812c9f0d": "allow disable enable open drive preview tools sessions project override",
   "b29f24537a1881ef": "Device sources",
-  "81aca3de1b2118ca": "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators",
+  "71c41218b5993fc7": "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators apksim",
   "13af20be1cca2a7e": "Agents can use devices",
   "6acc981c55b72099": "allow simulator emulator ios android drive tools sessions",
   "d619bbb1d51bb16b": "Use devices",
@@ -17480,6 +17528,8 @@
   "1b2f5a8deec6762f": "simulator support xcode android studio sdk avd runtime",
   "78936a86248645f6": "Idle shutdown (minutes)",
   "ff2938c0ac223ce9": "Maximum local simulator instances",
+  "1b694a111f04b226": "Executable path",
+  "a89e8ff8080eb6e1": "apksim custom executable binary path cli brew",
   "57f4ae0cbcf14d19": "Browser profiles",
   "6ab3d09cfcebe160": "Browsing",
   "dde823a184dc8596": "Default browser profile",

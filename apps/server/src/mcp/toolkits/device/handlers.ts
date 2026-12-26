@@ -1,4 +1,5 @@
 import {
+  APKSIM_DEVICE_HOST_ID,
   type DeviceError,
   type DeviceHostId,
   type DeviceHostSummary,
@@ -37,11 +38,41 @@ function agentDeviceQuickStart(
   command = "agent-device",
   host?:
     | { readonly kind: "eas" }
-    | { readonly kind: "simlock"; readonly installDirectory?: string },
+    | { readonly kind: "simlock"; readonly installDirectory?: string }
+    | { readonly kind: "apksim" },
 ): string {
   const executable = shellWord(command);
   const target = targetArgs.map(shellWord).join(" ");
   const run = (args: string) => [executable, args, target].filter(Boolean).join(" ");
+  if (host?.kind === "apksim") {
+    return [
+      `The user is watching ${device.name} (${device.version}) in the Device panel.`,
+      target === ""
+        ? `Drive it with ${executable}. It is bound to this device and session, so it needs no --platform, --udid, --serial, --config or --session flags. Use this exact path; login shells may reset PATH.`
+        : `Drive it with ${executable}. Use this exact path; login shells may reset PATH. Always pass ${target}.`,
+      "This is an apksim lightweight Android runtime (Android 17, single-app, no Google Play Services, fast native process with no QEMU VM).",
+      "If no apkPath was passed to device_open, run install <path-to-apk> first. Use device_screenshot just to look.",
+      `  ${run("install <path-to-apk>")}  # loads or hot-swaps an APK into this instance`,
+      `  ${run("open <pkg> --relaunch")}`,
+      `  ${run("open <pkg> <deep-link-url>")}`,
+      `  ${run("snapshot -i")}  # accessibility tree with @eN refs`,
+      `  ${run('press "@e3" --settle')}`,
+      `  ${run('fill "@e5" "text" --settle')}`,
+      `  ${run("settings appearance dark")}`,
+      `  ${run("screenshot /tmp/shot.png")}  # or call device_screenshot to look`,
+      `  ${run("logs")}`,
+      `  ${run("compat [path-to-apk]")}`,
+      `  ${run("close")}`,
+      `Prefer snapshot refs over coordinates. Run ${executable} help <command> for usage.`,
+      "If an APK fails compatibility checks, fall back to a QEMU emulator on local.",
+      "Each device_open returns its own command; opening another device does not retarget this one.",
+      ...(target === ""
+        ? [
+            "The command is removed when the device closes or T3 Code restarts. If it is missing, call device_open again.",
+          ]
+        : []),
+    ].join("\n");
+  }
   const platformNotes =
     host?.kind === "simlock"
       ? [
@@ -182,6 +213,7 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
     readonly deviceId?: DeviceId | undefined;
     readonly platform?: DevicePlatform | undefined;
     readonly hostId?: DeviceHostId | undefined;
+    readonly apkPath?: string | undefined;
   },
 ): Effect.fn.Return<DeviceSummary, DeviceToolUnavailableError, DeviceService.DeviceService> {
   if (input.deviceId !== undefined) {
@@ -204,7 +236,11 @@ const pickDevice = Effect.fn("handlers.pickDevice")(function* (
       ].join(" "),
     });
   }
-  const hostId = input.hostId ?? LOCAL_DEVICE_HOST_ID;
+  const hostId =
+    input.hostId ??
+    (input.apkPath !== undefined && input.platform !== "ios"
+      ? APKSIM_DEVICE_HOST_ID
+      : LOCAL_DEVICE_HOST_ID);
   const candidates = state.devices.filter(
     (device) =>
       device.hostId === hostId &&
@@ -323,7 +359,33 @@ const handlers = {
         });
       }
       const hostId = yield* resolveHostId(state.hosts, input.hostId);
+      if (input.apkPath !== undefined) {
+        if (input.platform === "ios") {
+          return yield* new DeviceToolUnavailableError({
+            reason:
+              "apkPath is only supported for Android on the apksim host. Omit platform or pass platform: 'android' with hostId: 'apksim'.",
+          });
+        }
+        if (hostId !== undefined) {
+          const explicitHost = state.hosts.find((host) => host.id === hostId);
+          if (explicitHost?.kind !== "apksim") {
+            return yield* new DeviceToolUnavailableError({
+              reason:
+                "apkPath is only supported on the apksim host. Pass hostId: 'apksim' to run an APK with apksim, or omit apkPath and install with the returned agent-device command.",
+            });
+          }
+        }
+      }
       const target = yield* pickDevice(state, { ...input, hostId });
+      if (input.apkPath !== undefined) {
+        const targetHost = state.hosts.find((host) => host.id === target.hostId);
+        if (targetHost?.kind !== "apksim") {
+          return yield* new DeviceToolUnavailableError({
+            reason:
+              "apkPath is only supported on the apksim host. Pass hostId: 'apksim' to run an APK with apksim, or omit apkPath and install with the returned agent-device command.",
+          });
+        }
+      }
       // Resolve consent and agent connectivity before booting or registering a session.
       if (!(yield* devices.agentReadinessIfSupported(target.hostId))) {
         return yield* new DeviceToolUnavailableError({
@@ -338,8 +400,12 @@ const handlers = {
             hostId: target.hostId,
             deviceId: target.id,
             platform: target.platform,
+            ...(input.apkPath === undefined ? {} : { apkPath: input.apkPath }),
           },
-          { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
+          {
+            workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId),
+            ...(input.apkPath === undefined ? {} : { apkPath: input.apkPath }),
+          },
         )
         .pipe(
           Effect.mapError((error) =>
@@ -401,7 +467,9 @@ const handlers = {
                 }
               : hostKind === "eas"
                 ? { kind: "eas" }
-                : undefined,
+                : hostKind === "apksim"
+                  ? { kind: "apksim" }
+                  : undefined,
           ),
         ].join("\n"),
       };
