@@ -135,11 +135,13 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
       );
   const settled = Effect.gen(function* () {
     if (watch.timeoutMs === undefined || startedAt === undefined) {
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
       return yield* resultOf(watch.quietMs);
     }
     const limit = Duration.millis(watch.timeoutMs);
     const left = startedAt + watch.timeoutMs - (yield* Clock.currentTimeMillis);
     if (left > 0) {
+      yield* Effect.annotateCurrentSpan("t3.trace.long_lived", true);
       const result = yield* resultOf(watch.quietMs).pipe(
         Effect.timeoutOption(Duration.millis(left)),
       );

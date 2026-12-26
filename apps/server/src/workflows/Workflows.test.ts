@@ -21,6 +21,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
 import { ScheduledTaskWebhookOrigin } from "../scheduledTasks/webhookOrigin.ts";
+import { makeSpanCollector } from "../testUtils/spanCollector.ts";
 import { daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
 import { cancel, runs, signalAll, start, withdraw } from "./stepServices.ts";
@@ -2162,6 +2163,46 @@ it.effect("honors the step deadline while a restarted agent turn is still runnin
     yield* TestClock.adjust("2 minutes");
     const end = Option.getOrUndefined(yield* Fiber.join(settling));
     expect(end && "result" in end ? end.result.ending : undefined).toBe("stopped");
+  }),
+);
+
+it.effect("settleTurn marks workflow.agent.settle long-lived only when waiting for the turn", () =>
+  Effect.gen(function* () {
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const { ended, tracer } = makeSpanCollector();
+    const agents = WorkflowAgents.of({
+      start: () => Effect.die("the agent already started"),
+      result: () => Effect.succeed({ ending: "completed", detail: "", reply: "done" }),
+      interrupt: () => Effect.succeed("stopped"),
+    });
+
+    yield* settleTurn({
+      agent: {
+        step: "wait",
+        turn: { threadId: "thread-1", turnId: "turn-1" },
+        startedAt: now,
+        timeoutMs: 60_000,
+        owesOutput: false,
+        onFailure: "return",
+      },
+    }).pipe(Effect.provideService(WorkflowAgents, agents), Effect.withTracer(tracer));
+
+    yield* settleTurn({
+      agent: {
+        step: "expired",
+        turn: { threadId: "thread-1", turnId: "turn-2" },
+        startedAt: now - 60_000,
+        timeoutMs: 60_000,
+        owesOutput: false,
+        onFailure: "return",
+      },
+    }).pipe(Effect.provideService(WorkflowAgents, agents), Effect.withTracer(tracer));
+
+    const settleSpans = ended.filter((span) => span.name === "workflow.agent.settle");
+    expect(settleSpans.map((span) => span.attributes.get("t3.trace.long_lived"))).toEqual([
+      true,
+      undefined,
+    ]);
   }),
 );
 
