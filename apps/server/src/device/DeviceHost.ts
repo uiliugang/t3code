@@ -1,11 +1,15 @@
 import type {
+  DeviceActionInput,
+  DeviceActionUnavailableError,
   DeviceBootError,
+  DeviceForegroundApp,
   DeviceHostId,
-  DeviceHostUnavailableError,
   DeviceHostSummary,
+  DeviceHostUnavailableError,
   DeviceOperationError,
   DevicePlatform,
   DevicePlatformAvailability,
+  DeviceSettings,
   DeviceSummary,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -85,6 +89,7 @@ export type HostDevice = Omit<DeviceSummary, "hostId">;
 /** Where a device is being opened from, for hosts whose devices depend on the project. */
 export interface DeviceOpenContext {
   readonly workspaceRoot?: string | undefined;
+  readonly apkPath?: string | undefined;
 }
 
 export type AgentDaemonEndpoint = Pick<AgentDeviceEndpoint, "baseUrl" | "token">;
@@ -135,6 +140,24 @@ export interface DeviceOperations {
     readonly platform: DevicePlatform;
   }) => Effect.Effect<void, DeviceOperationError>;
   readonly screenshot: (device: HostDevice) => Effect.Effect<Uint8Array, DeviceOperationError>;
+  readonly detail?: (device: HostDevice) => Effect.Effect<
+    {
+      readonly settings: DeviceSettings;
+      readonly foregroundApp: DeviceForegroundApp | null;
+      readonly loadedApk?: string | null;
+      readonly workspaceApks?: ReadonlyArray<string>;
+    },
+    DeviceOperationError
+  >;
+  readonly action?: (
+    device: HostDevice,
+    input: DeviceActionInput,
+  ) => Effect.Effect<void, DeviceOperationError | DeviceActionUnavailableError | DeviceBootError>;
+  readonly bindAgentLauncher?: (input: {
+    readonly stateDir: string;
+    readonly session: string;
+    readonly deviceId: string;
+  }) => Effect.Effect<string, DeviceHostUnavailableError>;
   /**
    * For hosts that run one agent-device daemon per device instead of one per
    * host. `agentDeviceId` is the id agent-device selects the device by, when
