@@ -460,7 +460,6 @@ describe("skillsMarketplace pure helpers", () => {
             isSkillMd: false,
           },
         ],
-        totalBytes: 1536,
       }),
       {
         hasExecutableScripts: false,
@@ -500,7 +499,6 @@ describe("skillsMarketplace pure helpers", () => {
             isSkillMd: false,
           },
         ],
-        totalBytes: 616,
       }),
       {
         hasExecutableScripts: true,
@@ -526,7 +524,6 @@ describe("skillsMarketplace pure helpers", () => {
             isSkillMd: true,
           },
         ],
-        totalBytes: 256,
       }),
       {
         hasExecutableScripts: false,
@@ -553,7 +550,6 @@ describe("skillsMarketplace pure helpers", () => {
             isSkillMd: true,
           },
         ],
-        totalBytes: 256,
       }),
       {
         hasExecutableScripts: false,
@@ -580,7 +576,6 @@ describe("skillsMarketplace pure helpers", () => {
             isSkillMd: true,
           },
         ],
-        totalBytes: 128,
       }),
       {
         hasExecutableScripts: false,
@@ -606,7 +601,6 @@ describe("skillsMarketplace pure helpers", () => {
             isSkillMd: true,
           },
         ],
-        totalBytes: 128,
       }),
       {
         hasExecutableScripts: true,
@@ -645,7 +639,6 @@ describe("skillsMarketplace pure helpers", () => {
             isSkillMd: false,
           },
         ],
-        totalBytes: 384,
       }),
       {
         hasExecutableScripts: true,
@@ -720,12 +713,123 @@ describe("skillsMarketplace pure helpers", () => {
 
     const genericJson = buildCustomMarketplaceSourceInput({
       label: "Custom JSON Catalog",
-      url: "http://[::1]:8080/skills/catalog.json",
+      url: "https://plugins.example.com/skills/catalog.json",
     });
     assert.equal(genericJson.ok, true);
     if (genericJson.ok) {
       assert.equal(isSkillSourceInput(genericJson.source), true);
       assert.equal(genericJson.source.kind, "marketplace");
+    }
+
+    const marketplaceJsonGitRepo = buildCustomMarketplaceSourceInput({
+      label: "Marketplace Repo",
+      url: "https://github.com/org/marketplace.json.git",
+    });
+    assert.equal(marketplaceJsonGitRepo.ok, true);
+    if (marketplaceJsonGitRepo.ok) {
+      assert.equal(isSkillSourceInput(marketplaceJsonGitRepo.source), true);
+      assert.equal(marketplaceJsonGitRepo.source.kind, "git");
+    }
+
+    const sshJsonPath = buildCustomMarketplaceSourceInput({
+      label: "SSH Json Named Repo",
+      url: "ssh://git@git.example.com/team/marketplace.json",
+    });
+    assert.equal(sshJsonPath.ok, true);
+    if (sshJsonPath.ok) {
+      assert.equal(sshJsonPath.source.kind, "git");
+    }
+
+    const scpJsonPath = buildCustomMarketplaceSourceInput({
+      label: "SCP Json Named Repo",
+      url: "git@github.com:org/marketplace.json",
+    });
+    assert.equal(scpJsonPath.ok, true);
+    if (scpJsonPath.ok) {
+      assert.equal(scpJsonPath.source.kind, "git");
+    }
+
+    const explicitGitOnJson = buildCustomMarketplaceSourceInput({
+      label: "Explicit Git JSON",
+      url: "https://plugins.example.com/.claude-plugin/marketplace.json",
+      kind: "git",
+    });
+    assert.equal(explicitGitOnJson.ok, true);
+    if (explicitGitOnJson.ok) {
+      assert.equal(explicitGitOnJson.source.kind, "git");
+    }
+
+    const explicitMarketplaceOnGit = buildCustomMarketplaceSourceInput({
+      label: "Explicit Marketplace Git",
+      url: "https://github.com/org/team-skills.git",
+      kind: "marketplace",
+    });
+    assert.equal(explicitMarketplaceOnGit.ok, true);
+    if (explicitMarketplaceOnGit.ok) {
+      assert.equal(explicitMarketplaceOnGit.source.kind, "marketplace");
+    }
+
+    const validRefCases = [
+      "https://github.com/org/skills.git#main",
+      "https://github.com/org/skills.git#v1.2.3",
+      "https://github.com/org/skills.git#feat/foo.json",
+      "git@github.com:org/skills.git#feat/foo.json",
+      "ssh://git@git.example.com/team/skills.git#release/2026.12",
+    ];
+    for (const url of validRefCases) {
+      const result = buildCustomMarketplaceSourceInput({ label: "Pinned Repo", url });
+      assert.equal(result.ok, true, `expected valid url for ${url}`);
+      if (result.ok) {
+        assert.equal(isSkillSourceInput(result.source), true);
+        assert.equal(result.source.kind, "git");
+        assert.equal(result.source.registry, url);
+      }
+    }
+
+    const pureAsciiLabel = buildCustomMarketplaceSourceInput({
+      label: "Company Skills",
+      url: "https://github.com/org/company-skills.git",
+    });
+    assert.equal(pureAsciiLabel.ok, true);
+    if (pureAsciiLabel.ok) {
+      assert.equal(pureAsciiLabel.source.id, "custom-company-skills");
+    }
+
+    const mixedLabelA = buildCustomMarketplaceSourceInput({
+      label: "内部技能 v1",
+      url: "https://github.com/org/skills.git",
+    });
+    const mixedLabelB = buildCustomMarketplaceSourceInput({
+      label: "外部技能 v1",
+      url: "https://github.com/org/skills.git",
+    });
+    const mixedLabelADifferentUrl = buildCustomMarketplaceSourceInput({
+      label: "内部技能 v1",
+      url: "https://github.com/org/other-skills.git",
+    });
+    assert.equal(mixedLabelA.ok, true);
+    assert.equal(mixedLabelB.ok, true);
+    assert.equal(mixedLabelADifferentUrl.ok, true);
+    if (mixedLabelA.ok && mixedLabelB.ok && mixedLabelADifferentUrl.ok) {
+      assert.equal(isSkillSourceInput(mixedLabelA.source), true);
+      assert.equal(isSkillSourceInput(mixedLabelB.source), true);
+      assert.equal(isSkillSourceInput(mixedLabelADifferentUrl.source), true);
+      assert.match(mixedLabelA.source.id, /^custom-v1-[0-9a-f]{6}$/);
+      assert.match(mixedLabelB.source.id, /^custom-v1-[0-9a-f]{6}$/);
+      assert.notEqual(mixedLabelA.source.id, mixedLabelB.source.id);
+      assert.notEqual(mixedLabelA.source.id, mixedLabelADifferentUrl.source.id);
+    }
+
+    const longMixedLabel = buildCustomMarketplaceSourceInput({
+      label: `内部 ${"a".repeat(140)}`,
+      url: "https://github.com/org/long-mixed.git",
+    });
+    assert.equal(longMixedLabel.ok, true);
+    if (longMixedLabel.ok) {
+      assert.equal(isSkillSourceInput(longMixedLabel.source), true);
+      assert.equal(longMixedLabel.source.label.length, 120);
+      assert.isTrue(longMixedLabel.source.id.length <= 128);
+      assert.match(longMixedLabel.source.id, /^custom-a+-[0-9a-f]{6}$/);
     }
 
     const longLabel = buildCustomMarketplaceSourceInput({
@@ -764,6 +868,9 @@ describe("skillsMarketplace pure helpers", () => {
       "--upload-pack=evil",
       "-https://github.com/org/skills.git",
       "ext::sh -c evil",
+      "https://github.com/org/ext::sh",
+      "ssh://git@github.com/org/ext::sh",
+      "http://[::1]:8080/skills/catalog.json",
       "data:application/json,{}",
       "javascript:alert(1)",
       "https://github.com/org/has space.git",
@@ -771,6 +878,25 @@ describe("skillsMarketplace pure helpers", () => {
       "ssh://%2doProxyCommand=evil@host/repo",
       "git@github.com:../escape",
       "git@github.com:-repo/skills",
+      "#main",
+      "https://github.com/org/skills.git#",
+      "https://github.com/org/skills.git#   ",
+      "https://github.com/org/skills.git#--upload-pack=evil",
+      "https://github.com/org/skills.git#../evil",
+      "git@github.com:org/skills.git#../evil",
+      "https://github.com/org/skills.git#main.lock",
+      "https://github.com/org/skills.git#a~1",
+      "https://github.com/org/skills.git#a@{0}",
+      "https://github.com/org/skills.git#/leading",
+      "https://github.com/org/skills.git#trailing/",
+      "https://github.com/org/skills.git#trailing.",
+      "https://github.com/org/skills.git#a^1",
+      "https://github.com/org/skills.git#a:b",
+      "https://github.com/org/skills.git#a?b",
+      "https://github.com/org/skills.git#a*b",
+      "https://github.com/org/skills.git#a[b",
+      "https://github.com/org/skills.git#a\\b",
+      `https://github.com/org/skills.git#${"a".repeat(256)}`,
       "not-a-url",
     ];
     for (const url of invalidUrls) {

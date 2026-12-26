@@ -15,9 +15,11 @@ import {
 import type { MergedSkillsRegistry } from "./skills.ts";
 
 const WHITESPACE_OR_CONTROL_PATTERN = /[\s\u0000-\u001f\u007f]/;
+const NON_ASCII_PATTERN = /[^\u0000-\u007f]/;
 const GIT_SCP_URL_PATTERN =
   /^([a-zA-Z0-9][a-zA-Z0-9._-]{0,63})@([a-zA-Z0-9][a-zA-Z0-9.-]{0,252}):([^:\s]+)$/;
 const CUSTOM_SOURCE_ID_PREFIX = "custom-";
+const MIXED_LABEL_HASH_LENGTH = 6;
 const MAX_SKILL_KEY_LENGTH = 128;
 const MAX_SOURCE_LABEL_LENGTH = 120;
 
@@ -180,7 +182,7 @@ export function findInstalledSkillMatch(
 }
 
 export function classifyMarketplacePreviewRisks(
-  preview: Pick<MarketplacePreview, "capabilities" | "evaluation" | "files" | "totalBytes">,
+  preview: Pick<MarketplacePreview, "capabilities" | "evaluation" | "files">,
 ): MarketplacePreviewRiskSummary {
   const scriptCount = preview.files.reduce((count, file) => count + (file.isScript ? 1 : 0), 0);
   const hasExecutableScripts = preview.capabilities.hasScripts || scriptCount > 0;
@@ -223,23 +225,54 @@ function isLoopbackHost(hostname: string): boolean {
   );
 }
 
+function isSafeGitRef(ref: string): boolean {
+  if (
+    ref.length === 0 ||
+    ref.length > 255 ||
+    ref.startsWith("-") ||
+    ref.startsWith("/") ||
+    ref.endsWith("/") ||
+    ref.endsWith(".") ||
+    ref.endsWith(".lock") ||
+    WHITESPACE_OR_CONTROL_PATTERN.test(ref) ||
+    ref.includes("..") ||
+    ref.includes("@{") ||
+    /[~^:?*[\\]/.test(ref)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function validateCustomSourceUrl(
   trimmedUrl: string,
-): { readonly ok: true; readonly pathForInference: string } | { readonly ok: false } {
-  if (
-    trimmedUrl.length === 0 ||
-    trimmedUrl.startsWith("-") ||
-    WHITESPACE_OR_CONTROL_PATTERN.test(trimmedUrl)
-  ) {
+):
+  | { readonly ok: true; readonly pathForInference: string; readonly isHttpOrHttps: boolean }
+  | { readonly ok: false } {
+  if (trimmedUrl.length === 0) {
     return { ok: false };
   }
 
-  const lower = trimmedUrl.toLowerCase();
+  const hashIndex = trimmedUrl.indexOf("#");
+  const base = hashIndex >= 0 ? trimmedUrl.slice(0, hashIndex) : trimmedUrl;
+  if (hashIndex >= 0) {
+    const ref = trimmedUrl.slice(hashIndex + 1);
+    if (base.length === 0 || !isSafeGitRef(ref)) {
+      return { ok: false };
+    }
+  }
+
+  if (base.length === 0 || base.startsWith("-") || WHITESPACE_OR_CONTROL_PATTERN.test(base)) {
+    return { ok: false };
+  }
+
+  const lower = base.toLowerCase();
   if (
     lower.startsWith("file:") ||
     lower.startsWith("ext:") ||
     lower.startsWith("data:") ||
-    lower.startsWith("javascript:")
+    lower.startsWith("javascript:") ||
+    base.includes("::")
   ) {
     return { ok: false };
   }
@@ -247,7 +280,7 @@ function validateCustomSourceUrl(
   if (lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("ssh://")) {
     let parsed: URL;
     try {
-      parsed = new URL(trimmedUrl);
+      parsed = new URL(base);
     } catch {
       return { ok: false };
     }
@@ -287,14 +320,14 @@ function validateCustomSourceUrl(
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:" && parsed.protocol !== "ssh:") {
       return { ok: false };
     }
-    return { ok: true, pathForInference: parsed.pathname };
+    return {
+      ok: true,
+      pathForInference: parsed.pathname,
+      isHttpOrHttps: parsed.protocol === "https:" || parsed.protocol === "http:",
+    };
   }
 
-  if (trimmedUrl.includes("::")) {
-    return { ok: false };
-  }
-
-  const scpMatch = GIT_SCP_URL_PATTERN.exec(trimmedUrl);
+  const scpMatch = GIT_SCP_URL_PATTERN.exec(base);
   if (scpMatch) {
     const repoPath = scpMatch[3]!;
     if (
@@ -305,7 +338,7 @@ function validateCustomSourceUrl(
     ) {
       return { ok: false };
     }
-    return { ok: true, pathForInference: repoPath };
+    return { ok: true, pathForInference: repoPath, isHttpOrHttps: false };
   }
 
   return { ok: false };
@@ -329,10 +362,19 @@ function fnv1aHex(input: string): string {
 
 function buildCustomSourceId(label: string, trimmedUrl: string): string {
   const labelSlug = slugifySegment(label);
+  const maxSlugLength = MAX_SKILL_KEY_LENGTH - CUSTOM_SOURCE_ID_PREFIX.length;
+
+  if (labelSlug.length > 0 && NON_ASCII_PATTERN.test(label)) {
+    const hash6 = fnv1aHex(`${label}\0${trimmedUrl}`).slice(0, MIXED_LABEL_HASH_LENGTH);
+    const maxPrefixLength = maxSlugLength - MIXED_LABEL_HASH_LENGTH - 1;
+    const boundedPrefix = labelSlug.slice(0, maxPrefixLength).replace(/-+$/, "");
+    const mixedSlug = boundedPrefix.length > 0 ? `${boundedPrefix}-${hash6}` : hash6;
+    return `${CUSTOM_SOURCE_ID_PREFIX}${mixedSlug}`;
+  }
+
   const urlWithoutScheme = trimmedUrl.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "");
   const fallbackSlug = slugifySegment(urlWithoutScheme) || fnv1aHex(trimmedUrl);
   const rawSlug = labelSlug.length > 0 ? labelSlug : fallbackSlug;
-  const maxSlugLength = MAX_SKILL_KEY_LENGTH - CUSTOM_SOURCE_ID_PREFIX.length;
   const boundedSlug = rawSlug.slice(0, maxSlugLength).replace(/-+$/, "");
   return `${CUSTOM_SOURCE_ID_PREFIX}${boundedSlug.length > 0 ? boundedSlug : fnv1aHex(trimmedUrl)}`;
 }
@@ -357,11 +399,12 @@ export function buildCustomMarketplaceSourceInput(input: {
     return { ok: false, reason: "invalid-url" };
   }
 
-  const lowerPath = validated.pathForInference.toLowerCase();
   const kind: "git" | "marketplace" =
-    lowerPath.endsWith(".json") || lowerPath.includes("marketplace.json")
-      ? "marketplace"
-      : (input.kind ?? "git");
+    input.kind !== undefined
+      ? input.kind
+      : validated.isHttpOrHttps && validated.pathForInference.toLowerCase().endsWith(".json")
+        ? "marketplace"
+        : "git";
   const safeLabel = trimmedLabel.slice(0, MAX_SOURCE_LABEL_LENGTH);
 
   return {
