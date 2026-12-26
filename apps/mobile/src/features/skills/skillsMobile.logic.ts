@@ -711,6 +711,32 @@ export function resolveMarketplaceTargetEnvironmentId(input: {
   return marketplaceEnvironments[0]?.environmentId ?? null;
 }
 
+export function resolveInitialMarketplacePropagationEnvironmentIds(
+  initialPropagation: SkillPropagationPolicy,
+  environmentId: EnvironmentId,
+  connectedEnvironments: ReadonlyArray<MobileSkillEnvironmentSummary>,
+): ReadonlyArray<EnvironmentId> {
+  if (initialPropagation.mode === "local-only") {
+    return [environmentId];
+  }
+  if (initialPropagation.mode === "selected-environments") {
+    return initialPropagation.environmentIds.length > 0
+      ? [...new Set(initialPropagation.environmentIds)]
+      : [environmentId];
+  }
+  const ids: Array<EnvironmentId> = [];
+  const seen = new Set<EnvironmentId>();
+  for (const env of connectedEnvironments) {
+    if (seen.has(env.environmentId)) continue;
+    seen.add(env.environmentId);
+    ids.push(env.environmentId);
+  }
+  if (!seen.has(environmentId)) {
+    ids.unshift(environmentId);
+  }
+  return ids;
+}
+
 export function selectLocalizedMarketplaceDescription(
   input: {
     readonly description?: string | undefined;
@@ -860,12 +886,13 @@ export function formatMarketplaceSourceLabel(
   }
   if (source.kind === "mtskills") {
     if (
-      source.builtIn !== false ||
-      source.label === "Meituan Skills" ||
-      source.label === "Meituan mtskills" ||
-      source.label === "mtskills"
+      source.builtIn !== false &&
+      (source.label === "Meituan Skills" ||
+        source.label === "Meituan mtskills" ||
+        source.label === "mtskills" ||
+        source.label === "")
     ) {
-      return resolve(msg("Meituan mtskills"));
+      return resolve(msg({ context: "marketplace source name" })`Meituan mtskills`);
     }
     return source.label;
   }

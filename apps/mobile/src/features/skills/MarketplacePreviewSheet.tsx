@@ -26,7 +26,7 @@ import type {
 } from "@t3tools/contracts";
 import { part, plural, useGT, useLocale, useMessages } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Linking, Pressable, View } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -40,6 +40,7 @@ import { Notice } from "../../components/ui/Notice";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSkillActions } from "../../state/skills";
 import {
   formatMarketplaceByteSize,
@@ -49,6 +50,7 @@ import {
   hasEmptySelectedPropagation,
   isMarketplaceCandidateChangedError,
   marketplaceItemKey,
+  resolveInitialMarketplacePropagationEnvironmentIds,
   selectLocalizedMarketplaceDescription,
   shortMarketplaceDigest,
   toggleIdInList,
@@ -154,9 +156,11 @@ function MarketplacePreviewSheetContent(
     initialPropagation.mode,
   );
   const [propagationEnvIds, setPropagationEnvIds] = useState<ReadonlyArray<EnvironmentId>>(() =>
-    connectedEnvironments.length > 0
-      ? connectedEnvironments.map((env) => env.environmentId)
-      : [environmentId],
+    resolveInitialMarketplacePropagationEnvironmentIds(
+      initialPropagation,
+      environmentId,
+      connectedEnvironments,
+    ),
   );
   const [envScopeMode, setEnvScopeMode] = useState<"all" | "selected">("all");
   const [envScopeIds, setEnvScopeIds] = useState<ReadonlyArray<EnvironmentId>>([environmentId]);
@@ -165,6 +169,7 @@ function MarketplacePreviewSheetContent(
   const [updatePolicy, setUpdatePolicy] = useState<MarketplaceInstallPolicy>("notify");
 
   const [installing, setInstalling] = useState(false);
+  const [consumedPreviewId, setConsumedPreviewId] = useState<string | null>(null);
   const [candidateChanged, setCandidateChanged] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
 
@@ -212,6 +217,7 @@ function MarketplacePreviewSheetContent(
         setPreviewError(null);
         setCandidateChanged(false);
         setInstallError(null);
+        setConsumedPreviewId(null);
         notifyPreviewLoaded(result.value);
         return;
       }
@@ -234,6 +240,7 @@ function MarketplacePreviewSheetContent(
     setPreviewError(null);
     setCandidateChanged(false);
     setInstallError(null);
+    setConsumedPreviewId(null);
     setPreviewNonce((current) => current + 1);
   };
 
@@ -277,6 +284,7 @@ function MarketplacePreviewSheetContent(
   const normalizedTagScopeIds = normalizeCanonicalTagIds(tagScopeIds, tagRegistry);
   const tagOptions = buildTagScopeOptions(tagRegistry, normalizedTagScopeIds);
 
+  const previewConsumed = preview !== null && consumedPreviewId === preview.previewId;
   const emptySelectedPropagation = hasEmptySelectedPropagation(propagationMode, propagationEnvIds);
   const existingInstalledKey =
     installedMatch.installed && installedMatch.skillId !== null
@@ -305,6 +313,7 @@ function MarketplacePreviewSheetContent(
       loading ||
       installing ||
       candidateChanged ||
+      consumedPreviewId === preview.previewId ||
       emptySelectedPropagation
     ) {
       return;
@@ -346,6 +355,7 @@ function MarketplacePreviewSheetContent(
     onInstallingChange(false);
 
     if (result._tag === "Success") {
+      setConsumedPreviewId(preview.previewId);
       onInstalled?.(result.value, summary);
       return;
     }
@@ -395,7 +405,7 @@ function MarketplacePreviewSheetContent(
               accessibilityRole="link"
               accessibilityLabel={gt`Open upstream page`}
               hitSlop={8}
-              onPress={() => void Linking.openURL(safeHomepageUrl)}
+              onPress={() => void tryOpenExternalUrl(safeHomepageUrl)}
               className="flex-row items-center gap-1 active:opacity-60"
             >
               <Text className="text-xs font-t3-medium text-primary-text">{gt`Upstream`}</Text>
@@ -839,6 +849,12 @@ function MarketplacePreviewSheetContent(
 
             {installError !== null ? <ErrorBanner message={installError} /> : null}
 
+            {previewConsumed ? (
+              <Notice
+                message={gt`Installed ${{ name: preview.declaredName }} on ${{ environment: environmentLabel }}. Reload preview to install again with different settings.`}
+              />
+            ) : null}
+
             <View className="flex-row items-center justify-between gap-2">
               <Text
                 numberOfLines={1}
@@ -847,9 +863,9 @@ function MarketplacePreviewSheetContent(
                 {gt`Target: ${{ environment: environmentLabel }} · ${{ digest: shortMarketplaceDigest(preview.digest) }}`}
               </Text>
               <Button
-                label={gt`Refresh`}
+                label={previewConsumed ? gt`Reload preview` : gt`Refresh`}
                 icon="arrow.clockwise"
-                tone="text"
+                tone={previewConsumed ? "secondary" : "text"}
                 size="inline"
                 disabled={loading || installing}
                 onPress={handleReloadPreview}
@@ -860,15 +876,22 @@ function MarketplacePreviewSheetContent(
               label={
                 installing
                   ? gt`Installing…`
-                  : installedMatch.installed
-                    ? gt`Reinstall / Update`
-                    : gt`Confirm install`
+                  : previewConsumed
+                    ? gt`Installed`
+                    : installedMatch.installed
+                      ? gt`Reinstall / Update`
+                      : gt`Confirm install`
               }
               tone="primary"
               fullWidth
               loading={installing}
               disabled={
-                !canInstall || loading || installing || candidateChanged || emptySelectedPropagation
+                !canInstall ||
+                loading ||
+                installing ||
+                candidateChanged ||
+                previewConsumed ||
+                emptySelectedPropagation
               }
               onPress={() => void handleConfirmInstall()}
             />

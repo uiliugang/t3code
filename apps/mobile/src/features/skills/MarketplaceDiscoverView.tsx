@@ -458,7 +458,7 @@ function MarketplaceDiscoverEnvironmentPane(props: {
       globalThis.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    if (submittedQuery === queryInput) {
+    if (submittedQuery.trim() === queryInput.trim()) {
       setSearchNonce((current) => current + 1);
       return;
     }
@@ -524,8 +524,16 @@ function MarketplaceDiscoverEnvironmentPane(props: {
   };
 
   const executeRemoveCustomSource = async (source: MarketplaceSourceDescriptor) => {
-    if (!canUseMarketplace || removingSourceId !== null) return;
+    if (
+      !canUseMarketplace ||
+      removingSourceId !== null ||
+      source.builtIn ||
+      !source.capabilities.removable
+    ) {
+      return;
+    }
     setRemovingSourceId(source.id);
+    setSelectedSummary((current) => (current?.sourceId === source.id ? null : current));
     setActionNotice(null);
     const result = await actions.mutate({
       environmentId,
@@ -540,6 +548,7 @@ function MarketplaceDiscoverEnvironmentPane(props: {
       if (selectedSourceId === source.id) {
         setSelectedSourceId(null);
       }
+      setSelectedSummary((current) => (current?.sourceId === source.id ? null : current));
       setActionNotice({
         tone: "default",
         message: gt`Removed source ${{ name: source.label }}`,
@@ -559,7 +568,14 @@ function MarketplaceDiscoverEnvironmentPane(props: {
   };
 
   const confirmRemoveCustomSource = (source: MarketplaceSourceDescriptor) => {
-    if (!canUseMarketplace || removingSourceId !== null) return;
+    if (
+      !canUseMarketplace ||
+      removingSourceId !== null ||
+      source.builtIn ||
+      !source.capabilities.removable
+    ) {
+      return;
+    }
     Dialog.confirm({
       title: gt`Remove custom source?`,
       message: gt`Remove ${{ name: source.label }} from ${{ environment: activeEnvironment.label }}?`,
@@ -714,33 +730,15 @@ function MarketplaceDiscoverEnvironmentPane(props: {
                 : gt`${{ source: displayLabel }} (Disabled)`;
               const isRemoving = removingSourceId === source.id;
 
-              if (source.capabilities.removable) {
+              if (!source.builtIn && source.capabilities.removable) {
                 return (
                   <View key={source.id} className="flex-row items-center gap-1">
-                    <Menu
-                      shouldOpenOnLongPress
-                      longPressAccessibilityLabel={gt`Source actions for ${{ name: source.label }}`}
-                      actions={[
-                        {
-                          id: "remove",
-                          title: gt`Remove source`,
-                          image: "trash",
-                          attributes: { destructive: true, disabled: isRemoving },
-                        },
-                      ]}
-                      onPressAction={({ nativeEvent }) => {
-                        if (nativeEvent.event === "remove") {
-                          confirmRemoveCustomSource(source);
-                        }
-                      }}
-                    >
-                      <Chip
-                        label={chipLabel}
-                        selected={active}
-                        disabled={isRemoving}
-                        onPress={() => setSelectedSourceId(source.id)}
-                      />
-                    </Menu>
+                    <Chip
+                      label={chipLabel}
+                      selected={active}
+                      disabled={isRemoving}
+                      onPress={() => setSelectedSourceId(source.id)}
+                    />
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={gt`Remove source ${{ name: source.label }}`}
@@ -880,14 +878,19 @@ function MarketplaceDiscoverEnvironmentPane(props: {
                 const versionText = formatMarketplaceVersionLabel(item.version);
                 const downloadsCount = item.popularity?.installs ?? item.popularity?.downloads;
                 const starsCount = item.popularity?.stars;
+                const isSourceRemoving = removingSourceId === item.sourceId;
 
                 return (
                   <Pressable
                     key={key}
                     accessibilityRole="button"
                     accessibilityLabel={item.name}
-                    onPress={() => setSelectedSummary(item)}
-                    className={`flex-row items-center gap-3 py-3.5 active:opacity-70 ${index > 0 ? "border-t border-border-subtle" : ""}`}
+                    disabled={isSourceRemoving}
+                    onPress={() => {
+                      if (isSourceRemoving) return;
+                      setSelectedSummary(item);
+                    }}
+                    className={`flex-row items-center gap-3 py-3.5 ${isSourceRemoving ? "opacity-50" : "active:opacity-70"} ${index > 0 ? "border-t border-border-subtle" : ""}`}
                   >
                     <View className="min-w-0 flex-1 gap-1.5">
                       <View className="flex-row items-center justify-between gap-2">
@@ -1045,6 +1048,7 @@ function MarketplaceDiscoverEnvironmentPane(props: {
           onAdded={(sourceId, sourceLabel) => {
             setAddSourceOpen(false);
             setSelectedSourceId(sourceId);
+            setSelectedSummary(null);
             setActionNotice({
               tone: "default",
               message: gt`Added source ${{ name: sourceLabel }}`,

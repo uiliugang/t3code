@@ -3,6 +3,7 @@ import {
   deriveMergedSkillsRegistry,
   normalizeCanonicalTagIds,
 } from "@t3tools/client-runtime/state/skills";
+import { resolveMarketplaceDefaultPropagation } from "@t3tools/client-runtime/state/skillsMarketplace";
 import {
   EnvironmentId,
   IsoDateTime,
@@ -44,6 +45,7 @@ import {
   mergeMarketplaceSearchPages,
   pickPreferredSkillEnvironmentId,
   propagationDraftEquals,
+  resolveInitialMarketplacePropagationEnvironmentIds,
   resolveLocalOnlyOriginOptions,
   resolveMarketplaceTargetEnvironmentId,
   resolvePolicyUpdateEnvironmentId,
@@ -1073,6 +1075,86 @@ describe("skillsMobile.logic", () => {
     expect(mergeMarketplaceSearchPages(merged, [alphaDup])).toBe(merged);
   });
 
+  it("initializes marketplace propagation environments with least privilege for local-only sources and all connected environments for public sources", () => {
+    const connected = [
+      { environmentId: ENV_MAC, label: "MacBook Pro", connected: true },
+      { environmentId: ENV_LINUX, label: "GM3Pro", connected: true },
+    ];
+
+    // Private/custom sources default to local-only -> preselect only the target environment.
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("git", ENV_MAC),
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_MAC]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("marketplace", ENV_LINUX),
+        ENV_LINUX,
+        connected,
+      ),
+    ).toEqual([ENV_LINUX]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("mtskills", ENV_MAC),
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_MAC]);
+
+    // Public sources default to trusted-all -> preselect all connected environments, ensuring target env is included.
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("skillhub", ENV_MAC),
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_MAC, ENV_LINUX]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("skills", ENV_MAC),
+        ENV_MAC,
+        [{ environmentId: ENV_LINUX, label: "GM3Pro", connected: true }],
+      ),
+    ).toEqual([ENV_MAC, ENV_LINUX]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("clawhub", ENV_MAC),
+        ENV_MAC,
+        [],
+      ),
+    ).toEqual([ENV_MAC]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        resolveMarketplaceDefaultPropagation("skillhub", ENV_MAC),
+        ENV_MAC,
+        [
+          { environmentId: ENV_MAC, label: "MacBook Pro", connected: true },
+          { environmentId: ENV_MAC, label: "MacBook Pro", connected: true },
+          { environmentId: ENV_LINUX, label: "GM3Pro", connected: true },
+        ],
+      ),
+    ).toEqual([ENV_MAC, ENV_LINUX]);
+
+    // Explicit selected-environments preserves its list (or falls back to target environment if empty).
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        { mode: "selected-environments", environmentIds: [ENV_LINUX, ENV_LINUX] },
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_LINUX]);
+    expect(
+      resolveInitialMarketplacePropagationEnvironmentIds(
+        { mode: "selected-environments", environmentIds: [] },
+        ENV_MAC,
+        connected,
+      ),
+    ).toEqual([ENV_MAC]);
+  });
+
   it("validates external marketplace URLs allowing only http and https", () => {
     expect(toSafeMarketplaceExternalUrl("https://skills.sh/org/demo")).toBe(
       "https://skills.sh/org/demo",
@@ -1080,6 +1162,13 @@ describe("skillsMobile.logic", () => {
     expect(toSafeMarketplaceExternalUrl("  http://localhost:8080/skill  ")).toBe(
       "http://localhost:8080/skill",
     );
+    expect(toSafeMarketplaceExternalUrl("https:///")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("http:///")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\ndemo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\rdemo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\u0000demo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\tdemo")).toBeNull();
+    expect(toSafeMarketplaceExternalUrl("https://skills.sh/org\u007fdemo")).toBeNull();
     expect(toSafeMarketplaceExternalUrl("javascript:alert(1)")).toBeNull();
     expect(toSafeMarketplaceExternalUrl("data:text/html,<script>alert(1)</script>")).toBeNull();
     expect(toSafeMarketplaceExternalUrl("file:///etc/passwd")).toBeNull();
@@ -1150,6 +1239,33 @@ describe("skillsMobile.logic", () => {
         resolveMessage,
       ),
     ).toBe("Meituan mtskills");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "mtskills", builtIn: true },
+        resolveMessage,
+      ),
+    ).toBe("Meituan mtskills");
+    expect(
+      formatMarketplaceSourceLabel({ kind: "mtskills", label: "", builtIn: true }, resolveMessage),
+    ).toBe("Meituan mtskills");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "Internal Team mtskills", builtIn: false },
+        resolveMessage,
+      ),
+    ).toBe("Internal Team mtskills");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "Custom Enterprise Catalog", builtIn: true },
+        resolveMessage,
+      ),
+    ).toBe("Custom Enterprise Catalog");
+    expect(
+      formatMarketplaceSourceLabel(
+        { kind: "mtskills", label: "mtskills", builtIn: false },
+        resolveMessage,
+      ),
+    ).toBe("mtskills");
     expect(
       formatMarketplaceSourceLabel(
         { kind: "skills", label: "skills", builtIn: true },

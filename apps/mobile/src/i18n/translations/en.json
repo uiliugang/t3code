@@ -2933,8 +2933,6 @@
   "3cc4835286921ff3": "This connection cannot create a workspace right now.",
   "cc61c0e08d01bcfe": "All",
   "f9ee0e9ca1025026": [["source"], " (Disabled)"],
-  "a7784ae10e7ba832": ["Source actions for ", ["name"]],
-  "faba75ecd9feb83f": "Remove source",
   "ab8b99fc67ddcb25": ["Remove source ", ["name"]],
   "1409177b8b064f9f": [
     "Provider management permission is required on ",
@@ -12962,6 +12960,13 @@
   "10dd299ab951138d": "Script",
   "589ab460fbdede3b": "The upstream skill package changed after preview. Reload the preview and verify the new digest before installing.",
   "427b31f74abef5e3": "Reload preview",
+  "ef382c37cc750b48": [
+    "Installed ",
+    ["name"],
+    " on ",
+    ["environment"],
+    ". Reload preview to install again with different settings."
+  ],
   "90af14e4c69bfb18": ["Target: ", ["environment"], " · ", ["digest"]],
   "bb13948928f4ce11": "Installing…",
   "5e59d41fc9df8456": "Reinstall / Update",
@@ -13131,6 +13136,7 @@
   "9cc1ac1b431dc72e": "Meituan mtskills",
   "0373b02574e6f68f": "Tencent SkillHub",
   "7fba25c1e4fdcb86": "Marketplace catalog",
+  "a0ba8f9573f29c6a": "Meituan mtskills",
   "99f5c34487ae495c": "No matching single repositories.",
   "5d43b696c498ec9b": "Show all environments",
   "ec5f9a36dafc69bf": "Could not update tags",
